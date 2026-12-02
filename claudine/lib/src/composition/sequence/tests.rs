@@ -2172,6 +2172,21 @@ mod dynamic_sources {
         assert!(matches!(plan.source, SequenceSource::Shell));
     }
 
+    #[test]
+    fn an_empty_shell_result_is_a_valid_zero_row_plan() {
+        let dir = TempDir::new().unwrap();
+        let source = make_source(&dir, &[("sequence", json!("$(emit)"))], "Review.");
+        let runner = |command: &str, _: &Path| {
+            assert_eq!(command, "emit");
+            Ok(" \n".to_string())
+        };
+        let context = crate::test_support::context_for(&source.resolved_path);
+        let plan = resolve_sequence_plan_with(&source, SequenceSourceOptions::new(&context).with_shell_runner(&runner))
+            .unwrap().unwrap();
+        assert!(plan.steps.is_empty());
+        assert!(matches!(plan.source, SequenceSource::Shell));
+    }
+
     /// A runner failure propagates as the typed shell error rather than being
     /// swallowed into an empty sequence.
     #[test]
@@ -3091,14 +3106,15 @@ mod list_rows_recovering {
         let list = dir.path().join("roster.yaml");
         fs::write(&list, "kind: list\nlist:\n    - one\n    - name: two\n      id: mine\n    - three\n").unwrap();
         let invoking = dir.path().join("run.md");
-        fs::write(&invoking, "---\nsequence: ./roster.yaml\n---\n").unwrap();
+        fs::write(&invoking, "---\nsequence: ./roster.yaml\n---\nReview.\n").unwrap();
+        let owner = crate::composition::resolve_fixture_source(invoking.to_str().unwrap()).unwrap();
         let document = data::load_document(&list).unwrap();
         let reference = grammar::SequenceReference { reference: "./roster.yaml".into(), offset: None, operator: None };
-        let options = SequenceSourceOptions::new(crate::test_support::process_context());
+        let options = SequenceSourceOptions::new(crate::test_support::process_context()).for_owner(&owner);
 
         let (recovered, items) = source::plan_referenced_sequence_recovering(
             &reference, &list, &document.value, std::sync::Arc::new(document.orders),
-            &invoking, &serde_json::Map::new(), true, &options,
+            &invoking, &serde_json::Map::new(), true, &options, &mut Vec::new(),
         )
         .unwrap();
 

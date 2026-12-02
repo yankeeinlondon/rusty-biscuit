@@ -333,6 +333,7 @@ pub(super) fn discover_inputs(
         return Ok(discovery.inventory);
     };
     match spec {
+        SequenceSourceSpec::Inline(_) if super::super::data::is_markdown(&root_path) => {}
         SequenceSourceSpec::Inline(items) => {
             let Some(keys) = discovery.recovered(formal::formal_keys(&authored, &root_path))? else {
                 return Ok(discovery.inventory);
@@ -611,7 +612,12 @@ impl Discovery<'_> {
                 if self.pending(&reference, scope, origin, action_property) {
                     return Ok(());
                 }
-                let path = self.loader.load_prompt(&reference, origin, field)?;
+                let path = self.loader.resolve_reference(&reference, origin, field)?;
+                if let Some(source) = self.loader.called_markdown(&path, field, origin, action_property)? {
+                    super::super::admit_authored_sequence(&source)?;
+                    return Ok(());
+                }
+                let path = self.loader.load_prompt(&reference, path, field)?;
                 let prompt = InputPrompt {
                     path, source_path: origin.to_path_buf(), property: property.to_string(),
                     owner: scope.owner, with: option_map(options, "with"),
@@ -652,6 +658,7 @@ impl Discovery<'_> {
                 }
                 let path = self.loader.resolve_reference(&reference, origin, ExecutableField::Task)?;
                 let (document, _) = self.loader.load_data_document(&path, ExecutableField::Task, None)?;
+                source_resolution::reject_list_dispatch(&document.value, &path, document.text(), origin, action_property)?;
                 let root = expect_object(&document.value, "task file", &path)?;
                 expect_kind(root, "task", &path)?;
                 let (field, value, options) = parse_task_object(root, &path, "", self.options.recover)?;
@@ -679,6 +686,7 @@ impl Discovery<'_> {
                 let (name, reference) = split_catalog_reference(raw);
                 let path = self.loader.resolve_reference(&reference, origin, ExecutableField::Group)?;
                 let (document, _) = self.loader.load_data_document(&path, ExecutableField::Group, None)?;
+                source_resolution::reject_list_dispatch(&document.value, &path, document.text(), origin, property)?;
                 let root = expect_object(&document.value, "group file", &path)?;
                 let (group, group_property) = match &name {
                     Some(name) => {
@@ -733,7 +741,24 @@ impl Discovery<'_> {
     ) -> Result<(), CompositionError> {
         let unread_owner = self.options.recover.then_some(reference);
         let (document, _) = self.loader.load_data_document(path, ExecutableField::Sequence, unread_owner)?;
-        if source_resolution::is_formal_sequence(&document.value, reference) {
+        let source_role = if role == InputOwnerRole::RootReference {
+            source_resolution::SequenceSourceRole::for_path(origin)
+        } else {
+            source_resolution::SequenceSourceRole::ExecutableTasks
+        };
+        if source_role == source_resolution::SequenceSourceRole::MarkdownStates && !source_role.formal(&document.value, reference) {
+            return Ok(());
+        }
+        if source_resolution::is_whole_reference(reference) {
+            source_resolution::reject_list_dispatch(&document.value, path, document.text(), origin, property)?;
+            if role == InputOwnerRole::Nested && document.value.get("sequence").is_some()
+                && let Some(source) = document.markdown_source(path)
+            {
+                super::super::admit_authored_sequence(&source)?;
+                return Ok(());
+            }
+        }
+        if source_role.formal(&document.value, reference) {
             let root = document.value.as_object().expect("a formal sequence has an object root");
             let keys = self.recovered(grammar::validate_sequence_root(root, path).and_then(|()| formal::formal_keys(root, path)))?;
             let source = source_resolution::whole_document_source(path, root, &document.orders)?;
@@ -760,7 +785,7 @@ impl Discovery<'_> {
         // reports it.
         let recovered = if self.options.recover {
             source_resolution::plan_referenced_sequence_recovering(
-                reference, path, &document.value, Arc::clone(&document.orders), origin, &*values, true, &options,
+                reference, path, &document.value, Arc::clone(&document.orders), origin, &*values, true, &options, &mut Vec::new(),
             )?.0
         } else {
             super::super::normalize::RecoveredPlan::whole(source_resolution::plan_referenced_sequence(

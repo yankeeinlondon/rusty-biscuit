@@ -676,6 +676,12 @@ fn subject_pointers(problem: &ValidationProblem) -> Vec<String> {
 
 /// A problem that locates `finding`'s token: a refused key's key, the
 /// mapping that lacks a missing value, or the value at its pointer.
+/// Locates a list's structural finding in its admitted YAML source.
+#[must_use]
+pub fn list_finding_range(document: &LoadedYamlDocument, finding: &ListError) -> Option<Range<usize>> {
+    document.loaded().byte_range(&list_locator(finding))
+}
+
 fn list_locator(finding: &ListError) -> ValidationProblem {
     let pointer = JsonPointer::parse(finding.property());
     let segments = pointer.segments();

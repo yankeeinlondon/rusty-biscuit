@@ -21,12 +21,17 @@ use crate::composition::sequence::preflight::{PreflightAction, PreflightSequence
 impl TaskExecution<'_> {
     pub(super) fn run_sequence(&self, sequence: &PreflightSequence) -> PrimaryOutcome {
         if self.interrupted() { return PrimaryOutcome::interrupted(String::new()); }
+        let called = match self.markdown_call_layers(sequence) {
+            Ok(layers) => layers,
+            Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
+        };
         let owned_runtime = Arc::new(RuntimeState::new_sequence());
         let runtime = self.runtime.unwrap_or(&owned_runtime);
+        let _isolation = called.as_ref().map(|_| runtime.isolate_mutations(&sequence.isolated_call_keys));
         // A referenced document's `initialize` reads its prepared values
         // before its schema has judged them: that event may still supply or
         // correct a value, and the verdict waits for `start`.
-        let base = match self.referenced_owner_values(sequence, runtime, false) {
+        let base = match self.referenced_owner_values(sequence, runtime, false, called.as_ref()) {
             Ok(base) => base,
             Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
         };
@@ -57,7 +62,7 @@ impl TaskExecution<'_> {
                     ..self.stack.with_signal(self.stack.signal)
                 };
                 match (TaskExecution { stack: &own_stack, ..*self }).open_loop(sequence.loop_config.as_ref(), LoopResultKind::Sequence, &state, runtime) {
-                    Ok(mut frame) => self.run_sequence_attempts(sequence, runtime, &run_id, &mut runner, frame.as_mut(), OwnDocument { stack: &own_stack, base }),
+                    Ok(mut frame) => self.run_sequence_attempts(sequence, runtime, &run_id, &mut runner, frame.as_mut(), OwnDocument { stack: &own_stack, base, called }),
                     Err(error) => PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
                 }
             }
@@ -72,7 +77,7 @@ impl TaskExecution<'_> {
         runner: &mut ContainerRunner<'_>, mut frame: Option<&mut LoopFrame>,
         own: OwnDocument<'_, '_>,
     ) -> PrimaryOutcome {
-        let OwnDocument { stack: own_stack, mut base } = own;
+        let OwnDocument { stack: own_stack, mut base, called } = own;
         let file_resolution_context = own_stack.file_resolution_context;
         let mut signal = LifecycleSignal::Initialize;
         // Taken as each pass enters `start`; a retry of the pass returns here.
@@ -82,6 +87,7 @@ impl TaskExecution<'_> {
         let mut secondary_errors = Vec::new();
         let mut interrupted_stdout = String::new();
         let mut prepared = None;
+        let mut called_inputs = None;
         // A referenced document's events share their own live state, as a
         // directly run document's events do, rather than the caller's.
         let own_live = sequence.frontmatter.is_some().then(|| std::sync::Mutex::new(SharedFrontmatter::default()));
@@ -103,22 +109,24 @@ impl TaskExecution<'_> {
                 let context = self.stack.prepared_context.cloned().unwrap_or_else(|| self.state.context().clone());
                 let mut supplied = match self.user_setters { Some(Value::Object(setters)) => setters.clone(), _ => Map::new() };
                 supplied.extend(runtime.mutations());
-                match crate::composition::sequence::preflight::prepare_nested_sequence(
-                    self.task, sequence, self.state, supplied, context, self.stack.file_resolution_context,
-                    self.stack.group.is_some(), self.graph.nested_sources(), self.document,
-                ).and_then(|(fresh, graph)| {
-                    self.verify_nested_graph(&graph)?;
-                    // Each entry judges the check as it reads now (a reread
-                    // may have changed it) against the values of this entry,
-                    // which on the first entry include `initialize`'s writes
-                    // (admission judged the values before it).
-                    self.check_inline_container(&fresh, Some(runtime))?;
-                    // A whole referenced document is judged by its own
-                    // schema against the values of this entry, as a directly
-                    // run document is at each step.
-                    let values = self.referenced_owner_values(&fresh, runtime, true)?;
-                    Ok((fresh, values))
-                }) {
+                let prepared_run = if let Some(source) = &sequence.markdown_source {
+                    self.prepare_markdown_call(sequence, source, runtime, called.as_ref(), file_resolution_context, context, prepared.as_ref())
+                        .map(|(fresh, values, inputs)| {
+                            called_inputs = Some(inputs);
+                            (fresh, Some(values))
+                        })
+                } else {
+                    crate::composition::sequence::preflight::prepare_nested_sequence(
+                        self.task, sequence, self.state, supplied, context, self.stack.file_resolution_context,
+                        self.stack.group.is_some(), self.graph.nested_sources(), self.document,
+                    ).and_then(|(fresh, graph)| {
+                        self.verify_nested_graph(&graph)?;
+                        self.check_inline_container(&fresh, Some(runtime))?;
+                        let values = self.referenced_owner_values(&fresh, runtime, true, None)?;
+                        Ok((fresh, values))
+                    })
+                };
+                match prepared_run {
                     Ok((fresh, values)) => {
                         base = values;
                         runner.guard_mut().set_config((*fresh.lifecycle).clone());
@@ -249,6 +257,16 @@ impl TaskExecution<'_> {
                                 },
                             };
                             request.body_only = true;
+                            if let Some(mode) = sequence.markdown_action {
+                                request.inline_compose = mode == crate::composition::CompositionMode::InlineFrontmatterPrompt;
+                                request.authored_sequence = sequence.markdown_source.clone();
+                                if let Some(inputs) = &called_inputs {
+                                    request.sequence_caller_inputs = Some(inputs.caller_input_records.clone());
+                                    let mut overrides = inputs.layered_overrides();
+                                    overrides.extend(&request.set_overrides);
+                                    request.set_overrides = overrides;
+                                }
+                            }
                             match self.prompt.validate(&request) {
                                 Ok(()) => {
                                     let primary = child.run_prompt_request(&request);
@@ -518,10 +536,11 @@ impl TaskExecution<'_> {
     /// [`CompositionError::MissingProperties`] for a value its schema refuses.
     fn referenced_owner_values(
         &self, sequence: &PreflightSequence, runtime: &RuntimeState, verdict: bool,
+        called: Option<&crate::composition::CallerInputLayers>,
     ) -> Result<Option<SharedFrontmatter>, CompositionError> {
         if sequence.frontmatter.is_none() { return Ok(None) }
         let mut options = crate::composition::PrepareOptions::new(self.stack.file_resolution_context.clone());
-        match self.graph.caller_layers() {
+        match called.or_else(|| self.graph.caller_layers()) {
             Some(layers) => options = layers.apply_to(options),
             None => options.set_overrides = self.user_setters.cloned(),
         }
@@ -532,8 +551,73 @@ impl TaskExecution<'_> {
         options.set_layered_overrides(overrides);
         options.prepared_context = Some(self.stack.prepared_context.cloned().unwrap_or_else(|| self.state.context().clone()));
         options.defer_schema_verdict = !verdict;
-        let prepared = self.graph.prepare_whole_document(&sequence.origin_path, options, self.document)?;
+        let prepared = if let Some(source) = &sequence.markdown_source {
+            let resolution = self.authoring_context(&sequence.origin_path)?;
+            options = options.resolving_document_from(resolution.into_owned());
+            super::super::document::prepare_sequence_document_values(
+                source, options, sequence.markdown_action.unwrap_or(crate::composition::CompositionMode::ChainedDocument),
+            )?
+        } else {
+            self.graph.prepare_whole_document(&sequence.origin_path, options, self.document)?
+        };
         Ok(Some(prepared.values.into()))
+    }
+
+    fn markdown_call_layers(
+        &self, sequence: &PreflightSequence,
+    ) -> Result<Option<crate::composition::CallerInputLayers>, CompositionError> {
+        if sequence.markdown_source.is_none() {
+            return Ok(None);
+        }
+        let explicit = self.evaluate_with()?;
+        let origin = self.authoring_context(&self.task.origin_path)?;
+        let user_layers = crate::composition::CallerInputLayers::from_caller_overrides(self.user_setters.cloned(), origin.as_ref().clone());
+        Ok(Some(super::super::caller_values::called_layers(
+            self.state.data().iter(), &explicit, &sequence.isolated_call_keys, &origin,
+            self.graph.caller_layers().or(Some(&user_layers)),
+        )))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_markdown_call(
+        &self,
+        sequence: &PreflightSequence,
+        source: &crate::composition::ResolvedCompositionSource,
+        runtime: &RuntimeState,
+        called: Option<&crate::composition::CallerInputLayers>,
+        resolution: &biscuit_file::FileResolutionContext,
+        context: darkmatter::markdown::compose::ComposeContext,
+        frozen: Option<&PreflightSequence>,
+    ) -> Result<(PreflightSequence, SharedFrontmatter, crate::composition::CallerInputLayers), CompositionError> {
+        let mut layers = called.cloned().unwrap_or_else(|| crate::composition::CallerInputLayers::new(resolution.clone()));
+        let mut overrides = layers.layered_overrides();
+        for (key, value) in runtime.mutations() {
+            layers.caller_input_records.remove(&key);
+            overrides.insert_supplied(darkmatter::markdown::compose::OverrideOrigin::Data, key, value, crate::composition::runtime_set_supplier());
+        }
+        layers.set_layered_overrides(overrides);
+        let mut options = layers.apply_to(crate::composition::PrepareOptions::new(resolution.clone()))
+            .resolving_document_from(resolution.clone());
+        options.prepared_context = Some(context.clone());
+        let values = super::super::document::prepare_sequence_document_values(
+            source, options, sequence.markdown_action.unwrap_or(crate::composition::CompositionMode::ChainedDocument),
+        )?;
+        if let Some(frozen) = frozen {
+            return Ok((frozen.clone(), values.values.into(), layers));
+        }
+        let run_shell = |command: &str, path: &std::path::Path| self.prompt.expand_sequence_source(command, path);
+        let options = crate::composition::SequenceSourceOptions::new(resolution)
+            .with_compose_context(&context).with_caller_layers(&layers).with_shell_runner(&run_shell);
+        let plan = crate::composition::resolve_sequence_plan_with(source, options)?
+            .ok_or_else(|| CompositionError::sequence_undefined(&source.resolved_path))?;
+        let mut fresh = sequence.clone();
+        if sequence.markdown_action.is_some() && plan.steps.iter().all(|step| step.executable.is_none()) {
+            fresh.steps = plan.steps.iter().enumerate().map(|(index, step)| super::super::preflight::PreflightStep {
+                index, id: step.state.id.clone(), name: step.name.clone(), task: None,
+            }).collect();
+            fresh.plan = plan;
+        }
+        Ok((fresh, values.values.into(), layers))
     }
 
     pub(super) fn verify_nested_graph(&self, fresh: &crate::composition::sequence::preflight::PreflightGraph) -> Result<(), CompositionError> {
@@ -659,4 +743,5 @@ fn layer_onto(live: &mut SharedFrontmatter, values: &SharedFrontmatter) {
 struct OwnDocument<'s, 'c> {
     stack: &'s StackExecutionContext<'c>,
     base: Option<SharedFrontmatter>,
+    called: Option<crate::composition::CallerInputLayers>,
 }

@@ -220,9 +220,18 @@ impl fmt::Debug for PreparedList {
 #[derive(Debug, Clone, Default)]
 pub struct RenderOptions {
     validation_fields: Map<String, Value>,
+    excluded_ordinals: BTreeSet<usize>,
 }
 
 impl RenderOptions {
+    /// Skip rows the host refused during its structural check. Remaining
+    /// rows retain their original authored ordinals.
+    #[must_use]
+    pub fn excluding_ordinals(mut self, ordinals: impl IntoIterator<Item = usize>) -> Self {
+        self.excluded_ordinals.extend(ordinals);
+        self
+    }
+
     /// Lays `fields` over each row's `$state` view only: a runner's
     /// invocation values (`sequence_id`), judged and never returned.
     #[must_use]
@@ -474,6 +483,9 @@ impl PreparedList {
         let mut staged = Vec::with_capacity(self.declaration.rows().len());
         let mut failures = Vec::new();
         for (ordinal, row) in self.declaration.rows().iter().enumerate() {
+            if options.excluded_ordinals.contains(&ordinal) {
+                continue;
+            }
             self.context
                 .iteration
                 .reserve_visit(&IterationPath::empty())

@@ -657,6 +657,7 @@ pub fn reject_non_sequence_kind(source: &ResolvedCompositionSource) -> Result<()
         "group" | "group-catalog" => {
             "a group executes only as a sequence task; reference it from a step's `group:`"
         }
+        "list" => return Err(source_resolution::list_not_runnable(&source.resolved_path, Some(&source.original_text), None)),
         "task" => "a task executes only inside a sequence or a group; reference it with `task:`",
         _ => return Ok(()),
     };
@@ -910,6 +911,14 @@ impl NestedSources {
     /// non-UTF-8 data file (`read` is `None`, or not text) is handed to
     /// [`super::data::load_document`] unmemoized, so its error is exactly the
     /// one a parse reports.
+    pub(super) fn captured_document(&self, path: &Path) -> Result<Arc<ReferencedDocument>, CompositionError> {
+        if let Some(document) = self.documents.lock().ok().and_then(|entries| entries.get(&canonical(path)).cloned()) {
+            return Ok(document);
+        }
+        let read = crate::composition::read_local_source(path).ok();
+        self.document(path, read.as_ref().map(|read| read.bytes.as_ref()))
+    }
+
     fn document(&self, path: &Path, read: Option<&[u8]>) -> Result<Arc<ReferencedDocument>, CompositionError> {
         let key = canonical(path);
         if let Some(read) = read {
@@ -968,8 +977,8 @@ impl NestedSources {
 pub(crate) struct ReferencedDocument {
     /// The bytes the parse was keyed by.
     text: Vec<u8>,
-    value: Value,
-    orders: Arc<darkmatter::markdown::MappingOrders>,
+    pub(super) value: Value,
+    pub(super) orders: Arc<darkmatter::markdown::MappingOrders>,
     markdown: Option<Markdown>,
     yaml: Option<Arc<serde_yaml_ng::Value>>,
     json_lines: Option<Arc<[biscuit_file::json_lines::JsonLineRecord]>>,
@@ -984,6 +993,20 @@ pub(crate) struct ReferencedDocument {
 }
 
 impl ReferencedDocument {
+    pub(super) fn text(&self) -> Option<&str> {
+        std::str::from_utf8(&self.text).ok()
+    }
+
+    pub(super) fn markdown_source(&self, path: &Path) -> Option<ResolvedCompositionSource> {
+        let markdown = self.markdown.clone()?;
+        Some(ResolvedCompositionSource {
+            original_ref: biscuit_file::to_forward_slash_string(path),
+            resolved_path: path.to_path_buf(),
+            original_text: markdown.loaded_text().unwrap_or_default().to_owned(),
+            markdown,
+        })
+    }
+
     fn checked_under(&self, present: u16) -> bool {
         self.checked.lock().is_ok_and(|checked| checked.contains(&present))
     }
@@ -1716,14 +1739,22 @@ impl<'a> Loader<'a> {
         let mut provider = None;
         let action = match field {
             ExecutableField::Compose | ExecutableField::InlineCompose | ExecutableField::Prompt => {
-                let reference = expect_reference(value, field, label, origin, &property_child(property, field.key()))?;
-                let document = self.load_prompt(&reference, origin, field)?;
+                let action_property = property_child(property, field.key());
+                let reference = expect_reference(value, field, label, origin, &action_property)?;
+                let path = self.resolve_reference(&reference, origin, field)?;
                 let with = option_map(options, "with");
-                let prepared = self.record_prompt_reference(&document, &with, origin, state, placement, guard.as_ref());
-                provider = Some(self.predict_provider(&document, &with, &prepared, origin, property)?);
-                PreflightAction::Prompt {
-                    path: document,
-                    reference,
+                let dispatch_property = Self::dispatch_property(authored, property, field);
+                let called = self.called_markdown(&path, field, origin, &dispatch_property)?;
+                if let Some(source) = called {
+                    let prepared = self.record_prompt_reference(&path, &with, origin, state, placement, guard.as_ref());
+                    PreflightAction::Sequence(Box::new(self.load_markdown_sequence(
+                        source, origin, label, property, state, placement, &prepared.evaluated,
+                    )?))
+                } else {
+                    let document = self.load_prompt(&reference, path, field)?;
+                    let prepared = self.record_prompt_reference(&document, &with, origin, state, placement, guard.as_ref());
+                    provider = Some(self.predict_provider(&document, &with, &prepared, origin, property)?);
+                    PreflightAction::Prompt { path: document, reference }
                 }
             }
             ExecutableField::Shell => {
@@ -1771,6 +1802,7 @@ impl<'a> Loader<'a> {
                     &reference,
                     origin,
                     label,
+                    &Self::dispatch_property(authored, property, field),
                     state,
                     group_defaults,
                     placement,
@@ -1835,11 +1867,20 @@ impl<'a> Loader<'a> {
             guard: None,
         };
         self.collect_lifecycle_shell(&mut task, &site)?;
-        if !self.write_back_suppressed
-            && let PreflightAction::Prompt { path, .. } = &task.action
-            && self.graph.prompt_document(path).is_some_and(|document| document.inline_compose)
-        {
-            self.inline_registrations.insert(path.clone());
+        if !self.write_back_suppressed {
+            match &task.action {
+                PreflightAction::Prompt { path, .. }
+                    if self.graph.prompt_document(path).is_some_and(|document| document.inline_compose) =>
+                {
+                    self.inline_registrations.insert(path.clone());
+                }
+                PreflightAction::Sequence(sequence)
+                    if sequence.markdown_action == Some(crate::composition::CompositionMode::InlineFrontmatterPrompt) =>
+                {
+                    self.inline_registrations.insert(sequence.origin_path.clone());
+                }
+                _ => {}
+            }
         }
         Ok(task)
     }
@@ -1925,6 +1966,15 @@ impl<'a> Loader<'a> {
                 self.enter(&path)?;
                 let unread_owner = self.checking().then_some(&reference);
                 let (document, order) = self.load_data_document(&path, ExecutableField::Sequence, unread_owner)?;
+                if source_resolution::is_whole_reference(&reference) {
+                    source_resolution::reject_list_dispatch(&document.value, &path, document.text(), origin, &Self::dispatch_property(authored, property, ExecutableField::Sequence))?;
+                    if document.value.get("sequence").is_some() && let Some(source) = document.markdown_source(&path) {
+                        self.leave();
+                        let with = option_map(options, "with");
+                        let prepared = self.record_prompt_reference(&path, &with, origin, state, placement, None);
+                        return self.load_markdown_sequence(source, origin, label, property, state, placement, &prepared.evaluated);
+                    }
+                }
                 let formal = source_resolution::is_formal_sequence(&document.value, &reference);
                 // A list document is data its rows are read from, never a
                 // whole document with events and values of its own.
@@ -1981,7 +2031,7 @@ impl<'a> Loader<'a> {
                         if self.recovering_rows() {
                             let (recovered, items) = source_resolution::plan_referenced_sequence_recovering(
                                 &reference, &path, &document.value, Arc::clone(&document.orders),
-                                origin, caller, true, &options,
+                                origin, caller, true, &options, &mut Vec::new(),
                             )?;
                             let failures = recovered.failures.into_iter()
                                 .map(|failure| (failure.index, items.get(failure.index).cloned().unwrap_or(Value::Null), failure.error))
@@ -2066,6 +2116,130 @@ impl<'a> Loader<'a> {
         if entered { self.leave(); }
         Ok(PreflightSequence {
             steps: result?, plan, lifecycle: Box::new(lifecycle), origin_path: child_origin, frontmatter, loop_config, inline_schema,
+            markdown_action: None, markdown_source: None, isolated_call_keys: Default::default(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_markdown_sequence(
+        &mut self, source: ResolvedCompositionSource, origin: &Path, label: &str, property: &str,
+        state: &EffectiveState, placement: Placement, explicit: &Map<String, Value>,
+    ) -> Result<PreflightSequence, CompositionError> {
+        let path = &source.resolved_path;
+        let spec = if self.checking() {
+            let root = source.markdown.frontmatter().as_map();
+            let value = root.get("sequence").ok_or_else(|| CompositionError::sequence_undefined(path))?;
+            super::grammar::classify_source(value).map_err(|error| error.locate_sequence(path, "sequence", None))?
+        } else {
+            super::admit_authored_sequence(&source)?
+        };
+        let markdown_action = super::states::markdown_action(&source);
+        let authored = crate::composition::prepare::frontmatter_to_value(source.markdown.frontmatter());
+        let mut lifecycle = parse_lifecycle_config(&authored, path)?;
+        let loop_location = crate::composition::LoopLocation::document_root(path);
+        let events = authored.as_object().expect("frontmatter is an object");
+        let loop_config = super::grammar::container_loop(events, crate::composition::LoopOwner::Sequence, &loop_location)?
+            .map(|block| {
+                lifecycle.stacks.loop_gate = block.gate;
+                PreflightLoop { config: block.config, location: loop_location }
+            });
+        let resolution = self.source_context_for(path)
+            .map_or_else(|| self.file_resolution_context.for_source(path), |context| context.file_resolution_context().clone());
+        let parent = self.source_context_for(origin)
+            .map_or_else(|| self.file_resolution_context.for_source(origin), |context| context.file_resolution_context().clone());
+        let isolated_call_keys = super::source::caller_isolated_keys(origin, &parent).union(
+            &crate::composition::schema::document_isolated_keys(&source.markdown, path, &resolution),
+        ).cloned().collect();
+        let supplied = self.supplied_layers(&parent);
+        let layers = super::caller_values::called_layers(state.data().iter(), explicit, &isolated_call_keys, &parent, supplied.as_ref());
+
+        self.enter(path)?;
+        self.graph.authored_sources.entry(path.clone()).or_insert_with(|| Some(source.original_text.as_bytes().to_vec()));
+        self.capture_log.push(path.clone());
+        if let Some(reference) = self.graph.prompt_references.iter_mut().rev().find(|reference| {
+            reference.path == *path && reference.position == placement.position
+        }) && let Some(overrides) = layers.set_overrides.as_ref().and_then(Value::as_object)
+        {
+            reference.with.extend(overrides.iter().map(|(key, value)| (key.clone(), value.clone())));
+        }
+        if self.graph.prompt_document(path).is_none() {
+            self.graph.push_prompt_document(PromptDocument {
+                path: path.clone(), markdown: source.markdown.clone(),
+                inline_compose: markdown_action == Some(crate::composition::CompositionMode::InlineFrontmatterPrompt),
+                has_schema: events.contains_key("$schema"),
+            });
+        }
+        let session = crate::composition::passive_scope::current().map_or_else(
+            darkmatter::markdown::compose::passive::PassiveSession::new,
+            |session| session.forking_declarations(),
+        );
+        if let Ok(mutation_root) = crate::invocation_context::lifecycle_mutation_root(self.invocation, &resolution) {
+            let writes = darkmatter::lifecycle::created_files(&lifecycle.stacks.initialize);
+            crate::composition::initializer_writes::declare_writes(&session, &writes, path, &resolution, mutation_root);
+        }
+        let mut written = HashSet::new();
+        let initialize = events.get("initialize").cloned().unwrap_or(Value::Null);
+        providers::collect_written_keys(&serde_json::json!({ "initialize": initialize }), &mut written);
+        for key in written {
+            session.defer_written(&key, darkmatter::markdown::compose::passive::DeferralReason::WrittenAtLaunch { name: key.clone() });
+        }
+        let scope = crate::composition::passive_scope::enter(session);
+        let deferred_reference = matches!(&spec, super::SequenceSourceSpec::Reference(reference) if
+            match source_resolution::resolve_sequence_reference(&reference.reference, ExecutableField::Sequence, path, &resolution) {
+                Ok(path) => source_resolution::changed_reference(&path).is_some(),
+                Err(_) => source_resolution::created_reference(&reference.reference, path, &resolution).is_some(),
+            });
+        let dynamic = match &spec {
+            super::SequenceSourceSpec::Shell(command) => {
+                if let Some(refusal) = crate::composition::preflight::shell_source_blacklist_refusal(command, path) { return Err(refusal); }
+                self.graph.push_shell_command(DiscoveredCommand {
+                    command: command.clone(), source_file: path.clone(), origin: format!("{label} → sequence source"),
+                    property: Some("sequence".into()),
+                });
+                true
+            }
+            _ => false,
+        };
+        let options = super::SequenceSourceOptions::new(&resolution).with_compose_context(&self.context)
+            .with_caller_layers(&layers).with_admitted_source(&spec).with_nested_sources(&self.graph.nested_sources);
+        let options = if let Some(slots) = &self.graph.nested_sources.slot_session { options.with_slot_session(slots) } else { options };
+        let (planned, recovered) = if let Some(check) = self.check.as_mut() {
+            match check.recover_markdown_owner(&source, &self.caller_setters, &options) {
+                Some((plan, recovered)) => (Ok(Some(plan)), Some(recovered)),
+                None => (Ok(None), None),
+            }
+        } else if dynamic || deferred_reference {
+            (Ok(None), None)
+        } else {
+            (super::resolve_sequence_plan_with(&source, options), None)
+        };
+        drop(scope);
+        let plan = match planned {
+            Ok(Some(plan)) => plan,
+            Err(error) if error.deferral_reason().is_none() => return Err(error),
+            _ => super::normalize::normalize_plan(&[], super::SequenceSource::Inline, path, true)?,
+        };
+        let child_authored = AuthoredOrder::new(Arc::new(source.markdown.frontmatter().mapping_orders().clone()), "/sequence");
+        let mut prepare = layers.apply_to(crate::composition::PrepareOptions::new(resolution.clone()))
+            .resolving_document_from(resolution);
+        prepare.prepared_context = Some(self.context.clone());
+        prepare.defer_schema_verdict = true;
+        let prepared = super::document::prepare_sequence_document_values(
+            &source, prepare, markdown_action.unwrap_or(crate::composition::CompositionMode::ChainedDocument),
+        )?;
+        let parent_values = std::mem::replace(&mut self.step_frontmatter, prepared.values.into());
+        let parent_owner = std::mem::replace(&mut self.owner, canonical(path));
+        let steps = self.load_sequence_children(
+            &plan, &mut lifecycle, path, &child_authored, label, property, true, state, true, placement, recovered,
+        );
+        self.step_frontmatter = parent_values;
+        self.owner = parent_owner;
+        self.leave();
+        let steps = steps?;
+        Ok(PreflightSequence {
+            steps, plan, lifecycle: Box::new(lifecycle), origin_path: path.clone(),
+            frontmatter: Some(events.clone()), loop_config, inline_schema: None, markdown_action,
+            markdown_source: Some(source), isolated_call_keys,
         })
     }
 
@@ -2148,17 +2322,20 @@ impl<'a> Loader<'a> {
     /// The reference is exclusive and immutable at the referencing site: the
     /// referenced file supplies the executable *and* every option, so nothing
     /// from the referencing step is merged in.
+    #[allow(clippy::too_many_arguments)]
     fn load_external_task(
         &mut self,
         reference: &str,
         origin: &Path,
         label: &str,
+        dispatch_property: &str,
         state: &EffectiveState,
         group_defaults: Option<&GroupDefaults>,
         placement: Placement,
     ) -> Result<PreflightTask, CompositionError> {
         let path = self.resolve_reference(reference, origin, ExecutableField::Task)?;
         let (document, authored) = self.load_data_document(&path, ExecutableField::Task, None)?;
+        source_resolution::reject_list_dispatch(&document.value, &path, document.text(), origin, dispatch_property)?;
         let root = expect_object(&document.value, "task file", &path)?;
 
         expect_kind(root, "task", &path)?;
@@ -2243,6 +2420,11 @@ impl<'a> Loader<'a> {
                 let (name, reference) = split_catalog_reference(raw);
                 let path = self.resolve_reference(&reference, origin, ExecutableField::Group)?;
                 let (document, document_authored) = self.load_data_document(&path, ExecutableField::Group, None)?;
+                source_resolution::reject_list_dispatch(&document.value, &path, document.text(), origin, &if authored.pointer().is_empty() {
+                    property.to_owned()
+                } else {
+                    source_resolution::pointer_property(authored.pointer())
+                })?;
                 let root = expect_object(&document.value, "group file", &path)?;
 
                 // A catalog selects one named entry, so the group's authored
@@ -2546,16 +2728,31 @@ impl<'a> Loader<'a> {
         Ok(())
     }
 
-    /// Load a `prompt:`, `compose:`, or `inline-compose:` document as a
-    /// graph leaf.
-    ///
-    /// A prompt remains a leaf. A referenced document with `sequence:` needs
-    /// the explicit `sequence:` executable so its container owns the lifecycle.
-    /// An explicit `compose:` or `inline-compose:` also requires its own
-    /// Markdown class ([`classify_document`](crate::composition::classify_document)),
-    /// which is what fixes the document's composition mode.
-    fn load_prompt(&mut self, reference: &str, origin: &Path, field: ExecutableField) -> Result<PathBuf, CompositionError> {
-        let path = self.resolve_reference(reference, origin, field)?;
+    fn dispatch_property(authored: &AuthoredOrder, property: &str, field: ExecutableField) -> String {
+        if authored.pointer().is_empty() && !property.is_empty() {
+            return property_child(property, field.key());
+        }
+        source_resolution::pointer_property(authored.child(field.key()).pointer())
+    }
+
+    /// Classify the resolved call before entering a loader that knows only
+    /// its own grammar. A generic prompt can call a whole Markdown sequence.
+    fn called_markdown(
+        &mut self, path: &Path, field: ExecutableField, origin: &Path, property: &str,
+    ) -> Result<Option<ResolvedCompositionSource>, CompositionError> {
+        if !super::data::is_markdown(path) && !crate::composition::is_yaml_source(path) {
+            return Ok(None);
+        }
+        let document = self.graph.nested_sources.captured_document(path)?;
+        source_resolution::reject_list_dispatch(&document.value, path, document.text(), origin, property)?;
+        if field == ExecutableField::Prompt && document.value.get("sequence").is_some() {
+            return Ok(document.markdown_source(path));
+        }
+        Ok(None)
+    }
+
+    /// Load a single-prompt leaf. The caller has already classified sequences.
+    fn load_prompt(&mut self, reference: &str, path: PathBuf, field: ExecutableField) -> Result<PathBuf, CompositionError> {
         let mismatch = |class| CompositionError::SequenceOperationMismatch {
             executable: field, reference: reference.to_string(), target: path.clone(), class,
             site: Box::new(SequenceSite::unlocated()),
@@ -2584,32 +2781,18 @@ impl<'a> Loader<'a> {
         }
         // One read is both the captured source and the parsed document, so
         // the graph never pairs one revision's bytes with another's parse.
-        let read = crate::composition::read_local_source(&path).ok();
-        self.graph.authored_sources.entry(path.clone()).or_insert_with(|| read.as_ref().map(|read| read.bytes.to_vec()));
-        self.capture_log.push(path.clone());
-
-        // The referenced document is loaded through the ordinary Markdown load
-        // error so a malformed prompt reports the same typed parse failure it
-        // would when composed directly, rather than a preflight-shaped string.
-        let loaded = match &read {
-            Some(read) => Markdown::from_read_source(&path, read),
-            None => Markdown::try_from(path.as_path()),
+        let markdown = if super::data::is_markdown(&path) {
+            let loaded = self.graph.nested_sources.captured_document(&path)?;
+            self.graph.authored_sources.entry(path.clone()).or_insert_with(|| Some(loaded.text.clone()));
+            loaded.markdown.clone().expect("a Markdown source retains its document")
+        } else {
+            Markdown::try_from(path.as_path()).map_err(|source| CompositionError::MarkdownLoad {
+                path: path.clone(),
+                source: super::super::error::MarkdownLoadCause::Parse(Box::new(source)),
+            })?
         };
-        let markdown = loaded.map_err(|e| {
-            CompositionError::MarkdownLoad {
-                path: path.clone(),
-                source: super::super::error::MarkdownLoadCause::Parse(Box::new(e)),
-            }
-        })?;
-
+        self.capture_log.push(path.clone());
         let frontmatter = markdown.frontmatter();
-        if field == ExecutableField::Prompt && frontmatter.as_map().contains_key("sequence") {
-            return Err(CompositionError::SequenceNestedSequence {
-                path: path.clone(),
-                referenced_from: origin.to_path_buf(),
-                site: Box::new(SequenceSite::unlocated()),
-            });
-        }
         let inline_compose = matches!(frontmatter.as_map().get("prompt"), Some(Value::String(_)));
         let has_schema = frontmatter.as_map().contains_key("$schema");
 
@@ -3732,7 +3915,9 @@ impl<'a> Loader<'a> {
         // The unread-list path records independent authoring errors and the
         // list failure under the task. The fail-fast check below would hide
         // both the malformed list and later authoring errors from that path.
-        if unread_owner.is_some_and(|reference| check::malformed_referenced_root(reference, path, &document.value)) {
+        if source_resolution::declares_list_kind(&document.value)
+            || unread_owner.is_some_and(|reference| check::malformed_referenced_root(reference, path, &document.value))
+        {
             let orders = Arc::clone(&document.orders);
             return Ok((document, AuthoredOrder::at_root(orders)));
         }

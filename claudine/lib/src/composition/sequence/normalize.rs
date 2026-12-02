@@ -139,6 +139,18 @@ pub fn normalize_plan_recovering_at(
     document_fail_fast: bool,
     list_property: &str,
 ) -> RecoveredPlan {
+    normalize_plan_with_refusals(items, source, invocation_path, document_fail_fast, list_property, Vec::new())
+}
+
+pub(super) fn normalize_plan_with_refusals(
+    items: &[Value],
+    source: SequenceSource,
+    invocation_path: &Path,
+    document_fail_fast: bool,
+    list_property: &str,
+    mut failures: Vec<ItemFailure>,
+) -> RecoveredPlan {
+    let excluded: std::collections::BTreeSet<_> = failures.iter().map(|failure| failure.index).collect();
     let strictness = source.strictness();
     let declaring_path = match &source {
         SequenceSource::External { path } | SequenceSource::DataFile { path, .. } => path.clone(),
@@ -146,8 +158,10 @@ pub fn normalize_plan_recovering_at(
     };
     let mut parsed = Vec::with_capacity(items.len());
     let mut ordinals = Vec::with_capacity(items.len());
-    let mut failures = Vec::new();
     for (index, item) in items.iter().enumerate() {
+        if excluded.contains(&index) {
+            continue;
+        }
         let property = format!("{list_property}[{index}]");
         // Each item is judged alone; its legs and nested items are read,
         // and judged, one by one where the walk reaches them.
@@ -159,6 +173,7 @@ pub fn normalize_plan_recovering_at(
             Err(error) => failures.push(ItemFailure { index, error }),
         }
     }
+    failures.sort_by_key(|failure| failure.index);
     let plan = assemble_plan(parsed, source, invocation_path, document_fail_fast);
     RecoveredPlan { plan, ordinals, failures }
 }

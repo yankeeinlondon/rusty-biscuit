@@ -363,14 +363,14 @@ fn apply_operator_to_item(
     };
 
     match operator {
-        SourceOperator::Map { from, to } => {
-            let value = take_field(&map, from, operator, index)?;
-            map.remove(from);
-            map.insert(to.clone(), value);
-        }
-        SourceOperator::Name { from } => {
-            let value = take_field(&map, from, operator, index)?;
-            map.insert("name".to_string(), value);
+        SourceOperator::Map { from, .. } | SourceOperator::Name { from, .. } => {
+            let (to, remove) = match operator {
+                SourceOperator::Map { to, .. } => (to.as_str(), true),
+                _ => ("name", false),
+            };
+            if !darkmatter::markdown::lists::reference::project_field(&mut map, from, to, remove) {
+                return Err(missing_operator_field(from, operator, index));
+            }
         }
         SourceOperator::Template { expr } => {
             let rendered = evaluate_template(expr, &map)?;
@@ -393,19 +393,11 @@ fn apply_operator_to_item(
     Ok(Value::Object(map))
 }
 
-/// Read a required source field, reporting the item index when it is absent.
-fn take_field(
-    map: &Map<String, Value>,
-    field: &str,
-    operator: &SourceOperator,
-    index: usize,
-) -> Result<Value, CompositionError> {
-    map.get(field)
-        .cloned()
-        .ok_or_else(|| CompositionError::SequenceOperatorMissingField {
-            operator: operator.verb().to_string(),
-            field: field.to_string(),
-            index,
-            site: Box::new(SequenceSite::unlocated()),
-        })
+fn missing_operator_field(field: &str, operator: &SourceOperator, index: usize) -> CompositionError {
+    CompositionError::SequenceOperatorMissingField {
+        operator: operator.verb().to_string(),
+        index,
+        field: field.to_string(),
+        site: Box::new(SequenceSite::unlocated()),
+    }
 }

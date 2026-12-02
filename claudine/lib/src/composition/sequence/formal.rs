@@ -161,6 +161,19 @@ pub fn render_formal_plan(
     document_fail_fast: bool,
     render: FormalRender<'_>,
 ) -> Result<RecoveredPlan, CompositionError> {
+    render_formal_plan_with_refusals(items, owner, source, invocation_path, document_fail_fast, render, &mut Vec::new())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_formal_plan_with_refusals(
+    items: Vec<Value>,
+    owner: FormalOwner<'_>,
+    source: SequenceSource,
+    invocation_path: &Path,
+    document_fail_fast: bool,
+    render: FormalRender<'_>,
+    state_failures: &mut Vec<ItemFailure>,
+) -> Result<RecoveredPlan, CompositionError> {
     let FormalOwner { keys, declaring_path, list_property, values } = owner;
     let template_names = keys.template.is_some_and(|template| template.contains_key("name"));
     let mut refused = BTreeMap::new();
@@ -187,8 +200,11 @@ pub fn render_formal_plan(
     // The run's token exists before the rows render, so a legacy `$state`
     // that requires `sequence_id` judges the value the steps carry.
     let sequence_id = super::normalize::allocate_sequence_id(invocation_path);
-    let options = RenderOptions::default()
-        .with_validation_fields(Map::from_iter([("sequence_id".to_string(), Value::String(sequence_id.clone()))]));
+    let mut options = RenderOptions::default()
+        .excluding_ordinals(state_failures.iter().map(|failure| failure.index));
+    if !super::data::is_markdown(declaring_path) || !matches!(source, SequenceSource::Inline) {
+        options = options.with_validation_fields(Map::from_iter([("sequence_id".to_string(), Value::String(sequence_id.clone()))]));
+    }
     let (rendered, list_failures) = if render.recover {
         let recovered = prepared.render_recovering(&caller, &options).map_err(failed)?;
         (recovered.list, recovered.failures)
@@ -219,6 +235,7 @@ pub fn render_formal_plan(
             .collect();
         failures.extend(refused);
         recovered.failures.extend(failures.into_iter().map(|(index, error)| ItemFailure { index, error }));
+        recovered.failures.append(state_failures);
         recovered.failures.sort_by_key(|failure| failure.index);
     }
     Ok(recovered)
@@ -345,7 +362,7 @@ fn property_pointer(property: &str) -> String {
 
 /// What Claudine refuses in the authored `item` before any template runs,
 /// with the diagnostic the task grammar has always given it.
-fn authored_row_refusal(
+pub(super) fn authored_row_refusal(
     index: usize,
     item: &Value,
     template_names: bool,

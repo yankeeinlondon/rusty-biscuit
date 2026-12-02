@@ -47,6 +47,7 @@ pub(crate) use loop_run::{TriggerWarningDrain, emit_trigger_warnings};
 pub(crate) fn authored_prompt(source: &ResolvedCompositionSource) -> Result<Option<&str>, CompositionError> {
     match source.markdown.frontmatter().as_map().get("prompt") {
         None => Ok(None),
+        Some(serde_json::Value::Null) if source.markdown.frontmatter().as_map().contains_key("sequence") => Ok(None),
         Some(serde_json::Value::String(prompt)) => Ok(Some(prompt)),
         Some(value) => Err(CompositionError::PromptPropertyWrongType(json_type_name(value).to_owned())),
     }

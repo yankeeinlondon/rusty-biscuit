@@ -179,6 +179,8 @@ pub(crate) struct RootSequence<'a> {
     pub(crate) authored: ResolvedCompositionSource,
     /// The authored YAML parse for a whole-YAML sequence invocation.
     pub(crate) yaml: Option<std::sync::Arc<biscuit_file::serde_yaml_ng::Value>>,
+    /// The authored source accepted before `initialize`.
+    pub(crate) admitted: composition::SequenceSourceSpec,
     /// Expander for a `$( … )` source.
     pub(crate) shell_runner: claudine::composition::ShellSourceRunner<'a>,
 }
@@ -248,8 +250,10 @@ impl RootPlanRequest<'_> {
         Ok(())
     }
 
-    fn plan(&self, layers: &claudine::composition::CallerInputLayers) -> Result<SequencePlan> {
+    fn plan(&self, layers: &claudine::composition::CallerInputLayers, inventory: &claudine::composition::SequenceInputInventory) -> Result<SequencePlan> {
         let options = composition::SequenceSourceOptions::new(self.file_resolution_context)
+            .with_admitted_source(&self.root.admitted)
+            .with_input_inventory(inventory)
             .with_shell_runner(self.root.shell_runner)
             .with_compose_context(self.compose_context)
             .with_caller_layers(layers)
@@ -293,9 +297,9 @@ pub(super) fn prepare_root_plan(
         let inventory = composition::discover_sequence_inputs(&request.root.authored, options.leaving_verdicts())?;
         let mut missing = inventory.owners.iter().filter(|owner| owner.missing.is_some()).peekable();
         let plan = if missing.peek().is_none() {
-            Some(request.plan(&layers)?)
+            Some(request.plan(&layers, &inventory)?)
         } else if inventory.pending.is_empty() && missing.all(|owner| owner.role == composition::InputOwnerRole::Root) {
-            request.plan(&layers).ok().filter(|plan| !plan.steps.is_empty())
+            request.plan(&layers, &inventory).ok().filter(|plan| !plan.steps.is_empty())
         } else {
             None
         };

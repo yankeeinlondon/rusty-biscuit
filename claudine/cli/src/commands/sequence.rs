@@ -192,7 +192,7 @@ pub(crate) fn emit_empty_sequence_notice(path: &std::path::Path) {
 /// every other composition shell command, so a sequence source can never reach
 /// a shell the user has not cleared.
 #[allow(clippy::result_large_err)]
-fn expand_shell_source(
+pub(crate) fn expand_shell_source(
     command: &str,
     source_file: &std::path::Path,
     options: &claudine::harness::ShellApprovalOptions,
@@ -226,6 +226,9 @@ fn expand_shell_source(
         }
     })?;
     child.args(&approved.args);
+    if let Some(directory) = source_file.parent() {
+        child.current_dir(directory);
+    }
     let output = child
         .output()
         .map_err(|e| CompositionError::SequenceShellFailed {
@@ -337,6 +340,10 @@ fn run_sequence_inner(
     // `~`/`{{VAR}}` argument can supply its tree root.
     let source_context = invocation.derive_composition_source(&source)?;
     let file_resolution_context = source_context.file_resolution_context().clone();
+    // A `kind: group`/`group-catalog`/`task` document is never directly
+    // executable — it runs only as (or inside) a sequence task. Catching it
+    // here names the construct instead of reporting a missing `sequence:` key.
+    composition::reject_non_sequence_kind(&source)?;
     // Owned against the sequence document as authored (its own `$schema` and
     // `agent`); per-step providers never narrow the candidates.
     let owned_tokens = super::compose::ownership::own_caller_arguments(
@@ -348,10 +355,7 @@ fn run_sequence_inner(
     let parsed = super::compose::parse_composition_positionals(&[args, owned_tokens].concat())?;
 
     reject_sequence_interactive(&source)?;
-    // A `kind: group`/`group-catalog`/`task` document is never directly
-    // executable — it runs only as (or inside) a sequence task. Catching it
-    // here names the construct instead of reporting a missing `sequence:` key.
-    composition::reject_non_sequence_kind(&source)?;
+
 
     let _sequence_span = info_span!(
         "sequence",
@@ -401,18 +405,8 @@ fn run_sequence_inner(
         expand_shell_source(command, source_file, &shell_options)
     };
 
-    // The root's declarations and every item of an inline root list are
-    // judged now, before `initialize`; the plan itself is filled at preflight
-    // (`wrap::sequence::prepare_root_plan`), once every owning document's
-    // inputs are collected and `initialize` has made its writes.
+    let admitted = composition::sequence::admit_authored_sequence(&source)?;
     composition::sequence::formal::formal_keys(&document_root, &source.resolved_path)?;
-    if let Some(serde_json::Value::Array(items)) = document_root.get("sequence") {
-        for (index, item) in items.iter().enumerate() {
-            if let serde_json::Value::Object(map) = item {
-                composition::sequence::grammar::validate_task_grammar(map, &source.resolved_path, &format!("sequence[{index}]"))?;
-            }
-        }
-    }
     let sequence_id = composition::sequence::normalize::allocate_sequence_id(&source.resolved_path);
 
     let caller_input_records =
@@ -457,6 +451,7 @@ fn run_sequence_inner(
         sequence_id,
         authored: refused_prompt.unwrap_or(authored_source),
         yaml,
+        admitted,
         shell_runner: &shell_runner,
     };
     super::compose::emit_trigger_warnings(invocation.trigger_findings(), shared.silent);

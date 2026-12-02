@@ -49,6 +49,7 @@ pub struct SourceExpressionLookup<'a> {
     ctx: CtxLookup<'a>,
     file_resolution_context: &'a biscuit_file::FileResolutionContext,
     source_path: &'a Path,
+    compose_context: Option<&'a darkmatter::markdown::compose::ComposeContext>,
     /// Built once, on first use: Darkmatter's passive read check borrows it
     /// (`resolution_context_ref`) to see a dry run's deferred values.
     resolution: OnceCell<Option<ResolutionContext>>,
@@ -75,9 +76,15 @@ impl<'a> SourceExpressionLookup<'a> {
             ctx: CtxLookup::new(base_dir, file_resolution_context.env()),
             file_resolution_context,
             source_path,
+            compose_context: None,
             resolution: OnceCell::new(),
             slot_session: None,
         }
+    }
+
+    pub(super) fn with_compose_context(mut self, context: Option<&'a darkmatter::markdown::compose::ComposeContext>) -> Self {
+        self.compose_context = context;
+        self
     }
 
     /// Resolve the slots of a list a `load_data` call reads through the
@@ -139,10 +146,11 @@ impl EvaluationLookup for SourceExpressionLookup<'_> {
         }
         let root = path.split('.').next().unwrap_or(path);
         match root {
-            "ctx" => self.ctx.resolve_ctx(path),
+            "ctx" => path.strip_prefix("ctx.").and_then(|key| self.compose_context.and_then(|context| context.get(key).cloned()))
+                .or_else(|| self.ctx.resolve_ctx(path)),
             "env" => path
                 .strip_prefix("env.")
-                .and_then(|key| self.file_resolution_context.env().get(key).cloned())
+                .and_then(|key| self.compose_context.map_or_else(|| self.file_resolution_context.env(), |context| context.env()).get(key).cloned())
                 .map(Value::String),
             root if is_reserved_namespace(root) => None,
             _ => self.document(path),
@@ -164,12 +172,15 @@ impl EvaluationLookup for SourceExpressionLookup<'_> {
             .get_or_init(|| {
                 super::super::document_expression_resolution_context(
                     self.source_path,
-                    None,
+                    self.compose_context,
                     self.file_resolution_context,
                     None,
                 )
                 .inspect_err(|error| tracing::warn!(%error, "sequence expression context is invalid"))
                 .ok()
+                .map(|context| if let Some(origins) = self.frontmatter.caller_file_origins() {
+                    context.with_caller_file_origins(origins)
+                } else { context })
                 .map(|context| match &self.slot_session {
                     Some(session) => context.with_slot_session(Arc::clone(session)),
                     None => context,

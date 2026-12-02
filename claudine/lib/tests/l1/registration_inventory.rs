@@ -169,6 +169,7 @@ fn the_inventory_installs_whole_and_its_content_policy_copy_is_exact() {
         ("current.yaml", include_str!("../../../registration/current.yaml")),
         ("seq.yaml", include_str!("../../../registration/seq.yaml")),
         ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml")),
         ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
         ("task-document.yaml", include_str!("../../../registration/task-document.yaml")),
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),
@@ -206,6 +207,7 @@ fn shared_events_alone_stay_darkmatters_and_a_misspelled_kind_selects_nothing() 
         ("current.yaml", include_str!("../../../registration/current.yaml")),
         ("seq.yaml", include_str!("../../../registration/seq.yaml")),
         ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml")),
         ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),
     ];
@@ -236,6 +238,7 @@ fn prompt_or_sections_selects_the_inline_union_and_each_arm_admits_only_null_for
         ("current.yaml", include_str!("../../../registration/current.yaml")),
         ("seq.yaml", include_str!("../../../registration/seq.yaml")),
         ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml")),
         ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),
     ];
@@ -282,6 +285,7 @@ fn a_sequence_document_selects_composition_and_its_sequence_trigger_and_types_it
         ("current.yaml", include_str!("../../../registration/current.yaml")),
         ("seq.yaml", include_str!("../../../registration/seq.yaml")),
         ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml")),
         ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),
     ];
@@ -326,6 +330,7 @@ fn a_matching_sequence_layer_cannot_weaken_the_inline_union() {
         ("current.yaml", include_str!("../../../registration/current.yaml")),
         ("seq.yaml", include_str!("../../../registration/seq.yaml")),
         ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml")),
         ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),
     ];
@@ -372,6 +377,7 @@ fn a_formal_sequence_yaml_requires_an_inline_step_list() {
         ("current.yaml", include_str!("../../../registration/current.yaml")),
         ("seq.yaml", include_str!("../../../registration/seq.yaml")),
         ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml")),
         ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),
     ];
@@ -410,6 +416,7 @@ const ALL_MEMBERS: &Files<'_> = &[
     ("current.yaml", include_str!("../../../registration/current.yaml")),
     ("seq.yaml", include_str!("../../../registration/seq.yaml")),
     ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
+    ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml")),
     ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
     ("task-document.yaml", include_str!("../../../registration/task-document.yaml")),
     ("shared.yaml", include_str!("../../../registration/shared.yaml")),

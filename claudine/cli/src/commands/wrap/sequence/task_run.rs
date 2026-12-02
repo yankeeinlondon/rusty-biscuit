@@ -810,6 +810,9 @@ impl WrapperPromptRunner<'_> {
         document: &InvocationContext,
         request: &PromptTaskRequest,
     ) -> darkmatter::markdown::compose::CallerInputRecords {
+        if let Some(records) = &request.sequence_caller_inputs {
+            return records.clone();
+        }
         let with_source_context = document
             .derive_source(&request.with_origin_path)
             .expect("a preflight task always has an authoring source");
@@ -865,12 +868,29 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             ),
         }
     }
+    fn expand_sequence_source(&self, command: &str, path: &std::path::Path) -> Result<String, CompositionError> {
+        let source = self.run.prep_context.invocation.derive_source(path)
+            .expect("a sequence source always has a parent directory");
+        let mut options = super::super::apply_composition_shell_overrides(
+            super::super::build_harness_shell_options_with_cache(
+                claudine::harness::CapturedPermissions::for_source(&self.run.prep_context.invocation, source.file_resolution_context()),
+                Some(Arc::clone(&self.run.compose.approval_cache)),
+            ), self.run.shared.yolo,
+        );
+        options.closed_approvals = Some(self.run.approved.clone());
+        options.approval_handler = None;
+        crate::commands::sequence::expand_shell_source(command, path, &options)
+    }
+
     fn validate(&self, request: &PromptTaskRequest) -> Result<(), CompositionError> {
         let document = request.document.as_ref().unwrap_or(&self.run.prep_context.invocation);
-        let source = composition::resolve_composition_source_in_context(
+        let source = match &request.authored_sequence {
+            Some(source) => composition::without_formal_sequence_keys(source),
+            None => composition::resolve_composition_source_in_context(
             &request.path.display().to_string(),
             self.run.compose.file_resolution_context,
-        )?;
+        )?,
+        };
         let source_context = document.derive_source(&source.resolved_path)
             .expect("resolved prompt document always has a parent directory");
         // The barrier judges the task's `with` files from their author, as
@@ -1010,10 +1030,13 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             .with_prewarm_injected_keys(request.set_overrides.values().keys().cloned());
         // Just-in-time, like the step itself: the referenced document is read
         // now, so a document an earlier step rewrote is composed as it stands.
-        let source = composition::resolve_composition_source_in_context(
+        let source = match &request.authored_sequence {
+            Some(source) => composition::without_formal_sequence_keys(source),
+            None => composition::resolve_composition_source_in_context(
             &request.path.display().to_string(),
             self.run.compose.file_resolution_context,
-        )?;
+        )?,
+        };
         let prompt_source_context = document
             .derive_source(&source.resolved_path)
             .expect("resolved prompt document always has a parent directory");

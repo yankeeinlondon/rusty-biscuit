@@ -28,6 +28,7 @@ pub mod named_types;
 pub mod references;
 pub mod registry;
 pub mod schema;
+pub(crate) mod sequence_states;
 pub mod shell;
 pub mod suggestions;
 pub mod yaml_document;
@@ -1697,8 +1698,15 @@ impl OverlayCache {
         let mut key = key;
         // Eligible whole-value properties are observed by the slot worker
         // too, so a document whose schema is no template still gets a job.
-        let property_sites = properties::sites_to_observe(text);
-        let observes = !property_sites.is_empty();
+        let mut property_sites = properties::sites_to_observe(text);
+        let host = select_host(text, path, context, installed_hosts.as_ref());
+        let registered_sequence = host.markdown_sequence_states().is_some();
+        if registered_sequence {
+            property_sites.retain(|site| site.key != "sequence");
+        }
+        let observes_sequence = registered_sequence
+            && matches!(&outcome, SchemaOutcome::Ready(Some(bundle)) if sequence_states::has_literal_source(&bundle.frontmatter_json));
+        let observes = !property_sites.is_empty() || observes_sequence;
         let demanded = (templated || observes)
             && slots.demand_with(path, base_key, pins_missed, observes, || crate::slot_jobs::JobInputs {
                 uri: uri.clone(),
@@ -1754,7 +1762,6 @@ impl OverlayCache {
                 (probe, present)
             })
             .collect();
-        let host = select_host(text, path, context, installed_hosts.as_ref());
         let probes = schema_references.probes();
         // The registry tracks its envelopes and payload files, and a change to
         // one installs a new registry version, so this cache does not re-read

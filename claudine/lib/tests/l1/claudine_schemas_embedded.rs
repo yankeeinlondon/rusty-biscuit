@@ -168,7 +168,7 @@ fn judge_memory(schemas: &DarkmatterSchemas, frontmatter: &str) -> (EffectiveSch
 
 #[test]
 fn embedded_files_are_the_repository_files_byte_for_byte() {
-    let repository: [(&str, &str); 14] = [
+    let repository: [(&str, &str); 15] = [
         ("action.yaml", include_str!("../../../registration/action.yaml")),
         ("claudine-config.yaml", include_str!("../../../registration/claudine-config.yaml")),
         ("composition.yaml", include_str!("../../../registration/composition.yaml")),
@@ -179,6 +179,7 @@ fn embedded_files_are_the_repository_files_byte_for_byte() {
         ("inline-composition.yaml", include_str!("../../../registration/inline-composition.yaml")),
         ("lifecycle-events.yaml", include_str!("../../../registration/lifecycle-events.yaml")),
         ("linking.yaml", include_str!("../../../registration/linking.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml")),
         ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
         ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),

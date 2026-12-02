@@ -29,6 +29,7 @@
 //!
 //! See `claudine/features/2026-07-11-sequence-plus/spec.md`.
 
+mod caller_values;
 pub mod data;
 pub mod declarations;
 pub mod document;
@@ -41,6 +42,7 @@ pub mod preflight;
 pub mod removed;
 pub mod reserved;
 pub mod source;
+pub mod states;
 pub mod task;
 
 use std::path::Path;
@@ -96,6 +98,12 @@ pub struct SequenceSourceOptions<'a> {
     /// `$schema` slots resolve. Without it Darkmatter builds one for the
     /// request that asks nothing.
     slot_session: Option<&'a Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
+    owner: Option<&'a ResolvedCompositionSource>,
+    sources: Option<&'a preflight::NestedSources>,
+    admitted: Option<&'a SequenceSourceSpec>,
+    reference_text: Option<&'a str>,
+
+
 }
 
 impl<'a> SequenceSourceOptions<'a> {
@@ -104,7 +112,7 @@ impl<'a> SequenceSourceOptions<'a> {
     pub fn new(file_resolution_context: &'a biscuit_file::FileResolutionContext) -> Self {
         Self {
             shell_runner: None, file_resolution_context, compose_context: None, caller_layers: None, invocation: None,
-            slot_session: None,
+            slot_session: None, owner: None, sources: None, admitted: None, reference_text: None,
         }
     }
 
@@ -146,6 +154,28 @@ impl<'a> SequenceSourceOptions<'a> {
     #[must_use]
     pub fn with_slot_session(mut self, session: &'a Arc<darkmatter::markdown::schemas::slots::SlotSession>) -> Self {
         self.slot_session = Some(session);
+        self
+    }
+
+    pub(super) fn for_owner(mut self, owner: &'a ResolvedCompositionSource) -> Self {
+        self.owner = Some(owner);
+        self
+    }
+
+    pub(super) fn with_nested_sources(mut self, sources: &'a preflight::NestedSources) -> Self {
+        self.sources = Some(sources);
+        self
+    }
+
+    /// Reuse the source revision already captured by input discovery.
+    pub fn with_input_inventory(mut self, inventory: &'a preflight::SequenceInputInventory) -> Self {
+        self.sources = Some(&inventory.sources);
+        self
+    }
+
+    /// Use the source accepted before the document entered its lifecycle.
+    pub fn with_admitted_source(mut self, spec: &'a SequenceSourceSpec) -> Self {
+        self.admitted = Some(spec);
         self
     }
 
@@ -267,17 +297,47 @@ pub fn resolve_sequence_plan_with(
     resolve_root_plan(source, options).map_err(|error| error.locate_sequence(&source.resolved_path, "sequence", None))
 }
 
+/// Classify and check an authored root before entering its lifecycle.
+pub fn admit_authored_sequence(source: &ResolvedCompositionSource) -> Result<SequenceSourceSpec, CompositionError> {
+    let path = &source.resolved_path;
+    let root = source.markdown.frontmatter().as_map();
+    let value = root.get("sequence").ok_or_else(|| retired_list_shape(source)
+        .unwrap_or_else(|| CompositionError::sequence_undefined(path)))?;
+    let spec = grammar::classify_source(value).map_err(|error| error.locate_sequence(path, "sequence", None))?;
+    states::check_action(source, &spec)?;
+    if let SequenceSourceSpec::Inline(items) = &spec {
+        if data::is_markdown(path) {
+            let (template, rows) = states::inline_keys(source, items);
+            if let Some(error) = template.into_iter().chain(rows.into_iter().map(|failure| failure.error)).next() {
+                return Err(error);
+            }
+            let template_names = root.get("template").and_then(Value::as_object)
+                .is_some_and(|template| template.contains_key("name"));
+            for (index, item) in items.iter().enumerate() {
+                if let Some(error) = formal::authored_row_refusal(index, item, template_names, path, "sequence") {
+                    return Err(error);
+                }
+            }
+        }
+        for (index, item) in items.iter().enumerate() {
+            if let Value::Object(map) = item {
+                grammar::validate_task_grammar(map, path, &format!("sequence[{index}]"))?;
+            }
+        }
+    }
+    Ok(spec)
+}
+
 fn resolve_root_plan(
     source: &ResolvedCompositionSource,
     options: SequenceSourceOptions<'_>,
 ) -> Result<Option<SequencePlan>, CompositionError> {
     let fm = source.markdown.frontmatter();
-    if let Some(findings) = direct_list_findings(source) {
-        return findings.into_iter().next().map_or(Ok(None), |finding| Err(source::list_error(finding)));
+    if fm.as_map().get("kind").and_then(Value::as_str) == Some("list") {
+        return Err(source::list_not_runnable(&source.resolved_path, Some(&source.original_text), None));
     }
-    let sequence_value = match fm.as_map().get("sequence") {
-        Some(v) => v.clone(),
-        None => return retired_list_shape(source).map_or(Ok(None), Err),
+    let Some(sequence_value) = fm.as_map().get("sequence") else {
+        return retired_list_shape(source).map_or(Ok(None), Err);
     };
 
     if let Some(value) = fm.as_map().get("fail_fast") {
@@ -297,8 +357,13 @@ fn resolve_root_plan(
     // The root's `when` and `loop` are judged before the source is expanded,
     // so a refused root runs no `$( … )` source either.
     grammar::validate_sequence_root(&frontmatter, &source.resolved_path)?;
-    let spec = grammar::classify_source(&sequence_value)
-        .map_err(|error| error.locate_sequence(&source.resolved_path, "sequence", None))?;
+    let spec = match options.admitted {
+        Some(spec) => spec.clone(),
+        None => admit_authored_sequence(source)?,
+    };
+    let markdown_states = data::is_markdown(&source.resolved_path);
+    let options = options.for_owner(source);
+    formal::formal_keys(&frontmatter, &source.resolved_path)?;
     let mut plan = match spec {
         // An authored list is the document's own, in Markdown frontmatter or a
         // YAML root alike, and takes the one formal pipeline.
@@ -334,13 +399,17 @@ fn resolve_root_plan(
             }));
             plan
         }
-        SequenceSourceSpec::Expression(expression) => resolve_expression_source(
-            &expression,
-            &frontmatter,
-            &source.resolved_path,
-            &options,
-            fail_fast,
-        )?,
+        SequenceSourceSpec::Expression(expression) => {
+            let prepared = if markdown_states { list_caller_values(source, &frontmatter, &options)? } else { None };
+            let values: &dyn expr::DocumentFrontmatter = prepared.as_ref().map_or(&frontmatter, |values| values);
+            let items = expression_source_items(&expression, values, &source.resolved_path, &options)?;
+            if markdown_states
+                && let Some(failure) = expression_row_failures(&items, source).into_iter().next()
+            {
+                return Err(failure.error);
+            }
+            normalize::normalize_plan(&items, Source::Expression, &source.resolved_path, fail_fast)?
+        }
         SequenceSourceSpec::Shell(command) => {
             resolve_shell_source(&command, &options, &source.resolved_path, fail_fast)?
         }
@@ -351,20 +420,21 @@ fn resolve_root_plan(
                 &source.resolved_path,
                 options.file_resolution_context,
             )?;
-            let loaded = data::load_document(&path)?;
-            // A list document's templates and `$schema` read this document's
-            // prepared values (its setters and `initialize` writes
-            // included); a data operator reads its authored frontmatter.
-            let caller = if source::is_list_document(&loaded.value, &reference, &path) {
+            let local_sources = preflight::NestedSources::default();
+            let loaded = options.sources.unwrap_or(&local_sources).captured_document(&path)?;
+            let list = source::is_list_document(&loaded.value, &reference, &path);
+            let caller = if markdown_states && !list && reference.operator.is_some() {
                 list_caller_values(source, &frontmatter, &options)?
             } else {
                 None
             };
+            let mut options = options;
+            options.reference_text = loaded.text();
             source::plan_referenced_sequence(
                 &reference,
                 &path,
                 &loaded.value,
-                Arc::new(loaded.orders),
+                Arc::clone(&loaded.orders),
                 &source.resolved_path,
                 caller.as_ref().map_or(&frontmatter as &dyn expr::DocumentFrontmatter, |caller| caller),
                 fail_fast,
@@ -381,32 +451,6 @@ fn resolve_root_plan(
     }
 
     Ok(Some(plan))
-}
-
-/// The shared list contract's structural findings, in source order, when
-/// `source` is a YAML file declaring `kind: list`; `None` for any other
-/// source.
-///
-/// Such a file is a data list, never a sequence document, so a stray
-/// `sequence:` in it is a list diagnostic rather than steps to run. Running
-/// it as a run's own steps is not a route: a valid list declares no
-/// sequence, and a sequence reads it by reference (`sequence: ./list.yaml`).
-pub(crate) fn direct_list_findings(
-    source: &ResolvedCompositionSource,
-) -> Option<Vec<darkmatter::markdown::lists::ListError>> {
-    let fm = source.markdown.frontmatter();
-    if !super::resolve::is_yaml_source(&source.resolved_path)
-        || fm.as_map().get("kind").and_then(|kind| kind.as_str()) != Some("list")
-    {
-        return None;
-    }
-    let root: Map<String, Value> = fm
-        .as_map()
-        .iter()
-        .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value)))
-        .collect();
-    let kind = darkmatter::markdown::lists::ListKind::Builtin;
-    Some(darkmatter::markdown::lists::structural_findings(&root, &source.resolved_path, &kind))
 }
 
 /// The retired `kind: sequence` + `list:` shape, when `source` is a YAML
@@ -452,32 +496,22 @@ pub(super) fn list_caller_values(
     Ok(Some(document::OwnerValues::authored(values)))
 }
 
-/// Resolve a whole-value `{{ … }}` source.
-///
-/// A typed array result is already a list of entries and bypasses `ListFormat`
-/// classification entirely; any other value is rendered to a string and
-/// classified, which is what makes the CSV-by-default `ctx.*` list variables
-/// work without asking the author to convert them.
-fn resolve_expression_source(
-    expression: &str,
-    frontmatter: &Map<String, Value>,
-    invocation_path: &Path,
-    options: &SequenceSourceOptions<'_>,
-    fail_fast: bool,
-) -> Result<SequencePlan, CompositionError> {
-    let items = expression_source_items(expression, frontmatter, invocation_path, options)?;
-    normalize::normalize_plan(&items, Source::Expression, invocation_path, fail_fast)
+fn expression_row_failures(items: &[Value], source: &ResolvedCompositionSource) -> Vec<normalize::ItemFailure> {
+    states::StateKeys {
+        document: &source.resolved_path, source: &source.resolved_path, property: "sequence",
+        order: AuthoredOrder::default(), reference: None, source_text: None, owner_text: Some(&source.original_text),
+    }.rows(items)
 }
 
-/// The items a whole-value `{{ … }}` source yields, before any is read as a
-/// task: the list [`resolve_expression_source`] normalizes.
+/// Evaluate a whole-value source while retaining a typed array's native items.
 fn expression_source_items(
     expression: &str,
-    frontmatter: &Map<String, Value>,
+    frontmatter: &dyn expr::DocumentFrontmatter,
     invocation_path: &Path,
     options: &SequenceSourceOptions<'_>,
 ) -> Result<Vec<Value>, CompositionError> {
     let lookup = SourceExpressionLookup::new(frontmatter, options.file_resolution_context, invocation_path)
+        .with_compose_context(options.compose_context)
         .with_slot_session(options.slot_session);
     let value = expr::evaluate_whole(expression, &lookup).map_err(|error| source::expression_failure(error, invocation_path))?;
     Ok(match value {

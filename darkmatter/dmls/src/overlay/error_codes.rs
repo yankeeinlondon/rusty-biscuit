@@ -53,6 +53,8 @@ pub struct DetailField {
     /// Its type (`file`, `number`, …); `None` where the declaring catalog
     /// names fields only, as a host's lifecycle artifact does.
     pub kind: Option<&'static str>,
+    /// Whether the detail can carry null.
+    pub optional: bool,
 }
 
 /// The error codes a host's lifecycle stacks know, with their detail.
@@ -60,6 +62,7 @@ pub struct DetailField {
 pub struct KnownCodes {
     codes: BTreeMap<String, Vec<DetailField>>,
     closed: bool,
+    state_fields: Vec<DetailField>,
 }
 
 impl KnownCodes {
@@ -67,8 +70,18 @@ impl KnownCodes {
     /// those plus the shared list codes. A list code is always the shared
     /// catalog's definition, whose detail carries types, even when the host
     /// also publishes it. Open when `published` is empty.
+    #[cfg(test)]
     pub fn for_host(published: &BTreeMap<String, Vec<String>>) -> Arc<Self> {
-        if published.is_empty() {
+        Self::for_host_with_states(published, None)
+    }
+
+    pub(crate) fn for_host_with_states(
+        published: &BTreeMap<String, Vec<String>>,
+        states: Option<&darkmatter::config::registration::MarkdownSequenceStates>,
+    ) -> Arc<Self> {
+        use darkmatter::config::registration::SequenceDetailType;
+
+        if published.is_empty() && states.is_none() {
             return Self::open();
         }
         let mut codes = list_codes();
@@ -76,17 +89,36 @@ impl KnownCodes {
             if codes.contains_key(code) {
                 continue;
             }
-            let fields = fields.iter().map(|name| DetailField { name: name.clone(), kind: None }).collect();
+            let fields = fields.iter().map(|name| DetailField { name: name.clone(), kind: None, optional: true }).collect();
             codes.insert(code.clone(), fields);
         }
-        Arc::new(Self { codes, closed: true })
+        let mut state_fields = BTreeMap::<String, DetailField>::new();
+        if let Some(states) = states {
+            for (code, detail) in &states.errors {
+                let fields = detail.iter().map(|(name, declaration)| {
+                    let kind = match declaration.value_type {
+                        SequenceDetailType::String => "string",
+                        SequenceDetailType::Number => "number",
+                    };
+                    let field = DetailField { name: name.clone(), kind: Some(kind), optional: declaration.optional };
+                    state_fields.entry(name.clone()).and_modify(|held| {
+                        if held.kind != field.kind {
+                            held.kind = None;
+                        }
+                    }).or_insert_with(|| DetailField { optional: true, ..field.clone() });
+                    field
+                }).collect();
+                codes.insert(code.clone(), fields);
+            }
+        }
+        Arc::new(Self { codes, closed: !published.is_empty(), state_fields: state_fields.into_values().collect() })
     }
 
     /// The codes of the `md` host and of a host publishing none: the shared
     /// list codes, in an open set.
     pub fn open() -> Arc<Self> {
         static OPEN: OnceLock<Arc<KnownCodes>> = OnceLock::new();
-        Arc::clone(OPEN.get_or_init(|| Arc::new(Self { codes: list_codes(), closed: false })))
+        Arc::clone(OPEN.get_or_init(|| Arc::new(Self { codes: list_codes(), closed: false, state_fields: Vec::new() })))
     }
 
     /// The detail `code` declares, when it is known.
@@ -108,6 +140,11 @@ impl KnownCodes {
     /// a closed set, only a `dm.list` code in an open one.
     pub fn checks(&self, code: &str) -> bool {
         self.closed || code.strip_prefix(LIST_CATEGORY).is_some_and(|rest| rest.starts_with('.'))
+    }
+
+    /// The optional members visible before a guard proves the error code.
+    pub fn unguarded_fields(&self) -> impl Iterator<Item = &DetailField> {
+        self.state_fields.iter().chain(Self::shared_fields())
     }
 
     /// Every detail field some shared list code declares, once each, in
@@ -132,7 +169,7 @@ fn list_codes() -> BTreeMap<String, Vec<DetailField>> {
 }
 
 fn list_detail(code: ListErrorCode) -> Vec<DetailField> {
-    code.detail().iter().map(|(name, kind)| DetailField { name: (*name).to_string(), kind: Some(kind.as_str()) }).collect()
+    code.detail().iter().map(|(name, kind)| DetailField { name: (*name).to_string(), kind: Some(kind.as_str()), optional: false }).collect()
 }
 
 /// Whose registered code a comparison or detail read concerns.

@@ -385,3 +385,45 @@ fn a_referenced_requirement_union_is_left_to_composition() {
     assert!(validation.list_findings.is_empty(), "{:#?}", validation.list_findings);
     assert!(validation.report.valid, "{:#?}", validation.report);
 }
+
+#[test]
+fn the_builtin_list_loader_admits_one_yaml_document_and_preserves_null() {
+    let fixture = Fixture::new();
+    let path = fixture.path("work/roster.yaml");
+    let schemas = DarkmatterSchemas::new(fixture.repository(None).for_source(&path));
+    let valid = "kind: list\nlist: []\n";
+    assert!(matches!(schemas.validate_yaml_document(valid, &path).unwrap(), YamlOutcome::Validated(value) if value.report.valid));
+    for text in [
+        "kind: list\nlist: []\nlist: [one]\n",
+        "kind: list\nlist: []\n]\n",
+        "kind: list\nlist: []\n---\nkind: list\nlist: [one]\n",
+    ] {
+        assert!(matches!(schemas.validate_yaml_document(text, &path), Err(simplified_schema::SchemaError::SchemaDocument { .. })), "{text}");
+    }
+    let YamlOutcome::Validated(null) = schemas.validate_yaml_document("kind: list\nlist:\n", &path).unwrap() else {
+        panic!("built-in list selected");
+    };
+    assert_eq!(findings(&null), [(ListErrorCode::InvalidRoot, "/list".into(), Some(ListReason::Null))]);
+}
+
+#[test]
+fn list_declarations_keep_absent_and_empty_mappings_distinct_from_null() {
+    let fixture = Fixture::new();
+    let path = fixture.path("work/roster.yaml");
+    let schemas = DarkmatterSchemas::new(fixture.repository(None).for_source(&path));
+    for (declaration, expected) in [("", None), ("{}", None), ("null", Some(ListReason::Null)), ("true", Some(ListReason::WrongType))] {
+        for key in ["template", "$state", "$schema"] {
+            let prefix = if declaration.is_empty() { String::new() } else { format!("{key}: {declaration}\n") };
+            let content = format!("kind: list\n{prefix}list: []\n");
+            let YamlOutcome::Validated(validation) = schemas.validate_yaml_document(&content, &path).unwrap() else {
+                panic!("list selected");
+            };
+            if let Some(reason) = expected {
+                assert_eq!(findings(&validation), [(ListErrorCode::InvalidDeclaration, format!("/{key}"), Some(reason))], "{content}");
+                assert!(finding_position(&validation, &format!("/{key}")).is_some());
+            } else {
+                assert!(validation.report.valid, "{content}: {:?}", validation.report);
+            }
+        }
+    }
+}

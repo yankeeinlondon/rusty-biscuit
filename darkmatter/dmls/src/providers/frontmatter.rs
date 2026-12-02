@@ -120,7 +120,14 @@ fn schema_completion(ctx: &DocumentContext, offset: usize) -> Vec<CompletionItem
     let indent = prefix.len() - prefix.trim_start().len();
     let trimmed = prefix.trim_start();
 
-    match value_cursor(ctx, offset, line_start, trimmed) {
+    let cursor = value_cursor(ctx, offset, line_start, trimmed);
+    if cursor.is_none()
+        && let Some(items) = markdown_state_key_completions(ctx, ast, offset, line_start, indent, trimmed)
+    {
+        return items;
+    }
+
+    match cursor {
         Some((key, value_partial)) => {
             let ancestors = enclosing_path(ctx, offset, line_start, indent);
             let root = ancestors.first().map_or(key.as_str(), String::as_str);
@@ -143,6 +150,81 @@ fn schema_completion(ctx: &DocumentContext, offset: usize) -> Vec<CompletionItem
             nested_key_completions(ctx, ast, offset, line_start, indent, trimmed)
         }
     }
+}
+
+fn markdown_state_key_completions(
+    ctx: &DocumentContext,
+    ast: &FrontmatterAst,
+    offset: usize,
+    line_start: usize,
+    indent: usize,
+    trimmed: &str,
+) -> Option<Vec<CompletionItem>> {
+    let rules = ctx.host_view();
+    let rules = rules.markdown_sequence_states()?;
+    let overlay = ctx.overlay.filter(|overlay| overlay.yaml_document.is_none() && !overlay.stale)?;
+    let (partial, parent) = if let Some(partial) = trimmed.strip_prefix("- ").or_else(|| (trimmed == "-").then_some("")) {
+        if enclosing_path(ctx, offset, line_start, indent) != ["sequence"] { return None; }
+        (partial, None)
+    } else {
+        let parent = enclosing_object_item(ctx, ast, line_start, indent)?;
+        if !matches!(ast.path_at(parent).as_slice(), [FmPathSegment::Key("sequence"), FmPathSegment::Index(_)]) {
+            return None;
+        }
+        (trimmed, Some(parent))
+    };
+    let keys = markdown_state_keys(ctx, overlay, rules);
+    Some(keys.into_iter().filter(|key| {
+        key.starts_with(partial) && !parent.is_some_and(|parent| {
+            ast.entries().iter().any(|entry| entry.parent == Some(parent) && entry.key == *key)
+        })
+    }).filter_map(|key| item(ctx, offset - partial.len(), offset, &key, &format!("{key}: "), CompletionItemKind::FIELD, None)).collect())
+}
+
+fn markdown_state_keys(
+    ctx: &DocumentContext,
+    overlay: &crate::overlay::DocumentOverlay,
+    rules: &darkmatter::config::registration::MarkdownSequenceStates,
+) -> std::collections::BTreeSet<String> {
+    let mut keys = std::collections::BTreeSet::from(["name".to_string()]);
+    if let Ok(markdown) = darkmatter::markdown::Markdown::try_from_content(ctx.text) {
+        let root = darkmatter::markdown::schemas::frontmatter_as_json(&markdown);
+        if let Some(root) = root.as_object() {
+            keys.extend(crate::overlay::sequence_states::declared_keys(root));
+        }
+    }
+    if let Some(properties) = &overlay.properties {
+        keys.extend(properties.sequence.state_keys.iter().cloned());
+    }
+    keys.retain(|key| !rules.action_keys.contains(key) && !rules.task_option_keys.contains(key));
+    keys
+}
+
+/// State properties the registered sequence exposes under `seq`.
+pub(super) fn sequence_member_candidates(
+    ctx: &DocumentContext,
+    token: &str,
+) -> Vec<expressions::ExprCompletion> {
+    let Some(partial) = token.strip_prefix("seq.") else { return Vec::new() };
+    let host = ctx.host_view();
+    let Some(rules) = host.markdown_sequence_states() else { return Vec::new() };
+    let Some(overlay) = ctx.overlay.filter(|overlay| !overlay.stale && overlay.yaml_document.is_none()) else {
+        return Vec::new();
+    };
+    if !overlay.ast.as_ref().is_some_and(|ast| ast.entry_by_pointer("/sequence").is_some()) {
+        return Vec::new();
+    }
+    markdown_state_keys(ctx, overlay, rules).into_iter().filter(|key| {
+        key != "name" && key.starts_with(partial)
+            && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    }).map(|key| {
+        let member = format!("seq.{key}");
+        expressions::ExprCompletion {
+            label: member.clone(), insert_text: member,
+            kind: expressions::ExprCompletionKind::ContextVariable,
+            detail: Some("sequence state".into()), documentation: None,
+        }
+    }).collect()
 }
 
 /// Completion for values interpreted as SimplifiedSchema authoring syntax.
@@ -1429,6 +1511,13 @@ fn expression_candidates(
     let mut host = crate::providers::dsl::host_function_candidates(token, &view);
     host.extend(expressions::host_global_candidates(token, &crate::providers::dsl::presented_host_catalogs(ctx)));
     let lifecycle = event.map(|event| expressions::event_global_candidates(token, event)).unwrap_or_default();
+    if event.is_none_or(|event| {
+        event.globals().global("seq").is_some_and(|global| {
+            !matches!(global.availability(), darkmatter::markdown::compose::expression::Availability::Unavailable(_))
+        })
+    }) {
+        host.extend(sequence_member_candidates(ctx, token));
+    }
     crate::providers::dsl::with_site_scopes(ctx, None, |_, site, presented| {
         let scope = expressions::cursor_scope(expression, at, site);
         let presented = presented.map(|(_, presented)| expressions::cursor_scope(expression, at, presented));
@@ -1576,7 +1665,11 @@ fn detail_field_completions(
     let proven = error_codes::codes_for(&proofs, subject);
     let mut fields: Vec<(&error_codes::DetailField, Option<&str>)> = Vec::new();
     if proven.is_empty() {
-        fields.extend(error_codes::KnownCodes::shared_fields().iter().map(|field| (field, None)));
+        for field in codes.unguarded_fields() {
+            if !fields.iter().any(|(known, _)| known.name == field.name) {
+                fields.push((field, None));
+            }
+        }
     }
     for code in &proven {
         for field in codes.detail(code).into_iter().flatten() {
@@ -1592,6 +1685,7 @@ fn detail_field_completions(
             let label = format!("{}.{}", subject.detail_root(), field.name);
             let of = match code {
                 Some(code) => format!("detail of `{code}`"),
+                None if field.optional => "detail of a registered error".to_string(),
                 None => "detail of a `dm.list` error".to_string(),
             };
             let candidate = expressions::ExprCompletion {
@@ -1599,6 +1693,7 @@ fn detail_field_completions(
                 insert_text: label,
                 kind: expressions::ExprCompletionKind::ContextVariable,
                 detail: Some(match field.kind {
+                    Some(kind) if field.optional => format!("{kind} | null · {of}"),
                     Some(kind) => format!("{kind} · {of}"),
                     None => of,
                 }),

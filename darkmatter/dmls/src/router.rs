@@ -413,6 +413,7 @@ pub fn run_server(connection: Connection, options: RunOptions) -> Result<(), Ser
         slot_jobs,
         registration_files: std::cell::RefCell::default(),
         hosts_generation: std::cell::Cell::new(0),
+        sequence_sources: Default::default(),
     };
     let mut router = Router::new(connection, state).with_internal(
         (internal_tx, internal_rx),
@@ -799,6 +800,8 @@ pub struct ServerState {
     /// The [`OverlayState::hosts_generation`] the open documents were last
     /// refreshed at.
     hosts_generation: std::cell::Cell<u64>,
+    /// Current cross-file sequence findings published by each open owner.
+    sequence_sources: std::cell::RefCell<HashMap<Uri, Vec<crate::overlay::sequence_states::Finding>>>,
 }
 
 impl ServerState {
@@ -1161,6 +1164,13 @@ impl ServerState {
     /// A refresh whose overlay looked up the document's effective schema
     /// logs one slow-validation event ([`crate::validation_timing`]).
     fn refresh_diagnostics(&self, uri: &Uri) {
+        let mut pending = std::collections::VecDeque::from([uri.clone()]);
+        while let Some(uri) = pending.pop_front() {
+            pending.extend(self.refresh_one_document(&uri).into_iter().filter(|target| self.documents.is_open(target)));
+        }
+    }
+
+    fn refresh_one_document(&self, uri: &Uri) -> Vec<Uri> {
         let version = self.documents.get(uri).map(|doc| doc.version());
         let (computed, validation) = validation_timing::collect(|| {
             if self.documents.is_open(uri) {
@@ -1173,27 +1183,68 @@ impl ServerState {
                 }
                 self.prepare_document(uri);
             }
-            Some(self.with_document(uri, |ctx| (self.registry.diagnostics(ctx), ctx.path.to_path_buf())))
+            Some(self.with_document(uri, |ctx| {
+                let mut diagnostics = self.registry.diagnostics(ctx);
+                let path = biscuit_file::PathIdentity::new(ctx.path);
+                let cross_file = self.sequence_sources.borrow();
+                for (owner, findings) in cross_file.iter() {
+                    let Some(open) = self.documents.get(owner) else { continue };
+                    for finding in findings {
+                        if biscuit_file::PathIdentity::new(&finding.primary.path) == path
+                            && finding.reference.as_ref().is_some_and(|site| site.text.as_ref() == open.text())
+                            && let Some(finding) = crate::diagnostics::observed::sequence_diagnostic(ctx, finding, false)
+                        {
+                            if let Some(existing) = diagnostics.iter_mut().find(|existing| {
+                                existing.range == finding.range && existing.code == finding.code && existing.data == finding.data
+                            }) {
+                                let related = existing.related_information.get_or_insert_default();
+                                for location in finding.related_information.into_iter().flatten() {
+                                    if !related.contains(&location) {
+                                        related.push(location);
+                                    }
+                                }
+                            } else {
+                                diagnostics.push(finding);
+                            }
+                        }
+                    }
+                }
+                (diagnostics, ctx.path.to_path_buf(), crate::diagnostics::observed::sequence_observations(ctx))
+            }))
         });
         let Some(computed) = computed else {
-            return;
+            return Vec::new();
         };
-        if let (Some(validation), Some((_, path))) = (validation, &computed) {
+        if let (Some(validation), Some((_, path, _))) = (validation, &computed) {
             let threshold = Duration::from_millis(self.config.effective().schema.slow_validation_ms);
             validation.emit(path, threshold);
         }
         let listing = self.snapshot.load().listing();
         // A file a host registration names (a configuration, a manifest, a
         // member) keeps those warnings beside its own diagnostics.
-        let registration = computed.as_ref().map(|(_, path)| self.registration_file_diagnostics(path)).unwrap_or_default();
-        let diagnostics = computed
-            .map(|(diagnostics, _)| diagnostics)
-            .unwrap_or_default()
-            .into_iter()
+        let registration = computed.as_ref().map(|(_, path, _)| self.registration_file_diagnostics(path)).unwrap_or_default();
+        let (diagnostics, _, findings) = computed.unwrap_or_default();
+        let targets = {
+            let mut published = self.sequence_sources.borrow_mut();
+            if published.get(uri).map(Vec::as_slice).unwrap_or_default() == findings {
+                Vec::new()
+            } else {
+                let previous = published.remove(uri).unwrap_or_default();
+                let targets = previous.iter().chain(&findings)
+                    .filter_map(|finding| crate::workspace::file_path_to_uri(&finding.primary.path))
+                    .collect::<std::collections::BTreeSet<_>>();
+                if !findings.is_empty() {
+                    published.insert(uri.clone(), findings);
+                }
+                targets.into_iter().collect()
+            }
+        };
+        let diagnostics = diagnostics.into_iter()
             .filter(|diagnostic| !listing_gates(listing, diagnostic))
             .chain(registration)
             .collect();
         self.diagnostics.publish(uri.clone(), version, diagnostics);
+        targets
     }
 
     /// Builds the environment the rename providers need beyond the request
@@ -1216,6 +1267,7 @@ impl ServerState {
     /// Refreshes diagnostics for every open document — a change to one file can
     /// flip another's link validity, so the whole open set is re-published.
     fn refresh_all_diagnostics(&self) {
+        self.sequence_sources.borrow_mut().retain(|uri, _| self.documents.is_open(uri));
         for uri in self.documents.open_uris() {
             self.refresh_diagnostics(&uri);
         }

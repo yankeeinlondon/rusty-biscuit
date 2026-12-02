@@ -1132,7 +1132,10 @@ impl Check {
             }
         }
 
-        if executables.len() > 1 {
+        let state_row = task.failures.iter().any(|failure| {
+            matches!(failure.error.presented(), CompositionError::MarkdownRowAction { .. })
+        });
+        if executables.len() > 1 && !state_row {
             let keys: Vec<String> = executables.iter().map(|field| format!("`{}`", field.key())).collect();
             let blocker = self.sink.push(
                 subject,
@@ -1503,7 +1506,9 @@ impl Check {
         let probed: Vec<&CheckedTask> = steps
             .iter()
             .copied()
-            .filter(|step| step.executable.is_some())
+            .filter(|step| step.executable.is_some() && !step.failures.iter().any(|failure| {
+                matches!(failure.error.presented(), CompositionError::MarkdownRowAction { .. })
+            }))
             .collect();
         // A child verdict can already represent every failure from this
         // schema. The probe still checks its own inputs against that evidence.

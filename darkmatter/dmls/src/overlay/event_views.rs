@@ -56,9 +56,12 @@ impl LifecycleHost {
         ctx.host_view().lifecycle().clone()
     }
 
-    /// The host of a registered host's lifecycle `profile`.
-    pub(crate) fn of(profile: Arc<HostLifecycleProfile>) -> Self {
-        let error_codes = KnownCodes::for_host(profile.error_codes());
+    /// Applies typed detail from the manifest to the host's lifecycle codes.
+    pub(crate) fn of_with_states(
+        profile: Arc<HostLifecycleProfile>,
+        states: Option<&darkmatter::config::registration::MarkdownSequenceStates>,
+    ) -> Self {
+        let error_codes = KnownCodes::for_host_with_states(profile.error_codes(), states);
         Self { registry: profile.registry().clone(), profile: Some(profile), error_codes }
     }
 

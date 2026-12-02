@@ -209,10 +209,10 @@ Sequence prompts read their current row and prior results through the
 read-only `seq` root (`seq.name`, `seq.outputs`). Runtime roots are separate
 from saved frontmatter. See [sequence bindings](docs/topics/flow-control/sequences.md#the-seq-runtime-root).
 
-A sequence's rows can live inline or in a shared Darkmatter `kind: list`
-file (`sequence: ./roster.yaml`); both are rendered by the same list
-renderer, while a referenced `kind: sequence` file still runs as a sequence
-of its own. See [Sequences → Reading a whole file](docs/topics/flow-control/sequences.md#reading-a-whole-file-list-sequence-document-or-data).
+A Markdown sequence runs the document prompt for each state row. Put the
+rows inline or read a shared Darkmatter `kind: list` file with
+`sequence: ./roster.yaml`. YAML sequence files dispatch tasks and can call
+Markdown sequences. See [Sequences → Reading a whole file](docs/topics/flow-control/sequences.md#reading-a-whole-file-list-sequence-document-or-data).
 
 ### Performance Reporting
 

@@ -32,7 +32,7 @@ use simplified_schema::resolve::presentation::with_legacy_sharing;
 use darkmatter::config::load::{CONFIG_MIGRATION_CODE, CONFIG_MISSING_CODE, ConfigRevision};
 use darkmatter::config::migration_receipt::content_hash;
 use darkmatter::config::registration::{
-    HostClaim, HostSelection, LoadedRegistrations, RegisteredHosts, RegistrationDiagnostic, md_owned_names, select,
+    HostClaim, HostSelection, LoadedRegistrations, MarkdownSequenceStates, RegisteredHosts, RegistrationDiagnostic, md_owned_names, select,
 };
 use darkmatter::lifecycle::md_host;
 use darkmatter::lifecycle::registry::KeyResolution;
@@ -771,7 +771,7 @@ impl HostView {
     fn of(selection: HostSelection, diagnostics: Vec<RegistrationDiagnostic>) -> Self {
         let (lifecycle, catalogs, functions) = match &selection {
             HostSelection::Registered(profile) => (
-                LifecycleHost::of(Arc::clone(profile.lifecycle())),
+                LifecycleHost::of_with_states(Arc::clone(profile.lifecycle()), profile.markdown_sequence_states()),
                 vec![GlobalCatalog::clone(profile.globals())],
                 profile.functions().iter().map(|set| set.functions.clone()).collect(),
             ),
@@ -802,6 +802,14 @@ impl HostView {
     /// under.
     pub fn lifecycle(&self) -> &LifecycleHost {
         &self.lifecycle
+    }
+
+    /// The selected host's Markdown state rules.
+    pub fn markdown_sequence_states(&self) -> Option<&MarkdownSequenceStates> {
+        match &self.selection {
+            HostSelection::Registered(profile) => profile.markdown_sequence_states(),
+            _ => None,
+        }
     }
 
     /// The host global catalogs: the registered host's one catalog, built

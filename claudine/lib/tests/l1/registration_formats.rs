@@ -126,6 +126,7 @@ fn registration_formats_setup_in_a_fresh_home_writes_format_3_and_keeps_it() {
     fixture.assert_installed(RegistrationInventory::claudine());
     let hosts = fixture.assert_loads_in(FRESH_FORMAT_VERSION);
     assert!(hosts.list_kind_names().is_empty(), "format 3 declares no list kind");
+    assert!(hosts.loaded().profiles[0].markdown_sequence_states().is_none());
 
     let before = fixture.installed();
     let again = fixture.setup();
@@ -146,6 +147,17 @@ fn registration_formats_explicit_publication_installs_format_4_with_the_sequence
     assert_eq!(fixture.installed_format(), LIST_FORMAT_VERSION);
     fixture.assert_installed(inventory);
     let hosts = fixture.assert_loads_in(LIST_FORMAT_VERSION);
+    let states = hosts.loaded().profiles[0].markdown_sequence_states().expect("format 4 publishes the state contract");
+    assert_eq!(states.action_keys, claudine::composition::sequence::reserved::EXECUTABLE_KEYS);
+    assert!(!states.task_option_keys.iter().any(|key| key == "name"));
+    let row = &states.errors["composition.markdown_row_action"]["row"];
+    assert!(row.optional);
+    assert_eq!(row.value_type, darkmatter::config::registration::SequenceDetailType::Number);
+    for (code, fields) in &states.errors {
+        let declared = claudine::diagnostics::code_spec(code).unwrap();
+        assert_eq!(fields.len(), declared.detail.len());
+        assert!(declared.detail.iter().all(|&field| fields.contains_key(field)));
+    }
     let [list] = hosts.loaded().profiles[0].list_kinds() else {
         panic!("one list kind: {:#?}", hosts.loaded().profiles[0].list_kinds())
     };

@@ -19,6 +19,47 @@ or a dictionary keyed by leg name for a group. Read the active container through
 claudine sequence <file> [key=value ...]
 ```
 
+## Run one Markdown action for each state
+
+Put the prompt in a Markdown document and give each row a name. Other row
+fields are available through `seq`.
+
+```markdown
+---
+sequence:
+    - name: draft
+      audience: maintainers
+    - name: publish
+      audience: users
+---
+Prepare the {{ seq.name }} notes for {{ seq.audience }}.
+```
+
+A non-null document-level `prompt:` uses inline composition. A body,
+`prologue:`, or `epilogue:` supplies the compose prompt when `prompt:` is
+absent or null. An empty list still requires a prompt source. The code
+`composition.markdown_sequence_without_action` points to the `sequence:`
+declaration when the source is missing.
+
+Keep executable fields such as `shell:` and `prompt:` in YAML tasks.
+Claudine reports `composition.markdown_row_action` on every offending
+Markdown row or template key it can observe, including a key set to null.
+A YAML task can call the Markdown document with either `prompt: ./review.md`
+or `sequence: ./review.md`. The child runs its own container lifecycle and
+returns the array of row outputs.
+
+The child starts with its authored frontmatter and inherits the caller's
+values. Properties declared `isolated` by either document stay at the call
+edge. Explicit task inputs under `with:` and invocation setters can supply
+an isolated property.
+
+Use `claudine sequence ./review.md --dry-run --json` to check the
+sequence without launching it. Each forbidden key gets its own diagnostic
+at the original row. A refused row has no prompt preview, and the report
+can still preview a readable sibling. Values written by `initialize`
+and rows from a shell command stay deferred. A local list finding names
+both the source key and the Markdown reference that uses it.
+
 ## Container grammar
 
 A task can declare a nested `sequence:` list or a file reference using the
@@ -67,43 +108,12 @@ sequence:
 
 ### What a referenced sequence reads
 
-A sequence referenced by file is a document: its events, its conditions, its
-`set` values, its lifecycle `shell` commands, and its steps read its own
-frontmatter, so it behaves the same whether you run it directly or reference
-it. Given `child.md`:
+An executable YAML sequence referenced by file reads its own authored
+frontmatter, followed by invocation setters and runtime writes. Its events,
+guards, shell commands, and steps all use those prepared values.
 
 ```yaml
----
-local_value: child-value
-start: [{ stdout: "{{ local_value }}" }]
-sequence: []
----
-```
-
-both `claudine sequence child.md` and a root with
-`sequence: [{ name: child, sequence: child.md }]` print `child-value`, even
-when the root declares its own `local_value`. Values reach a referenced
-sequence the way they reach a referenced prompt document. Lowest precedence
-first:
-
-1. the referenced document's own properties, as its `$schema` prepares them
-   (see below)
-2. invocation setters (`--set`, shorthand `key=value`)
-3. runtime writes made so far, by the caller or by the sequence itself
-
-The caller's authored frontmatter is not among them: a property only the root
-declares reads as `null` inside the referenced sequence. To pass a value down,
-write it at run time with `set`, or supply it with `--set`. A `set` inside the
-referenced sequence is a runtime write, so the caller sees it afterward.
-
-This holds however the document is reached: run directly, named by the root's
-own `sequence: child.yaml`, as a nested task, a group leg, a `kind: task`
-file, or as the target of a container `proxy`. A step authored in
-`child.yaml` reads `child.yaml`'s values everywhere: its `when:` guard, its
-`shell` command (both when pre-flight approves it and when it runs), and the
-state its task runs in. Given `sub/child.yaml`:
-
-```yaml
+# sub/child.yaml
 kind: sequence
 rank: 1
 sequence:
@@ -111,11 +121,10 @@ sequence:
       shell: "echo {{ rank }}"
 ```
 
-`claudine sequence sub/child.yaml`, a root holding `rank: 9` and
-`sequence: sub/child.yaml`, and a root holding `rank: 9` and
-`sequence: [{ name: n, sequence: sub/child.yaml }]` all print `1`. A step
-that reads a property only the root defines fails pre-flight as missing on
-every route, as it does when the child runs directly.
+Invoke `claudine sequence sub/child.yaml` or call it from a YAML task with
+`sequence: ./sub/child.yaml`. Both print `1` unless a setter or runtime write
+changes `rank`. The same rule applies when a Markdown owner names this
+whole executable YAML file in its root `sequence:`.
 
 A referenced document's `$schema` describes that document: its required
 properties are caller inputs, collected with the root's (see
@@ -248,26 +257,9 @@ sibling failure and Ctrl-C cleanup.
 
 ## The two meanings of `prompt`
 
-Read this before anything else. `prompt` means different things at two adjacent
-levels, and the distinction is load-bearing:
-
-| Level | Value | Meaning |
-|---|---|---|
-| **Document** (frontmatter root) | prose string | Flips the whole sequence to **inline-compose**: the composed `prompt` is the agent prompt, and the provider's reply replaces the document body on disk. In a YAML sequence file, which has no body, the agent edits the file's properties and the file stays YAML ([inline steps of a YAML sequence file](../composition.md#inline-steps-of-a-yaml-sequence-file)). |
-| **Step / task** | file reference | Names a **prompt document** to compose and execute for that step. |
-
-```yaml
----
-prompt: "Summarize {{ seq.name }}."   # ← document level: prose, inline-compose
-sequence:
-    - name: alpha
-      prompt: "@prompts/review.md"      # ← step level: a file reference
----
-```
-
-The two never occur at the same level, and their value types differ, so
-Claudine can always tell them apart. The name was kept because `prompt` is
-entrenched in inline-compose throughout the CLI and docs.
+A Markdown document's root `prompt:` supplies inline prompt text, such as
+`prompt: "Summarize {{ seq.name }}."`. A YAML task's `prompt:` names a
+Markdown file to run, such as `prompt: ./review.md`.
 
 ## Steps and tasks
 
@@ -377,8 +369,8 @@ authored frontmatter, never from values a caller passes; a key holding
 | --- | --- | --- | --- | --- |
 | Compose document | Markdown with neither `sequence` nor `prompt` | runs it | refused | composes it |
 | Inline-compose document | Markdown with `prompt` and no `sequence` | refused | runs it inline | runs it inline |
-| Compose sequence | Markdown with `sequence` and no `prompt` | refused | refused | refused; use `sequence:` |
-| Inline sequence | Markdown with `sequence` and `prompt` | refused | refused | refused; use `sequence:` |
+| Compose sequence | Markdown with `sequence` and no `prompt` | refused | refused | calls the sequence |
+| Inline sequence | Markdown with `sequence` and `prompt` | refused | refused | calls the sequence |
 | Data file | YAML (`.yaml`, `.yml`, or no extension), JSON, JSON5, JSONL, NDJSON | refused | refused | refused |
 
 A file of any other format is refused by both. A refusal is
@@ -886,8 +878,10 @@ blocked:
 
 #### Reading a whole file: list, sequence document, or data
 
-A `sequence:` reference to a whole YAML file is read one of three ways,
-decided by the file's `kind` and by whether the reference reaches into it:
+A Markdown sequence can read a whole `kind: list` file as states. YAML
+executables that target the whole list report `composition.list_not_runnable`
+at its `kind:` key and relate the calling property. A reference with an
+offset reads the selected data without the file's list declarations.
 
 | The reference | Read as | What runs |
 | --- | --- | --- |

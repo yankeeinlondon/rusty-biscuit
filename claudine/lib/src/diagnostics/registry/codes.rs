@@ -484,6 +484,33 @@ pub const CODES: &[CodeSpec] = &[
         severity_override: None,
         detail: &[],
     },
+    CodeSpec {
+        code: "composition.markdown_row_action",
+        category: Category::Composition,
+        disposition: Disposition::Correctable,
+        origin: Origin::Author,
+        dry_run_report: true,
+        severity_override: None,
+        detail: &["document", "source", "property", "row", "name"],
+    },
+    CodeSpec {
+        code: "composition.markdown_sequence_without_action",
+        category: Category::Composition,
+        disposition: Disposition::Correctable,
+        origin: Origin::Author,
+        dry_run_report: true,
+        severity_override: None,
+        detail: &["document", "property"],
+    },
+    CodeSpec {
+        code: "composition.list_not_runnable",
+        category: Category::Composition,
+        disposition: Disposition::Correctable,
+        origin: Origin::Author,
+        dry_run_report: true,
+        severity_override: None,
+        detail: &["source", "document", "property"],
+    },
     // No source of the selection chain chose a provider.
     CodeSpec {
         code: "composition.provider_unresolved",

@@ -75,6 +75,7 @@ pub struct VerifiedSnapshot {
     format_version: u64,
     host: String,
     host_at: Option<SourcePosition>,
+    markdown_sequence_states: Option<manifest::MarkdownSequenceStates>,
     version: String,
     manifest: PathBuf,
     manifest_hash: String,
@@ -171,6 +172,12 @@ impl VerifiedSnapshot {
     pub const fn format_version(&self) -> u64 {
         self.format_version
     }
+
+    /// Verified Markdown state metadata when the host declares it.
+    pub fn markdown_sequence_states(&self) -> Option<&manifest::MarkdownSequenceStates> {
+        self.markdown_sequence_states.as_ref()
+    }
+
 
     /// Where the manifest's `host` value is written.
     #[must_use]
@@ -720,6 +727,7 @@ fn attempt(
         format_version: accepted.format_version,
         host: accepted.host,
         host_at,
+        markdown_sequence_states: accepted.markdown_sequence_states,
         version: accepted.version,
         manifest: path.to_path_buf(),
         manifest_hash,
@@ -891,7 +899,7 @@ fn revision(manifest: &ReadManifest, files: &[BundleMember], lifecycle: &BundleM
     let digests: serde_json::Map<String, serde_json::Value> = members(files, lifecycle, companions.iter().map(|pair| &pair.facts))
         .map(|member| (member.path.clone(), json!(member.digest)))
         .collect();
-    biscuit_hash::blake3_hash_json(&json!({
+    let mut identity = json!({
         "host": manifest.manifest.host,
         "version": manifest.manifest.version,
         "format": manifest.manifest.format_version,
@@ -899,7 +907,11 @@ fn revision(manifest: &ReadManifest, files: &[BundleMember], lifecycle: &BundleM
         "lifecycle": lifecycle.path,
         "companions": pairs.iter().map(|(catalog, facts)| json!({ "catalog": catalog, "facts": facts })).collect::<Vec<_>>(),
         "digests": digests,
-    }))
+    });
+    if let Some(states) = &manifest.manifest.markdown_sequence_states {
+        identity["markdown-sequence-states"] = json!(states);
+    }
+    biscuit_hash::blake3_hash_json(&identity)
 }
 
 #[cfg(test)]

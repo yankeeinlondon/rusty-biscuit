@@ -245,6 +245,7 @@ fn interpolation_completions(
     let view = ctx.host_view();
     let mut host = host_function_candidates(partial, &view);
     host.extend(expressions::host_global_candidates(partial, &HostCatalogs(view.presentation())));
+    host.extend(frontmatter::sequence_member_candidates(ctx, partial));
     // Callback locals extend the enclosing directive scope only at this cursor.
     let start = expressions::expression_body_start(ctx.text, offset).unwrap_or(token_start);
     let expression = &ctx.text[start..offset];

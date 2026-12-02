@@ -438,7 +438,7 @@ fn a_closed_list_state_validates_alike_for_load_data_and_a_sequence_reference() 
     assert_eq!(read, [row]);
     assert_eq!(plan_rows(&plan), read);
     assert!(!plan.sequence_id.is_empty() && plan.steps[0].state.sequence_id == plan.sequence_id);
-    assert_eq!(check.list, RootList::Read);
+    assert_eq!(check.list, RootList::Read, "{:?}", check.root_failures);
     let failures: Vec<_> = check.tasks.iter().flat_map(|task| task.failures.iter().map(|f| f.error.to_string())).collect();
     assert_eq!((check.tasks.len(), failures), (1, Vec::<String>::new()));
 }
@@ -468,8 +468,8 @@ fn a_list_state_requiring_the_sequence_id_is_missing_on_both_readers() {
 
 /// The formal sequence routes keep the legacy `$state` view, which the
 /// pre-list `StepState::to_value` also carried: a closed `$state` without
-/// `sequence_id` reports it as an extra field on the inline Markdown list,
-/// the direct YAML file, and a whole executable `kind: sequence` reference,
+/// `sequence_id` reports it as an extra field on an unkinded inline YAML list,
+/// a direct `kind: sequence` file, and a whole executable reference,
 /// while one requiring it passes. Read as data, the same `kind: sequence`
 /// file has no run field and validates.
 #[test]
@@ -477,7 +477,7 @@ fn formal_sequence_routes_keep_the_legacy_sequence_id_view() {
     let rows = "sequence:\n    - one\n";
     for (label, state, closed) in [("closed", CLOSED_STATE, true), ("legacy", LEGACY_STATE, false)] {
         let repo = Repo::new();
-        let inline = repo.write("inline.md", &format!("---\n{state}{rows}---\nBody.\n"));
+        let inline = repo.write("inline.yaml", &format!("{state}{rows}"));
         let direct = repo.write("steps.yaml", &format!("kind: sequence\n{state}{rows}"));
         let referenced = repo.write("run.md", "---\nsequence: ./steps.yaml\n---\nBody.\n");
 

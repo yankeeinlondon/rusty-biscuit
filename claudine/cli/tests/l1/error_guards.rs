@@ -1185,6 +1185,31 @@ mod corpus {
                 Box::new(CompositionError::sequence_undefined(std::path::Path::new("prompt.md"))),
             ),
             (
+                "CompositionError::MarkdownRowAction",
+                Box::new(CompositionError::MarkdownRowAction {
+                    document: PathBuf::from("run.md"),
+                    source_path: PathBuf::from("rows.yaml"),
+                    property: "shell".into(),
+                    row: Some(2),
+                    name: Some("test".into()),
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("rows.yaml"), "list[1].shell")),
+                    related: Some(Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("run.md"), "sequence"))),
+                }),
+            ),
+            (
+                "CompositionError::MarkdownSequenceWithoutAction",
+                Box::new(CompositionError::MarkdownSequenceWithoutAction {
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("run.md"), "sequence")),
+                }),
+            ),
+            (
+                "CompositionError::ListNotRunnable",
+                Box::new(CompositionError::ListNotRunnable {
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("rows.yaml"), "kind")),
+                    related: None,
+                }),
+            ),
+            (
                 "CompositionError::SequenceSourceShape",
                 Box::new(CompositionError::SequenceSourceShape {
                     actual_type: "number",

@@ -476,6 +476,16 @@ fn manifest_text(version: &str, format_version: u64, members: &[PublishedFile]) 
         .map(|file| format!("    {}: {}\n", reference(file), quoted(&blake3_hex(&file.bytes))))
         .collect();
     let files = if files.is_empty() { " []\n".to_string() } else { format!("\n{files}") };
+    let states = if format_version == LIST_FORMAT_VERSION {
+        let states = darkmatter::config::registration::MarkdownSequenceStates {
+            action_keys: unique(EXECUTABLE_KEYS.iter().copied()),
+            task_option_keys: unique(TASK_OPTION_KEYS.iter().copied().filter(|key| *key != "name")),
+            errors: crate::diagnostics::markdown_state_errors(),
+        };
+        format!("markdown-sequence-states: {}\n", serde_json::to_string(&states).expect("state metadata serializes"))
+    } else {
+        String::new()
+    };
     format!(
         "# Written by Claudine from the registration compiled into it, and rewritten when that changes; do not edit.\n\
          kind: darkmatter-host\n\
@@ -484,6 +494,7 @@ fn manifest_text(version: &str, format_version: u64, members: &[PublishedFile]) 
          version: {version}\n\
          files:{files}\
          lifecycle: {lifecycle}\n\
+         {states}\
          digests:\n{digests}",
         version = quoted(version),
     )

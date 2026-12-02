@@ -19,6 +19,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
     let mut body = vec![rows(super::escape_prose_path(&err.to_string()))];
     body.extend(evidence(err));
     body.extend(site_rows(err.sequence_site()));
+    body.extend(site_rows(err.sequence_related_site()));
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("CompositionError", &headline))
         .body(body)
@@ -340,6 +341,18 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
         E::SequenceNestedSequence { path, .. } => (
             "prompt document declares a sequence".into(),
             format!("Reference it with `sequence: {}` instead of `prompt:`.", forward(path)),
+        ),
+        E::MarkdownRowAction { .. } => (
+            "action in a Markdown state row".into(),
+            "Move the action to a YAML sequence task and use a prompt task to call this Markdown document.".into(),
+        ),
+        E::MarkdownSequenceWithoutAction { .. } => (
+            "Markdown sequence without an action".into(),
+            "Add a body, prologue, epilogue, or an inline prompt to run for each row.".into(),
+        ),
+        E::ListNotRunnable { .. } => (
+            "data list cannot run".into(),
+            "Read the list as states with `sequence: ./list.yaml` in a Markdown document with a prompt source.".into(),
         ),
         E::SequenceUndefined { .. } => (
             "not a sequence document".into(),

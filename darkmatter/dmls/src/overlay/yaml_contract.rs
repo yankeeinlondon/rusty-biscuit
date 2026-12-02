@@ -66,6 +66,7 @@ use crate::config_contracts::ConfigurationFile;
 use crate::context::DocumentResolution;
 use super::registry::InstalledKinds;
 use super::yaml_document::{hash_files, present, source_hash};
+use super::sequence_states::{self, DispatchObservation, Finding};
 use super::{FrontmatterAst, NamedTypeCatalog, OverlayCache, StandaloneNamedTypes, error_dependencies};
 use crate::work_counters;
 use crate::workspace::watch::WatchedFolder;
@@ -95,6 +96,7 @@ pub(super) struct PreparedYaml {
     /// locations name, keyed as the (resolved) error names it, so its
     /// diagnostic ranges them without reading.
     pub(super) catalog_sources: CatalogSources,
+    pub(super) sequence_findings: Arc<[Finding]>,
 }
 
 /// The text of each file a [`SchemaError::CallableCatalog`]'s related
@@ -168,6 +170,7 @@ pub(super) struct PreparedJob {
     standalone: Option<StandaloneNamedTypes>,
     named_types: Arc<NamedTypeCatalog>,
     catalog_sources: CatalogSources,
+    sequence_findings: Arc<[Finding]>,
     deps: Vec<(PathBuf, u64)>,
     probes: Vec<(PathBuf, bool)>,
     folders: Vec<WatchedFolder>,
@@ -286,6 +289,7 @@ impl YamlContracts {
                 standalone: job.standalone,
                 named_types: job.named_types,
                 catalog_sources: job.catalog_sources,
+                sequence_findings: job.sequence_findings,
             }),
             deps: job.deps,
             probes: job.probes,
@@ -449,7 +453,7 @@ impl ContractJob {
         for (path, text) in read {
             read_sources.insert(&path, text);
         }
-        let Prepared { mut contract, presentation, validation, schema_references, standalone, named_types, mut deps } = prepared;
+        let Prepared { mut contract, presentation, validation, schema_references, standalone, named_types, mut deps, dispatch } = prepared;
         let mut catalog_sources = CatalogSources::default();
         if let Err(error) = &contract
             && let Some((resolved, texts)) = resolve_catalog_related(error, &path, &context, &workspace_roots, &sources, &mut observed)
@@ -458,6 +462,10 @@ impl ContractJob {
             catalog_sources = Arc::new(texts);
         }
         deps.extend(observed.read);
+        for target in dispatch.targets {
+            deps.push(target.path.clone());
+            read_sources.insert(&target.path, target.text);
+        }
         let mut probes = schema_references.probes();
         for (probe, existed) in &mut probes {
             *existed |= sources.get(probe).is_some();
@@ -467,6 +475,14 @@ impl ContractJob {
             if seen.insert(probe.clone()) {
                 let existed = present(&probe, &sources);
                 probes.push((probe, existed));
+            }
+        }
+        for probe in dispatch.observations {
+            if probe.kind == darkmatter::markdown::compose::expression::data::ObservationKind::MissingProbe {
+                let path = PathBuf::from(probe.entry);
+                if seen.insert(path.clone()) {
+                    probes.push((path, false));
+                }
             }
         }
         // Compared with event and buffer paths in one spelling.
@@ -487,6 +503,7 @@ impl ContractJob {
             standalone,
             named_types,
             catalog_sources,
+            sequence_findings: dispatch.findings.into(),
             deps,
             probes,
             folders,
@@ -552,6 +569,7 @@ struct Prepared {
     standalone: Option<StandaloneNamedTypes>,
     named_types: Arc<NamedTypeCatalog>,
     deps: Vec<PathBuf>,
+    dispatch: DispatchObservation,
 }
 
 fn prepare(
@@ -570,6 +588,7 @@ fn prepare(
         standalone: None,
         named_types: Arc::default(),
         deps: Vec::new(),
+        dispatch: DispatchObservation::default(),
     };
     let Ok(loaded) = LoadedYamlDocument::load(text, path) else {
         return prepared;
@@ -601,6 +620,23 @@ fn prepare(
         Some(installed) if !installed.hosts.is_empty() => (Some(installed.hosts), installed.presentation),
         _ => (None, None),
     };
+    if let Some(hosts) = &hosts {
+        // Whole YAML has no Markdown trigger selection. A single installed
+        // sequence contract can classify its literal dispatch references.
+        let mut profiles = hosts.claims().iter().filter_map(|claim| match claim {
+            darkmatter::config::registration::HostClaim::Agreed { profile, .. } if profile.markdown_sequence_states().is_some() => Some(profile),
+            _ => None,
+        });
+        if let Some(profile) = profiles.next() && profiles.next().is_none() {
+            use darkmatter::markdown::compose::DataRuntime;
+            use darkmatter::markdown::schemas::slots::SlotSession;
+            let session = SlotSession::for_context(DataRuntime::new(), &context)
+                .with_slot_limits(crate::slot_jobs::DMLS_SLOT_LIMITS);
+            prepared.dispatch = sequence_states::observe_dispatch(
+                path, text, loaded.json(), profile, &context, &session, std::time::SystemTime::now(),
+            );
+        }
+    }
     let contract_with = |registry: Arc<KindRegistry>, hosts: Option<Arc<RegisteredHosts>>| {
         let schemas = DarkmatterSchemas::new(context.clone()).with_kind_registry(registry);
         // Registered `kind: yaml-schema` definitions: the lowest kind tier.

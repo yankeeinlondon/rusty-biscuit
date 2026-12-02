@@ -60,6 +60,25 @@ pub fn code_spec(code: &str) -> Option<&'static CodeSpec> {
     CODES.iter().find(|spec| spec.code == code)
 }
 
+/// Detail types for Markdown state diagnostics in the format 4 host bundle.
+pub(crate) fn markdown_state_errors() -> std::collections::BTreeMap<
+    String, std::collections::BTreeMap<String, darkmatter::config::registration::SequenceDetailField>,
+> {
+    use darkmatter::config::registration::{SequenceDetailField, SequenceDetailType};
+    [
+        ("composition.markdown_row_action", &["row", "name"][..]),
+        ("composition.markdown_sequence_without_action", &[]),
+        ("composition.list_not_runnable", &["document", "property"]),
+    ].into_iter().map(|(code, optional)| {
+        let spec = code_spec(code).expect("Markdown state errors are registered");
+        let fields = spec.detail.iter().map(|&field| {
+            let value_type = if field == "row" { SequenceDetailType::Number } else { SequenceDetailType::String };
+            (field.to_owned(), SequenceDetailField { value_type, optional: optional.contains(&field) })
+        }).collect();
+        (code.to_owned(), fields)
+    }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,6 +272,6 @@ mod tests {
         // plus a `current` read naming no member
         // (`composition.unknown_current_member`) → 74.
         // This pins the count so an accidental drop or duplicate is caught.
-        assert_eq!(CODES.len(), 74);
+        assert_eq!(CODES.len(), 77);
     }
 }

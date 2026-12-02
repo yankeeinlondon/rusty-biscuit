@@ -657,6 +657,7 @@ macro_rules! shipped_bundle {
             ("task-document.yaml", include_str!("../../../registration/task-document.yaml").to_string()),
             ("inline-composition.yaml", include_str!("../../../registration/inline-composition.yaml").to_string()),
             ("sequence.yaml", include_str!("../../../registration/sequence.yaml").to_string()),
+            ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml").to_string()),
             ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml").to_string()),
             ("shared.yaml", include_str!("../../../registration/shared.yaml").to_string()),
             ("content-policy.yaml", include_str!("../../../registration/content-policy.yaml").to_string()),

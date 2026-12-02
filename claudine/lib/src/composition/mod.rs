@@ -87,7 +87,7 @@ pub use error::{
     DroppedOptionalStage, FileReferenceContext, InlinePromptInput, InteractiveShape, LOOP_RATE_LIMITED_EXIT_CODE, LaunchTask,
     LifecycleEvaluationReason, LoopExpressionCause, MarkdownLoadCause, MissingProperty,
     SequenceExpressionCause,
-    SequenceLoadCause, SequenceMissingPropertiesEntry, SequenceMissingSubject, SequenceShellCause, SequenceSite, SettingOrigin, SourceParseStage,
+    SequenceLoadCause, SequenceMissingPropertiesEntry, SequenceMissingSubject, SequenceShellCause, SequenceSite, SequenceStateFinding, SettingOrigin, SourceParseStage,
     ShellApprovalFailure, TextFormat, prompt_body,
 };
 pub use file_detail::{FileDetail, extract_markdown_detail, extract_yaml_sequence_detail};

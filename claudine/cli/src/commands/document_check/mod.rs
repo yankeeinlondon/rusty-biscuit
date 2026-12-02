@@ -480,6 +480,8 @@ struct Check {
     owner_blocked: Option<(FindingId, PathBuf)>,
     /// Authored grammar failures at each occurrence, with the cause each states.
     grammar_rows: std::collections::HashMap<(SubjectId, PathBuf, Vec<String>), (FindingId, tasks::ChildShapeKind)>,
+    /// State violations already reported by a projection of the same source.
+    state_rows: Vec<(composition::SequenceStateFinding, FindingId)>,
     /// The schema properties an owner's reported verdict already refused.
     owner_schema_fields: std::collections::HashMap<FindingId, Vec<String>>,
     /// Owner schema problems already reported by the grammar or key check.
@@ -574,6 +576,7 @@ impl Check {
             owner_blocks: Vec::new(),
             owner_blocked: None,
             grammar_rows: std::collections::HashMap::new(),
+            state_rows: Vec::new(),
             owner_schema_fields: std::collections::HashMap::new(),
             covered_owner_schemas: Vec::new(),
             covered_body_owner: None,
@@ -1156,6 +1159,12 @@ impl Check {
             return first;
         }
         let composition = error.downcast_ref::<CompositionError>();
+        let state_identity = composition.and_then(CompositionError::sequence_state_finding);
+        if let Some(identity) = &state_identity
+            && let Some((_, id)) = self.state_rows.iter().find(|(known, _)| known == identity)
+        {
+            return Some(*id);
+        }
         let mut diagnostic = match claudine::diagnostics::as_diagnostic(error) {
             // The typed cause supplies the meaning and hint. The report
             // carries the authored address separately.
@@ -1165,6 +1174,11 @@ impl Check {
                     .and(composition).and_then(Self::task_grammar_message)
                     .unwrap_or_else(|| error.to_string());
                 let mut diagnostic = Diagnostic::projected(known.code(), Severity::Error, message, hint);
+                if matches!(composition, Some(CompositionError::MarkdownRowAction { .. }
+                    | CompositionError::MarkdownSequenceWithoutAction { .. } | CompositionError::ListNotRunnable { .. }))
+                {
+                    diagnostic.detail = Some(known.detail());
+                }
                 if let Some(CompositionError::SequenceSourceShape { actual_type, .. }) = composition {
                     diagnostic.actual_type = Some((*actual_type).to_string());
                 }
@@ -1175,6 +1189,18 @@ impl Check {
             }
             None => Diagnostic::actionable(INTERNAL_BUG, Severity::Error, error.to_string(), BUG_HINT),
         };
+        if let Some(related) = composition.and_then(CompositionError::sequence_related_site)
+            && let Some(file) = &related.file
+        {
+            let source = if let Some((line, column)) = related.position {
+                DiagnosticSource::at(Some(file.clone()), line, column)
+            } else if let Some(property) = &related.property {
+                self.locate_path(file, &tasks::authored_task_path(file, property, None).1, false)
+            } else {
+                DiagnosticSource::file_only(Some(file.clone()))
+            };
+            diagnostic.related.push(darkmatter::findings::DiagnosticRelated { message: "referenced here".into(), source });
+        }
         if let Some(failure) = error.downcast_ref::<CompositionError>().and_then(CompositionError::resolution_failure) {
             diagnostic.reference_details = Some(darkmatter::findings::ReferenceDetails {
                 failure: Some(darkmatter::markdown::errors::resolution_failure_name(failure).to_string()),
@@ -1182,7 +1208,11 @@ impl Check {
             });
         }
         let diagnostic = if trail.is_empty() { diagnostic } else { diagnostic.with_trail(trail) };
-        Some(self.push_row(subject, diagnostic))
+        let id = self.push_row(subject, diagnostic);
+        if let Some(identity) = state_identity {
+            self.state_rows.push((identity, id));
+        }
+        Some(id)
     }
 
     fn root_ref(&self) -> &ResolvedCompositionSource {
@@ -1212,7 +1242,10 @@ impl Check {
                 let path: Vec<_> = offset.split('.').map(|key| YamlPathSegment::Key(key.into())).collect();
                 return Some((file, path, true));
             }
-            return Some(address(file, property, true));
+            let value = !matches!(error.presented(),
+                CompositionError::MarkdownRowAction { .. } | CompositionError::MarkdownSequenceWithoutAction { .. }
+                    | CompositionError::ListNotRunnable { .. });
+            return Some(address(file, property, value));
         }
         match error.presented() {
             CompositionError::ShellApprovalUnavailable { source_file, line: 0, property: Some(property), .. } => {

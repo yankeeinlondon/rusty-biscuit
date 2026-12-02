@@ -79,11 +79,12 @@ pub struct YamlDocumentOverlay {
     /// The text of each other file a failed callable catalog's related
     /// locations name, read when the failure was prepared.
     pub(crate) catalog_sources: CatalogSources,
+    pub(crate) sequence_findings: Arc<[super::sequence_states::Finding]>,
 }
 
 impl YamlDocumentOverlay {
     fn new(outcome: YamlDocumentOutcome) -> Self {
-        Self { outcome, catalog_sources: CatalogSources::default() }
+        Self { outcome, catalog_sources: CatalogSources::default(), sequence_findings: Arc::default() }
     }
 
     /// The validated document, when a schema was selected and prepared.
@@ -242,7 +243,11 @@ fn build(
         YamlDocumentOutcome::Failed(error) => file_failures(error),
         _ => FileFailures::default(),
     };
-    let overlay = YamlDocumentOverlay { outcome, catalog_sources: Arc::clone(&prepared.catalog_sources) };
+    let overlay = YamlDocumentOverlay {
+        outcome,
+        catalog_sources: Arc::clone(&prepared.catalog_sources),
+        sequence_findings: Arc::clone(&prepared.sequence_findings),
+    };
     let mut state = parsed_state(overlay, bundle, revision, text, key, shared);
     state.file_failures = failures;
     state.schema_references = Arc::clone(&prepared.schema_references);

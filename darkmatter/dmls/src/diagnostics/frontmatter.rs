@@ -160,6 +160,20 @@ fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec
         // After the passive passes, so an observed call failure the call
         // check already marks is not reported twice.
         crate::diagnostics::observed::property_diagnostics(ctx, ast, overlay.bundle(), &mut out);
+        if let Some(properties) = &overlay.properties {
+            crate::diagnostics::observed::sequence_diagnostics(ctx, &properties.sequence.findings, &mut out);
+        }
+        let host = ctx.host_view();
+        if let Some(rules) = host.markdown_sequence_states()
+            && ast.entry_by_pointer("/sequence").is_some()
+            && let Ok(markdown) = Markdown::try_from_content(ctx.text)
+        {
+            let root = darkmatter::markdown::schemas::frontmatter_as_json(&markdown);
+            if let Some(root) = root.as_object() {
+                let authored = crate::overlay::sequence_states::authored(ctx.path, ctx.text, root, markdown.content(), rules);
+                crate::diagnostics::observed::sequence_diagnostics(ctx, &authored.findings, &mut out);
+            }
+        }
     }
 
     // A claimed kind's definition problems are the report's: the envelope's

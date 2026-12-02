@@ -201,3 +201,63 @@ mod tests {
         assert_eq!(char_position_offset(text, 9, 1), None);
     }
 }
+
+/// A sequence finding shares its payload between the authored source and
+/// the reference that makes that source a state list or a dispatch target.
+pub(crate) fn sequence_diagnostic(
+    ctx: &DocumentContext,
+    finding: &crate::overlay::sequence_states::Finding,
+    referral: bool,
+) -> Option<Diagnostic> {
+    use crate::source_map::SourceMap;
+    use crate::workspace::file_path_to_uri;
+
+    let (site, other) = if referral {
+        (finding.reference.as_ref()?, Some(&finding.primary))
+    } else {
+        (&finding.primary, finding.reference.as_ref())
+    };
+    if ctx.text != site.text.as_ref() {
+        return None;
+    }
+    let range = ctx.source_map.byte_range_to_lsp(site.span.clone())?;
+    let mut row = diagnostic(range, DiagnosticSeverity::ERROR, source::FRONTMATTER, &finding.code, finding.message.clone());
+    row.data = Some(serde_json::json!({"detail": finding.detail}));
+    if let Some(other) = other
+        && let Some(uri) = file_path_to_uri(&other.path)
+    {
+        let map = SourceMap::new(uri.clone(), 0, ctx.source_map.encoding(), std::sync::Arc::clone(&other.text));
+        if let Some(range) = map.byte_range_to_lsp(other.span.clone()) {
+            row.related_information = Some(vec![DiagnosticRelatedInformation {
+                location: Location { uri, range },
+                message: if referral { "source of the finding".into() } else { "referenced here".into() },
+            }]);
+        }
+    }
+    Some(row)
+}
+
+pub(crate) fn sequence_diagnostics(
+    ctx: &DocumentContext,
+    findings: &[crate::overlay::sequence_states::Finding],
+    out: &mut Vec<Diagnostic>,
+) {
+    let owner = biscuit_file::PathIdentity::new(ctx.path);
+    out.extend(findings.iter().filter_map(|finding| {
+        let referral = biscuit_file::PathIdentity::new(&finding.primary.path) != owner;
+        sequence_diagnostic(ctx, finding, referral)
+    }));
+}
+
+/// Current observations made by this document, available for publication
+/// on the source buffers that they name.
+pub(crate) fn sequence_observations(ctx: &DocumentContext) -> Vec<crate::overlay::sequence_states::Finding> {
+    let Some(overlay) = ctx.overlay.filter(|overlay| !overlay.stale) else { return Vec::new() };
+    let findings = match (&overlay.yaml_document, &overlay.properties) {
+        (Some(yaml), _) => yaml.sequence_findings.as_ref(),
+        (_, Some(properties)) => properties.sequence.findings.as_slice(),
+        _ => return Vec::new(),
+    };
+    let owner = biscuit_file::PathIdentity::new(ctx.path);
+    findings.iter().filter(|finding| biscuit_file::PathIdentity::new(&finding.primary.path) != owner).cloned().collect()
+}

@@ -75,6 +75,7 @@ pub(crate) fn diagnostics(ctx: &DocumentContext, yaml: &YamlDocumentOverlay, out
     let Some(overlay) = ctx.overlay else {
         return;
     };
+    crate::diagnostics::observed::sequence_diagnostics(ctx, &yaml.sequence_findings, out);
     match &yaml.outcome {
         // A schema envelope that claims the text reports its own parse
         // failure, under the code its clients already key on.

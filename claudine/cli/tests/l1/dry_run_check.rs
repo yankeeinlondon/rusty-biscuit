@@ -894,6 +894,9 @@ mod codes {
         multiple_executables,
         sequence_shape,
         sequence_undefined,
+        markdown_row_action,
+        markdown_sequence_without_action,
+        list_not_runnable,
         provider_unresolved,
         provider_unknown,
         provider_not_installed,
@@ -1764,4 +1767,31 @@ fn the_retired_list_key_dry_run_reports_its_migration() {
     assert_eq!(codes, ["dm.list.invalid_root", "dm.check.not_checked"], "{envelope:#}");
     let human = run(&fixture, &["sequence", "roster.yaml", "--dry-run"]);
     assert_retired_list_advice(&human.stderr);
+}
+
+#[test]
+fn markdown_state_actions_each_report_once_and_keep_the_valid_sibling_preview() {
+    let fixture = CliProcessFixture::named("dry-run-state-actions");
+    install_provider_binary(&fixture, "goose");
+    fs::write(fixture.cwd().join("run.md"), "---\nagent: goose\ninitialize: [{append_line: [effects.log, initialized]}]\nsequence:
+  - name: refused
+    prompt: null
+    shell: []
+  - name: kept
+---\nReview {{ seq.name }}.\n").unwrap();
+
+    let dry = run(&fixture, &["sequence", "run.md", "--dry-run", "--json"]);
+    assert_eq!(dry.status.code(), Some(2), "{}", dry.stderr);
+    let report: serde_json::Value = serde_json::from_str(&dry.stdout).unwrap();
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    let actions: Vec<_> = diagnostics.iter().filter(|d| d["code"] == "composition.markdown_row_action").collect();
+    assert_eq!(actions.len(), 2, "{report}");
+    for (action, (property, line)) in actions.iter().zip([("prompt", 6), ("shell", 7)]) {
+        assert_eq!(action["detail"]["property"], property);
+        assert_eq!(action["detail"]["row"], 1);
+        assert_eq!(action["source"]["line"], line);
+        assert_eq!(action["source"]["column"], 5);
+    }
+    assert!(diagnostics.iter().any(|d| d["code"] == "composition.no_executable" && d["trail"][0]["label"] == "kept"));
+    assert!(!fixture.cwd().join("effects.log").exists());
 }

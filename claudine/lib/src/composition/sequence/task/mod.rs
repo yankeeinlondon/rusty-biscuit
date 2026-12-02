@@ -186,6 +186,10 @@ impl TaskOutcome {
 pub struct PromptTaskRequest {
     /// Compose only the body; the enclosing sequence owns lifecycle events.
     pub body_only: bool,
+    /// The captured Markdown sequence document for one of its own rows.
+    pub authored_sequence: Option<crate::composition::ResolvedCompositionSource>,
+    /// Origin records for the caller layers used to prepare the sequence.
+    pub sequence_caller_inputs: Option<darkmatter::markdown::compose::CallerInputRecords>,
     /// Established lexical group variables; absent outside groups.
     pub lifecycle_group: Option<Map<String, Value>>,
     /// The context captured by the document barrier, reused without a second capture.
@@ -308,6 +312,15 @@ pub trait PromptTaskRunner: Sync {
     /// composed or launched at all. A launched provider that failed reports its
     /// code through [`PromptRunOutcome::exit_code`].
     fn run(&self, request: &PromptTaskRequest) -> Result<PromptRunOutcome, CompositionError>;
+
+    /// Expand a sequence's shell source after the caller approved its command.
+    fn expand_sequence_source(&self, command: &str, path: &std::path::Path) -> Result<String, CompositionError> {
+        Err(CompositionError::SequenceShellFailed {
+            command: command.to_owned(),
+            source: crate::composition::SequenceShellCause::Unavailable,
+            site: Box::new(crate::composition::SequenceSite::at(path, "sequence")),
+        })
+    }
 
     /// Open the composition run an ordered sequence child executes as.
     ///
@@ -946,7 +959,7 @@ impl TaskExecution<'_> {
     fn prompt_request(&self, path: &std::path::Path, reference: &str) -> Result<PromptTaskRequest, CompositionError> {
         let with = self.evaluate_with()?;
         Ok(PromptTaskRequest {
-            body_only: false,
+            body_only: false, authored_sequence: None, sequence_caller_inputs: None,
             lifecycle_group: self.stack.group.cloned(),
             prepared_context: Default::default(),
             document_epoch: Default::default(),

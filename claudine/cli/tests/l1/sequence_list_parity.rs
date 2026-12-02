@@ -39,16 +39,27 @@ fn write(workspace: &CliProcessFixture, name: &str, body: &str) -> PathBuf {
 /// A real run of `claudine sequence --goose` on `file` with `extra_args`:
 /// whether it succeeded, its stderr, and each launch's prompt in order.
 fn run(workspace: &CliProcessFixture, file: &Path, extra_args: &[&str]) -> (bool, String, Vec<String>) {
+    run_with_writes(workspace, file, extra_args, None)
+}
+
+fn run_with_writes(
+    workspace: &CliProcessFixture, file: &Path, extra_args: &[&str], inline_target: Option<&Path>,
+) -> (bool, String, Vec<String>) {
     install_goose(workspace);
     let launches = workspace.home().join("fake-goose");
-    let output = workspace
-        .command()
-        .env("FAKE_DIR", &launches)
-        .args(["sequence", "--goose", "--yolo", "--silent"])
+    let mut command = workspace.command();
+    command.env("FAKE_DIR", &launches)
+        .args(["sequence", "--goose", "--yolo"])
         .args(extra_args)
-        .arg(file)
-        .output()
-        .unwrap();
+        .arg(file);
+    if let Some(target) = inline_target {
+        let text = fs::read_to_string(target).unwrap();
+        let first = write(workspace, "first-reply.md", &format!("{text}First reply.\n"));
+        let second = write(workspace, "second-reply.md", &format!("{text}Second reply.\n"));
+        command.env("FAKE_FIRST_REWRITE_PATH", target).env("FAKE_FIRST_REWRITE_FROM", first)
+            .env("FAKE_SECOND_REWRITE_PATH", target).env("FAKE_SECOND_REWRITE_FROM", second);
+    }
+    let output = command.output().unwrap();
     assert!(!workspace.audio_spool().exists());
     let prompts = (1..).map_while(|n| fs::read_to_string(launches.join(format!("launch-{n}.txt"))).ok()).collect();
     (output.status.success(), strip_ansi(&String::from_utf8_lossy(&output.stderr)), prompts)
@@ -133,4 +144,78 @@ fn a_list_requirement_reaches_the_blocked_handler_with_its_code_and_detail() {
     let source = Path::new(fields[5]);
     assert_eq!(source.file_name().and_then(|name| name.to_str()), Some("roster.yaml"), "{handled}");
     assert_eq!(source.parent().and_then(Path::file_name).and_then(|name| name.to_str()), Some("lists"), "{handled}");
+}
+
+#[test]
+fn direct_markdown_sequence_runs_a_null_prompt_as_compose() {
+    let workspace = CliProcessFixture::named("sequence-states-direct-compose");
+    let root = write(&workspace, "flow.md", "---\nprompt: null\nsequence: [draft, final]\n---\nStep {{ seq.name }}.\n");
+    let (success, stderr, prompts) = run(&workspace, &root, &[]);
+    assert!(success, "{stderr}");
+    assert_eq!(step_lines(&prompts), ["draft", "final"]);
+}
+
+#[test]
+fn direct_markdown_sequence_runs_its_inline_prompt() {
+    let workspace = CliProcessFixture::named("sequence-states-direct-inline");
+    let root = write(&workspace, "flow.md", "---\nprompt: 'Step {{ seq.name }}.'\nsequence: [draft, final]\n---\n");
+    let (success, stderr, prompts) = run_with_writes(&workspace, &root, &[], Some(&root));
+    assert!(success, "{stderr}");
+    assert_eq!(step_lines(&prompts), ["draft", "final"]);
+    assert!(fs::read_to_string(&root).unwrap().contains("Second reply."));
+}
+
+#[test]
+fn yaml_prompt_call_runs_a_markdown_sequence_with_filtered_caller_inputs() {
+    let workspace = CliProcessFixture::named("sequence-states-prompt-call");
+    write(&workspace, "child.md", "---\n$schema:\n  private: 'string(isolated)'\nprivate: child\nsequence: [draft, final]\ninitialize:\n  - set: {stage: ready}\n  - append_line: [child-events.log, initialized]\n---\nStep {{ seq.name }} {{ team }} {{ private }} {{ stage }}.\n");
+    let root = write(&workspace, "flow.yaml", "team: parent\nprivate: hidden\ninitialize: [{set: {private: hidden-at-runtime}}]\nsuccess: [{append_line: [outputs.log, '{{ as_json(seq.outputs) }}']}]\nsequence:\n  - name: call\n    prompt: ./child.md\n    with: {team: explicit}\n");
+    let (success, stderr, prompts) = run(&workspace, &root, &[]);
+    assert!(success, "{stderr}");
+    assert_eq!(step_lines(&prompts), ["draft explicit child ready", "final explicit child ready"]);
+    assert_eq!(fs::read_to_string(workspace.cwd().join("child-events.log")).unwrap().lines().collect::<Vec<_>>(), ["initialized"]);
+    let outputs = fs::read_to_string(workspace.cwd().join("outputs.log")).unwrap();
+    let outputs: serde_json::Value = serde_json::from_str(&outputs).unwrap();
+    assert!(outputs[0].as_array().is_some_and(|rows| rows.len() == 2), "{outputs}");
+    assert_eq!(outputs.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn yaml_sequence_call_runs_an_inline_markdown_sequence_after_its_initialize() {
+    let workspace = CliProcessFixture::named("sequence-states-sequence-call");
+    write(&workspace, "rows.yaml", "kind: list\nlist: [draft, final]\ntemplate: { stage_label: '{{ stage }}' }\n");
+    let child = write(&workspace, "child.md", "---\nprompt: 'Step {{ seq.name }} {{ seq.stage_label }}.'\nsequence: ./rows.yaml\ninitialize:\n  - set: {stage: ready}\n---\n");
+    let root = write(&workspace, "flow.yaml", "sequence: [{name: call, sequence: ./child.md}]\n");
+    let (success, stderr, prompts) = run_with_writes(&workspace, &root, &[], Some(&child));
+    assert!(success, "{stderr}");
+    assert_eq!(step_lines(&prompts), ["draft ready", "final ready"]);
+    assert!(fs::read_to_string(&child).unwrap().contains("Second reply."));
+}
+
+#[test]
+fn markdown_row_action_precedes_initialize_and_provider_launch() {
+    let workspace = CliProcessFixture::named("sequence-state-refusal");
+    let root = write(
+        &workspace, "flow.md",
+        "---\ninitialize: [{append_line: [trace.log, initialized]}]\nsequence:\n  - {name: refused, shell: null}\n---\nStep {{ seq.name }}.\n",
+    );
+    let (success, stderr, prompts) = run(&workspace, &root, &[]);
+    assert!(!success, "{stderr}");
+    assert!(stderr.contains("action in a Markdown state row"), "{stderr}");
+    assert!(prompts.is_empty());
+    assert!(!workspace.cwd().join("trace.log").exists());
+}
+
+#[test]
+fn markdown_expression_row_refusal_reaches_blocked_after_initialize() {
+    let workspace = CliProcessFixture::named("sequence-state-blocked");
+    let root = write(
+        &workspace, "flow.md",
+        "---\nsequence: '{{ rows }}'\ninitialize:\n  - set: {rows: [{name: refused, shell: null}]}\n  - append_line: [trace.log, initialized]\nstart: [{append_line: [trace.log, started]}]\nblocked:\n  - when: \"err.code == 'composition.markdown_row_action'\"\n    then:\n      - append_line: [trace.log, '{{ err.detail.row }} {{ err.detail.property }}']\nfinalize: [{append_line: [trace.log, finalized]}]\n---\nStep {{ seq.name }}.\n",
+    );
+    let (success, stderr, prompts) = run(&workspace, &root, &[]);
+    assert!(!success, "{stderr}");
+    assert!(prompts.is_empty());
+    let events = fs::read_to_string(workspace.cwd().join("trace.log")).unwrap_or_else(|error| panic!("{error}: {stderr}"));
+    assert_eq!(events.lines().collect::<Vec<_>>(), ["initialized", "1 shell", "finalized"]);
 }

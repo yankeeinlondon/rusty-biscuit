@@ -11,7 +11,7 @@
 //! it always refused the key, and takes only the advice from here.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use serde_json::Value;
 use simplified_schema::REMOVED_KEYS_ANNOTATION;
@@ -97,23 +97,10 @@ fn removed_keys() -> &'static RemovedTable {
     })
 }
 
-/// The prepared JSON Schema of the sequence-document trigger, which reaches
-/// the root, every task, and every group declaration.
+/// The YAML sequence kind's prepared schema reaches the root, task, and
+/// group declarations that make up the executable grammar.
 pub(super) fn sequence_payload() -> &'static Value {
-    static PAYLOAD: OnceLock<Arc<Value>> = OnceLock::new();
-    PAYLOAD.get_or_init(|| {
-        const PATH: &str = "schemas/sequence-document.yaml";
-        if let Some(payload) = super::super::schema::shipped::registered_payload(PATH) {
-            return payload.json_schema;
-        }
-        // A refused artifact is prepared once for both grammar catalogs.
-        super::super::schema::shipped::prepare_registered()
-            .ok()
-            .and_then(|records| records.into_iter().find(|record| record.path == PATH))
-            .and_then(|record| record.payload)
-            .map(|payload| Arc::new(payload.json_schema))
-            .unwrap_or_else(|| panic!("Claudine's shipped `{PATH}` prepares"))
-    })
+    &super::super::schema::shipped::formal_sequence_kind().json_schema
 }
 
 /// Records every removal annotation in `node`, classifying its owner by the

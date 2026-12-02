@@ -157,6 +157,9 @@ impl BlockError for CompositionError {
             | CompositionError::SequenceNestedSequence { .. }
             | CompositionError::SequenceUnsupportedConstruct { .. }
             | CompositionError::SequenceUndefined { .. }
+            | CompositionError::MarkdownRowAction { .. }
+            | CompositionError::MarkdownSequenceWithoutAction { .. }
+            | CompositionError::ListNotRunnable { .. }
             | CompositionError::SequenceTaskPromptLaunch { .. }
             | CompositionError::SequenceStepNotExecutable { .. }
             | CompositionError::SequenceGroupCatalogLookup { .. }
@@ -583,6 +586,9 @@ impl Diagnostic for CompositionError {
             }
             CompositionError::CompletionBodyUnchanged { .. } => "composition.body_unchanged",
             CompositionError::LifecycleEditFailed { .. } => "composition.lifecycle_edit_failed",
+            CompositionError::MarkdownRowAction { .. } => "composition.markdown_row_action",
+            CompositionError::MarkdownSequenceWithoutAction { .. } => "composition.markdown_sequence_without_action",
+            CompositionError::ListNotRunnable { .. } => "composition.list_not_runnable",
             CompositionError::SequenceUndefined { .. } => "composition.sequence_undefined",
             CompositionError::SequenceSourceShape { .. } => "composition.sequence_shape",
             CompositionError::SequenceTaskOptionInvalid { .. } => "composition.task_option_invalid",
@@ -729,6 +735,22 @@ impl Diagnostic for CompositionError {
         let mut base = null_detail_for(self.code());
 
         match self {
+            CompositionError::MarkdownRowAction { document, source_path, property, row, name, .. } => {
+                base["document"] = json!(biscuit_file::to_forward_slash_string(document));
+                base["source"] = json!(biscuit_file::to_forward_slash_string(source_path));
+                base["property"] = json!(property);
+                base["row"] = json!(row);
+                base["name"] = json!(name);
+            }
+            CompositionError::MarkdownSequenceWithoutAction { site } => {
+                base["document"] = json!(site.file.as_deref().map(biscuit_file::to_forward_slash_string));
+                base["property"] = json!("sequence");
+            }
+            CompositionError::ListNotRunnable { site, related } => {
+                base["source"] = json!(site.file.as_deref().map(biscuit_file::to_forward_slash_string));
+                base["document"] = json!(related.as_deref().and_then(|site| site.file.as_deref()).map(biscuit_file::to_forward_slash_string));
+                base["property"] = json!(related.as_deref().and_then(|site| site.property.as_deref()));
+            }
             CompositionError::SequenceSourceShape { actual_type, .. } => {
                 base["actual_type"] = json!(actual_type);
             }

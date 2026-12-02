@@ -152,3 +152,14 @@ fn frontmatter_text<'t>(file: &Path, text: &'t str) -> Option<(&'t str, usize)> 
     let end = rest.find("\n---").map_or(rest.len(), |index| index + 1);
     Some((&rest[..end], 2))
 }
+
+
+/// Identity of a sequence state diagnostic across planning and reporting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SequenceStateFinding {
+    pub(super) code: &'static str,
+    pub(super) site: SequenceSite,
+    pub(super) related: Option<SequenceSite>,
+    pub(super) row: Option<usize>,
+    pub(super) property: Option<String>,
+}

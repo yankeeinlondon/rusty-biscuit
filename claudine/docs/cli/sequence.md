@@ -11,14 +11,13 @@ blast_radius:
 ---
 # Claudine's `sequence` command
 
-`claudine sequence` runs a document whose frontmatter has a `sequence:` list,
-one step at a time. Each step composes and runs one unit of work, such as a
-prompt document, a shell command, or a group of tasks. Later steps can read
-what earlier steps produced.
+`claudine sequence` runs the action of a Markdown document once for each
+state row. A YAML sequence dispatches its tasks in order, including prompt
+documents, commands, and groups. Later steps can read earlier outputs.
 
-This page covers the command: how to call it, how it chooses providers, and
-its flags. How steps, tasks, state, groups, and `seq.outputs` behave is in
-[Sequences](../topics/flow-control/sequences.md).
+Use this page for invocation and flags. The
+[Sequences guide](claudine/docs/topics/flow-control/sequences.md) covers
+state sources, YAML calls, and `seq.outputs`.
 
 ## Usage
 

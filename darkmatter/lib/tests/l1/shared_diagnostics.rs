@@ -70,6 +70,7 @@ fn a_category_3_call_composes_with_a_located_warning() {
         reference_details: None,
         data_location: None,
         grants_needed: None,
+        detail: None,
         schema_default: None,
         related: Vec::new(),
         hint: None,

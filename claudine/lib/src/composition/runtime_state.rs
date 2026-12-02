@@ -75,6 +75,23 @@ pub struct RuntimeSnapshot {
     pub proxy_chain: Vec<std::path::PathBuf>,
 }
 
+pub(crate) struct IsolatedMutations<'a> {
+    runtime: &'a RuntimeState,
+    withheld: FrontmatterMap,
+}
+
+impl Drop for IsolatedMutations<'_> {
+    fn drop(&mut self) {
+        if self.withheld.is_empty() {
+            return;
+        }
+        let mut inner = self.runtime.inner.lock().expect(POISONED);
+        for (key, value) in std::mem::take(&mut self.withheld) {
+            inner.mutations.entry(key).or_insert(value);
+        }
+    }
+}
+
 /// The shared runtime cell. See the [module docs](self).
 ///
 /// Interior mutability is a `Mutex` rather than a `RefCell` because a parallel
@@ -148,6 +165,16 @@ impl RuntimeState {
         let mut inner = self.inner.lock().expect(POISONED);
         inner.mutations = mutations;
         inner.outputs.truncate(outputs);
+    }
+
+    /// Withhold inherited writes whose keys are isolated at a document call.
+    /// The caller's writes are restored unless the child writes that key.
+    pub(crate) fn isolate_mutations(&self, keys: &BTreeSet<String>) -> IsolatedMutations<'_> {
+        let mut inner = self.inner.lock().expect(POISONED);
+        let withheld = keys.iter().filter_map(|key| {
+            inner.mutations.shift_remove(key).map(|value| (key.clone(), value))
+        }).collect();
+        IsolatedMutations { runtime: self, withheld }
     }
 
     /// Swap in a lexical accumulator without undoing child mutations, and

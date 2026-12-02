@@ -1442,6 +1442,22 @@ The original walk supplies the candidates and the first graph refusal.
 
 ## Container grammar boundary
 
+Markdown sequences run their document action for each state. The authored
+admission and state-key checks live in `sequence/states.rs`. Source role is
+chosen separately from file format in `sequence/source.rs`: whole
+`kind: sequence` documents and unkinded `sequence:` wrappers preserve
+executable dispatch, while selections read projected state rows. A YAML
+`prompt:` or `sequence:` call into Markdown carries the captured child
+document and its action mode through `PreflightSequence`. The format 4
+manifest's `markdown-sequence-states` descriptor is generated from the
+task-key and diagnostic catalogs. The passive planner retains authored
+findings if the same list's values are deferred, and gives one checked task
+identity to all errors on the same row. `CompositionError::sequence_state_finding`
+is shared by recovery and CLI reporting. The editor consumes the descriptor
+through `HostView` and the existing guarded local observation worker. It
+publishes the same payload on the referring key and the observed token
+when both buffers are open, and discards the observation on input changes.
+
 There are eight executables (`ExecutableField::ALL`). `compose:` and
 `inline-compose:` are Markdown-only `prompt:` arms with a forced mode. Their
 targets, and `prompt:`'s, are plain file references

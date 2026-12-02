@@ -12,6 +12,7 @@
 //!
 //! User documentation: `darkmatter/docs/topics/loading-data.md`.
 
+pub mod reference;
 pub mod authority;
 pub mod declaration;
 pub mod error;
@@ -32,6 +33,20 @@ pub use shape::{ListFacts, row_shape, rows_shape};
 pub use render::{
     FieldOrigin, ListCaller, ListFailure, OriginKind, PreparedList, RecoveredList, RenderOptions, RenderedList, RenderedRow,
 };
+
+/// The registered keys a row or template explicitly supplies, including null
+/// values. Prefer authored key order and append new keys in mapping order.
+pub fn present_keys<'a>(
+    mapping: &'a serde_json::Map<String, serde_json::Value>,
+    authored_order: &[String],
+    registered: &[&str],
+) -> Vec<&'a str> {
+    authored_order.iter().filter_map(|key| mapping.get_key_value(key).map(|(key, _)| key))
+        .chain(mapping.keys().filter(|key| !authored_order.contains(key)))
+        .map(String::as_str)
+        .filter(|key| registered.contains(key))
+        .collect()
+}
 
 #[cfg(test)]
 mod tests;

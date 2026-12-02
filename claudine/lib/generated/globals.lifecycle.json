@@ -242,6 +242,31 @@
       ]
     },
     {
+      "code": "composition.list_not_runnable",
+      "detail": [
+        "source",
+        "document",
+        "property"
+      ]
+    },
+    {
+      "code": "composition.markdown_row_action",
+      "detail": [
+        "document",
+        "source",
+        "property",
+        "row",
+        "name"
+      ]
+    },
+    {
+      "code": "composition.markdown_sequence_without_action",
+      "detail": [
+        "document",
+        "property"
+      ]
+    },
+    {
       "code": "composition.missing_properties",
       "detail": [
         "missing",

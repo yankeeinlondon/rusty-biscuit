@@ -1,0 +1,13 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: human.stderr
+---
+Dry run of review.md (no commands run)
+
+review.md
+  ✗ Markdown sequence declares no prompt source
+      at review.md:3:1
+      hint: Add a body, prologue, epilogue, or an inline prompt to run
+            for each row.
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 0 of 0 tasks.

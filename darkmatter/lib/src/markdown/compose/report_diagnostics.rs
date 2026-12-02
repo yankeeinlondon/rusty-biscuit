@@ -292,6 +292,7 @@ pub fn reference_issue_legacy_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
         }),
         data_location: None,
         grants_needed: None,
+        detail: None,
         schema_default: None,
         related: Vec::new(),
         hint: None,
@@ -663,6 +664,7 @@ fn failure_diagnostics(leaf: &MarkdownError) -> Vec<Diagnostic> {
                         data_location: expression.and_then(|expression| expression.data),
                         grants_needed: None,
                         related: Vec::new(),
+                        detail: None,
                         schema_default: problem
                             .default
                             .as_ref()
@@ -1321,6 +1323,7 @@ fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
         },
         data_location: None,
         grants_needed: None,
+        detail: None,
         schema_default: None,
         related: Vec::new(),
         hint: None,
@@ -1945,6 +1948,7 @@ fn unlocated(code: &str, severity: Severity, message: String) -> Diagnostic {
         reference_details: None,
         data_location: None,
         grants_needed: None,
+        detail: None,
         schema_default: None,
         related: Vec::new(),
         hint: None,

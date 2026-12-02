@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use biscuit_file::{FileReference, FileReferenceKind, FileResolutionContext, PathIdentity};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use simplified_schema::yaml_documents::{LoadedYaml, load_yaml_document, locating_problem};
 use simplified_schema::{SchemaError, SimplifiedSchema, ValidationFailure, ValidationProblem};
 
@@ -161,6 +161,39 @@ fn describe(problem: &ValidationProblem) -> String {
 
 // ── formats 3 and 4 ─────────────────────────────────────────────────────────
 
+/// A host's authored Markdown sequence state contract.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct MarkdownSequenceStates {
+    /// Keys that dispatch an action in the host's executable grammar.
+    pub action_keys: Vec<String>,
+    /// Task options reserved from the state row.
+    pub task_option_keys: Vec<String>,
+    /// The host's error codes and the shape of each detail object.
+    pub errors: BTreeMap<String, BTreeMap<String, SequenceDetailField>>,
+}
+
+/// The shape of one value in a sequence diagnostic's detail object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SequenceDetailField {
+    /// The type of the value when known.
+    #[serde(rename = "type")]
+    pub value_type: SequenceDetailType,
+    /// Whether the diagnostic may carry null for an unavailable value.
+    pub optional: bool,
+}
+
+/// Supported sequence diagnostic detail value types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SequenceDetailType {
+    /// A name, property, or file path.
+    String,
+    /// A row ordinal.
+    Number,
+}
+
 /// A format 3 or 4 manifest the shipped contract accepted. Every field is
 /// required by the schema, so none is defaulted here.
 #[derive(Debug, Deserialize)]
@@ -173,6 +206,8 @@ struct ManifestCurrent {
     version: String,
     files: Vec<String>,
     lifecycle: String,
+    #[serde(rename = "markdown-sequence-states")]
+    markdown_sequence_states: Option<MarkdownSequenceStates>,
     digests: BTreeMap<String, String>,
 }
 
@@ -211,6 +246,7 @@ pub(super) struct Manifest {
     /// formats 3 and 4, whose catalogs are `files` and whose companions are
     /// derived.
     pub previous_pairs: Vec<(String, String)>,
+    pub markdown_sequence_states: Option<MarkdownSequenceStates>,
     pub digests: BTreeMap<String, String>,
 }
 
@@ -253,6 +289,12 @@ pub(super) fn read(path: &Path, bytes: Vec<u8>) -> Result<ReadManifest, Manifest
             format!("the manifest is not a `{HOST_MANIFEST_TYPE}` manifest: {error}"),
         ))
     })?;
+    if accepted.format_version != 4 && accepted.markdown_sequence_states.is_some() {
+        return Err(ManifestRefusal::Invalid(refusal(
+            path, locate(&loaded, &text, &["markdown-sequence-states"]),
+            "markdown-sequence-states requires host registration format 4".into(),
+        )));
+    }
     let manifest = Manifest {
         format_version: accepted.format_version,
         host: accepted.host,
@@ -261,6 +303,7 @@ pub(super) fn read(path: &Path, bytes: Vec<u8>) -> Result<ReadManifest, Manifest
         lifecycle: accepted.lifecycle,
         previous_pairs: Vec::new(),
         digests: accepted.digests,
+        markdown_sequence_states: accepted.markdown_sequence_states,
     };
     Ok(ReadManifest { text, loaded, manifest })
 }
@@ -293,6 +336,7 @@ pub(super) fn read_for_cleanup(path: &Path, bytes: Vec<u8>) -> Result<ReadManife
         lifecycle: previous.lifecycle,
         previous_pairs: previous.functions.into_iter().map(|pair| (pair.catalog, pair.facts)).collect(),
         digests: previous.digests,
+        markdown_sequence_states: None,
     };
     Ok(ReadManifest { text, loaded, manifest })
 }

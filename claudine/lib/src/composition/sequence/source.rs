@@ -183,7 +183,7 @@ pub(crate) fn plan_referenced_sequence(
     document_fail_fast: bool,
     options: &SequenceSourceOptions<'_>,
 ) -> Result<SequencePlan, CompositionError> {
-    plan_referenced(reference, path, document, orders, invocation_path, frontmatter, document_fail_fast, options, false)
+    plan_referenced(reference, path, document, orders, invocation_path, frontmatter, document_fail_fast, options, false, &mut Vec::new())
         .map(|(recovered, _)| recovered.plan)
 }
 
@@ -204,8 +204,9 @@ pub(crate) fn plan_referenced_sequence_recovering(
     frontmatter: &dyn DocumentFrontmatter,
     document_fail_fast: bool,
     options: &SequenceSourceOptions<'_>,
+    independent: &mut Vec<CompositionError>,
 ) -> Result<(super::normalize::RecoveredPlan, Vec<Value>), CompositionError> {
-    plan_referenced(reference, path, document, orders, invocation_path, frontmatter, document_fail_fast, options, true)
+    plan_referenced(reference, path, document, orders, invocation_path, frontmatter, document_fail_fast, options, true, independent)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -219,6 +220,7 @@ fn plan_referenced(
     document_fail_fast: bool,
     options: &SequenceSourceOptions<'_>,
     recover: bool,
+    independent: &mut Vec<CompositionError>,
 ) -> Result<(super::normalize::RecoveredPlan, Vec<Value>), CompositionError> {
     let format = SourceFormat::for_path(path);
 
@@ -233,12 +235,23 @@ fn plan_referenced(
         });
     }
 
+    let role = options.owner.map_or(SequenceSourceRole::ExecutableTasks, |owner| {
+        SequenceSourceRole::for_path(&owner.resolved_path)
+    });
+    let formal = role.formal(document, reference);
+    if role == SequenceSourceRole::ExecutableTasks && is_whole_reference(reference) {
+        reject_list_dispatch(document, path, options.reference_text, invocation_path, "sequence")?;
+    }
+    if !formal && let Some(owner) = options.owner && role == SequenceSourceRole::MarkdownStates
+        && super::states::markdown_action(owner).is_none()
+    {
+        return Err(super::states::missing_action(owner));
+    }
     if is_list_document(document, reference, path) {
         let root = document.as_object().expect("a list document has an object root");
-        return plan_list_document(root, path, invocation_path, frontmatter, document_fail_fast, options, recover);
+        return plan_list_document(root, path, invocation_path, frontmatter, &orders, document_fail_fast, options, recover, independent);
     }
 
-    let formal = is_formal_sequence(document, reference);
     let list_property = reference.offset.as_deref().unwrap_or("");
     // The data layer does not know the file it reads items from.
     let located = |error: CompositionError| error.locate_sequence(path, list_property, None);
@@ -260,6 +273,12 @@ fn plan_referenced(
         );
         let keys = formal::formal_keys(root, path)?;
         let own = super::document::owner_values(&authored, &keys, options, Some(path), || {
+            if data::is_markdown(path)
+                && let Some(sources) = options.sources
+                && let Some(source) = sources.captured_document(path)?.markdown_source(path)
+            {
+                return Ok(std::borrow::Cow::Owned(source));
+            }
             whole_document_source(path, root, &orders).map(std::borrow::Cow::Owned)
         })?;
         // Only the document's own values and the caller's inputs: the
@@ -292,11 +311,24 @@ fn plan_referenced(
         list: list_property.to_string(),
         operator: reference.operator.clone(),
     };
+    let failures = if role == SequenceSourceRole::MarkdownStates {
+        let order = list_property.split('.').filter(|segment| !segment.is_empty())
+            .fold(AuthoredOrder::at_root(orders), |order, segment| order.child(segment));
+        super::states::StateKeys {
+            document: invocation_path, source: path, property: list_property, order, reference: Some(reference),
+            source_text: options.reference_text, owner_text: options.owner.map(|owner| owner.original_text.as_str()),
+        }.rows(&items)
+    } else {
+        Vec::new()
+    };
     if recover {
-        let recovered = super::normalize::normalize_plan_recovering_at(
-            &items, source, invocation_path, document_fail_fast, list_property,
+        let recovered = super::normalize::normalize_plan_with_refusals(
+            &items, source, invocation_path, document_fail_fast, list_property, failures,
         );
         return Ok((recovered, items));
+    }
+    if let Some(failure) = failures.into_iter().next() {
+        return Err(failure.error);
     }
     let plan = normalize_plan_at(&items, source, invocation_path, document_fail_fast, list_property)?;
     Ok((super::normalize::RecoveredPlan::whole(plan), Vec::new()))
@@ -341,6 +373,52 @@ fn line_delimited_label(path: &Path) -> String {
         Some(ext) if ext.eq_ignore_ascii_case("ndjson") => "NDJSON".to_string(),
         _ => "JSONL".to_string(),
     }
+}
+
+/// Whether a source is a whole-file reference.
+pub(super) fn is_whole_reference(reference: &SequenceReference) -> bool {
+    reference.offset.is_none() && reference.operator.is_none()
+}
+
+/// How the caller consumes the referenced source.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SequenceSourceRole {
+    MarkdownStates,
+    ExecutableTasks,
+}
+
+impl SequenceSourceRole {
+    pub(super) fn for_path(path: &Path) -> Self {
+        if data::is_markdown(path) { Self::MarkdownStates } else { Self::ExecutableTasks }
+    }
+
+    pub(super) fn formal(self, document: &Value, reference: &SequenceReference) -> bool {
+        if self == Self::ExecutableTasks {
+            return is_formal_sequence(document, reference);
+        }
+        is_whole_reference(reference)
+            && match document.get("kind") {
+                Some(Value::String(kind)) => kind == "sequence",
+                None | Some(Value::Null) => document.get("sequence").is_some(),
+                _ => false,
+            }
+    }
+}
+
+pub(super) fn list_not_runnable(path: &Path, text: Option<&str>, related: Option<SequenceSite>) -> CompositionError {
+    CompositionError::ListNotRunnable {
+        site: Box::new(super::states::site_for_pointer(path, text, "kind", "/kind", true)),
+        related: related.map(Box::new),
+    }
+}
+
+pub(super) fn reject_list_dispatch(
+    document: &Value, path: &Path, text: Option<&str>, origin: &Path, property: &str,
+) -> Result<(), CompositionError> {
+    if declares_list_kind(document) {
+        return Err(list_not_runnable(path, text, Some(SequenceSite::at(origin, property))));
+    }
+    Ok(())
 }
 
 /// A document is a *formal* sequence when its root carries `sequence:` and the
@@ -450,7 +528,7 @@ pub(crate) fn expression_failure(error: CompositionError, path: &Path) -> Compos
 
 /// An RFC 6901 `pointer` as the dotted property a sequence site names
 /// (`/list/1/name` is `list[1].name`); the root pointer names none.
-fn pointer_property(pointer: &str) -> String {
+pub(super) fn pointer_property(pointer: &str) -> String {
     let mut property = String::new();
     for token in pointer.split('/').skip(1) {
         let token = token.replace("~1", "/").replace("~0", "~");
@@ -485,74 +563,121 @@ fn pointer_property(pointer: &str) -> String {
 /// [`CompositionError::SchemaSlotFailed`] for a declaration slot whose read
 /// was refused, and another expression outcome in its own channel as
 /// [`CompositionError::SequenceExpressionFailed`].
+#[allow(clippy::too_many_arguments)]
 fn plan_list_document(
     root: &Map<String, Value>,
     path: &Path,
     invocation_path: &Path,
     caller: &dyn DocumentFrontmatter,
+    orders: &Arc<darkmatter::markdown::MappingOrders>,
     document_fail_fast: bool,
     options: &SequenceSourceOptions<'_>,
     recover: bool,
+    independent: &mut Vec<CompositionError>,
 ) -> Result<(super::normalize::RecoveredPlan, Vec<Value>), CompositionError> {
     use darkmatter::markdown::lists::{
         ListCaller, ListDeclaration, ListKind, PreparedList, RenderOptions, structural_findings,
     };
     let file_resolution_context = options.file_resolution_context();
-    // The file's shape is judged before anything is evaluated; a recovering
-    // read leaves a row's own failure to the render, which sets it aside.
-    if let Some(finding) = structural_findings(root, path, &ListKind::Builtin)
-        .into_iter()
-        .find(|finding| !recover || !finding.is_recoverable())
-    {
-        return Err(list_error(finding));
-    }
-    let declaration = ListDeclaration::from_document(root, path, &ListKind::Builtin).map_err(list_error)?;
-    let mut resolution = crate::composition::document_expression_resolution_context(
-        invocation_path, options.compose_context, file_resolution_context, None,
-    )?;
-    if let Some(session) = options.slot_session() {
-        resolution = resolution.with_slot_session(std::sync::Arc::clone(session));
-    }
-    // A caller file value the invoking document prepared keeps its caller's
-    // origin, as the document's own composition reads it.
-    if let Some(origins) = caller.caller_file_origins() {
-        resolution = resolution.with_caller_file_origins(origins);
-    }
-    let lookup = SourceExpressionLookup::new(caller, file_resolution_context, invocation_path);
-    let caller = ListCaller::new(&lookup, &resolution)
-        .with_isolated(caller_isolated_keys(invocation_path, file_resolution_context))
-        .with_document(invocation_path);
-    let prepared = PreparedList::prepare(declaration, &caller).map_err(|failure| list_failure(failure, path))?;
-    // A list document is data it shares with `load_data`, so its rows are
-    // judged with no run field laid over them: the run's token is attached
-    // only to the plan, after the boundary (the formal sequence routes keep
-    // the legacy `sequence_id` view).
-    let render = RenderOptions::default();
-    let (rendered, failures) = if recover {
-        let recovered = prepared.render_recovering(&caller, &render).map_err(|failure| list_failure(failure, path))?;
-        (recovered.list, recovered.failures)
-    } else {
-        (prepared.render(&caller, &render).map_err(|failure| list_failure(failure, path))?, Vec::new())
+    let rows_property = darkmatter::markdown::lists::policy::BUILTIN_ROWS_PROPERTY;
+    let order = AuthoredOrder::at_root(Arc::clone(orders));
+    let keys = super::states::StateKeys {
+        document: invocation_path, source: path, property: rows_property, order: order.child(rows_property), reference: None,
+        source_text: options.reference_text, owner_text: options.owner.map(|owner| owner.original_text.as_str()),
     };
-    let rows_property = prepared.declaration().source().rows_key().to_string();
-    let source = SequenceSource::DataFile { path: path.to_path_buf(), list: rows_property.clone(), operator: None };
-    let mut recovered = super::normalize::plan_rendered_rows(
-        rendered.rows(),
-        source,
-        path,
-        document_fail_fast,
-        &rows_property,
-        super::normalize::allocate_sequence_id(invocation_path),
-        recover,
-    )?;
-    if !failures.is_empty() {
-        recovered.failures.extend(failures.into_iter().map(|error| super::normalize::ItemFailure {
-            index: error.row().map_or(0, |row| row.saturating_sub(1)),
-            error: list_error(error),
-        }));
-        recovered.failures.sort_by_key(|failure| failure.index);
+    let mut template_failures = keys.template(root.get("template"), &order.child("template")).into_iter();
+    let mut state_failures = root.get(rows_property).and_then(Value::as_array)
+        .map_or_else(Vec::new, |items| keys.rows(items));
+    if let Some(error) = template_failures.next() {
+        if recover {
+            independent.extend(template_failures);
+            independent.extend(state_failures.into_iter().map(|failure| failure.error));
+        }
+        return Err(error);
     }
-    let authored = if recover { prepared.declaration().rows().to_vec() } else { Vec::new() };
+    if !recover && !state_failures.is_empty() {
+        return Err(state_failures.remove(0).error);
+    }
+    let result = (|| {
+        // The file's shape is judged before anything is evaluated; a recovering
+        // read leaves a row's own failure to the render, which sets it aside.
+        if let Some(finding) = structural_findings(root, path, &ListKind::Builtin)
+            .into_iter()
+            .find(|finding| !recover || !finding.is_recoverable())
+        {
+            return Err(list_error(finding));
+        }
+        let declaration = ListDeclaration::from_document(root, path, &ListKind::Builtin).map_err(list_error)?;
+        let prepared_values = match options.owner {
+            Some(owner) => match super::list_caller_values(owner, &caller.to_object(), options) {
+                Ok(values) => values,
+                // The recovering walk reports an owner's own preparation
+                // refusal separately. The list can still read its authored state.
+                Err(_) if recover => None,
+                Err(error) => return Err(error),
+            },
+            None => None,
+        };
+        let caller: &dyn DocumentFrontmatter = prepared_values.as_ref().map_or(caller, |values| values);
+        let mut resolution = crate::composition::document_expression_resolution_context(
+            invocation_path, options.compose_context, file_resolution_context, None,
+        )?;
+        if let Some(session) = options.slot_session() {
+            resolution = resolution.with_slot_session(std::sync::Arc::clone(session));
+        }
+        // A caller file value the invoking document prepared keeps its caller's
+        // origin, as the document's own composition reads it.
+        if let Some(origins) = caller.caller_file_origins() {
+            resolution = resolution.with_caller_file_origins(origins);
+        }
+        let lookup = SourceExpressionLookup::new(caller, file_resolution_context, invocation_path);
+        let caller = ListCaller::new(&lookup, &resolution)
+            .with_isolated(options.owner.map_or_else(
+                || caller_isolated_keys(invocation_path, file_resolution_context),
+                |owner| crate::composition::schema::document_isolated_keys(&owner.markdown, invocation_path, file_resolution_context),
+            ))
+            .with_document(invocation_path);
+        let prepared = PreparedList::prepare(declaration, &caller).map_err(|failure| list_failure(failure, path))?;
+        // A list document is data it shares with `load_data`, so its rows are
+        // judged with no run field laid over them: the run's token is attached
+        // only to the plan, after the boundary (the formal sequence routes keep
+        // the legacy `sequence_id` view).
+        let render = RenderOptions::default().excluding_ordinals(state_failures.iter().map(|failure| failure.index));
+        let (rendered, failures) = if recover {
+            let recovered = prepared.render_recovering(&caller, &render).map_err(|failure| list_failure(failure, path))?;
+            (recovered.list, recovered.failures)
+        } else {
+            (prepared.render(&caller, &render).map_err(|failure| list_failure(failure, path))?, Vec::new())
+        };
+        let rows_property = prepared.declaration().source().rows_key().to_string();
+        let source = SequenceSource::DataFile { path: path.to_path_buf(), list: rows_property.clone(), operator: None };
+        let mut recovered = super::normalize::plan_rendered_rows(
+            rendered.rows(),
+            source,
+            path,
+            document_fail_fast,
+            &rows_property,
+            super::normalize::allocate_sequence_id(invocation_path),
+            recover,
+        )?;
+        if !failures.is_empty() {
+            recovered.failures.extend(failures.into_iter().map(|error| super::normalize::ItemFailure {
+                index: error.row().map_or(0, |row| row.saturating_sub(1)),
+                error: list_error(error),
+            }));
+        }
+        let authored = if recover { prepared.declaration().rows().to_vec() } else { Vec::new() };
+        Ok((recovered, authored))
+    })();
+    let (mut recovered, authored) = match result {
+        Ok(result) => result,
+        Err(error) => {
+            independent.extend(state_failures.into_iter().map(|failure| failure.error));
+            return Err(error);
+        }
+    };
+    recovered.failures.append(&mut state_failures);
+    recovered.failures.sort_by_key(|failure| failure.index);
     Ok((recovered, authored))
 }
 
@@ -579,7 +704,7 @@ pub(crate) fn caller_isolated_keys(
 /// A whole referenced document supplies authored rows. Source strings are
 /// interpreted only at the invocation root.
 pub(super) fn formal_sequence_items<'a>(root: &'a Map<String, Value>, path: &Path) -> Result<&'a [Value], CompositionError> {
-    let list = &root["sequence"];
+    let list = root.get("sequence").unwrap_or(&Value::Null);
     list.as_array().map(Vec::as_slice).ok_or_else(|| CompositionError::SequenceSourceShape {
         actual_type: super::super::json_util::json_type_name(list),
         list_only: true,
@@ -604,7 +729,7 @@ fn select_items(
         return data::expect_list(document, None);
     };
 
-    if formal {
+    if formal && root.contains_key("sequence") {
         return formal_sequence_items(root, path).map(<[_]>::to_vec);
     }
 
@@ -641,6 +766,7 @@ fn apply_source_operator(
     data::apply_operator(items, operator, &|expression, item| {
         let lookup = SourceExpressionLookup::new(frontmatter, options.file_resolution_context(), invocation_path)
             .with_item(item)
+            .with_compose_context(options.compose_context)
             .with_slot_session(options.slot_session());
         super::expr::evaluate_whole(expression, &lookup).map_err(|error| expression_failure(error, invocation_path))
     })

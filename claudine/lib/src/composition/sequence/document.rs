@@ -220,7 +220,7 @@ pub(crate) fn prepared_owner_values<'s>(
     let Some(context) = options.compose_context else { return Ok(None) };
     let mut prepare = PrepareOptions::new(options.file_resolution_context.clone());
     if let Some(layers) = options.caller_layers {
-        prepare = layers.apply_to(prepare);
+        prepare = layers.apply_to(prepare).resolving_document_from(options.file_resolution_context.clone());
     }
     if let (Some(invocation), Some(path)) = (options.invocation, referenced) {
         prepare = prepare.resolving_document_from(owner_resolution(invocation, path)?);
@@ -228,7 +228,8 @@ pub(crate) fn prepared_owner_values<'s>(
     prepare.prepared_context = Some(context.clone());
     prepare.defer_schema_verdict = true;
     let source = source()?;
-    Ok(Some(prepare_sequence_document_values(&source, prepare, CompositionMode::ChainedDocument)?.into()))
+    let mode = super::states::markdown_action(&source).unwrap_or(CompositionMode::ChainedDocument);
+    Ok(Some(prepare_sequence_document_values(&source, prepare, mode)?.into()))
 }
 
 /// The file-resolution context of the referenced owner at `path`, derived as

@@ -150,6 +150,7 @@ pub struct PropertyView {
     /// such a call has no entry in [`Self::calls`]; unlike observed values,
     /// these facts also type diagnostics.
     pub list_facts: darkmatter::markdown::lists::ListFacts,
+    pub(crate) sequence: crate::overlay::sequence_states::SequenceObservation,
 }
 
 impl PropertyView {
@@ -764,9 +765,9 @@ pub(crate) fn run_job(job: SlotJob) -> SlotResult {
         let error = if job.templated { job.pinned_error.clone() } else { error };
         (served, error, job.pinned_reads.clone())
     };
-    let properties = (!job.property_sites.is_empty() && !job.cancel.load(Ordering::Acquire)).then(|| {
+    let properties = if !job.cancel.load(Ordering::Acquire) {
         observe(&job, &session, bundle.as_ref())
-    });
+    } else { None };
     let canceled = job.cancel.load(Ordering::Acquire) || properties.as_ref().is_some_and(|view| view.observations.canceled);
     let mut reads = slot_reads.clone();
     if !resolves || properties.is_some() {
@@ -812,12 +813,17 @@ pub(crate) fn run_job(job: SlotJob) -> SlotResult {
 /// Observes `job`'s properties with `session` and judges the eligible
 /// observed values against `bundle`'s effective schema (no verdict without
 /// one: the observations still type completion and hover).
-fn observe(job: &SlotJob, session: &Arc<SlotSession>, bundle: Option<&crate::overlay::schema::SchemaBundle>) -> PropertyView {
+fn observe(job: &SlotJob, session: &Arc<SlotSession>, bundle: Option<&crate::overlay::schema::SchemaBundle>) -> Option<PropertyView> {
     let markdown: darkmatter::markdown::Markdown = job.text.as_str().into();
     let seed = match darkmatter::markdown::schemas::frontmatter_as_json(&markdown) {
         serde_json::Value::Object(map) => map,
         _ => serde_json::Map::new(),
     };
+    let has_sequence = job.registered_hosts.is_some()
+        && seed.get("sequence").and_then(serde_json::Value::as_str).is_some();
+    if job.property_sites.is_empty() && !has_sequence {
+        return None;
+    }
     let request = ObserveRequest {
         document: job.path.clone(),
         context: job.context.clone(),
@@ -854,7 +860,7 @@ fn observe(job: &SlotJob, session: &Arc<SlotSession>, bundle: Option<&crate::ove
         Some(bundle) if !replacements.is_empty() => {
             let mut verdicts = bundle
                 .effective
-                .validate_observed_frontmatter(&serde_json::Value::Object(seed), &replacements)
+                .validate_observed_frontmatter(&serde_json::Value::Object(seed.clone()), &replacements)
                 .properties;
             verdicts.retain(|key, _| eligible.contains(key));
             verdicts
@@ -875,7 +881,24 @@ fn observe(job: &SlotJob, session: &Arc<SlotSession>, bundle: Option<&crate::ove
             shapes.insert(site.key.clone(), rows.clone());
         }
     }
-    PropertyView { observations, eligible, verdicts, shapes, origins, calls, list_facts }
+    let sequence = {
+        use darkmatter::config::registration::{HostSelection, select};
+        use crate::overlay::sequence_states;
+
+        let root = serde_json::Value::Object(request.seed);
+        if sequence_states::has_literal_source(&root)
+            && let HostSelection::Registered(profile) =
+                select(job.registered_hosts.as_deref(), &root, Some(&job.path), &job.context).selection
+            && let serde_json::Value::Object(root) = root
+        {
+            simplified_schema::resolve::buffers::with(&job.buffers, || {
+                sequence_states::observe_markdown(&job.path, &job.text, &root, &profile, &job.context, session, job.dispatched.0)
+            })
+        } else {
+            sequence_states::SequenceObservation::default()
+        }
+    };
+    Some(PropertyView { observations, eligible, verdicts, shapes, origins, calls, list_facts, sequence })
 }
 
 /// The rows type of `expression` when it is, inside any parentheses, one

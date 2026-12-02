@@ -1781,6 +1781,12 @@ catalog; the authored file never contains it:
 | `execution-only-keys` | the generated fields only a run supplies: `sequence_id`, `run_id`, `previous`, `next`, `outputs`. A data read has none, so a `$state` that requires one fails `load_data` with `dm.list.state` and `err.detail.reason` `execution_only` |
 | `reserved-template-keys` | `group`, `loop`, `$state`, `template`, `default-values`, `$schema`: what a `template` may not supply beyond the reserved keys |
 
+Format 4 also publishes a `markdown-sequence-states` descriptor in the
+manifest. It carries the executable and task-option key catalogs and the
+types of the corresponding diagnostic details. The Markdown trigger reads
+its state types from `markdown-sequence-state.yaml`. The whole-YAML
+sequence and task kinds keep their executable types in `sequence.yaml`.
+
 Only `claudine registrations publish` (and `just install`, which runs it)
 installs format 4. `claudine setup` and `claudine doctor --fix` keep the
 format already installed, and write format 3 into a fresh home, over a

@@ -523,6 +523,24 @@ impl CheckState {
         CheckFailure { error, finding: self.pending_finding.take(), pending: self.pending_created.take() }
     }
 
+    pub(super) fn recover_markdown_owner(
+        &mut self,
+        source: &ResolvedCompositionSource,
+        setters: &Map<String, Value>,
+        options: &SequenceSourceOptions<'_>,
+    ) -> Option<(SequencePlan, super::RecoveredItems)> {
+        let mut local = CheckState::new(self.launch_dir.as_deref());
+        let (_, plan) = root_plan(source, setters, options, &mut local);
+        for path in local.files {
+            self.note_file(&path);
+        }
+        self.documents.extend(local.documents);
+        if let Some(&slot) = self.open.last() {
+            self.tasks[slot].failures.extend(local.root_failures);
+        }
+        plan.map(|(plan, ordinals, failures)| (plan, (ordinals, failures)))
+    }
+
     fn note_file(&mut self, path: &Path) {
         if !self.files.iter().any(|file| file == path) {
             self.files.push(path.to_path_buf());
@@ -948,10 +966,19 @@ impl Loader<'_> {
         let Some(check) = self.check.as_mut() else { return };
         check.pending_finding = None;
         check.pending_created = None;
-        let slot = check.push(seed);
+        let identity = check.identity(seed.slot);
+        let slot = match check.tasks.last() {
+            Some(task) if task.site.identity == identity && task.admission_failure.is_some() => check.tasks.len() - 1,
+            _ => check.push(seed),
+        };
         let failure = check.failure(error);
         let task = &mut check.tasks[slot];
         task.admission_failure = Some(0);
+        if failure.error.sequence_state_finding().is_some_and(|identity| {
+            task.failures.iter().any(|prior| prior.error.sequence_state_finding().as_ref() == Some(&identity))
+        }) {
+            return;
+        }
         task.failures.push(failure);
     }
 
@@ -1127,6 +1154,7 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
     let SequenceCheckRequest { source, compose_context, invocation, source_context, caller_layers, launch_dir, session } = request;
     // Every evaluator the walk reaches builds its expression context under
     // this session, so an effectful function is refused, not called.
+    let request_needs_initializer_observations = session.is_none();
     let session = session.map_or_else(
         darkmatter::markdown::compose::passive::PassiveSession::new,
         darkmatter::markdown::compose::passive::PassiveSession::sharing_observations,
@@ -1143,6 +1171,31 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
         return finish(state, RootList::Unread, Err(no_discovery(&source.resolved_path)));
     }
     let resolution = source_context.file_resolution_context();
+    if let Some(initialize) = source.markdown.frontmatter().as_map().get("initialize") {
+        use darkmatter::markdown::compose::passive::DeferralReason;
+        let mut written = HashSet::new();
+        super::providers::collect_written_keys(initialize, &mut written);
+        for name in written {
+            session.defer_written(&name, DeferralReason::WrittenAtLaunch { name: name.clone() });
+        }
+        if request_needs_initializer_observations
+            && let Ok(lifecycle) = crate::composition::parse_lifecycle_config(
+                &crate::composition::prepare::frontmatter_to_value(source.markdown.frontmatter()), &source.resolved_path,
+            )
+            && let Ok(mutation_root) = crate::invocation_context::lifecycle_mutation_root(Some(invocation), resolution)
+        {
+            let created = darkmatter::lifecycle::created_files(lifecycle.stack(crate::composition::LifecycleSignal::Initialize));
+            crate::composition::initializer_writes::declare_writes(
+                &session, &created, &source.resolved_path, resolution, mutation_root,
+            );
+            let rewrites = crate::composition::initializer_writes::writes_to_document(
+                &created, &source.resolved_path, resolution, mutation_root,
+            );
+            for name in rewrites.keys {
+                session.defer_written(&name, DeferralReason::WrittenAtLaunch { name: name.clone() });
+            }
+        }
+    }
     let mut options = SequenceSourceOptions::new(resolution).with_compose_context(&compose_context).with_invocation(invocation);
     if let Some(layers) = caller_layers {
         options = options.with_caller_layers(layers);
@@ -1492,17 +1545,12 @@ fn root_plan(
     let frontmatter: Map<String, Value> = source.markdown.frontmatter().as_map().iter()
         .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value)))
         .collect();
-    // As the run, a YAML `kind: list` is judged as a list and has no steps:
-    // each structural finding, or the missing `sequence` of a valid list.
-    if let Some(findings) = super::super::direct_list_findings(source) {
-        if findings.is_empty() {
-            fail(state, CompositionError::sequence_undefined(&source.resolved_path));
-        }
-        for finding in findings {
-            fail(state, super::super::source::list_error(finding));
-        }
+    if super::super::source::declares_list_kind(&Value::Object(frontmatter.clone())) {
+        fail(state, super::super::source::list_not_runnable(&source.resolved_path, Some(&source.original_text), None));
         return (RootList::Unread, None);
     }
+    let markdown_states = super::super::data::is_markdown(&source.resolved_path);
+    let options = &options.for_owner(source);
     // A real run refuses a file with no `sequence` once it reads the plan
     // (`phase1c.rs`), so nothing beneath the root is read; a `kind: sequence`
     // file whose rows are under the retired `list:` key gets its migration
@@ -1520,17 +1568,39 @@ fn root_plan(
             return (RootList::Unread, None);
         }
     };
+    let action_missing = match super::super::states::check_action(source, &spec) {
+        Ok(()) => false,
+        Err(error) => {
+            fail(state, error);
+            true
+        }
+    };
     match spec {
         SequenceSourceSpec::Inline(items) => {
+            let mut state_failures = Vec::new();
+            if markdown_states {
+                let (template, rows) = super::super::states::inline_keys(source, &items);
+                let blocked = action_missing || !template.is_empty();
+                for error in template {
+                    fail(state, error);
+                }
+                if blocked {
+                    for failure in rows {
+                        fail(state, failure.error);
+                    }
+                    return (RootList::Unread, None);
+                }
+                state_failures = rows;
+            }
             let authored = Arc::new(frontmatter.clone());
             let recovered = formal::formal_keys(&authored, &source.resolved_path).and_then(|keys| {
                 let values = Arc::new(document::owner_values(&authored, &keys, options, None, || {
                     Ok(std::borrow::Cow::Borrowed(source))
                 })?);
-                let mut recovered = formal::render_formal_plan(
+                let mut recovered = formal::render_formal_plan_with_refusals(
                     items.clone(),
                     formal::FormalOwner { keys, declaring_path: &source.resolved_path, list_property: "sequence", values: &*values },
-                    SequenceSource::Inline, &source.resolved_path, true, options.formal_render(true),
+                    SequenceSource::Inline, &source.resolved_path, true, options.formal_render(true), &mut state_failures,
                 )?;
                 recovered.plan.document_scope = Some(Arc::new(document::SequenceDocumentScope {
                     declaring_path: source.resolved_path.clone(),
@@ -1544,6 +1614,9 @@ fn root_plan(
                 Ok(recovered) => recovered,
                 Err(error) => {
                     let list = if error.deferral_reason().is_some() { RootList::Deferred } else { RootList::Unread };
+                    for failure in state_failures {
+                        fail(state, failure.error);
+                    }
                     fail(state, error);
                     return (list, None);
                 }
@@ -1559,6 +1632,7 @@ fn root_plan(
                 .collect();
             (RootList::Read, Some((recovered.plan, recovered.ordinals, failures)))
         }
+        _ if action_missing => (RootList::Unread, None),
         SequenceSourceSpec::Shell(command) => {
             // The run refuses a blacklisted command before it could run, so
             // the check does too; any other command is not run.
@@ -1571,13 +1645,18 @@ fn root_plan(
         // which fails the whole list at its first bad item; the check reads
         // the same selected items one by one.
         SequenceSourceSpec::Expression(expression) => {
-            let items = super::super::expression_source_items(&expression, &frontmatter, &source.resolved_path, options);
+            let prepared = if markdown_states {
+                super::super::list_caller_values(source, &frontmatter, options).ok().flatten()
+            } else { None };
+            let values: &dyn super::super::expr::DocumentFrontmatter = prepared.as_ref().map_or(&frontmatter, |values| values);
+            let items = super::super::expression_source_items(&expression, values, &source.resolved_path, options);
             let items = match items {
                 Ok(items) => items,
                 Err(error) => return unread_list(state, located(error)),
             };
-            let recovered = super::super::normalize::normalize_plan_recovering_at(
-                &items, SequenceSource::Expression, &source.resolved_path, true, "sequence",
+            let failures = if markdown_states { super::super::expression_row_failures(&items, source) } else { Vec::new() };
+            let recovered = super::super::normalize::normalize_plan_with_refusals(
+                &items, SequenceSource::Expression, &source.resolved_path, true, "sequence", failures,
             );
             read_list(recovered, &items)
         }
@@ -1631,16 +1710,21 @@ fn root_plan(
                 // root's prepared values, a data operator its authored
                 // frontmatter. A root whose values do not prepare is its
                 // owner row's failure; its list then reads it as authored.
-                let list_caller = match super::super::source::is_list_document(&loaded.value, &reference, &path) {
+                let list_caller = match markdown_states && reference.operator.is_some() {
                     true => super::super::list_caller_values(source, &frontmatter, options).ok().flatten(),
                     false => None,
                 };
                 let caller: &dyn super::super::expr::DocumentFrontmatter =
                     list_caller.as_ref().map_or(&frontmatter, |caller| caller);
+                let options = SequenceSourceOptions { reference_text: loaded.text(), ..*options };
+                let mut independent = Vec::new();
                 let plan = super::super::source::plan_referenced_sequence_recovering(
                     &reference, &path, &loaded.value, Arc::clone(&orders), &source.resolved_path,
-                    caller, true, options,
+                    caller, true, &options, &mut independent,
                 );
+                for error in independent {
+                    fail(state, error);
+                }
                 if plan.is_err() && super::super::source::is_formal_sequence(&loaded.value, &reference) {
                     state.unread_root_owner = match markdown {
                         Some(markdown) => Some(ResolvedCompositionSource {

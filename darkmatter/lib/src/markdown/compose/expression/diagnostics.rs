@@ -119,6 +119,7 @@ impl ExpressionDiagnostic {
             data_location: None,
             grants_needed: None,
             schema_default: None,
+            detail: None,
             related: Vec::new(),
             hint: None,
             notes: Vec::new(),
@@ -167,6 +168,8 @@ pub struct Diagnostic {
     /// document without a line or column. `None` (and not serialized) for
     /// every other record.
     pub schema_default: Option<SchemaDefaultOrigin>,
+    /// Structured detail supplied by the registered diagnostic's producer.
+    pub detail: Option<serde_json::Value>,
     /// Other locations involved in the finding: the other declarations of a
     /// conflict, or the finding that blocked a check (`dm.check.not_checked`).
     pub related: Vec<DiagnosticRelated>,
@@ -226,6 +229,7 @@ impl Diagnostic {
             data_location: None,
             grants_needed: None,
             schema_default: None,
+            detail: None,
             related: Vec::new(),
             hint,
             notes: Vec::new(),
@@ -517,6 +521,8 @@ struct DiagnosticWire<'a> {
     grants_needed: Option<&'a [GrantNeeded]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     schema_default: Option<&'a SchemaDefaultOrigin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<&'a serde_json::Value>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     related: &'a [DiagnosticRelated],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -595,6 +601,7 @@ impl Diagnostic {
             data_location: self.data_location.as_ref(),
             grants_needed: self.grants_needed.as_deref(),
             schema_default: self.schema_default.as_ref(),
+            detail: self.detail.as_ref(),
             related: &self.related,
             hint: self.hint.as_deref(),
             notes: &self.notes,

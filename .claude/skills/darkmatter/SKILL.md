@@ -107,6 +107,14 @@ also load the `renderable` skill; for terminal components, load
 `biscuit-terminal`; for file-reference or JSON/YAML/TOML conversion work, load
 `biscuit-file`.
 
+The installed format 4 Markdown sequence descriptor is consumed in DMLS
+`overlay/sequence_states.rs`. Markdown uses `HostView` and the slot worker,
+and a whole YAML dispatch uses the installed descriptor during contract
+preparation. `SlotSession::observe_local_documents` applies the editor
+read gate and budget and records source/probe dependencies. Diagnose the
+observed token in its source buffer and relate it to the referring key.
+Read the source again through the worker whenever either revision changes.
+
 ## Composition authority
 
 `ComposeRequest` is the request authority: `ComposeOptions` (remote

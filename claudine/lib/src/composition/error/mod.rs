@@ -36,7 +36,7 @@ mod lifecycle_authoring;
 mod lifecycle_preflight;
 mod site;
 pub use empty_prompt::{InlinePromptInput, prompt_body};
-pub use site::{SequenceSite, SettingOrigin};
+pub use site::{SequenceSite, SequenceStateFinding, SettingOrigin};
 #[allow(missing_docs)]
 mod render;
 pub use render::LaunchTask;
@@ -2378,6 +2378,41 @@ pub enum CompositionError {
         site: Box<SequenceSite>,
     },
 
+    /// A Markdown sequence row or its template declares a task action.
+    #[error("Markdown sequence declares a `{property}` action{location}", location = row.map_or_else(|| " in its template".into(), |row| match name { Some(name) => format!(" on row {row} ({name})"), None => format!(" on row {row}") }))]
+    MarkdownRowAction {
+        /// The Markdown sequence consuming these states.
+        document: PathBuf,
+        /// The file contributing the row or template.
+        source_path: PathBuf,
+        /// The authored action key.
+        property: String,
+        /// The one-based ordinal, absent for a template.
+        row: Option<usize>,
+        /// The row's authored string name, when available.
+        name: Option<String>,
+        /// The action key or source expression.
+        site: Box<SequenceSite>,
+        /// The other end of a file reference, when available.
+        related: Option<Box<SequenceSite>>,
+    },
+
+    /// A Markdown sequence has no authored prompt source to run for its rows.
+    #[error("Markdown sequence declares no prompt source")]
+    MarkdownSequenceWithoutAction {
+        /// The authored sequence declaration.
+        site: Box<SequenceSite>,
+    },
+
+    /// A data list was dispatched as an executable.
+    #[error("a whole `kind: list` document cannot run as an executable")]
+    ListNotRunnable {
+        /// The resolved list's kind declaration.
+        site: Box<SequenceSite>,
+        /// The authoring document and its dispatch property, if any.
+        related: Option<Box<SequenceSite>>,
+    },
+
     /// A construct that preflight recognizes but v1 deliberately does not run.
     ///
     /// Covers nested groups, group `loop` (commit semantics unratified — spec →
@@ -4222,6 +4257,9 @@ impl CompositionError {
             | Self::SequenceNestedSequence { site, .. }
             | Self::SequenceUnsupportedConstruct { site, .. }
             | Self::SequenceUndefined { site, .. }
+            | Self::MarkdownRowAction { site, .. }
+            | Self::MarkdownSequenceWithoutAction { site, .. }
+            | Self::ListNotRunnable { site, .. }
             | Self::SequenceTaskPromptLaunch { site, .. }
             | Self::SequenceStepNotExecutable { site, .. }
             | Self::SequenceGroupCatalogLookup { site, .. }
@@ -4288,6 +4326,9 @@ impl CompositionError {
             | Self::SequenceNestedSequence { site, .. }
             | Self::SequenceUnsupportedConstruct { site, .. }
             | Self::SequenceUndefined { site, .. }
+            | Self::MarkdownRowAction { site, .. }
+            | Self::MarkdownSequenceWithoutAction { site, .. }
+            | Self::ListNotRunnable { site, .. }
             | Self::SequenceTaskPromptLaunch { site, .. }
             | Self::SequenceStepNotExecutable { site, .. }
             | Self::SequenceGroupCatalogLookup { site, .. }
@@ -4317,6 +4358,33 @@ impl CompositionError {
             Self::WithFrontmatter { inner, .. } | Self::CheckFailed { cause: inner, .. } => inner.sequence_site_mut(),
             _ => None,
         }
+    }
+
+    /// The other authored location involved in a sequence refusal.
+    pub fn sequence_related_site(&self) -> Option<&SequenceSite> {
+        match self.presented() {
+            Self::MarkdownRowAction { related, .. } | Self::ListNotRunnable { related, .. } => related.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Identifies one state finding independently of its rendered message or
+    /// the report subject that encountered it.
+    pub fn sequence_state_finding(&self) -> Option<SequenceStateFinding> {
+        let (code, row, property) = match self.presented() {
+            Self::MarkdownRowAction { row, property, .. } => ("composition.markdown_row_action", *row, Some(property.clone())),
+            Self::MarkdownSequenceWithoutAction { .. } => ("composition.markdown_sequence_without_action", None, None),
+            Self::ListNotRunnable { .. } => ("composition.list_not_runnable", None, None),
+            _ => return None,
+        };
+        let without_task = |site: &SequenceSite| SequenceSite { task: None, ..site.clone() };
+        Some(SequenceStateFinding {
+            code,
+            site: without_task(self.sequence_site()?),
+            related: self.sequence_related_site().map(without_task),
+            row,
+            property,
+        })
     }
 
     /// A [`Self::SequenceUndefined`] for the file run as a sequence.

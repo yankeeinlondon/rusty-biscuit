@@ -189,9 +189,9 @@ digests:
 | `lifecycle` | the host's [lifecycle artifact](./lifecycle/host-artifact.md); always required |
 | `digests` | one entry per `files` item and for `lifecycle`, keyed by the reference exactly as written, plus one for each expression catalog's [facts companion](#expression-catalogs-and-their-facts-companions), keyed by its derived spelling |
 
-These seven fields are all required and no other field is allowed: `files:
-null` is refused (write `[]`), and so is a `functions` field, which formats 3
-and 4 do not have. A member without a digest, or a digest for no member, refuses
+These seven fields are required. Format 4 also accepts the optional
+`markdown-sequence-states` descriptor. Write `files: []` for a host without
+schema members. Both formats refuse `files: null` and `functions`. A member without a digest, or a digest for no member, refuses
 the manifest at that entry. A digest is the BLAKE3 hash of the file's bytes
 as 64 lowercase hexadecimal digits (`biscuit_hash::blake3_hash_bytes`);
 `ABC…` or a short digest is refused.
@@ -285,12 +285,13 @@ and a member is refused; it is never followed.
 
 ### Format 4: list kinds
 
-Formats 3 and 4 have the same manifest fields and the same rules. The only
-difference is what a member may declare: in a format 4 bundle, a
-`kind: yaml-schema` member may also declare `list-rendering`, which says
-that documents of its kind are **lists** and how the host classifies the
-keys of their rows. Use format 4 only when a member declares it; a format 3
-bundle keeps loading unchanged.
+Format 4 lets a `kind: yaml-schema` member declare `list-rendering`. The
+declaration identifies documents of that kind as lists and describes the
+keys of their rows. A format 4 manifest may also declare
+`markdown-sequence-states` with the host's action keys, task-option keys,
+and typed fields for its sequence diagnostics. Darkmatter verifies both
+declarations as part of the registration revision. Format 3 continues to
+load its original manifest fields.
 
 ```yaml
 # ./schemas/crew.yaml (a member of a format 4 bundle)
@@ -1809,6 +1810,22 @@ start:
 ---
 {{ seq.name }}                     # completes and hovers from the relay's catalog
 ```
+
+A format 4 host can declare `markdown-sequence-states` to describe the
+keys reserved for its executable YAML tasks. With Claudine registered,
+`sequence: [{name: draft, shell: null}]` in Markdown flags `shell`
+even though its value is null. Put an action in a YAML task and keep
+the Markdown row's state beside `name`. The editor completes declared
+and observed state fields under `seq`. A lifecycle guard such as
+`err.code == 'composition.markdown_row_action'` exposes that error's
+detail fields, including the optional numeric `err.detail.row`.
+
+For a literal reference such as `sequence: ./rows.yaml`, the editor checks
+the current open buffer or the permitted local file and links the referring
+key to the exact source token. Expressions, shell sources, and files whose
+contents depend on initialization stay unavailable until execution. A
+whole-YAML task that dispatches a `kind: list` file gets
+`composition.list_not_runnable`.
 
 - **Registrations load once per configuration.** DMLS reads the home's and
   the repository's configuration files read-only, the way `md` does, and

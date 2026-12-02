@@ -393,6 +393,12 @@ pub struct PreflightSequence {
     /// same preparation, under the setters). `None` (inline lists, offset
     /// and operator references) keeps the enclosing scope's state.
     pub frontmatter: Option<Map<String, Value>>,
+    /// The authored action run for each Markdown state row.
+    pub markdown_action: Option<crate::composition::CompositionMode>,
+    /// The Markdown document captured when the call was classified.
+    pub(crate) markdown_source: Option<crate::composition::ResolvedCompositionSource>,
+    /// Keys isolated by either document at the call edge.
+    pub(crate) isolated_call_keys: std::collections::BTreeSet<String>,
     /// The sequence's `loop:` controls, when it repeats. Its gate is
     /// [`Self::lifecycle`]'s `loop` stack.
     pub loop_config: Option<PreflightLoop>,

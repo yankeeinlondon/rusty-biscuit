@@ -1,5 +1,5 @@
 //! The sequence document schema: `claudine/registration/sequence-document.yaml` (a trigger)
-//! and its type library `sequence.yaml`, judged through the same
+//! and its Markdown state library, judged through the same
 //! trigger discovery, effective schema, and validation DMLS and
 //! `md schema validate` use.
 //!
@@ -65,6 +65,16 @@ fn assert_row(repo: &SchemaRepo, discovered: &Discovered, name: &str, text: &str
             assert_eq!(found.len(), expected.len(), "{name}: no other problem: {found:?}");
         }
     }
+}
+
+#[test]
+fn shipped_markdown_state_schema_accepts_open_rows_and_keeps_native_types() {
+    assert_sequence_rows(&[
+        ("open-state", "---\nsequence: [draft, {name: '12', status: null}]\n---\nReview.\n", Valid),
+        ("empty-state", "---\nsequence: []\n---\nReview.\n", Valid),
+        ("native-source", "---\nsequence: 12\n---\nReview.\n", Invalid(&[("/sequence", "anyOf")])),
+        ("native-row", "---\nsequence: [12]\n---\nReview.\n", Invalid(&[("/sequence/0", "anyOf")])),
+    ]);
 }
 
 #[test]

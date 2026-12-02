@@ -57,7 +57,7 @@ use super::grants::gate::SlotGrants;
 use crate::markdown::compose::conditions::ShortcutLookup;
 use crate::markdown::compose::expression::data::Observation;
 use crate::markdown::compose::expression::editor_reads::{self, EditorReads};
-use crate::markdown::compose::expression::iteration::IterationBudget;
+use crate::markdown::compose::expression::iteration::{IterationBudget, IterationPath};
 use crate::markdown::compose::expression::read_gate::{GateRefusal, ReadGate, ReadTarget};
 use crate::markdown::compose::expression::trace::{self, LoadOrigin};
 use crate::markdown::compose::expression::binding::ResolvedBinding;
@@ -254,7 +254,62 @@ impl ReadGate for EditorGate {
     }
 }
 
+/// The retained text of a local document admitted by an editor observation.
+#[derive(Debug, Clone)]
+pub struct ObservedLocalDocument {
+    /// Resolved file.
+    pub path: PathBuf,
+    /// The open buffer's text, or the observed disk revision.
+    pub text: Arc<str>,
+}
+
 impl SlotSession {
+    /// Reads literal local references under the same permissions and byte
+    /// budget as property observations. Refused and missing targets stay
+    /// unavailable. The session records dependencies for revision checks.
+    pub fn observe_local_documents(
+        &self,
+        context: &FileResolutionContext,
+        references: &[&str],
+        now: SystemTime,
+        unavailable: impl Fn(&std::path::Path) -> bool,
+    ) -> (Vec<Option<ObservedLocalDocument>>, Vec<Observation>) {
+        use crate::markdown::compose::expression::data::DataSourceIdentity;
+        use crate::markdown::compose::expression::functions::ReadKind;
+        use crate::markdown::compose::expression::read_gate::ReadLocation;
+
+        let (grants, cancel, limits, data) = self.observation_parts();
+        let remote = RemoteFetchRuntime::cache_only_under(grants.fetch_policy(), grants.book().network().clone(), context.base_dir());
+        let editor = EditorReads::new(remote, now, cancel);
+        let mut base = ResolutionContext::new(context.clone());
+        base.data = data;
+        base.slot_gate = Some(Arc::new(EditorGate { grants, reading: context.clone() }));
+        base.iteration = IterationBudget::new(limits);
+        let construct = "document reference";
+        let mark = base.data.read_mark();
+        let source_visit = IterationPath::empty();
+        let sources = references.iter().map(|raw| {
+            base.iteration.reserve_visit(&source_visit).ok()?;
+            let reference = biscuit_file::FileReference::new(raw).ok()?;
+            if reference.class().kind == biscuit_file::FileReferenceKind::Url {
+                return None;
+            }
+            let path = editor_reads::resolve_local(construct, raw, &reference, &base, &editor).ok()??;
+            if unavailable(&path) {
+                return None;
+            }
+            base.authorize_slot_read(construct, ReadKind::Content, || Some(ReadLocation::Local(path.clone()))).ok()?;
+            let identity = DataSourceIdentity::local(&path);
+            base.data.record(&identity);
+            let read = editor_reads::read_local(construct, &path, &base, &editor);
+            base.data.observe_read(&identity, read.as_ref().ok().map(|bytes| biscuit_hash::blake3_hash_bytes(bytes)));
+            let bytes = read.ok()?;
+            let text = Arc::from(std::str::from_utf8(&bytes).ok()?);
+            Some(ObservedLocalDocument { path, text })
+        }).collect();
+        (sources, base.data.observations_since(mark))
+    }
+
     /// Observes `request`'s eligible properties (and the properties they
     /// read); see the [module documentation](self). Never prompts, fetches,
     /// or writes anything.

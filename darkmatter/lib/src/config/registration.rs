@@ -51,6 +51,8 @@
 pub mod bundle;
 mod locate;
 pub mod manifest;
+
+pub use manifest::{MarkdownSequenceStates, SequenceDetailField, SequenceDetailType};
 pub mod merge;
 pub mod namespaces;
 mod selection;
@@ -420,6 +422,11 @@ impl RegisteredHostProfile {
     #[must_use]
     pub fn candidates(&self) -> &[PathBuf] {
         &self.candidates
+    }
+
+    /// The host's verified Markdown sequence state contract.
+    pub fn markdown_sequence_states(&self) -> Option<&MarkdownSequenceStates> {
+        self.snapshot.markdown_sequence_states()
     }
 
     /// The content revision ([`VerifiedSnapshot::revision`]): the same for

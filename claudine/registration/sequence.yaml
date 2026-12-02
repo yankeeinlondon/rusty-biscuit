@@ -1,6 +1,4 @@
-# The sequence document's step and container types, applied by
-# sequence-document.yaml to a document's `sequence:` list and by
-# formal-sequence-file.yaml to a `kind: sequence` YAML file's. Hand-maintained;
+# Executable step and container types for YAML sequences and tasks. Hand-maintained;
 # see claudine/docs/topics/schemas.md.
 #
 # `task` and `group` are recursive: a task's inline `sequence:` items and a

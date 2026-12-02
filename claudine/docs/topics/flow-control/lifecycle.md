@@ -33,6 +33,17 @@ This page covers every event, how to write its actions, and what each action
 can read. [Flow Control](flow-control.md) explains the directives (`retry`,
 `proxy`, …) in depth.
 
+A sequence can handle a row refusal discovered after `initialize` using the
+typed code and property. For example, when a sequence expression produces
+a row containing an action key, the `blocked` handler can name that key.
+
+```yaml
+blocked:
+    - when: "err.code == 'composition.markdown_row_action'"
+      then:
+          - warn: "Move {{ err.detail.property }} to a YAML task."
+```
+
 ## Claudine Is a Lifecycle Host
 
 The lifecycle grammar (events, action lists, `when`/`then`/`else`, bundles)
