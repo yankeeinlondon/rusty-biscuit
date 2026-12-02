@@ -225,9 +225,11 @@ task_guard_sites! {
 
 #[test]
 fn task_guards_answer_for_pid_members_at_every_depth() {
-    let declared: std::collections::BTreeSet<_> = sites().into_iter().map(|(case, _, _)| case).collect();
+    let declarations = sites();
+    let declared: std::collections::BTreeSet<_> = declarations.iter().map(|(case, _, _)| *case).collect();
     let tested: std::collections::BTreeSet<_> = TESTED_SITES.iter().copied().collect();
     assert_eq!(declared, tested, "every depth and layout has a scheduled test");
+    assert_eq!(declared.len(), declarations.len(), "each site has a distinct name");
     assert_eq!(tested.len(), TESTED_SITES.len(), "each site is scheduled once");
 }
 

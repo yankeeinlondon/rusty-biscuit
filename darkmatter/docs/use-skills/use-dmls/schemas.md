@@ -478,6 +478,9 @@ and `current.agent_pid`, and Claudine's lifecycle events and verbs
   `dm.host.ambiguous` warning.
 - **A YAML file with `kind: sequence`** is judged by Claudine's registered
   definition, unless a shipped or schema-root definition claims that kind.
+  When the registered definition owns it, expression-typed task guards and
+  lifecycle sites get the host's completion, hover, navigation, and diagnostics.
+  Plain YAML strings stay data; a local kind override gets no registered globals.
   Once Claudine's registration is format 4, the file is also a list kind:
   it gets the [list checks](#list-documents-kind-list), and `load_data`
   of it is typed and rendered like a `kind: list` file.

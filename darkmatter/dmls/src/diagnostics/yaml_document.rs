@@ -104,7 +104,12 @@ pub(crate) fn diagnostics(ctx: &DocumentContext, yaml: &YamlDocumentOverlay, out
                         | SuggestionState::TriggerWarning(_)
                 );
             let report = reported_problems(&validation.report, envelope_reported, standalone_reported);
-            schema_problem_diagnostics(ctx, ast, bundle, &report, &[], ProblemGrading::YamlDocument(validation), out);
+            let expressions = if overlay.host.is_some() {
+                crate::providers::frontmatter::expression_values(ctx)
+            } else {
+                Vec::new()
+            };
+            schema_problem_diagnostics(ctx, ast, bundle, &report, &expressions, ProblemGrading::YamlDocument(validation), out);
             list_diagnostics(ctx, validation, out);
         }
     }

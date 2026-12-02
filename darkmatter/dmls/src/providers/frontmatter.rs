@@ -1585,6 +1585,9 @@ fn expression_completion(ctx: &DocumentContext, offset: usize) -> Option<Vec<Com
         items.extend(expression_candidates(ctx, (typed.start, offset, token), site.event.as_ref(), (&site.text, site.at)));
         return Some(dedup_completions(items));
     }
+    if ctx.overlay.is_some_and(|overlay| overlay.yaml_document.is_some()) {
+        return None;
+    }
     let body_start = expressions::expression_body_start(ctx.text, offset)?;
     let (token_start, token) = expressions::completion_partial(ctx.text, offset)?;
     let (line_start, prefix) = line_prefix(ctx.text, offset);

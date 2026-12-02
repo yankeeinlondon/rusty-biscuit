@@ -91,6 +91,9 @@ pub(super) fn select(ctx: &DocumentContext, offset: usize) -> Option<CursorExpre
         let reach = projection.locate(0..text.len()).unwrap_or_else(|| value.expression_span());
         return Some(CursorExpression::new(text, (at, index), event, reach, |range| projection.locate(range)));
     }
+    if overlay.yaml_document.is_some() && (overlay.host.is_none() || event.is_none()) {
+        return None;
+    }
     // A fixed `file` value's `{{NAME}}` is a biscuit-file environment
     // reference, which no expression reads.
     if typing.is_some_and(|typing| typing.file)

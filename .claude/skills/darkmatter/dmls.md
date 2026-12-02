@@ -1202,6 +1202,15 @@ User docs: `docs/topics/schemas/dmls-schema-support.md#yaml-documents`,
   The tree is `FrontmatterAst::parse_yaml_document(text, kind_route)`:
   on the kind route `schema_entry()` is `None` (data), and
   `whole_document` makes `contains_offset(len)` true.
+- A registered YAML kind carries its owning host view on `YamlState.host`,
+  selected from `YamlContract::registered()` by the exact definition source,
+  never by re-matching Markdown triggers. Local or shipped kind overrides
+  carry no registered view. Schema-typed expression completion, hover, and
+  definition share the frontmatter provider; registered YAML diagnostics use
+  `typed_expression_diagnostics` with the existing YAML validation report.
+  The selected schema remains the sole shape judge, and the DSL body provider
+  still declines YAML. Tests: `claudine_task_guards`,
+  `current_member_diagnostics::sequence_task_guard`.
 - `for_document_timed` routes YAML first, then attaches the state to the
   envelope overlay (`DocumentOverlay::with_yaml`) or builds `yaml_only`
   (`frontmatter_authoring` from the definition, plus a root-`$schema`
@@ -1230,8 +1239,8 @@ User docs: `docs/topics/schemas/dmls-schema-support.md#yaml-documents`,
   `$schema` declaration, or the `$schema` value, through
   `diagnostics/frontmatter.rs::refused_default_range`; baseline/trigger
   origins keep ordinary ranging. Tests: `tests/l1/required_defaults.rs`.
-- Diagnostics (`diagnostics/yaml_document.rs`) replace every Markdown
-  frontmatter pass when `overlay.yaml_document` is set.
+- Schema diagnostics (`diagnostics/yaml_document.rs`) use the selected YAML
+  contract; registered kinds also share the typed-expression passes above.
   `ProblemGrading::YamlDocument` makes `missing_required` and `unknown_key`
   errors in either mode and ranges `KindCheck` by `YamlValidation::byte_range`.
   One publication per problem: `reports_definition_problems` (kind route,

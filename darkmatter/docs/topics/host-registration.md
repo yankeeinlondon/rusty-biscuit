@@ -1354,6 +1354,14 @@ Markdown frontmatter. `RegisteredHosts::yaml_kinds()` is the index, and
 `YamlContract::registered()` names the host, bundle path, and file of the
 definition that judged a document.
 
+In DMLS, that selected registered definition also supplies the host's globals
+and lifecycle views for expression fields. For example, `when:` guards in a
+Claudine `kind: sequence` YAML file complete, hover, and navigate
+`current.claudine_pid` and check incompatible function arguments just as
+Markdown lifecycle guards do. A built-in or local definition that overrides
+the kind supplies no registered host globals. This adds no trigger layer or
+Markdown body processing to YAML documents.
+
 ### A registration compiled into its host
 
 A host program can judge its own documents with the bundle it publishes

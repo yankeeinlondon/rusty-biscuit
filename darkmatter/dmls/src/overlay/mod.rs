@@ -1161,8 +1161,9 @@ impl OverlayState {
     /// same selection a document with frontmatter gets, over an empty
     /// frontmatter, under its configuration's installed registrations. Until
     /// those registrations are installed it is `md`; the install refreshes
-    /// it. A whole YAML document has no body for a host to apply to, and
-    /// gets `md`. A lookup that never waits: cached per path until the
+    /// it. A whole YAML document gets its host from its registered kind
+    /// overlay, with `md` as this body-host fallback. A lookup that never
+    /// waits: cached per path until the
     /// context or the registrations change.
     ///
     /// ## Returns

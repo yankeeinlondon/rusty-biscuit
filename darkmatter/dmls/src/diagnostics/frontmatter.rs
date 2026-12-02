@@ -242,7 +242,9 @@ fn typed_expression_diagnostics(
     let stacks = std::cell::OnceCell::new();
     stack_expression_diagnostics(ctx, ast, values, (lifecycle, &stacks), &guarded, out);
     error_code_diagnostics(ctx, ast, (lifecycle, &stacks), out);
-    interpolation_call_diagnostics(ctx, ast, lifecycle, out);
+    if !ctx.overlay.is_some_and(|overlay| overlay.yaml_document.is_some()) {
+        interpolation_call_diagnostics(ctx, ast, lifecycle, out);
+    }
 }
 
 /// A registration warning's secondary locations (the earlier declaration a
