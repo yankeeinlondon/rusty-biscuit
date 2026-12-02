@@ -20,7 +20,7 @@ use darkmatter::markdown::compose::ComposeSource;
 use darkmatter::markdown::schemas::{DarkmatterSchemas, ValidationReport};
 use serde_json::Value;
 
-use crate::claudine_schemas::{Discovered, SchemaRepo, problems, shipped_bundle};
+use crate::claudine_schemas::{Discovered, SchemaRepo, dereferenced, problems, shipped_bundle};
 
 /// Every action type, each with one well-formed action of that type that
 /// both hosts provide.
@@ -185,7 +185,9 @@ fn each_event_admits_exactly_the_registry_action_types() {
 }
 
 /// The JSON Schema each `{type}@{reference}` lowers to, from an inline
-/// `$schema` in the repository's `docs/`.
+/// `$schema` in the repository's `docs/`, with every acyclic `$ref` opened
+/// from that schema's own `$defs`: a structured type is stored once and
+/// referenced, so two schemas compare by what their references name.
 fn lowered(repo: &SchemaRepo, references: &[(&str, String)]) -> BTreeMap<String, Value> {
     let mut frontmatter = String::from("---\n$schema:\n");
     for (name, reference) in references {
@@ -200,7 +202,10 @@ fn lowered(repo: &SchemaRepo, references: &[(&str, String)]) -> BTreeMap<String,
         .expect("an inline schema is effective");
     references
         .iter()
-        .map(|(name, _)| (name.to_string(), effective.json_schema["properties"][*name].clone()))
+        .map(|(name, _)| {
+            let property = &effective.json_schema["properties"][*name];
+            (name.to_string(), dereferenced(property, &effective.json_schema["$defs"], &mut Vec::new()))
+        })
         .collect()
 }
 

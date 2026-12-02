@@ -10,12 +10,14 @@
 //! schema's strict and soft validation, Darkmatter's located raw and
 //! converted reports, and the launch and completion phases.
 //!
-//! The permanent assertions pin each verdict and the instance paths of the
-//! invalid edit's problems. A whole report record per case and mode is
-//! printed as one JSON line (`SHARED_TYPE_BASELINE {…}`) so a run before and
-//! after the change can be compared field for field; a generated schema
-//! pointer is recorded by what it identifies (its keyword and operand in that
-//! run's schema), never as the pointer text, which may move into `$defs`.
+//! The assertions pin each verdict, the instance paths of the invalid edit's
+//! problems, and that each route crosses named types stored since the
+//! change (`newly_stored`). Each mode's report is built as one record whose
+//! generated schema pointers are named by what they identify (keyword and
+//! operand in that run's schema), never by pointer text, which may move into
+//! `$defs`; a failure message shows the record. The before-and-after record
+//! comparison itself was a one-time check, recorded in the fix's
+//! implementation log.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -126,6 +128,13 @@ fn judge_all(repo: &SchemaRepo, discovered: &Discovered, case: &Case) -> Vec<(&'
     let effective: EffectiveSchema =
         discovered.schemas.effective_for(&markdown).expect("the schema resolves").expect("a schema applies");
     let schema: &Value = &effective.json_schema;
+    // The route crosses definitions ordinary preparation stores and the
+    // pre-change selection (a single authored use each) inlined.
+    let stored: std::collections::BTreeSet<&str> =
+        effective.layered_definitions().iter().map(|(key, _)| key.name.as_str()).collect();
+    for name in newly_stored(case.name) {
+        assert!(stored.contains(name), "{}: `{name}` is stored: {stored:?}", case.name);
+    }
     let positions = build_position_map(&format!("{}\n", case.frontmatter));
     let mut data = frontmatter_json(&markdown);
     if let Some(map) = data.as_object_mut() {
@@ -266,9 +275,21 @@ const CASES: &[Case] = &[
     },
 ];
 
-/// Judges the case named `name` in every mode, prints each comparison
-/// record, and asserts its verdict in every mode and where the located
-/// converted report places an invalid edit.
+/// The definitions the route named `name` reaches that ordinary preparation
+/// stores and the pre-change selection inlined (each is used at one
+/// authored site; measured against `with_legacy_sharing` over a discovery
+/// run inside it).
+fn newly_stored(name: &str) -> &'static [&'static str] {
+    if name.starts_with("composition") || name.starts_with("inline") {
+        &["bundle", "initialize-bundle", "cancelled-bundle", "loop"]
+    } else {
+        &["bundle", "initialize-bundle", "cancelled-bundle"]
+    }
+}
+
+/// Judges the case named `name` in every mode and asserts its verdict in
+/// every mode and where the located converted report places an invalid
+/// edit.
 fn assert_route(name: &str) {
     let case = CASES.iter().find(|case| case.name == name).unwrap_or_else(|| panic!("no case `{name}`"));
     let repo = SchemaRepo::new(&shipped_bundle!());
@@ -276,9 +297,6 @@ fn assert_route(name: &str) {
     let probe = repo.write_document("probe.md", "");
     let root = probe.ancestors().nth(3).expect("the fixture root").to_path_buf();
     let records = judge_all(&repo, &discovered, case);
-    for (mode, record) in &records {
-        println!("SHARED_TYPE_BASELINE {}", normalized(&json!({ "case": case.name, "mode": mode, "record": record }), &root));
-    }
     for (mode, record) in records.iter().filter(|(mode, _)| *mode != "origins") {
         assert_eq!(record["valid"], json!(case.invalid_at.is_empty()), "{} ({mode}): {}", case.name, normalized(record, &root));
     }

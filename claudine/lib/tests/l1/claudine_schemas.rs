@@ -404,9 +404,9 @@ fn assert_references_resolve(file: &str, export: &str, fragment: &Value, defs: &
 
 /// `fragment` with every acyclic local `$ref` replaced by the definition it
 /// names, so a test reads an export the same way whether the resolver stored a
-/// repeated type once or inlined it. A reference back into a definition being
+/// type once or inlined it. A reference back into a definition being
 /// replaced stays a reference.
-fn dereferenced(fragment: &Value, defs: &Value, open: &mut Vec<String>) -> Value {
+pub(crate) fn dereferenced(fragment: &Value, defs: &Value, open: &mut Vec<String>) -> Value {
     match fragment {
         Value::Object(map) => {
             if let Some(key) = map.get("$ref").and_then(Value::as_str).and_then(|r| r.strip_prefix("#/$defs/"))
