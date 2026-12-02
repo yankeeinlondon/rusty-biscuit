@@ -5,18 +5,23 @@ findings:
     - id: R5-F1
       priority: medium
       description: Schedule verification overlooks additional commands
+      result: fixed
     - id: R5-F2
       priority: high
       description: Linux schedule status can report the wrong log
+      result: fixed
     - id: R5-F3
       priority: medium
       description: Preview compares every candidate with every earlier candidate
+      result: fixed
     - id: R5-F4
       priority: high
       description: A log that stops accepting writes can prevent scheduled cleanup
+      result: fixed
     - id: R5-F5
       priority: medium
       description: An unassessed earlier target can leave a later preview using the roomy cap
+      result: fixed
 human-review: false
 human-in-the-loop: null
 has-blocked-findings: false
@@ -25,10 +30,13 @@ reviewed-by: codex/gpt-6.2-sol
 recurrence: true
 created: "2026-12-02T06:57:26+00:00"
 spec: 2026-11-01-fix-broken-sweep/spec.md
-implemented: false
+implemented: true
 description: "A **fix** review of `2026-11-01-fix-broken-sweep/spec.md`"
 fix: 2026-11-01-fix-broken-sweep/review-5.md
 previous: 2026-11-01-fix-broken-sweep/review-4.md
+implemented-by: claude/opus
+repaired-on: "2026-12-02T07:30:09+00:00"
+next: 2026-11-01-fix-broken-sweep/review-6.md
 ---
 
 # Review 5 · Fix broken Cargo sweep
@@ -172,29 +180,54 @@ The dedicated sweep fixtures are standalone Level 1 drivers. The new reproductio
 
 | ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
 | --- | --- | --- | --- |
-| R5-F1 | Schedule verification overlooks additional commands | pending | |
-| R5-F1.1 | Loaded systemd command reader and install verification: an extra `ExecStart` after the written command fails install | pending | |
-| R5-F1.2 | systemd rollback snapshot and comparison: an added second command is reported as a rollback difference | pending | |
-| R5-F1.3 | Unloaded unit file projection keeps the effective command list with reset semantics | pending | |
-| R5-F1.4 | Windows action reader and install verification: an extra action fails read-back and recovers | pending | |
-| R5-F1.5 | Windows survivor check and XML restoration read-back compare all actions | pending | |
-| R5-F1.6 | Cron and launchd controls keep their single-command boundaries | pending | |
-| R5-F2 | Linux schedule status can report the wrong log | pending | |
-| R5-F2.1 | Cron history and status headline read the installed job's log | pending | |
-| R5-F2.2 | Systemd history resolves the path from the registration or scheduler default | pending | |
-| R5-F2.3 | Linux wrapper's trailing history tails the registered path and names its source | pending | |
-| R5-F2.4 | launchd and Windows registered history controls preserved | pending | |
-| R5-F3 | Preview compares every candidate with every earlier candidate | pending | |
-| R5-F3.1 | Windows nested-cap accounting has no all-pairs traversal | pending | |
-| R5-F3.2 | Unix allocation scan uses set membership for the current batch | pending | |
-| R5-F3.3 | Disjoint Windows plan, discovery, real cleanup and projections preserved | pending | |
-| R5-F4 | A log that stops accepting writes can prevent scheduled cleanup | pending | |
-| R5-F4.1 | Linux runner: first write failure still runs cleanup and returns an error | pending | |
-| R5-F4.2 | Windows runner: Tee-Object write failure does not interrupt cleanup | pending | |
-| R5-F4.3 | macOS runner: first-write failure still runs cleanup | pending | |
-| R5-F4.4 | Windows status readers report an existing unusable log path | pending | |
-| R5-F4.5 | Unix status log parser, cron and launchd distinction preserved; Linux tail uses registered path | pending | |
-| R5-F5 | An unassessed earlier target can leave a later preview using the roomy cap | pending | |
-| R5-F5.1 | Lost earlier target forces the pressure cap on the affected volume | pending | |
-| R5-F5.2 | Scope-wide assessment failure reaches cap selection | pending | |
-| R5-F5.3 | Known-pool failures, independent volumes, execution and Windows controls preserved | pending | |
+| R5-F1 | Schedule verification overlooks additional commands | fixed | Defect class: a decision about whether a registration is the one written or restored compared only the first element of the scheduler's ordered command or action list. Every child below is fixed or clean; no further siblings found. Sites checked without change: launchd per-domain argv comparison, uninstall survivor check (presence, not equality), systemd↔cron migration (per managed row), Windows repeated-argument check (display only), `Uninstall-SweepSchedule` (by name), `windows-sweep-remote.ps1` (locates the checkout only). Mutation checks: truncating the comparison to the first command fails the three systemd tests and both new Windows cases. |
+| R5-F1.1 | Loaded systemd command reader and install verification: an extra `ExecStart` after the written command fails install | fixed | `_bus_commands` returns every D-Bus command; `Registration.invocation` keeps the ordered list and `_verify` requires it to equal the one generated command. `test_an_install_whose_service_runs_another_command_fails_and_restores_the_previous_one`: an extra `/bin/false` makes install exit 1 naming both commands and restores the previous timer; status shows the runner and a `Then runs` line. |
+| R5-F1.2 | systemd rollback snapshot and comparison: an added second command is reported as a rollback difference | fixed | `LinuxSnapshot` saves and `_restored_differences` compares the full list after restoration. `test_a_systemd_rollback_names_a_restored_timer_that_runs_another_command` reports the restored timer's extra `/bin/true`; status still exits 0; a no-extra control reports no difference. |
+| R5-F1.3 | Unloaded unit file projection keeps the effective command list with reset semantics | fixed | `parse_unit` returns the effective ordered list with empty-`ExecStart=` reset semantics; `argv` stays the primary runner. `test_an_unloaded_unit_file_reports_its_first_command_as_systemd_would_run_it` covers two directives, reset, empty-after-reset and no `ExecStart`. |
+| R5-F1.4 | Windows action reader and install verification: an extra action fails read-back and recovers | fixed | `Get-SweepScheduleState` adds ordered `MoreActions`; `Get-SweepActionDifference` compares it against the expected empty list. Native case "an install whose read-back adds a valid later action fails and rolls back" fails install with and without a previous task and checks the restore/removal call order. |
+| R5-F1.5 | Windows survivor check and XML restoration read-back compare all actions | fixed | `Get-SweepActionKey` covers every action and the restore read-back uses the full difference. Native case "a failed replacement compares every action when deciding and reporting a restore": extra action left behind is now restored; restored-with-extra is reported as reading back differently, not restored; matching control restores nothing; `Access is denied.` kept in all three. |
+| R5-F1.6 | Cron and launchd controls keep their single-command boundaries | clean | Cron allows one command per row: a chained command breaks the managed-row match and a second managed row raises the count, so the existing `holds N managed sweep entries, expected 1` check fires; new control `test_a_cron_install_that_reads_back_another_command_fails_and_restores_the_previous_entry` covers both. Launchd `ProgramArguments` is one command compared whole; per-domain checks remain covered by the existing two-domain tests. |
+| R5-F2 | Linux schedule status can report the wrong log | fixed | Defect class: a property of the inspected registration (which log it writes) was taken from the environment of the process running status, not from the registration and its scheduler. Each registration reader now resolves its own log path (registration environment, then the systemd manager's environment, then `HOME/.local/state`), and the headline, deferral warning, time matching, a new `Log` detail, the trailing tail and the install `Log:` line all use it. A mutation restoring the shell `SWEEP_LOG` fallback fails the cron, systemd and launchd tests. Siblings R5-F2.5–R5-F2.7 found and fixed; `sweep-report.py`, `sweep-host.sh` and the manual preview's `load_settings(os.environ)` are clean. Decision: cron's default resolves to `$HOME/.local/state` because cron passes no `XDG_STATE_HOME`, matching the runner's own fallback; pinning `SWEEP_LOG` at install was rejected because it leaves legacy jobs unresolved. |
+| R5-F2.1 | Cron history and status headline read the installed job's log | fixed | `test_cron_status_reads_the_installed_jobs_log_never_the_shells`: with no override, a shell `SWEEP_LOG`, and a different shell `XDG_STATE_HOME`, the headline stays `Last result: deferred…` with the warning, and the manual path never appears. Controls: install with `SWEEP_LOG=custom` moves the log; a legacy cron line falls back to the default. |
+| R5-F2.2 | Systemd history resolves the path from the registration or scheduler default | fixed | `test_systemd_status_resolves_the_log_from_the_registration_and_its_manager`: the job omits `SWEEP_LOG`, its default log is deferred inside the run window, and a manual log completes at the same start; both shell variants stay deferred. Also covers the manager `XDG_STATE_HOME`, the manager `SWEEP_LOG`, a unit `SWEEP_LOG` taking precedence, and an unreadable manager environment that reports the log path as unknown. |
+| R5-F2.3 | Linux wrapper's trailing history tails the registered path and names its source | fixed | The tail moved into `sweep-schedule.py` (`history_tails`), headed `--- last run: <registration> log <path> ---`; the wrapper's own tail was removed. `test_the_linux_status_wrapper_tails_the_registered_log_not_the_shells` runs the real wrapper with a shell override and gets the registered deferral without `Sweep complete.`; `test_linux_status_tails_each_registered_log_under_its_registration` attributes a timer and a cron entry separately and merges the header when they share a log. |
+| R5-F2.4 | launchd and Windows registered history controls preserved | clean | Launchd reads the loaded job's stdout path (`test_launchd_status_attaches_the_newest_bracketed_block_that_ended_as_launchd_reports` passes). Windows takes the path from the task (`windows-sweep-schedule.ps1` status readers), covered by the native cases "status preview shows the task's last result…" and "a locked history log leaves the preview, both status forms, and the public status complete"; no Windows code changed for F2. |
+| R5-F2.5 | Sibling: launchd status with no loaded stdout path fell back to the shell's `SWEEP_LOG` | fixed | Now reports that launchd keeps no log of its runs; `test_launchd_status_without_a_stdout_path_never_reads_the_shells_log`. |
+| R5-F2.6 | Sibling: the default log's `XDG_STATE_HOME` came from the shell running status | fixed | Resolved from the registration, then `systemctl --user show-environment`, then `HOME/.local/state`; covered by the cron subtests with a different shell `XDG_STATE_HOME` and the systemd manager cases. |
+| R5-F2.7 | Sibling: install's `Log:` line printed a path from the shell | fixed | Now prints the verified registration's path; asserted in both new cron and systemd tests. |
+| R5-X1 | Found during repair: `test_fingerprint_times_are_never_written_by_a_preview_and_a_refused_restore_is_reported` failed in 3 of about 10 full runs with extra `os.utime` writes on fingerprint directories | fixed | Cause: `fingerprint_times` recorded a descendant directory's times before its own walk listed it. Under relatime the walk's first listing of a fresh directory can refresh its access time, so the restore put back a time the snapshot had changed and, when refused, reported it. Directories are now recorded on their own turn after listing, and only unvisited symlinked names are recorded from the parent. Without the fix, running the real toolchain pass can report spurious "could not be put back" problems and skip the cap. 12 of 12 full `python3 -B scripts/test-sweep.py` runs passed afterward (136 tests each). A residual race needs a directory whose access time still equals its modification time, which happens only when it was created in the same clock tick as the walk. The fixture now gives its directories an access time later than their change times, as a directory already read has, and six more consecutive full runs passed. |
+| R5-F3 | Preview compares every candidate with every earlier candidate | fixed | Defect class: a membership test over a growing collection of selected paths was written as a linear rescan, so preview accounting grew quadratically with candidate count. Both accounting paths now use keyed lookups; byte totals match the previous implementation. Siblings checked and clean (keyed or bounded by worktree or target count): `Allocation.commit`/`estimate`/`removed_within`, `OrphanScan.candidates`, the lost/dropped/incomplete-pool sets, `sweep_scope.py` discovery sets, the Windows target-pair overlap loop, volume dictionaries, and the C# `HashSet`s and hashtables in `windows-sweep-scope.ps1`. |
+| R5-F3.1 | Windows nested-cap accounting has no all-pairs traversal | fixed | `Get-SweepPathChain` plus `Add-SweepCredit` keep credited paths and per-directory credited bytes in case-insensitive hashtables; `Measure-SweepOverlapCredit` checks only a candidate's ancestors. On build-win, the first and second overlapping targets took 3.58/2.05, 14.87/6.47 and 61.04/27.89 s before for 256, 512 and 1,024 candidates, and 0.30/0.15, 0.25/0.17 and 0.45/0.35 s after. 4,096 candidates take 1.57/1.33 s. New native case "nested-target accounting looks up earlier candidates instead of comparing every pair" (0.86 s) covers case-and-separator duplicates and an enclosing directory candidate. It bounds comparisons at 4×N: 1,024 after the fix, against 263,681 before for 512 candidates. |
+| R5-F3.2 | Unix allocation scan uses set membership for the current batch | fixed | `Allocation.scan` keeps a `batch` set beside the ordered `roots`. `EstimateTests.test_a_scan_of_many_independent_candidates_stays_linear` (16,384 candidates, 1.0 s limit) took 4.88 s before and about 0.05 s after. Real-file timings for 1,024 to 8,192 candidates were 0.020/0.074/0.272/1.147 s before and 0.004/0.009/0.014/0.029 s after. |
+| R5-F3.3 | Disjoint Windows plan, discovery, real cleanup and projections preserved | clean | `Measure-SweepOverlapCredit` is called only from `Invoke-SweepPreview`. The native case "nested targets credit an artifact both dry runs list once…" asserts that the disjoint target's dry run omits `--verbose`, that the real run issues plain sweeps and that it reports one volume change. The target-overlap loop compares target paths only. The "…in either order" and "an earlier candidate holding a whole nested target…" cases and Unix `test_a_nested_targets_cap_subtracts_what_the_other_targets_cap_already_removes_under_it` pass. |
+| R5-F4 | A log that stops accepting writes can prevent scheduled cleanup | fixed | Defect class: a sink that only records a run's output (history log, launchd output, Task Scheduler tee, the engine's stdout) was treated as infallible, so a write refused after open aborted or skipped the cleanup it was meant to record. Exit contract: a failed cleanup keeps its own status; a successful cleanup or deferral with lost history exits 1 (review 4's decision); a failed log trim is reported without changing the status. Siblings R5-F4.6–R5-F4.8 found and fixed; `sweep.sh`, `sweep-host.sh`, `windows-sweep-preview.ps1` and `windows-sweep-remote.ps1` write no log. Decisions: a per-runner `relay` (`cat`, then `cat > /dev/null`) instead of a shared sourced file, which installer checks and remote dispatch would have to ship; the Windows writer is held for the whole run as UTF‑16LE to match existing `Tee-Object` logs; `ensure-cargo-sweep.sh` is left inheriting stdout because scheduled runs never install tools. |
+| R5-F4.1 | Linux runner: first write failure still runs cleanup and returns an error | fixed | All Linux runner output goes through `relay`, which keeps draining when its writes fail. `RunnerOutputTests.test_a_linux_run_whose_log_refuses_writes_still_sweeps_and_reports_the_lost_history` (`/dev/full`): exit 1, the located `could not write to /dev/full: No space left on device` on stderr, cleanup start and finish markers present, a cleanup exiting 3 keeps 3, and the writable-log control records the full block. |
+| R5-F4.2 | Windows runner: Tee-Object write failure does not interrupt cleanup | fixed | `Copy-SweepRunOutput` in `windows-sweep-policy.ps1` replaces `Tee-Object`; a write failure ends logging only. Native case "a scheduled run whose log refuses writes after opening still sweeps and exits nonzero" (a byte-range lock from a second handle) gives exit 1 with the located message, makes the cargo-sweep call and removes `stale.bin`; the old runner produced empty output. A BOM assertion was added to the partial-failure case. |
+| R5-F4.3 | macOS runner: first-write failure still runs cleanup | fixed | The macOS runner relays to stdout the same way. `test_a_macos_run_whose_output_refuses_writes_still_sweeps_and_exits_nonzero` (`/dev/full` and a closed pipe): exit 1, located stderr line, cleanup completes, a failing cleanup keeps 3, and the control writes the full block. Passes on bolt under `/bin/bash` 3.2. |
+| R5-F4.4 | Windows status readers report an existing unusable log path | fixed | `Test-SweepLogPresent` treats nothing at the path as no history and anything else that is not a readable file as a located error; summary and detailed status both use it. Native case "a directory at the registered log path is reported by both status forms" (with an absent-file control) failed against the old reader. |
+| R5-F4.5 | Unix status log parser, cron and launchd distinction preserved; Linux tail uses registered path | clean | `test_the_linux_status_wrapper_names_an_unreadable_log_and_keeps_the_last_result` now runs mode‑000 and directory logs through the wrapper, with the registration pointing at the bad log and the shell `SWEEP_LOG` elsewhere: exit 0, the `Log` row and `History unavailable … Is a directory` are shown, and no tail is printed. The cron, launchd and systemd parser tests pass unchanged. |
+| R5-F4.6 | Sibling: when the Linux log cannot be opened, the fallback scheduler output (journal or cron mail) was unprotected | fixed | Relayed too; stderr messages gained `|| true` so a broken stderr cannot trip `set -e`. `test_a_linux_run_without_its_log_still_sweeps_when_the_scheduler_output_refuses_writes`. |
+| R5-F4.7 | Sibling: the Linux log trim could abort the run through `set -e` on a failed `mv`, and read a device log forever | fixed | Trim runs only for a regular file, removes its temp file on failure and reports `sweep: <path> was not trimmed: <reason>`. `test_a_linux_log_that_cannot_be_trimmed_is_reported_and_keeps_the_result` with a trim-to-1000 control. |
+| R5-F4.8 | Sibling: the Python engine's stdout during manual and remote runs | fixed | `OutputGuard` in `sweep-report.py` records the first write error, drops later output, and ends with `sweep: output unavailable: <reason>`, exit 1. `EngineTests.test_cleanup_finishes_and_fails_when_its_output_stops_accepting_writes` makes the same six cargo calls as its control. |
+| R5-F5 | An unassessed earlier target can leave a later preview using the roomy cap | fixed | Defect class: a volume's projection was marked incomplete under one set of conditions while its cap was chosen under a narrower set, so an "Incomplete" volume could still get the roomy cap. A shared `Preview.uncertain(pool)` covers a scope-wide failure, an earlier unassessed pass on the pool, an unknown pool or volume, unreadable free space, and an APFS container sibling of an unreadable volume; `choose_cap` and the volume rendering both call it. Each target's pool is recorded at preview start in `target_pools`. Sites checked without change: `Run.choose_cap` takes a fresh reading and uses 120GB when space is unreadable (new control R5-F5.5); `Preview.complete` already covers every source; stale-pass failures happen after caps are chosen; Windows has a fixed cap. Decisions: a scope-wide failure applies the pressure cap to every volume, because a hidden target could be configured on any volume; the pool is recorded at discovery because a pool lookup needs a path that still exists. Each new test fails against the fix reverted. |
+| R5-F5.1 | Lost earlier target forces the pressure cap on the affected volume | fixed | `EngineTests.test_a_target_moved_during_its_passes_takes_the_pressure_cap_on_its_discovered_volume`: for `--dry-run` and `--status` alike it asserts exit 1, caps `[120GB, 120GB]`, `Incomplete` and the estimate-incomplete line. The later target previously received 200GB. |
+| R5-F5.2 | Scope-wide assessment failure reaches cap selection | fixed | `EngineTests.test_a_scope_wide_assessment_failure_takes_the_pressure_cap_on_every_volume` (project-search branch at mode 000) asserts exit 1, the branch named under "Not assessed", caps `[120GB, 120GB]` and `Incomplete`. Both caps were previously 200GB. |
+| R5-F5.3 | Known-pool failures, independent volumes, execution and Windows controls preserved | clean | The second half of the R5-F5.1 test moves the earlier target with the later one on another volume. It asserts caps `[120GB, 200GB]`, with only the affected volume Incomplete; this half fails unless the pool is recorded at discovery. The existing known-pool, other-volume and fresh-reading tests pass, and Windows' fixed cap is unchanged. |
+| R5-F5.4 | Sibling: APFS volumes sharing a container, one with unreadable capacity | fixed | `Allocation.volume` still resolves the container when capacity is unreadable, and its siblings become uncertain. `EstimateTests.test_an_apfs_volume_with_unreadable_capacity_leaves_its_container_siblings_uncertain` gives caps `/`=120GB, `/coding`=120GB and `/other`=200GB; the all-readable control gives 200GB everywhere. `/coding` previously received 200GB. |
+| R5-F5.5 | Control: unreadable free space in preview and execution | clean | `EngineTests.test_unreadable_free_space_takes_the_pressure_cap_in_preview_and_execution`: both take 120GB, and execution prints the maxsize backstop line. It passes with and without the fix and covers a case no earlier test did. |
+
+### Outcome
+
+**Complete** in about 1 h 15 min (07:30–08:45 UTC).
+
+Parent findings: 5 total = 5 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed. No finding or child row remains open. R5-X1, a flaky fixture found during the repair, is also fixed.
+
+| Verification command | Result |
+| --- | --- |
+| Linux: `python3 -B scripts/test-sweep.py --durations 5` | 146 passed in 15.8 s (load average 20). Slowest case 1.06 s. |
+| WSL2 (`build-wsl`, staged copy of `scripts/`): same command | 146 passed in 25.2 s. Slowest case 1.46 s. |
+| macOS (`bolt`, stock Python 3.9.6): the classes that need no stub tool on `PATH` (`EstimateTests WorktreeScopeTests WorktreeListShapeTests CargoMetadataShapeTests EngineTests LauncherTests RunnerOutputTests MirrorParentTests FingerprintSearchTests RealCargoSweepTests`) | 86 passed, 3 skipped (the Linux-runner cases need GNU `date`). |
+| Native Windows (`build-win`, PowerShell 5.1, staged copy): `powershell.exe -File test-sweep-windows.ps1` | 50 passed, 0 failed, 1 assertion skipped as before (the host bypasses the deny ACE). Slowest case 3.04 s. |
+| `bash -n` on `linux-cargo-sweep.sh`, `macos-cargo-sweep.sh`, `sweep-host.sh` and `sweep.sh`; `py_compile` on the three sweep modules | Clean. |
+
+No Rust package changed, so no area `just test` or `just lint` applies. The changes are confined to `scripts/`, `docs/kache-strategy.md` and the `os` skill's Linux and Windows pages.

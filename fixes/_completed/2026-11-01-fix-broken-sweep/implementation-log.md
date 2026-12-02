@@ -139,8 +139,8 @@ decisions-for-review:
         cannot be written there safely. Restoring it needs a URL-encoded path in `systemd_units`.
     - |-
         On Windows, a failed task replacement attempts to restore the saved previous definition when the task
-        is missing or its first action differs in launcher, arguments, or working directory. The comparison
-        currently omits any additional actions.
+        is missing or its actions differ in launcher, arguments, or working directory. The current comparison
+        includes additional actions in order, following the fifth review repair.
     - |-
         The Windows remote loader is a file, `scripts/windows-sweep-remote.ps1`, that `sweep-host.sh` encodes
         verbatim (comments included) into `-EncodedCommand`. That keeps it testable on Windows on its own. The plan
@@ -397,7 +397,7 @@ wrote the Windows policy and the preflight wiring, and edited only the Windows c
         - the working directory is the owner checkout
         - `CARGO_TARGET_DIR` is set for that child only
         - `RUSTUP_AUTO_INSTALL=0` always, and the preview also runs offline
-    - Pass order: each owner's targets get the incremental, `--installed`, and `--time` passes; then
+    - Pass order: each owner's targets get the incremental, `--time`, and `--installed` passes; then
       that owner's targets get the size cap. The cap reads free space on the target's own volume
       (fresh in cleanup, projected in preview through the shared allocation ledger).
     - One stale-target pass runs at the end. It is protected against selected, registered, and
@@ -451,7 +451,7 @@ wrote the Windows policy and the preflight wiring, and edited only the Windows c
 | Proportional size-cap share; hard links credited only when the last link is selected; an estimated share never completes a link count | `test_a_cap_overage_already_covered_by_earlier_passes_is_an_estimated_share`, `test_blocks_are_counted_only_when_last_hardlink_is_selected`, `test_a_proportional_share_never_completes_a_hard_link_count` |
 | Plain, bold, and color rendering; schedule section only with `--status` | `test_status_renders_the_schedule_in_plain_bold_and_color` |
 | `all` continues after one host fails; the remote runs the shipped engine; staging is removed; exit codes propagate | `DispatcherTests.test_all_visits_local_and_unique_remotes_even_after_failure`, `test_engine_exit_status_reaches_the_caller_locally_and_remotely` |
-| Windows `-RepoRoot` limits the run; dry run writes no log; the partial exit code passes through `Tee-Object` | Windows "the public script limits -RepoRoot runs and writes no log for a dry run" |
+| Windows `-RepoRoot` limits the run; dry run writes no log; the partial exit code survives output recording through `Copy-SweepRunOutput` | Windows "the public script limits -RepoRoot runs and writes no log for a dry run" |
 | Windows status covers every worktree of its anchor and adds the schedule line | Windows "the status preview covers every worktree of its anchor and adds the schedule" |
 | `storage-preflight.sh` passes `-RepoRoot` | `bash -n` only. A Windows Bash fixture run is in Phase 4's Windows fixtures task. |
 
@@ -547,7 +547,9 @@ orchestrator merged and reviewed the results, ran the gates, and updated the `os
       registration differs from it, install restores it, then names what is registered now.
     - Status splits the action's arguments with `CommandLineToArgvW` and checks the runner and directory
       separately. It shows a legacy `-RepoRoot`, the cap compared with the manual one, next run, last result,
-      and the last logged outcome from the registered log.
+      and the last logged outcome from the registered log. A relative `-LogPath` is resolved against
+      the task's working directory. If that directory is unknown, status reports unavailable history
+      and keeps Task Scheduler's own result; see the eighth review correction below.
     - `windows-cargo-sweep.ps1` and `windows-sweep-preview.ps1` dot-source the module.
 - **Remote dispatch** (`sweep-host.sh`). Both paths use `ssh -T` with `BatchMode=yes` from
   `cross-check-hosts.sh`.
@@ -889,3 +891,40 @@ Spec acceptance criteria against evidence (Unix fixture `scripts/test-sweep.py`,
 - The Phase 4 result grouped null Windows actions with an empty collection. The current native
   action-shape fixture on build-win verified that both retain the registration and that null
   produces `Action unknown: Actions is null` while the empty array reports no action.
+
+### 2026-12-02 sixth review corrections
+
+- The Windows rollback decision still said additional actions were omitted. The current native
+  fixture suite passed both additional-action install and restoration cases on build-win;
+  `Get-SweepActionKey` and `Get-SweepActionDifference` now include the later actions. The decision
+  above is corrected to describe the current implementation.
+- The Phase 2 pass-order entry still put the toolchain pass before the age pass. The current
+  `drive` implementation runs incremental, age, then toolchain, followed by the cap. The Linux
+  fixture `test_each_pass_runs_once_per_physical_target_from_its_owner` and the real aged-artifact
+  cleanup case both passed. The entry above now records that order.
+- The Phase 2 Windows test mapping still named `Tee-Object` as the output recorder. The current
+  runner uses `Copy-SweepRunOutput`; the native explicit-root partial-failure and refused-log-write
+  cases passed. The mapping now names the current recorder.
+
+### 2026-12-02 seventh review correction
+
+- The Phase 3 Windows status entry claimed that history always came from the registered job's log.
+  That holds for an absolute `-LogPath`. A native PowerShell probe on build-win supplied an action
+  whose working directory was a temporary primary checkout and whose `-LogPath` was
+  `logs\sweep.log`. With status running from a different temporary checkout, both
+  `Get-SweepScheduleSummary` and `Write-SweepScheduleStatus` read that checkout's deferred log
+  instead of the primary's completed log. Changing only the action's log argument to the absolute
+  primary path made both readers report the completed log. The entry above is corrected in place.
+  The production-code defect is tracked separately in review 7; this record correction adds no finding.
+
+### 2026-12-02 eighth review correction
+
+- The Phase 3 Windows status entry still described the relative-log defect reproduced in review 7.
+  That statement is now false following its repair. Review 8 reran the current native Windows
+  fixture suite on build-win: 52 cases passed, none failed, with the existing deny-ACE assertion
+  skipped. The relative-log case put completed history under the task's working directory and
+  misleading deferred history under the inspecting checkout. Both status forms read the completed
+  history; the absolute-path control also passed. With no working directory, both readers reported
+  the unknown history location and retained Task Scheduler's result. The relative-log installation
+  case confirmed registration under the primary checkout. The entry above now describes that
+  verified behavior. The seventh review correction remains a record of the earlier reproduction.

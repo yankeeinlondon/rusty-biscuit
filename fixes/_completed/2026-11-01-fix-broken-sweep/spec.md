@@ -7,10 +7,10 @@ area: repo
 reviewed: true
 reviewed-by: codex/default
 reviewed-on: 2026-12-01
-review-iterations: 5
+review-iterations: 8
 clarified: false
 implemented: true
-ready: false
+ready: true
 needs-rulings: false
 implemented-by: claude/opus
 $schema:
