@@ -35,18 +35,36 @@ fn dir_help_lists_target_switches() {
 }
 
 #[test]
-fn dir_md_emits_nested_markdown_list_without_box_drawing() {
+fn dir_md_emits_tight_list_under_current_directory() {
     let temp = build_fixture();
-    assert_cmd::Command::cargo_bin("bt")
-        .unwrap()
+    let root = temp.path().file_name().unwrap().to_str().unwrap();
+    let output = std::process::Command::new(biscuit_test_harness::bin_exe!("bt"))
+        .current_dir(temp.path())
+        .env_remove("COMPLETE")
+        .args(["dir", "--md"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let root_item = format!("- {root}");
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [root_item.as_str(), "  - src", "    - main.rs", "  - README.md"]
+    );
+}
+
+#[test]
+fn dir_md_empty_tree_with_hidden_root_emits_no_blank_line() {
+    let temp = tempfile::tempdir().expect("create empty directory");
+    let output = std::process::Command::new(biscuit_test_harness::bin_exe!("bt"))
+        .current_dir(temp.path())
+        .env_remove("COMPLETE")
         .args(["dir", "--md", "--skip-root"])
-        .arg(temp.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("- "))
-        .stdout(predicate::str::contains('├').not())
-        .stdout(predicate::str::contains('└').not())
-        .stdout(predicate::str::contains('│').not());
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(output.stdout.is_empty(), "{:?}", output.stdout);
 }
 
 #[test]

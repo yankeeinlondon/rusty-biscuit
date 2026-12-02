@@ -138,6 +138,7 @@ After `ensure_tree_built()`, the tree is available for inspection. There is
 | `fs.tree()` | Returns `Option<&Vec<TreeNode>>` for traversal |
 | `fs.get_max_depth()` / `fs.get_max_entries()` | Read back the configured limits |
 | `fs.get_icon(node, depth, is_nerd_font)` | Resolve the icon that would be rendered for a node |
+| `fs.get_icon_with_padding(node, depth, is_nerd_font)` | Return the icon with the spacing used in terminal tree rows |
 
 ```rust
 fs.ensure_tree_built();
@@ -157,21 +158,56 @@ if let Some(nodes) = fs.tree() {
 
 ### Icon Support
 
-Icons use Nerd Fonts by default with Unicode emoji fallback. Selection
-priority inside `get_icon()` is: error/depth-limit → file-name match
-(README/CLAUDE/SKILL/AGENTS/justfile/.gitignore/.env/.editorconfig) →
-extension match (`.rs`, `.ts`, `.js`, `.toml`, `.yaml`/`.yml`, `.json`) →
-markdown → base file/dir icon. Special directory icons exist for `.git`,
-`.github`, `utils`/`util`, and `docs`/`documentation`.
+Terminal rendering uses Nerd Font icons when `Terminal::is_nerd_font` is
+`Some(true)`. A symlink gets the link glyph (U+EAEE) before any filename or
+extension rule applies.
 
-Document extensions added for Darkmatter file-link rendering:
+`FileSystem::render()` and `bt dir` put one space after Unicode icons and
+Nerd Font directory icons. Nerd Font file icons get two spaces to leave
+room for wider glyphs. For example, a Unicode tree prints `📂 src` and
+`📄 main.rs`.
 
-| Extension | Nerd Font | Unicode |
-|-----------|-----------|---------|
-| `.pdf` | `icons::nerd::ext::PDF` | 📕 |
-| `.doc`, `.docx` | `icons::nerd::ext::WORD` | 📘 |
-| `.xls`, `.xlsx` | `icons::nerd::ext::EXCEL` | 📗 |
-| `.txt` | `icons::nerd::ext::TEXT` | 📄 |
+Exact filename matches are case-sensitive and take precedence over file
+extensions. Root-level matches apply to files directly inside the displayed
+directory.
+
+| Filename | Scope | Nerd Font code point |
+|----------|-------|----------------------|
+| `CLAUDE.md` | Root level | U+F0721 |
+| `Agents.md`, `Gemini.md` | Root level | U+F21B |
+| `README`, `README.md`, `readme.md` | Any depth | U+F02E |
+| `SKILL.md` | Any depth | U+F113C |
+| `.gitignore` | Any depth | U+E702 |
+| `.env`, `.env.local`, `.env.example` | Any depth | U+EAFA |
+| `justfile`, `Justfile` | Any depth | U+EE0D |
+| `.editorconfig` | Any depth | U+E615 |
+
+Extension matching is case-insensitive. For names without a dot, the entire
+filename is checked against the same extension list.
+
+| Extension | Nerd Font code point | Unicode fallback |
+|-----------|----------------------|------------------|
+| `.rs` | U+E7A8 | 📄 |
+| `.ts`, `.tsx` | U+E8CA | 📄 |
+| `.js`, `.jsx`, `.mjs`, `.cjs` | U+E781 | 📄 |
+| `.toml` | U+E6B2 | 📄 |
+| `.yaml`, `.yml` | U+E8EB | 📄 |
+| `.json`, `.json5`, `.jsonc` | U+EB0F | 📄 |
+| `.md`, `.mdx`, `.markdown` | U+F0354 | 📄 |
+| `.txt` | U+F1C9 | 📝 |
+| `.pdf` | U+F1C1 | 📕 |
+| `.doc`, `.docx` | U+F1C2 | 📘 |
+| `.xls`, `.xlsx` | U+F1C3 | 📗 |
+
+Other files use the generic document glyph (U+EA7B), with 📄 as its Unicode
+fallback. Special directory icons exist for `.git`, `.github`,
+`utils`/`util`/`helpers`, and `docs`/`doc`/`documentation`.
+
+**Planned Nerd Font mappings.** HTML (`.html`, `.htm`) will use U+E736,
+and CSS (`.css`) will use U+E6B8. `Dockerfile`, files ending in
+`.dockerfile`, and names matching `*-compose.yaml` or `*-compose.yml`
+will use U+E7B0. The exact filenames `.env`, `.editorconfig`, and
+`.prettier` will share U+E615.
 
 ```rust
 use biscuit_terminal::components::filesystem::icons;
@@ -199,7 +235,19 @@ The render-tree projection preserves Nerd Font and Unicode icon variants.
 Terminal rendering chooses extension-specific Nerd Font icons when
 `Terminal::is_nerd_font` is `Some(true)`, including a Markdown icon for `.md`
 files. Other terminals, browsers, and Markdown fallbacks use Unicode icons.
-`FileSystem::render_markdown()` omits icons for plain link lists.
+`FileSystem::render_markdown()` and `bt dir --md` produce a nested Markdown
+list with no blank lines or icons. The root is the outer list item. With
+`show_root(false)` or `--skip-root`, its immediate entries become the
+top-level items. An empty tree with its root hidden produces no output.
+
+For example, `bt dir project --md` can produce the following tree.
+
+```markdown
+- project
+  - src
+    - main.rs
+  - README.md
+```
 
 ```rust
 use biscuit_terminal::prelude::*;
@@ -244,6 +292,7 @@ bt dir                          # Current directory (default path = ".")
 bt dir src --depth 3            # Limit depth
 bt dir . --filter .rs --filter .toml
 bt dir . --skip-root            # Hide the root header line
+bt dir . --md                   # Compact nested Markdown list
 
 # Metric columns (file-only unless noted)
 bt dir . --size                 # show_file_size()
