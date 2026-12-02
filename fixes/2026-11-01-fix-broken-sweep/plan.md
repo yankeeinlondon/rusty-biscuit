@@ -3,7 +3,7 @@ kind: plan
 total-phases: 5
 created: 2026-12-01
 status: planned
-phase: 2
+phase: 4
 agent: codex/default
 yolo: true
 source_files_during_phase_1:
@@ -18,6 +18,41 @@ skills_files_updated_during_phase_1:
 - .claude/skills/os/windows.md
 packages:
 - repo-deps
+source_files_during_phase_2:
+- scripts/sweep-report.py
+- scripts/sweep.sh
+- scripts/sweep-host.sh
+- scripts/ensure-cargo-sweep.sh
+- scripts/cargo-path.sh
+- scripts/test-sweep.py
+- scripts/windows-sweep-policy.ps1
+- scripts/windows-cargo-sweep.ps1
+- scripts/windows-sweep-preview.ps1
+- scripts/test-sweep-windows.ps1
+- scripts/storage-preflight.sh
+- justfile
+docs_updated_during_phase_2: []
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+- .claude/skills/os/windows.md
+- .claude/skills/os/macos.md
+source_files_during_phase_3:
+- scripts/sweep-schedule.py
+- scripts/linux-cargo-sweep.sh
+- scripts/macos-cargo-sweep.sh
+- scripts/sweep-report.py
+- scripts/sweep-host.sh
+- scripts/test-sweep.py
+- scripts/windows-sweep-schedule.ps1
+- scripts/windows-sweep-remote.ps1
+- scripts/windows-cargo-sweep.ps1
+- scripts/windows-sweep-policy.ps1
+- scripts/windows-sweep-preview.ps1
+- scripts/test-sweep-windows.ps1
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+- .claude/skills/os/windows.md
 ---
 
 # Fix Cargo sweep scope and schedule anchoring
@@ -70,14 +105,14 @@ Make Cargo sweep discover the selected repository’s live worktrees on each inv
 
 ### Wave 2
 
-- [ ] **Unix policy**
+- [x] **Unix policy**
   - Consolidate `sweep.sh` and `sweep-report.py` into one policy entry. Keep the Bash launcher, move settings, per-root pass ordering, bounded stale-target scanning, and result logging into the Python engine, and remove the old preview protocol. Render with the existing plain, bold, and color behavior. Retain the pre-cleanup top-ten census on execution using the scoped targets.
   - Reuse `Allocation`, `apfs_container`, the Cargo candidate parser, and formatting where they fit the new data. Validate Cargo’s logged target and candidate paths against the approved target. Preserve physical counts across earlier roots, passes, and candidate overlaps. Show grouped target users, status for known missing and unassessed targets, separate orphan savings, and volume capacity and projected or observed change.
   - Implement the safe stale-target pass and active-process guards, including the retry and macOS snapshot thinning. Preserve exit status through reporting. Extract the existing cargo-sweep installation recipe into `scripts/ensure-cargo-sweep.sh` and route `justfile::_ensure-cargo-sweep` to it.
-- [ ] **Windows policy**
+- [x] **Windows policy**
   - Add `scripts/windows-sweep-policy.ps1` and route both public PowerShell scripts through it. Keep the preview formats, diagnostics, and registered log location. A dry run reports the manual invocation only and omits logfile creation and writes. A run captures Cargo’s status and diagnostics before reporting success.
   - Default to one 80 GB cap for each planned target. Aggregate Cargo’s reported artifact sizes by volume and include the selected roots/users next to each target estimate. Measure capacity before and after across actual target volumes. Preserve the explicit Cargo, cargo-sweep and log path parameters, and use matching path resolution for preview and execution.
-- [ ] **Preflight wiring**
+- [x] **Preflight wiring**
   - In `scripts/storage-preflight.sh`, capture `git rev-parse --show-toplevel` at the original build launch directory and convert it with `cygpath -aw` alongside the runner path. Pass `-RepoRoot` and the existing `-MaxSizeGB`. Preserve the current behavior off native Windows and the second headroom measurement.
 
 ### Checkpoint
@@ -88,14 +123,14 @@ Make Cargo sweep discover the selected repository’s live worktrees on each inv
 
 ### Wave 3
 
-- [ ] **Unix schedules**
+- [x] **Unix schedules**
   - Implement `scripts/sweep-schedule.py` with `install`, `uninstall`, and `status` subcommands. Use it from the Unix wrappers and `sweep-report.py --status`. Keep scheduler-specific rendering and inspection with this entry; the wrappers run the anchored policy with no frozen roots. Preserve Linux’s `run [ROOT ...]` override and its log path, rotation, and last-run tail. Preserve launchd’s stdout and stderr log paths. The Unix anchor version marker lives in each scheduled wrapper.
   - For Linux and WSL2 preserve the local data-directory unit files and `timers.target.wants` link, with the optional noninteractive linger handling. Snapshot both the unit files/link and crontab before changing them. Stop the old provider and stage its removal before activating the replacement. Restore prior files, crontab, and live timer state on failure. Uninstall removes managed persisted registrations from both providers and stops any loaded managed timer. Report each provider on status when a legacy duplicate exists. Preserve unrelated cron entries and use the exact ownership rules above.
   - For macOS stage and lint the plist before booting out the old job. Replace the on-disk plist atomically, bootstrap in the GUI domain when present and user domain otherwise, and restore the prior plist and loaded state on failure. Uninstall checks both domains for the managed label. On Linux and macOS, verify and report the actual runner and directory and preserve read-only status inspection.
-- [ ] **Windows schedule**
+- [x] **Windows schedule**
   - Move install, uninstall, and schedule-only inspection into `scripts/windows-sweep-schedule.ps1`; dot-source it from `windows-cargo-sweep.ps1` with the contract marker on the latter. Validate the primary before invoking scheduler commands. Register the same task name, cadence, principal, and task settings with a quoted runner, primary working directory and anchor, and persisted cap and tool/log paths.
   - Save the previous task definition before force replacement and restore it when registration fails and the old action no longer survives. Read back actual task state and action for success, rollback, and status. Expose the actual runner, working directory, next run, and last result even for an older action with `-RepoRoot`. Use the registered log path for scheduled results.
-- [ ] **Remote dispatch**
+- [x] **Remote dispatch**
   - Update `scripts/sweep-host.sh` to delegate to the matched local entry points and ship the current runtime files for both SSH modes. The Unix tar includes `sweep.sh`, `sweep-report.py`, `sweep_scope.py`, `sweep-schedule.py`, `cargo-path.sh`, and `ensure-cargo-sweep.sh`. The Windows stream includes both PowerShell entry points and all three PowerShell helper modules. Keep the SSH OS probe, selectors, spinner, rendering switch, and exit propagation. Use `BatchMode=yes`, disable PTY allocation, and preserve the checkout fallback probes for the existing entry files on destination checkouts.
   - Leave fallback repo contents intact. Quote the remote selection inputs, preserve `CODING_DIR` with spaces, exercise both Windows login shells, and prove that a fallback checkout which lacks all new helpers still previews and runs with the same shipped policy. Limit temporary payload files to the managed scratch directory and remove it on success or failure.
 
