@@ -116,3 +116,136 @@ fn a_root_local_catalog_is_neither_a_trigger_nor_a_host() {
     assert!(diagnostics.is_empty(), "the catalog applies no schema to `seq`: {diagnostics:?}");
     fixture.shutdown();
 }
+
+/// The `seq` namespace with its `previous` and `next` members typed by
+/// `previous`/`next` (a named type each uses once, the second constrained at
+/// its use, when `named`; the same objects written inline otherwise), and
+/// `left`/`right` typed by `pair`, a named type used at both.
+fn seq_with_stored_members(named: bool) -> String {
+    let original = namespace("seq");
+    let mut members: Vec<&str> = original
+        .lines()
+        .skip_while(|line| *line != "$schema:")
+        .skip(1)
+        .filter(|line| !line.starts_with("    previous:") && !line.starts_with("    next:"))
+        .collect();
+    let (types, typed) = if named {
+        (
+            "types:\n    step:\n        name: \"string -> The step's name.\"\n        index: \"number(integer) -> The step's position.\"\n    after:\n        name: \"string -> The next step's name.\"\n    pair:\n        left: string\n        right: string\n",
+            "    previous: \"step -> The previous step's row.\"\n    next: \"after(min-keys(1)) -> The next step's row.\"\n",
+        )
+    } else {
+        (
+            "types:\n    pair:\n        left: string\n        right: string\n",
+            "    previous:\n        $description: The previous step's row.\n        name: \"string -> The step's name.\"\n        index: \"number(integer) -> The step's position.\"\n    next:\n        $description: The next step's row.\n        $constraints: { min-keys: 1 }\n        name: \"string -> The next step's name.\"\n",
+        )
+    };
+    members.push("    left: \"pair -> The left pair.\"");
+    members.push("    right: \"pair -> The right pair.\"");
+    format!("kind: namespace-schema\nnamespace: seq\n{types}$schema:\n{typed}{}\n", members.join("\n"))
+}
+
+/// What the editor offers after `partial` and shows when hovering each of
+/// `hovered` in a document identified by the host whose `seq` namespace is
+/// `seq`: the completion items in order, and each hover's text.
+fn seq_views(seq: &str, partial: &str, hovered: &[&str]) -> (Value, Vec<String>) {
+    let workspace = LspWorkspace::new();
+    let mut fixture = session(&workspace, Some(&bundle_with_seq(seq)));
+    let reads: String = hovered.iter().map(|path| format!("{{{{ {path} }}}} ")).collect();
+    let text = marked(&format!("---\ntitle: steps\n---\n\n{{{{ {partial} }}}}\n\n{reads}\n"));
+    let (document, diagnostics) = open_text(&mut fixture, &workspace, "doc.md", &text);
+    assert!(
+        !diagnostics.iter().any(|d| d["code"].as_str().is_some_and(|code| code.starts_with("dm.host"))),
+        "the host registers: {diagnostics:?}"
+    );
+    let completion = request(&mut fixture, "textDocument/completion", &document, offset_of(&text, partial, true));
+    let completion = completion.get("items").cloned().unwrap_or(completion);
+    let hovers = hovered
+        .iter()
+        .map(|path| {
+            let at = offset_of(&text, &format!("{{{{ {path} }}}}"), false) + 3 + path.rfind('.').map_or(0, |dot| dot + 1);
+            hover_text(&request(&mut fixture, "textDocument/hover", &document, at))
+        })
+        .collect();
+    fixture.shutdown();
+    (completion, hovers)
+}
+
+/// A host global member typed by a named type its namespace uses once, even
+/// constrained at the use, completes and hovers as the same member written
+/// inline: the same labels in the same order, with the same `object` detail;
+/// a named type used at two members keeps its name, as before every named
+/// type was stored.
+#[test]
+fn a_single_use_named_member_type_completes_and_hovers_as_written_inline() {
+    let _ = include_str!("../../../lib/tests/host_fixtures/mod.rs");
+    let hovered = ["seq.previous", "seq.next", "seq.left"];
+    let (named, named_hovers) = seq_views(&seq_with_stored_members(true), "seq.", &hovered);
+    let (inline, inline_hovers) = seq_views(&seq_with_stored_members(false), "seq.", &hovered);
+
+    let labels = labels(&named);
+    for member in ["seq.previous", "seq.next", "seq.left", "seq.right"] {
+        assert!(labels.contains(&member.to_string()), "{labels:?}");
+    }
+    assert_eq!(named, inline, "completion items, their order, and their details");
+    assert_eq!(named_hovers, inline_hovers, "hover");
+
+    let documentation = |items: &Value, label: &str| {
+        let item = items.as_array().unwrap().iter().find(|item| item["label"] == label).unwrap();
+        item["documentation"].to_string()
+    };
+    assert!(documentation(&named, "seq.previous").contains("`object` — The previous step's row."), "{named}");
+    assert!(named_hovers[0].contains("**`seq.previous`** — `object` — The previous step's row."), "{}", named_hovers[0]);
+    // The control: a type used twice is presented by its name.
+    assert!(documentation(&named, "seq.left").contains("`pair` — The left pair."), "{named}");
+    assert!(named_hovers[2].contains("**`seq.left`** — `pair` — The left pair."), "{}", named_hovers[2]);
+}
+
+/// The `current` extension with `claudine_proc` typed by `proc` (a named
+/// type used once, when `named`; the same object inline otherwise) and
+/// `agent_proc`/`child_proc` by `pid`, a named type used at both.
+fn current_with_stored_members(named: bool) -> String {
+    let (types, typed) = if named {
+        (
+            "types:\n    proc:\n        pid: \"number(integer) -> The process id.\"\n    pid:\n        value: number\n",
+            "    claudine_proc: \"proc -> The Claudine process.\"\n",
+        )
+    } else {
+        (
+            "types:\n    pid:\n        value: number\n",
+            "    claudine_proc:\n        $description: The Claudine process.\n        pid: \"number(integer) -> The process id.\"\n",
+        )
+    };
+    format!(
+        "kind: namespace-schema\nnamespace: current\nextend: true\n{types}$schema:\n{typed}    claudine_pid: \"pid -> The Claudine pid.\"\n    claudine_ppid: \"pid -> The parent pid.\"\n"
+    )
+}
+
+/// The same for a host's extension of `current`: completion after
+/// `current.cl` and hover on the extension member agree with the inline
+/// form, and the twice-used type keeps its name.
+#[test]
+fn a_single_use_named_current_member_completes_and_hovers_as_written_inline() {
+    let _ = include_str!("../../../lib/tests/host_fixtures/mod.rs");
+    let views = |named: bool| {
+        let workspace = LspWorkspace::new();
+        let current = current_with_stored_members(named);
+        let mut fixture = session(&workspace, Some(&crate::current_members::host_extended_by(Some(&current))));
+        let text = marked("---\ntitle: pids\n---\n\n{{ current.cl }}\n\n{{ current.claudine_proc }} {{ current.claudine_pid }}\n");
+        let (document, _) = open_text(&mut fixture, &workspace, "doc.md", &text);
+        let completion = request(&mut fixture, "textDocument/completion", &document, offset_of(&text, "current.cl", true));
+        let completion = completion.get("items").cloned().unwrap_or(completion);
+        let proc = hover_text(&request(&mut fixture, "textDocument/hover", &document, offset_of(&text, "claudine_proc }}", false)));
+        let pid = hover_text(&request(&mut fixture, "textDocument/hover", &document, offset_of(&text, "claudine_pid }}", false)));
+        fixture.shutdown();
+        (completion, proc, pid)
+    };
+    let (named, named_proc, named_pid) = views(true);
+    let (inline, inline_proc, inline_pid) = views(false);
+
+    assert!(labels(&named).contains(&"current.claudine_proc".to_string()), "{named}");
+    assert_eq!(named, inline, "completion items, their order, and their details");
+    assert_eq!((&named_proc, &named_pid), (&inline_proc, &inline_pid), "hover");
+    assert!(named_proc.contains("**`current.claudine_proc`** — `object` — The Claudine process."), "{named_proc}");
+    assert!(named_pid.contains("**`current.claudine_pid`** — `pid` — The Claudine pid."), "{named_pid}");
+}

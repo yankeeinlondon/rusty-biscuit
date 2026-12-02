@@ -963,12 +963,18 @@ pub fn completion_candidates(partial: &str, frontmatter_keys: &[String]) -> Vec<
 /// reaches it).
 ///
 /// Locals come from the library's scope inventory and are typed by it; this
-/// reads names and declared types, and resolves nothing.
+/// reads names and declared types, and resolves nothing. `site` decides
+/// which labels are offered. `presented` is the same site over the
+/// compatibility projection hover reads, when the document has one: each
+/// local's detail text is its type there, so a named type used at one
+/// authored site reads as written, inline, as hover shows it, and members
+/// that both scopes describe are listed in its order.
 pub fn scoped_completion_candidates(
     partial: &str,
     frontmatter_keys: &[String],
     extra: impl IntoIterator<Item = ExprCompletion>,
     site: &TypeScope<'_>,
+    presented: Option<&TypeScope<'_>>,
 ) -> Vec<ExprCompletion> {
     let locals: Vec<String> = site
         .lexical()
@@ -993,7 +999,7 @@ pub fn scoped_completion_candidates(
         });
     }
     for name in &locals {
-        let detail = local_detail(site, name);
+        let detail = local_detail(site, presented, name);
         for label in [name.clone(), format!("{root}.{name}")] {
             if label.starts_with(partial) {
                 items.push(ExprCompletion {
@@ -1006,7 +1012,7 @@ pub fn scoped_completion_candidates(
             }
         }
     }
-    items.extend(local_member_candidates(partial, &locals, site));
+    items.extend(local_member_candidates(partial, &locals, site, presented));
     items.sort_by_key(|item| item.kind != ExprCompletionKind::LocalBinding);
     items
 }
@@ -1015,7 +1021,15 @@ pub fn scoped_completion_candidates(
 /// `local.name.`), typed by the library's [`TypeScope`]: a local whose type
 /// is unknown, such as the elements of a computed `load_data` contract,
 /// offers nothing. Only keys the dotted form reaches as one path are offered.
-fn local_member_candidates(partial: &str, locals: &[String], site: &TypeScope<'_>) -> Vec<ExprCompletion> {
+///
+/// `site` decides which keys are offered; their order is the one `presented`
+/// gives them when it types the same path ([`rank_by_presentation`]).
+fn local_member_candidates(
+    partial: &str,
+    locals: &[String],
+    site: &TypeScope<'_>,
+    presented: Option<&TypeScope<'_>>,
+) -> Vec<ExprCompletion> {
     let Some((base, member)) = partial.rsplit_once('.') else {
         return Vec::new();
     };
@@ -1025,23 +1039,14 @@ fn local_member_candidates(partial: &str, locals: &[String], site: &TypeScope<'_
     if !locals.iter().any(|name| name == head) {
         return Vec::new();
     }
-    let Some(ty) = site.type_of_expr(&darkmatter::markdown::compose::expression::Expr::Variable(path.to_string())) else {
+    let Some(mut keys) = member_keys(site, path) else {
         return Vec::new();
     };
-    let Shape::Arms { arms, .. } = ty.shape() else {
-        return Vec::new();
-    };
-    let mut keys: Vec<&str> = Vec::new();
-    for arm in arms.iter().filter(|arm| !arm.is_array) {
-        if let TypeExpr::InlineObject(shape) = &arm.ty {
-            for key in shape.properties.keys() {
-                if !keys.contains(&key.as_str()) {
-                    keys.push(key);
-                }
-            }
-        }
+    if let Some(order) = presented.and_then(|presented| member_keys(presented, path)) {
+        rank_by_presentation(&mut keys, &order);
     }
-    keys.into_iter()
+    keys.iter()
+        .map(String::as_str)
         .filter(|key| key.starts_with(member))
         .filter_map(|key| {
             let label = format!("{base}.{key}");
@@ -1053,11 +1058,53 @@ fn local_member_candidates(partial: &str, locals: &[String], site: &TypeScope<'_
                 insert_text: label.clone(),
                 label,
                 kind: ExprCompletionKind::LocalBinding,
-                detail: Some(local_detail(site, &format!("{path}.{key}"))),
+                detail: Some(local_detail(site, presented, &format!("{path}.{key}"))),
                 documentation: None,
             })
         })
         .collect()
+}
+
+/// The keys of the object alternatives of `path`'s type at `scope`, first
+/// declaration first, or `None` when `scope` does not type `path` as one or
+/// more alternatives. A stored named type offers the keys its definition
+/// declares, as the same type written inline does, even when its use is
+/// constrained.
+fn member_keys(scope: &TypeScope<'_>, path: &str) -> Option<Vec<String>> {
+    let ty = scope.type_of_expr(&darkmatter::markdown::compose::expression::Expr::Variable(path.to_string()))?;
+    let Shape::Arms { arms, .. } = ty.shape().with_member_references_opened(scope.definitions()) else {
+        return None;
+    };
+    let mut keys: Vec<String> = Vec::new();
+    for arm in arms.iter().filter(|arm| !arm.is_array) {
+        if let TypeExpr::InlineObject(shape) = &arm.ty {
+            for key in shape.properties.keys() {
+                if !keys.contains(key) {
+                    keys.push(key.clone());
+                }
+            }
+        }
+    }
+    Some(keys)
+}
+
+/// Reorders the `keys` that `order` also lists into `order`'s sequence,
+/// within the positions they already hold; a key `order` does not list
+/// keeps its position.
+///
+/// The ordinary scope orders a union's alternatives by a sort key that
+/// spells a stored type by its name, so storing a nested type can reorder
+/// the alternatives and with them the first declaration of each key. The
+/// compatibility scope (`presented`) writes single-use types inline, as the
+/// pre-change editor did, so its order is the one completion keeps. The
+/// ordinary scope still decides which keys exist.
+fn rank_by_presentation(keys: &mut [String], order: &[String]) {
+    let slots: Vec<usize> = (0..keys.len()).filter(|&index| order.contains(&keys[index])).collect();
+    let mut ranked: Vec<String> = slots.iter().map(|&index| keys[index].clone()).collect();
+    ranked.sort_by_key(|key| order.iter().position(|candidate| candidate == key));
+    for (slot, key) in slots.into_iter().zip(ranked) {
+        keys[slot] = key;
+    }
 }
 
 /// The lexical scope at a cursor, including unfinished callback bodies.
@@ -1119,9 +1166,11 @@ fn local_root_name() -> &'static str {
     darkmatter::markdown::compose::expression::LOCAL_ROOT
 }
 
-/// `local: <type>` for the binding `name` at `site`.
-fn local_detail(site: &TypeScope<'_>, name: &str) -> String {
-    let ty = site.type_of_expr(&darkmatter::markdown::compose::expression::Expr::Variable(name.to_string()));
+/// `local: <type>` for the binding `name`, typed at `presented` when that
+/// scope types it, else at `site`.
+fn local_detail(site: &TypeScope<'_>, presented: Option<&TypeScope<'_>>, name: &str) -> String {
+    let read = darkmatter::markdown::compose::expression::Expr::Variable(name.to_string());
+    let ty = presented.and_then(|presented| presented.type_of_expr(&read)).or_else(|| site.type_of_expr(&read));
     match ty {
         Some(ty) => format!("local: {}", type_text(&ty)),
         None => local_root_name().to_string(),
@@ -2658,7 +2707,7 @@ mod tests {
         let site = TypeScope::unguarded(&declared);
         for source in ["map([1], p => ", "map([1], p -> local.p", "map([{key: 1}], {key} => ke"] {
             let scope = cursor_scope(source, source.len(), &site);
-            let candidates = scoped_completion_candidates("", &["p".into(), "title".into()], [], &scope);
+            let candidates = scoped_completion_candidates("", &["p".into(), "title".into()], [], &scope, None);
             assert_eq!(candidates[0].kind, ExprCompletionKind::LocalBinding, "{source}");
             assert!(candidates.iter().any(|item| item.label.starts_with("local.")), "{source}");
             assert!(!candidates.iter().any(|item| item.label == "p" && item.kind == ExprCompletionKind::FrontmatterKey && source.contains("p =>")));
@@ -2667,12 +2716,20 @@ mod tests {
     }
 
     #[test]
+    fn presentation_ranks_only_the_keys_it_lists_and_leaves_the_rest_in_place() {
+        let owned = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect::<Vec<_>>();
+        let mut keys = owned(&["home", "extra", "lead", "deputy"]);
+        rank_by_presentation(&mut keys, &owned(&["deputy", "home", "lead", "absent"]));
+        assert_eq!(keys, owned(&["deputy", "extra", "home", "lead"]));
+    }
+
+    #[test]
     fn local_member_completion_offers_the_properties_the_library_types() {
         let declared = darkmatter::markdown::compose::expression::DeclaredTypes::for_schema(None);
         let site = TypeScope::unguarded(&declared);
         let members = |source: &str, partial: &str| -> Vec<String> {
             let scope = cursor_scope(source, source.len(), &site);
-            scoped_completion_candidates(partial, &[], [], &scope)
+            scoped_completion_candidates(partial, &[], [], &scope, None)
                 .into_iter()
                 .filter(|item| item.label.starts_with(partial) && item.label.contains('.'))
                 .map(|item| item.label)

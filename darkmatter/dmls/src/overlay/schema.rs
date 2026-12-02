@@ -997,7 +997,8 @@ pub struct SchemaBundle {
     /// projection, which stores only named types used at two or more
     /// authored sites: what hover presents
     /// ([`DocumentOverlay::presentation`](super::DocumentOverlay::presentation)).
-    /// Completion, validation, and diagnostics read this bundle. `None` when
+    /// Completion labels, validation, and diagnostics read this bundle;
+    /// completion's type details read the projection. `None` when
     /// this bundle stores no definition (the projection would equal it) or
     /// the projection failed.
     pub presentation: Option<Arc<SchemaBundle>>,

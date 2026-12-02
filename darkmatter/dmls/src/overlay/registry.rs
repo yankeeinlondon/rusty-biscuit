@@ -363,6 +363,12 @@ pub struct InstalledRegistry {
 pub struct InstalledKinds {
     /// The kinds the document's context can select.
     pub registry: Arc<KindRegistry>,
+    /// The same discovery under the editor's compatibility projection
+    /// ([`with_legacy_sharing`]), from the same root texts and imports,
+    /// which a YAML document's hover reads; `None` when no discovered
+    /// definition stores a definition, so the projection would be the same
+    /// registry.
+    pub presentation: Option<Arc<KindRegistry>>,
     /// Distinct for every installed registry.
     pub version: u64,
 }
@@ -523,6 +529,8 @@ pub struct Prepared {
     presentation: Option<TriggerRegistry>,
     deps: Dependencies,
     kinds: Option<Arc<KindRegistry>>,
+    /// [`InstalledKinds::presentation`] of `kinds`.
+    kinds_presentation: Option<Arc<KindRegistry>>,
 }
 
 impl Prepared {
@@ -538,15 +546,25 @@ impl Preparation {
     pub fn run(mut self) -> Prepared {
         let _scan = work_counters::record_registry_scan();
         let mut deps = Dependencies::default();
-        let result = scan_with_source(&self.context, &[], &mut self.roots);
-        // The projection reads the root contents the scan just filled; a
-        // failed projection leaves hover on the ordinary registry.
-        let presentation = match &result {
-            Ok(registry) if stores_definitions(registry) => {
-                with_legacy_sharing(|| scan_with_source(&self.context, &[], &mut self.roots)).ok()
-            }
-            _ => None,
-        };
+        // WHY one retained-read scope around both scans: the projection must
+        // describe the bytes diagnostics judge. It reads the root contents
+        // the ordinary scan filled and, retained, each payload import the
+        // ordinary scan read, so a save between the scans (an import outside
+        // every root included) never reaches only one view. A failed
+        // projection leaves hover on the ordinary registry. Payload
+        // dependencies are hashed from these same texts (`read`).
+        let ((result, presentation), read) = buffers::with_reads_retained(|| buffers::recording(|| {
+            let result = scan_with_source(&self.context, &[], &mut self.roots);
+            let presentation = match &result {
+                Ok(registry) if stores_definitions(registry) => {
+                    with_legacy_sharing(|| scan_with_source(&self.context, &[], &mut self.roots)).ok()
+                }
+                _ => None,
+            };
+            (result, presentation)
+        }));
+        let read: HashMap<PathBuf, u64> =
+            read.into_iter().map(|(path, text)| (normalized(&path), work_counters::hash_bytes(text.as_bytes()))).collect();
         if let Ok(roots) = SchemaRoots::for_document(&self.context) {
             record_roots(&roots, &mut deps);
         }
@@ -565,26 +583,48 @@ impl Preparation {
                 deps.files.insert(file, Some(hash));
             }
             // Envelopes and payloads inside a root already carry the hash the
-            // root contents recorded; only files elsewhere are read.
+            // root contents recorded; a file elsewhere carries the hash of
+            // the text the scans read, and is read again only when they did
+            // not read it.
             for dependency in registry.dependencies() {
                 let key = normalized(dependency);
                 if let Some(folder) = key.parent() {
                     deps.folders.insert(folder.to_path_buf());
                 }
+                let hash = read.get(&key).copied();
                 deps.files.entry(key).or_insert_with(|| {
-                    work_counters::read(dependency)
-                        .ok()
-                        .map(|bytes| work_counters::hash_bytes(&bytes))
+                    hash.or_else(|| {
+                        work_counters::read(dependency).ok().map(|bytes| work_counters::hash_bytes(&bytes))
+                    })
                 });
             }
         }
+        let mut kinds_presentation = None;
         let kinds = self.kinds.then(|| {
             let mut source = BufferedRoots { roots: &mut self.roots, buffers: &self.buffers, read: HashMap::new() };
             // A definition's imports are read through the context, from the
-            // open buffers where one is open at the imported path.
-            let registry = buffers::with(&self.buffers, || {
-                KindRegistry::build(&self.context, &mut source, RegistryScope::WithRoots, darkmatter::markdown::schemas::kind_host())
+            // open buffers where one is open at the imported path. The
+            // projection is built in the same scope, so it reads the texts
+            // the ordinary registry read: the root files from the root
+            // contents it filled, and each import as retained.
+            let (registry, imported) = buffers::with(&self.buffers, || {
+                buffers::with_reads_retained(|| {
+                    buffers::recording(|| {
+                        let build = |source: &mut BufferedRoots<'_>| {
+                            KindRegistry::build(&self.context, source, RegistryScope::WithRoots, darkmatter::markdown::schemas::kind_host())
+                        };
+                        let registry = build(&mut source);
+                        if kinds_store_definitions(&registry) {
+                            kinds_presentation = Some(Arc::new(with_legacy_sharing(|| build(&mut source))));
+                        }
+                        registry
+                    })
+                })
             });
+            let imported: HashMap<PathBuf, u64> = imported
+                .into_iter()
+                .map(|(path, text)| (normalized(&path), work_counters::hash_bytes(text.as_bytes())))
+                .collect();
             deps.kind_sources = source.read;
             // Root files already carry the hash the root contents recorded.
             for (file, hash) in roots_read(&self.roots, &deps) {
@@ -595,8 +635,10 @@ impl Preparation {
                 if let Some(folder) = key.parent() {
                     deps.folders.insert(folder.to_path_buf());
                 }
+                // An import carries the hash of the text both builds read.
+                let hash = imported.get(&key).copied();
                 deps.files.entry(key.clone()).or_insert_with(|| {
-                    work_counters::read(dependency).ok().map(|bytes| work_counters::hash_bytes(&bytes))
+                    hash.or_else(|| work_counters::read(dependency).ok().map(|bytes| work_counters::hash_bytes(&bytes)))
                 });
                 // An import's buffer edit changes the registry as a root
                 // file's does, so it is a kind source too.
@@ -624,8 +666,22 @@ impl Preparation {
             presentation,
             deps,
             kinds,
+            kinds_presentation,
         }
     }
+}
+
+/// Whether a definition discovered in a schema root stores a definition:
+/// only then can the compatibility projection differ from `registry`.
+/// Shipped definitions are prepared once per process and never projected.
+fn kinds_store_definitions(registry: &KindRegistry) -> bool {
+    registry.claims().any(|(_, claim)| match claim {
+        simplified_schema::yaml_documents::Claim::Healthy(definition) => {
+            matches!(definition.source(), simplified_schema::yaml_documents::DefinitionSource::File(_))
+                && !definition.resolved().definitions.is_empty()
+        }
+        _ => false,
+    })
 }
 
 /// Whether any payload of `registry` stores a definition: only then can the
@@ -806,7 +862,7 @@ impl TriggerRegistries {
             Some(oldest) => self.changes.retain(|(epoch, _)| epoch > oldest),
             None => self.changes.clear(),
         }
-        let Prepared { path, boundary, context, roots, seq, result, presentation, deps, kinds, .. } = prepared;
+        let Prepared { path, boundary, context, roots, seq, result, presentation, deps, kinds, kinds_presentation, .. } = prepared;
         if self.scopes.get(&path).is_some_and(|scope| scope.seq > seq) {
             return self.is_fresh(&path, &context);
         }
@@ -839,7 +895,7 @@ impl TriggerRegistries {
         };
         let kinds = kinds.map(|registry| {
             self.next_version += 1;
-            InstalledKinds { registry, version: self.next_version }
+            InstalledKinds { registry, presentation: kinds_presentation, version: self.next_version }
         });
         let mut scope = Scope { context, outcome, installed, deps, stale: false, seq, kinds };
         // No hash comparison here (it would read under the lock): a change

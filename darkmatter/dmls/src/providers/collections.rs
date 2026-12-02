@@ -16,8 +16,8 @@ use lsp_types::{CompletionItem, CompletionItemKind, Diagnostic, DiagnosticSeveri
 
 use super::DocumentContext;
 use super::dsl::{
-    CompletionCandidate, diagnostic, frontmatter_scalar, host_catalogs, lower_candidates, markup_hover, push_line_fold,
-    schema_property_hover, text_edit_item, with_site_scope,
+    CompletionCandidate, diagnostic, frontmatter_scalar, lower_candidates, markup_hover, push_line_fold,
+    schema_property_hover, text_edit_item, with_site_scope, with_site_scopes,
 };
 use super::frontmatter;
 use crate::diagnostics::call_check;
@@ -313,13 +313,13 @@ pub(super) fn completion(ctx: &DocumentContext, offset: usize, prefix: &str) -> 
     let line_start = offset - prefix.len();
     let cursor = header_cursor(header)?;
     let keys = frontmatter::expression_property_keys(ctx);
-    let host_catalogs = host_catalogs(ctx);
+    let host_catalogs = super::dsl::presented_host_catalogs(ctx);
 
     let candidates = match cursor {
         HeaderCursor::Source { partial, start } => {
-            let items = with_site_scope(ctx, Some(line_start), |outer| {
+            let items = with_site_scopes(ctx, Some(line_start), |_, outer, presented| {
                 let host = expressions::host_global_candidates(partial, &host_catalogs);
-                expressions::scoped_completion_candidates(partial, &keys, host, outer)
+                expressions::scoped_completion_candidates(partial, &keys, host, outer, presented.map(|(_, presented)| presented))
                     .into_iter()
                     .filter(|item| item.kind != expressions::ExprCompletionKind::Function)
                     .filter(|item| {
@@ -414,10 +414,11 @@ pub(super) fn completion(ctx: &DocumentContext, offset: usize, prefix: &str) -> 
     let token_start = content_start + expression_start + partial_start;
 
     let line = ctx.text[..line_start].matches('\n').count() + 1;
-    let items = with_site_scope(ctx, None, |unguarded| {
+    let items = with_site_scopes(ctx, None, |ctx, unguarded, presented| {
         let scope = callback_scope(ctx, unguarded, line, line_start, role, pattern);
+        let presented = presented.map(|(projected, presented)| callback_scope(projected, presented, line, line_start, role, pattern));
         let host = expressions::host_global_candidates(partial, &host_catalogs);
-        expressions::scoped_completion_candidates(partial, &keys, host, &scope)
+        expressions::scoped_completion_candidates(partial, &keys, host, &scope, presented.as_ref())
     });
     Some(edit_items(ctx, token_start, offset, lower_candidates(items)))
 }

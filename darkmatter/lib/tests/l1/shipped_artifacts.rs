@@ -125,7 +125,9 @@ fn shipped_artifact_is_fresh() {
     let _ = include_str!("../../../../simplified-schema/lib/src/origin.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/resolve.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/resolve/graph.rs");
+    let _ = include_str!("../../../../simplified-schema/lib/src/resolve/presentation.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/resolve/recursive.rs");
+    let _ = include_str!("../../../../simplified-schema/lib/src/resolve/recursive/substitute.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/shipped/mod.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/shipped/records.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/shipped/wire.rs");

@@ -286,6 +286,38 @@ fn a_failure_inside_a_union_arm_exits_1_at_that_arm() {
     }
 }
 
+/// R1-F1.1: a raw root-union arm whose Boolean property is reached through
+/// an anchor keeps the root's reference scope when it is compiled alone.
+#[test]
+fn a_raw_root_union_arm_reaching_its_target_by_anchor_validates_a_yaml_document() {
+    let process = CliProcessFixture::new();
+    write(
+        &process,
+        "raw.schema.json",
+        r##"{
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {"flagged": {"$anchor": "flag", "type": "boolean"}, "other": {"type": "string"}},
+            "anyOf": [
+                {"type": "object", "properties": {"variant": {"const": "a"}, "anchored": {"$ref": "#flag"}}, "required": ["variant"]},
+                {"type": "object", "properties": {"variant": {"const": "b"}}, "required": ["variant"]}
+            ]
+        }"##,
+    );
+    let valid = write(&process, "valid.yaml", "$schema: ./raw.schema.json\nvariant: a\nanchored: true\n");
+    let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&valid).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stdout_of(&output));
+
+    let invalid = write(&process, "invalid.yaml", "$schema: ./raw.schema.json\nvariant: a\nanchored: [1]\n");
+    let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&invalid).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stdout_of(&output));
+    let record = json_record(&output);
+    let problems = record["problems"].as_array().unwrap();
+    assert!(
+        problems.iter().any(|problem| problem["path"] == "/anchored" && problem["kind"] == "type"),
+        "{record}"
+    );
+}
+
 #[test]
 fn a_document_naming_a_namespace_as_its_schema_is_still_refused() {
     let process = CliProcessFixture::new();

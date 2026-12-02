@@ -348,7 +348,8 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   trigger registry enters the key as its install `version`, and the
   registry's envelopes and payload files are left out of the cache's
   re-hashed dependencies (the registry cache tracks them).
-- Hover reads a **presentation view**, everything else the ordinary one.
+- Hover and the type details of expression completion read a
+  **presentation view**, everything else the ordinary one.
   Ordinary preparation stores every value-reachable structured named type
   (even one used once); hover keeps the pre-change display, where a type
   used at one authored site shows inline, through
@@ -362,12 +363,106 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   the same open-buffer scope and cache entry, only when the bundle
   `stores_definitions`). `FrontmatterAnalysis::presentation` is the
   analysis over it, sharing the scalar typing store and inventory;
-  `DocumentOverlay::presentation` swaps both in, and
-  `ProviderRegistry::hover` hands every provider that overlay. A failed
-  projection leaves hover on the ordinary view; YAML documents have none.
+  `DocumentOverlay::presentation` swaps both in, with the host view's
+  projection (`HostView::presentation`: the selected profile's catalog
+  from `InstalledHosts::presentation`, matched by manifest path), and
+  `ProviderRegistry::hover` hands every provider that overlay. Host-global
+  and `current` member completion (`host_global_candidates`, whose
+  `member_summary` shows a single-use stored member as `object` and a
+  shared one by name) reads `dsl.rs::presented_host_catalogs`; call checks,
+  member diagnostics, and typing keep `host_catalogs`. Tests:
+  `host_globals::a_single_use_named_*`. A failed projection leaves hover on
+  the ordinary view. Expression completion
+  (`{{ }}` bodies, `local.`, `::map`/`::filter` headers and options,
+  nested sources, inline callbacks, frontmatter and lifecycle values)
+  builds both site scopes through `dsl.rs::with_site_scopes`: the ordinary
+  scope decides which labels are legal and which sources iterate, and
+  `expressions::scoped_completion_candidates` formats each local's
+  `local: <type>` detail from the presentation scope, so a single-use
+  stored local reads inline and a shared one keeps its name. A local's
+  members are enumerated with `Shape::with_member_references_opened`,
+  which opens a stored type even when its use is constrained
+  (`Contact(min-keys(1))`); never enumerate through the guard-oriented
+  `with_references_opened`, which keeps such a use closed. Member order
+  comes from the presentation scope too: Darkmatter's type scope sorts a
+  union's alternatives by their serialized shapes, so a stored nested type
+  (spelled by name) can reorder them, and
+  `expressions::rank_by_presentation` reorders the ordinary keys the
+  presentation scope also lists into its order, in the slots they hold
+  (a key it lacks keeps its place). Callers filter that list (a nested
+  source's iterable check) and `retain_completion_order` derives
+  `sortText` from it; never order members from the ordinary scope alone
+  or add a normalization rule to the type scope for display. Tests:
+  `collection_editor::{a_constrained_stored_use_completes_the_members_its_inline_form_does,
+  a_single_use_stored_local_keeps_its_inline_completion_detail,
+  stored_nested_types_keep_the_inline_member_order_of_two_alternatives}`.
+  Whole YAML documents get theirs from the contract job
+  (`yaml_contract.rs::prepare`): `PreparedYaml::presentation` is a second
+  `prepare_yaml_contract` under the projection, in the same
+  `buffers::with_reads_retained` scope and observation, with
+  `InstalledKinds::presentation` (a second `KindRegistry::build` in the
+  registry job's retained-read scope, only when a schema-root definition
+  stores one) and `InstalledHosts::presentation`; a configuration file uses
+  `ConfigurationFile::presented`. `yaml_document.rs` sets it as the
+  bundle's `presentation`. Shipped kind definitions come from the artifact
+  and are not projected. A resolved template is projected without
+  evaluating: `SlotSession` pins the slot values
+  (`PendingSchema::resolve_recording`), and a resolution asked under the
+  mode replays them (`PendingSchema::replay`) instead of evaluating or
+  caching, so the request path's pinned assembly serves the projection.
+  The pinned values also carry the reads the slot host admitted for a
+  template type's returned definition (`box@./types.yaml` from a slot),
+  with the exact texts read (a verified bundle's member bytes inside an
+  installed host) and the file each reference selected
+  (`buffers::Selections`). The replay selects those files again without
+  probing (a closer `%` match, a deleted match, or a file replaced by a
+  folder changes nothing), makes exactly those reads, from memory, and
+  refuses any other, so a returned import projects inline too; a replay
+  that still fails (a read nothing recorded) leaves hover on the pinned
+  ordinary resolution. Tests:
+  `schema_slots_editor::{an_inline_template_returning_an_import_hovers_the_single_use_inline,
+  an_installed_hosts_template_returning_a_member_import_hovers_inline_from_the_release,
+  a_save_of_a_returned_import_advances_both_views,
+  an_inline_templates_recursive_import_replays_its_recorded_selection}`.
+  Both views of one generation read each schema source once, from the file
+  the first selection chose: the
+  document's two `schema::assemble` calls (`overlay/mod.rs`), the trigger
+  registry's two `scan_with_source` calls (`registry.rs::Preparation::run`,
+  imports outside every root included), the kind registry's two builds, and
+  the two YAML contracts each run in one `buffers::with_reads_retained`
+  scope, which also keeps each reference's selection (a file appearing
+  closer between the passes never reaches the projection), and the cache
+  dependencies are hashed from the texts that scope read
+  (`buffers::recording`), never from a second read a save could have
+  changed; the selection's probes stay recorded, so a later save starts a
+  fresh selection. The authoring facts built beside the schema use the same
+  selections and texts: a Markdown document's passive template assembly,
+  `SchemaReferenceFacts` (`$schema` preview, hover, Go to Definition, and
+  document links), named-type catalog (definition, hover, completion,
+  `$extends`, spreads, alias targets, related diagnostic locations), and
+  suggestion lint run under a snapshot of the assembly's recorded texts and
+  `Selections` (`buffers::recording_with_selections`, `insert_selections`);
+  a whole YAML document's contract job runs all of `prepare` in one
+  `with_reads_retained` scope (`ContractJob::run`); and a standalone schema
+  document's catalog, check, and lint share one scope
+  (`OverlayCache::resolve_standalone`). Tests: the R4-F1 group of
+  `generation_reads`, each with a `*_when_files_are_stable` control.
+  Installed hosts are never loaded twice: the projection is
+  `LoadedRegistrations::reprepared` over the ordinary load's verified
+  snapshots (`hosts.rs::HostPreparation::run`), so it has the same release
+  and dependencies. Tests: `generation_reads::*` (a save lands at a
+  source's second open, `generation_reads::save_at_open`, or a closer `%`
+  match appears at its first, `generation_reads::create_at_open`, over
+  `simplified_schema::resolve::buffers::observe_opens`),
+  `schema_slots_editor::a_resolved_local_slots_two_views_read_its_import_once`.
   The library's trigger-payload memo keys on the mode. Tests:
   `recursive_schema_editor::a_single_use_type_hovers_inline_while_completion_opens_its_stored_body`,
-  `frontmatter_response_contracts::a3_loop_hovers_are_unchanged`.
+  `frontmatter_response_contracts::a3_loop_hovers_are_unchanged`,
+  `yaml_document_editor::*_single_use_object_hovers_inline`,
+  `registered_yaml_kinds::a_registered_kinds_single_use_object_hovers_inline`,
+  `config_contracts::a_claudine_single_use_settings_object_hovers_inline`,
+  `schema_slots_editor::a_resolved_local_slot_keeps_the_single_use_object_inline_on_hover`,
+  `schema_slots_editor::a_selected_trigger_slots_single_use_object_hovers_inline_from_the_pins`.
 - `$schema` navigation never resolves on its own: `overlay/references.rs`
   (`DocumentOverlay::schema_references`) selects each `$schema` string (the
   scalar, or each string item of a root union; `null`/numbers/aliases/inline

@@ -694,6 +694,380 @@ fn a_selected_trigger_slot_with_no_override_reports_its_unapproved_read() {
     assert_eq!(with_code(&diagnostics, "dm.schema.slot_approval_required").len(), 1, "{diagnostics:#?}");
 }
 
+// ── Compatibility hover over a resolved template ─────────────────────────────
+//
+// Ordinary preparation stores a named object even when it is used once;
+// hover presents the single use inline, as written, also when the schema
+// holding it is a template the slot worker resolved and a request serves
+// from its pins.
+
+/// `box`, an object used at one authored site.
+const BOX_FIELDS: &str = "{ width: number -> The box width, depth: number }";
+
+/// The hover of the single-use `solo` object, as it showed before every
+/// named object was stored.
+const INLINE_SOLO: &str = "**`solo`**\n\nType: **object**";
+
+/// The hover inside the first `needle` in `text`, opened as `doc`.
+fn hover_text_at(fixture: &mut LspFixture, doc: &Path, text: &str, needle: &str) -> String {
+    let found = text.find(needle).unwrap_or_else(|| panic!("`{needle}` in {text:?}"));
+    // A leading newline only anchors the needle at a line start.
+    let offset = found + usize::from(needle.starts_with('\n'));
+    let line = text[..offset].matches('\n').count();
+    let character = offset - text[..offset].rfind('\n').map_or(0, |newline| newline + 1);
+    let hover = fixture.request(
+        "textDocument/hover",
+        json!({ "textDocument": { "uri": uri(doc) }, "position": { "line": line, "character": character + 1 } }),
+    );
+    hover.result.expect("hover")["contents"]["value"].as_str().unwrap_or_default().to_string()
+}
+
+/// A document whose own `$schema` holds a `load_data` slot and imports the
+/// single-use `box`: once the slot resolves, `solo` hovers inline while the
+/// value is still judged.
+#[test]
+fn a_resolved_local_slot_keeps_the_single_use_object_inline_on_hover() {
+    let workspace = LspWorkspace::new();
+    let root = workspace_with_data(&workspace, &["Linux", "macOS"]);
+    allow_file_persisted(&root, &root.join("os.yaml"));
+    std::fs::write(root.join("types.yaml"), format!("kind: schema\ntypes:\n  box: \"{BOX_FIELDS}\"\n")).unwrap();
+    let doc = root.join("doc.md");
+    let text = "---\n$schema:\n  os: enum({{ load_data(\"./os.yaml\", \"string[]\") }})\n  solo: \"box@./types.yaml\"\nos: Linux\nsolo:\n  width: 1\n---\n\n# Doc\n";
+    let mut fixture = LspFixture::start_with_snapshot(&workspace, snapshot(&root));
+    fixture.initialize(params(&root));
+
+    let diagnostics = open_and_resolve(&mut fixture, &doc, text);
+    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert_eq!(hover_text_at(&mut fixture, &doc, text, "\nsolo:"), INLINE_SOLO);
+    assert!(hover_text_at(&mut fixture, &doc, text, "width:").ends_with("The box width"));
+
+    change(&fixture, &doc, &text.replace("width: 1", "width: wide"), 2);
+    fixture.flush_server();
+    let diagnostics = fixture.wait_for_diagnostics(&uri(&doc));
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic["data"]["instance_path"] == json!("/solo/width")),
+        "the ordinary view still judges the value: {diagnostics:#?}"
+    );
+}
+
+/// A selected trigger's template contributes the single-use `box`: the
+/// inline presentation survives the request's replay of the worker's pins.
+#[test]
+fn a_selected_trigger_slots_single_use_object_hovers_inline_from_the_pins() {
+    let workspace = LspWorkspace::new();
+    let root = trigger_slot_workspace(&workspace);
+    std::fs::write(
+        root.join("schemas/a.trigger.yaml"),
+        format!(
+            "kind: schema-trigger\nmatch:\n  topic: literal(sandbox; required)\ntypes:\n  box: \"{BOX_FIELDS}\"\n$schema:\n    os: enum({{{{ load_data(\"../data/os.yaml\", \"string[]\") }}}}; required)\n    solo: box\n"
+        ),
+    )
+    .unwrap();
+    permit(&root, &["&data/os.yaml"]);
+    let doc = root.join("docs/doc.md");
+    let text = "---\ntopic: sandbox\nos: Linux\nsolo:\n  width: 1\n---\n\n# Doc\n";
+    let mut fixture = LspFixture::start_with_snapshot(&workspace, snapshot(&root));
+    fixture.initialize(params(&root));
+
+    let diagnostics = open_and_resolve(&mut fixture, &doc, text);
+    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert_eq!(hover_text_at(&mut fixture, &doc, text, "\nsolo:"), INLINE_SOLO);
+}
+
+// ── Compatibility hover of a template type's returned import ─────────────────
+//
+// R2-F1: a template whose slot returns a type that imports a file. The
+// projection replays the worker's pinned resolution with the reads its host
+// approved, from the texts read then, so the single use still hovers inline.
+
+/// A document whose inline `$schema` types `solo` with a template returning
+/// the import.
+const RETURNED_IMPORT_DOC: &str =
+    "---\n$schema:\n  solo: \"{{ 'box@./types.yaml' }}\"\nsolo:\n  width: 1\n---\n\n# Doc\n";
+
+/// R2-F1.1: the inline template's returned import is judged and hovers
+/// inline.
+#[test]
+fn an_inline_template_returning_an_import_hovers_the_single_use_inline() {
+    let workspace = LspWorkspace::new();
+    let root = workspace_with_data(&workspace, &[]);
+    allow_file_persisted(&root, &root.join("types.yaml"));
+    std::fs::write(root.join("types.yaml"), format!("kind: schema\ntypes:\n  box: \"{BOX_FIELDS}\"\n")).unwrap();
+    let doc = root.join("doc.md");
+    let text = RETURNED_IMPORT_DOC;
+    let mut fixture = LspFixture::start_with_snapshot(&workspace, snapshot(&root));
+    fixture.initialize(params(&root));
+
+    let diagnostics = open_and_resolve(&mut fixture, &doc, text);
+    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert_eq!(hover_text_at(&mut fixture, &doc, text, "\nsolo:"), INLINE_SOLO);
+    assert!(hover_text_at(&mut fixture, &doc, text, "width:").ends_with("The box width"));
+}
+
+/// R2-F1.2: the same template in a referenced schema file.
+#[test]
+fn a_referenced_schema_files_template_returning_an_import_hovers_inline() {
+    let workspace = LspWorkspace::new();
+    let root = workspace_with_data(&workspace, &[]);
+    allow_file_persisted(&root, &root.join("types.yaml"));
+    std::fs::write(root.join("types.yaml"), format!("kind: schema\ntypes:\n  box: \"{BOX_FIELDS}\"\n")).unwrap();
+    std::fs::write(root.join("local.yaml"), "$schema:\n  solo: \"{{ 'box@./types.yaml' }}\"\n").unwrap();
+    let doc = root.join("doc.md");
+    let text = "---\n$schema: ./local.yaml\nsolo:\n  width: 1\n---\n\n# Doc\n";
+    let mut fixture = LspFixture::start_with_snapshot(&workspace, snapshot(&root));
+    fixture.initialize(params(&root));
+
+    let diagnostics = open_and_resolve(&mut fixture, &doc, text);
+    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert_eq!(hover_text_at(&mut fixture, &doc, text, "\nsolo:"), INLINE_SOLO);
+}
+
+/// R2-F1.3: a selected workspace trigger whose template returns its sibling
+/// library's type.
+#[test]
+fn a_selected_triggers_template_returning_a_sibling_import_hovers_inline() {
+    let workspace = LspWorkspace::new();
+    let root = trigger_slot_workspace(&workspace);
+    std::fs::write(root.join("schemas/library.yaml"), format!("kind: schema\ntypes:\n  box: \"{BOX_FIELDS}\"\n")).unwrap();
+    std::fs::write(
+        root.join("schemas/a.trigger.yaml"),
+        "kind: schema-trigger\nmatch:\n  topic: literal(sandbox; required)\n$schema:\n    solo: \"{{ 'box@./library.yaml' }}\"\n",
+    )
+    .unwrap();
+    permit(&root, &["&schemas/library.yaml"]);
+    let doc = root.join("docs/doc.md");
+    let text = "---\ntopic: sandbox\nsolo:\n  width: 1\n---\n\n# Doc\n";
+    let mut fixture = LspFixture::start_with_snapshot(&workspace, snapshot(&root));
+    fixture.initialize(params(&root));
+
+    let diagnostics = open_and_resolve(&mut fixture, &doc, text);
+    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert_eq!(hover_text_at(&mut fixture, &doc, text, "\nsolo:"), INLINE_SOLO);
+}
+
+/// A workspace whose home registers the `acme` release with its widget
+/// trigger typing `widget` by a template returning `reference`, every read
+/// of `.acme/schemas/` granted, and an unlisted `schemas/stray.yaml` (a
+/// string `size`) on the disk beside the listed library; returns the root.
+fn installed_template_workspace(workspace: &LspWorkspace, reference: &str) -> PathBuf {
+    use crate::host_fixtures::Bundle;
+
+    let _ = include_str!("../../../lib/tests/host_fixtures/mod.rs");
+    let root = biscuit_file::canonicalize_simplified(workspace.path()).unwrap();
+    crate::registered_host_views::repository(&root, &[]);
+    let trigger =
+        format!("kind: schema-trigger\nmatch:\n    widget: object(required)\n$schema:\n    widget: \"{{{{ '{reference}' }}}}\"\n");
+    Bundle::acme().with_file("schemas/widget.yaml", &trigger).write_to(&root.join("home/.acme"));
+    std::fs::write(
+        root.join("home/.acme/schemas/stray.yaml"),
+        "kind: schema\ntypes:\n    widget:\n        size: \"string -> The stray size.\"\n",
+    )
+    .unwrap();
+    write_user_config(
+        &root,
+        "register:\n  - ./.acme/darkmatter-host.yaml\npermissions:\n    file-read:\n        - \"~/.acme/schemas/**\"\n",
+    );
+    root
+}
+
+/// R2-F1.4: an installed host's trigger returns `widget@./library.yaml`
+/// from its verified release. The hover is inline and describes the
+/// verified member.
+#[test]
+fn an_installed_hosts_template_returning_a_member_import_hovers_inline_from_the_release() {
+    let workspace = LspWorkspace::new();
+    let root = installed_template_workspace(&workspace, "widget@./library.yaml");
+    let doc = root.join("notes/widget.md");
+    let text = "---\nwidget:\n  size: 1\n---\n\nBody\n";
+    let mut fixture = LspFixture::start_with_snapshot(&workspace, snapshot(&root));
+    fixture.initialize(params(&root));
+
+    let diagnostics = open_and_resolve(&mut fixture, &doc, text);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    let widget = hover_text_at(&mut fixture, &doc, text, "\nwidget:");
+    assert!(widget.starts_with("**`widget`**\n\nType: **object**"), "{widget}");
+    let size = hover_text_at(&mut fixture, &doc, text, "size:");
+    assert!(size.contains("Type: **number**") && size.contains("The widget's size."), "{size}");
+}
+
+/// R2-F1.7 through presentation: a template returning the unlisted file
+/// beside the release is refused at its slot, and hover never describes
+/// the unlisted file's bytes.
+#[test]
+fn an_installed_hosts_template_returning_an_unlisted_file_is_refused_and_never_hovered() {
+    let workspace = LspWorkspace::new();
+    let root = installed_template_workspace(&workspace, "widget@./stray.yaml");
+    let doc = root.join("notes/widget.md");
+    let text = "---\nwidget:\n  size: three\n---\n\nBody\n";
+    let mut fixture = LspFixture::start_with_snapshot(&workspace, snapshot(&root));
+    fixture.initialize(params(&root));
+
+    let diagnostics = open_and_resolve(&mut fixture, &doc, text);
+    let trigger = uri(&root.join("home/.acme/schemas/widget.yaml"));
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic["relatedInformation"][0]["location"]["uri"] == json!(trigger)),
+        "the refusal is reported at the slot: {diagnostics:#?}"
+    );
+    let size = hover_text_at(&mut fixture, &doc, text, "size:");
+    assert!(!size.contains("The stray size."), "{size}");
+    let widget = hover_text_at(&mut fixture, &doc, text, "\nwidget:");
+    assert!(!widget.contains("string"), "{widget}");
+}
+
+/// R2-F1.5: a returned scalar import beside a property that imports the
+/// single-use `box` directly from the same library: the scalar resolves
+/// and `solo` still hovers inline.
+#[test]
+fn a_returned_scalar_import_leaves_a_direct_single_use_import_inline() {
+    let workspace = LspWorkspace::new();
+    let root = workspace_with_data(&workspace, &[]);
+    allow_file_persisted(&root, &root.join("types.yaml"));
+    std::fs::write(
+        root.join("types.yaml"),
+        format!("kind: schema\ntypes:\n  box: \"{BOX_FIELDS}\"\n  Status: enum(on, off)\n"),
+    )
+    .unwrap();
+    let doc = root.join("doc.md");
+    let text = "---\n$schema:\n  status: \"{{ 'Status@./types.yaml' }}\"\n  solo: \"box@./types.yaml\"\nstatus: on\nsolo:\n  width: 1\n---\n\n# Doc\n";
+    let mut fixture = LspFixture::start_with_snapshot(&workspace, snapshot(&root));
+    fixture.initialize(params(&root));
+
+    let diagnostics = open_and_resolve(&mut fixture, &doc, text);
+    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert_eq!(hover_text_at(&mut fixture, &doc, text, "\nsolo:"), INLINE_SOLO);
+
+    let wrong = text.replace("status: on", "status: dim");
+    change(&fixture, &doc, &wrong, 2);
+    fixture.flush_server();
+    let diagnostics = fixture.wait_for_diagnostics(&uri(&doc));
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic["data"]["instance_path"] == json!("/status")),
+        "the returned scalar import is judged: {diagnostics:#?}"
+    );
+}
+
+/// The parity control: the returned import is opened once for both views
+/// (a save armed for its second open never happens), and a later save of
+/// it advances diagnostics and hover together, the single use still
+/// inline.
+#[test]
+fn a_save_of_a_returned_import_advances_both_views() {
+    use crate::generation_reads::{BOX_SAVED, BOX_TYPES, NUMBER_HOVER, SAVED_HOVER, disarm, instance_paths, save_at_open};
+
+    let workspace = LspWorkspace::new();
+    let root = workspace_with_data(&workspace, &[]);
+    allow_file_persisted(&root, &root.join("types.yaml"));
+    let types = root.join("types.yaml");
+    std::fs::write(&types, BOX_TYPES).unwrap();
+    let doc = root.join("doc.md");
+    let text = RETURNED_IMPORT_DOC;
+    let mut fixture = LspFixture::start_with_snapshot(&workspace, snapshot(&root));
+    let mut params = params(&root);
+    params["capabilities"]["workspace"]["didChangeWatchedFiles"] = json!({ "dynamicRegistration": true });
+    fixture.initialize(params);
+    save_at_open(&types, 2, BOX_SAVED);
+    let diagnostics = open_and_resolve(&mut fixture, &doc, text);
+    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert_eq!(hover_text_at(&mut fixture, &doc, text, "\nsolo:"), INLINE_SOLO);
+    assert_eq!(hover_text_at(&mut fixture, &doc, text, "width:"), NUMBER_HOVER);
+    assert!(disarm(), "no second open of the returned import");
+
+    std::fs::write(&types, BOX_SAVED).unwrap();
+    watched_change(&fixture, &types, 2);
+    let mut diagnostics = fixture.wait_for_diagnostics(&uri(&doc));
+    if !with_code(&diagnostics, "dm.schema.slot_pending").is_empty() {
+        assert!(fixture.wait_for_slot_prepared(), "the changed import is resolved again");
+        fixture.flush_server();
+        diagnostics = fixture.wait_for_diagnostics(&uri(&doc));
+    }
+    assert!(instance_paths(&diagnostics).contains(&"/solo/width"), "{diagnostics:#?}");
+    assert_eq!(hover_text_at(&mut fixture, &doc, text, "\nsolo:"), INLINE_SOLO);
+    assert_eq!(hover_text_at(&mut fixture, &doc, text, "width:"), SAVED_HOVER);
+}
+
+/// Opens `doc` (`text`), whose template returns a recursive import that
+/// selects `nested`. The moment the worker first opens `nested`, a closer
+/// match holding [`BOX_SAVED`] appears at `closer`: diagnostics and hover,
+/// whose replay of the worker's pins follows, still describe `nested`, and
+/// so do both views prepared again from the pins after an edit.
+///
+/// [`BOX_SAVED`]: crate::generation_reads::BOX_SAVED
+fn assert_pinned_selection_survives_a_closer_match(
+    workspace: &LspWorkspace,
+    root: &Path,
+    doc: &Path,
+    text: &str,
+    (nested, closer): (&Path, &Path),
+) {
+    use crate::generation_reads::{BOX_SAVED, BOX_TYPES, NUMBER_HOVER, create_at_open, disarm};
+
+    std::fs::create_dir_all(nested.parent().expect("a folder")).unwrap();
+    std::fs::write(nested, BOX_TYPES).unwrap();
+    let mut fixture = LspFixture::start_with_snapshot(workspace, snapshot(root));
+    fixture.initialize(params(root));
+    create_at_open(nested, 1, closer, BOX_SAVED);
+    let diagnostics = open_and_resolve(&mut fixture, doc, text);
+    assert!(!disarm() && closer.is_file(), "the closer match appeared while the worker resolved");
+    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert_eq!(hover_text_at(&mut fixture, doc, text, "\nsolo:"), INLINE_SOLO, "the replay keeps the compatibility view");
+    assert_eq!(hover_text_at(&mut fixture, doc, text, "width:"), NUMBER_HOVER, "the worker's selected file");
+
+    let edited = text.replace("width: 1", "width: 2");
+    change(&fixture, doc, &edited, 2);
+    fixture.flush_server();
+    let diagnostics = fixture.wait_for_diagnostics(&uri(doc));
+    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert_eq!(hover_text_at(&mut fixture, doc, &edited, "\nsolo:"), INLINE_SOLO);
+    assert_eq!(hover_text_at(&mut fixture, doc, &edited, "width:"), NUMBER_HOVER);
+}
+
+/// R3-F1.5: an inline template returning a recursive import. A closer
+/// match created after the worker's result never reaches the replay that
+/// hover presents.
+#[test]
+fn an_inline_templates_recursive_import_replays_its_recorded_selection() {
+    let workspace = LspWorkspace::new();
+    let root = workspace_with_data(&workspace, &[]);
+    // The recursive search probes the document's own folder first.
+    permit(&root, &["../*", "./**"]);
+    let text = "---\n$schema:\n  solo: \"{{ 'box@%types.yaml' }}\"\nsolo:\n  width: 1\n---\n\n# Doc\n";
+    let found = (root.join("lib/types.yaml"), root.join("types.yaml"));
+    assert_pinned_selection_survives_a_closer_match(&workspace, &root, &root.join("doc.md"), text, (&found.0, &found.1));
+}
+
+/// R3-F1.5: the same template in a referenced schema file.
+#[test]
+fn a_referenced_templates_recursive_import_replays_its_recorded_selection() {
+    let workspace = LspWorkspace::new();
+    let root = workspace_with_data(&workspace, &[]);
+    std::fs::write(root.join("local.yaml"), "$schema:\n  solo: \"{{ 'box@%types.yaml' }}\"\n").unwrap();
+    // The recursive search probes the schema file's own folder first.
+    permit(&root, &["../*", "./**"]);
+    let text = "---\n$schema: ./local.yaml\nsolo:\n  width: 1\n---\n\n# Doc\n";
+    let found = (root.join("lib/types.yaml"), root.join("types.yaml"));
+    assert_pinned_selection_survives_a_closer_match(&workspace, &root, &root.join("doc.md"), text, (&found.0, &found.1));
+}
+
+/// R3-F1.5: a selected workspace trigger whose template returns a
+/// recursive import, found below its schema root.
+#[test]
+fn a_selected_triggers_recursive_import_replays_its_recorded_selection() {
+    let workspace = LspWorkspace::new();
+    let root = trigger_slot_workspace(&workspace);
+    std::fs::write(
+        root.join("schemas/a.trigger.yaml"),
+        "kind: schema-trigger\nmatch:\n  topic: literal(sandbox; required)\n$schema:\n    solo: \"{{ 'box@%types.yaml' }}\"\n",
+    )
+    .unwrap();
+    // The recursive search probes the repository root, which no `&`
+    // pattern names (the fixture's home is `<root>/home`), then the folders
+    // below it.
+    permit(&root, &["~/../../*", "&*", "&**"]);
+    let text = "---\ntopic: sandbox\nsolo:\n  width: 1\n---\n\n# Doc\n";
+    let found = (root.join("schemas/lib/types.yaml"), root.join("schemas/types.yaml"));
+    assert_pinned_selection_survives_a_closer_match(&workspace, &root, &root.join("docs/doc.md"), text, (&found.0, &found.1));
+}
+
 /// The LSP range (UTF-8 positions, which the fixture negotiates) of the
 /// `nth` `{{ … }}` in `text`.
 fn slot_range(text: &str, nth: usize) -> Value {
@@ -1561,4 +1935,49 @@ fn a_failed_slot_still_offers_the_template_literal_members() {
     let items = completion_items(&mut fixture, &doc, 3, 4);
     assert_eq!(labels(&items), ["Haiku"], "{items:#?}");
     assert!(items.iter().all(|item| item["detail"].as_str().is_some_and(|detail| detail.contains(PENDING_NOTE))), "{items:#?}");
+}
+
+/// R1-F3.7: a template the slot worker resolved, served from its pins on
+/// both views. Once resolved, an edit of the document re-assembles the
+/// template's import while a save lands at its second open: diagnostics and
+/// hover still describe the version the first open read, and the save's
+/// notification advances both.
+#[test]
+fn a_resolved_local_slots_two_views_read_its_import_once() {
+    use crate::generation_reads::{BOX_SAVED, BOX_TYPES, NUMBER_HOVER, SAVED_HOVER, disarm, instance_paths, save_at_open};
+
+    let workspace = LspWorkspace::new();
+    let root = workspace_with_data(&workspace, &["Linux", "macOS"]);
+    allow_file_persisted(&root, &root.join("os.yaml"));
+    let types = root.join("types.yaml");
+    std::fs::write(&types, BOX_TYPES).unwrap();
+    let doc = root.join("doc.md");
+    let text = "---\n$schema:\n  os: enum({{ load_data(\"./os.yaml\", \"string[]\") }})\n  solo: \"box@./types.yaml\"\nos: Linux\nsolo:\n  width: 1\n---\n\n# Doc\n";
+    let mut fixture = LspFixture::start_with_snapshot(&workspace, snapshot(&root));
+    let mut params = params(&root);
+    params["capabilities"]["workspace"]["didChangeWatchedFiles"] = json!({ "dynamicRegistration": true });
+    fixture.initialize(params);
+    let diagnostics = open_and_resolve(&mut fixture, &doc, text);
+    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+
+    let edited = text.replace("width: 1", "width: 2");
+    save_at_open(&types, 2, BOX_SAVED);
+    change(&fixture, &doc, &edited, 2);
+    fixture.flush_server();
+    let diagnostics = fixture.wait_for_diagnostics(&uri(&doc));
+    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert_eq!(hover_text_at(&mut fixture, &doc, &edited, "\nsolo:"), INLINE_SOLO);
+    assert_eq!(hover_text_at(&mut fixture, &doc, &edited, "width:"), NUMBER_HOVER);
+    assert!(disarm(), "no second open saw a save");
+
+    std::fs::write(&types, BOX_SAVED).unwrap();
+    watched_change(&fixture, &types, 2);
+    let mut diagnostics = fixture.wait_for_diagnostics(&uri(&doc));
+    if !with_code(&diagnostics, "dm.schema.slot_pending").is_empty() {
+        assert!(fixture.wait_for_slot_prepared(), "the changed import is resolved again");
+        fixture.flush_server();
+        diagnostics = fixture.wait_for_diagnostics(&uri(&doc));
+    }
+    assert!(instance_paths(&diagnostics).contains(&"/solo/width"), "{diagnostics:#?}");
+    assert_eq!(hover_text_at(&mut fixture, &doc, &edited, "width:"), SAVED_HOVER);
 }

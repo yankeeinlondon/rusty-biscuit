@@ -478,6 +478,29 @@ fn the_call_check_sees_through_each_use() {
             assert_eq!(category(stored, expression), expected, "{form}: {expression}");
         }
     }
+    // An author reads the same findings at the same spans. A stored use's
+    // message names the type as written (`entry`), as a type used twice
+    // always did; only the inlined projection spells out its body.
+    let findings = |schema: &EffectiveSchema, expression: &str| {
+        let declared = DeclaredTypes::for_schema(Some(schema));
+        let expr = parse_spanned(expression).expect("expression parses");
+        check_expression_calls(&expr, &TypeScope::unguarded(&declared))
+            .iter()
+            .flat_map(|check| check.findings())
+            .map(|finding| (finding.span, finding.category, finding.argument, finding.message))
+            .collect::<Vec<_>>()
+    };
+    for expression in ["min(a, 5)", "length(a.tags)", "upper(a)"] {
+        let inlined = findings(&forms.inlined, expression);
+        let once = findings(&forms.once, expression);
+        assert_eq!(once, findings(&forms.twice, expression), "one and two uses: {expression}");
+        let without_message = |found: &[(darkmatter::SourceSpan, ArgumentCategory, Option<usize>, String)]| {
+            found.iter().map(|(span, category, argument, _)| (span.clone(), *category, *argument)).collect::<Vec<_>>()
+        };
+        assert_eq!(without_message(&once), without_message(&inlined), "{expression}");
+    }
+    let named = findings(&forms.once, "min(a, 5)");
+    assert!(named[0].3.contains("(`a`) is entry, expected number"), "{named:?}");
 }
 
 /// Subtyping and structural identity open a shared reference: a list of a

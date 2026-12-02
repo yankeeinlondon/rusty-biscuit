@@ -303,3 +303,23 @@ macro_rules! wrong_verb {
 wrong_verb!(collection_blocks_cannot_be_allowed, "--allow", "collection-blocks");
 wrong_verb!(collection_blocks_cannot_be_denied, "--deny", "collection-blocks");
 wrong_verb!(a_recovery_cannot_be_disabled, "--disable", "untyped-map-variables");
+
+/// A guard keeps the object arm of a union stored once in the schema's
+/// definition table, as it does for the union written inline: `md compose`
+/// accepts both directives over the guarded source and renders its entry.
+#[test]
+fn a_guard_narrows_a_stored_named_union_for_both_directives() {
+    let recorder = Recorder::new("collection_controls_stored_union");
+    recorder.fixture.write_file(
+        "cwd/types.yaml",
+        "kind: schema\ntypes:\n  Choice:\n    - enum(disabled)\n    - \"{ age: number(required) }\"\n",
+    );
+    for kind in ["map", "filter"] {
+        recorder.document(&format!(
+            "---\n$schema:\n  target: Choice(required)@./types.yaml\ntarget: {{ age: 3 }}\n---\n::{kind} target when=\"is_object(target)\"\n- {{{{ i.value }}}}\n::end-{kind}\n"
+        ));
+        let output = recorder.compose(&[]);
+        assert_eq!(output.status.code(), Some(0), "{kind}: {}", stderr_of(&output));
+        assert_eq!(stdout_of(&output).trim_end(), "- 3", "{kind}");
+    }
+}

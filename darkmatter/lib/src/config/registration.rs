@@ -524,6 +524,44 @@ pub struct LoadedRegistrations {
     pub watches: Vec<PathBuf>,
 }
 
+impl LoadedRegistrations {
+    /// These registrations prepared again from the verified snapshots their
+    /// profiles hold, reading no manifest and no member: a second view of
+    /// one load (an editor's compatibility projection, prepared inside
+    /// [`with_legacy_sharing`](simplified_schema::resolve::presentation::with_legacy_sharing))
+    /// describes the same release, with the same dependencies and
+    /// candidates, whatever was published since the load. Refused entries
+    /// keep their findings and watches. A profile whose snapshot no longer
+    /// prepares in the current mode keeps its first preparation.
+    ///
+    /// `context` and `owned` are the ones the load was given.
+    #[must_use]
+    pub fn reprepared(&self, context: &FileResolutionContext, owned: &BTreeSet<String>) -> Self {
+        let profiles = self
+            .profiles
+            .iter()
+            .map(|profile| {
+                let snapshot = VerifiedSnapshot::clone(&profile.snapshot);
+                let again = match snapshot.embedded_bundle() {
+                    Some(_) => {
+                        let context = embedded_context(&snapshot);
+                        profile_of(snapshot, &context, owned)
+                    }
+                    None => profile_of(snapshot, context, owned),
+                };
+                match again {
+                    Ok(mut again) => {
+                        again.entries.clone_from(&profile.entries);
+                        Arc::new(again)
+                    }
+                    Err(_) => Arc::clone(profile),
+                }
+            })
+            .collect();
+        Self { profiles, diagnostics: self.diagnostics.clone(), watches: self.watches.clone() }
+    }
+}
+
 /// Loads every valid `register` entry of `snapshot` (user entries first,
 /// then the repository's). An invalid entry is already a finding of the
 /// snapshot and is not reported again.

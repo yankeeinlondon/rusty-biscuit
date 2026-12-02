@@ -126,7 +126,12 @@ A `$schema` string is looked up with schema-specific rules, not the ordinary
 `./`-then-repository-root rule above. DMLS uses the same selection code as
 `md schema validate`, with the document's own context and schema roots, so
 the document link, go-to-definition, the value hover, and the validator
-always name the same file.
+always name the same file. They also share one look at the disk: if a closer
+match for `%service.schema.yaml` appears while the document is being
+prepared, the validator, the hover preview, both links, the named-type
+definitions, hovers, and completions of its imports, and the suggestion check
+all keep the file the validator chose, until the next preparation (an edit,
+or the file watcher reporting the new file) selects again.
 
 The same rules apply to a whole YAML document's root `$schema` when its
 `kind` selects no definition (`$schema: ./contract.yaml` in a

@@ -808,6 +808,81 @@ fn the_root_schema_route_completes_its_contract_and_assists_the_reference() {
     assert!(hover.as_deref().is_some_and(|body| body.contains("the service contract")), "{hover:?}");
 }
 
+// ── Compatibility hover ─────────────────────────────────────────────────────
+//
+// Ordinary preparation stores every named object, even one used once;
+// hover presents such a single use inline, as written, while a type used
+// at two sites keeps its name.
+
+/// A `team` kind whose `platform` object is used once and whose `contact`
+/// object is used twice.
+const TEAM_DEFINITION: &str = "\
+kind: yaml-schema
+types:
+    platform:
+        name: string(required) -> the platform's name
+    contact:
+        email: string -> where to write
+$schema:
+    kind: literal(team; required)
+    platform: platform(required) -> the supported platform
+    lead: contact -> who leads
+    deputy: contact
+";
+
+const TEAM: &str = "kind: team\nplatform:\n    name: slack\nlead:\n    email: a@b.c\n";
+
+/// The hover of the single-use `platform` and the shared `lead` data keys
+/// in `text` (after any inline `$schema` declaring them).
+fn team_hovers(probe: &Probe, name: &str, text: &str) -> (String, String) {
+    let at = |needle: &str| text.rfind(needle).unwrap() + 2;
+    let hover = |needle| probe.hover(name, text, at(needle)).unwrap_or_else(|| panic!("no hover at {needle}"));
+    (hover("\nplatform:"), hover("\nlead:"))
+}
+
+/// The inline display of the single-use object, as hover showed it before
+/// every named object was stored.
+const INLINE_PLATFORM: &str = "**`platform`**\n\nType: **object**\n\nRequired\n\n\n\nthe supported platform";
+
+/// [`INLINE_PLATFORM`] for an optional use (an import takes no options).
+const OPTIONAL_PLATFORM: &str = "**`platform`**\n\nType: **object**\n\n\n\nthe supported platform";
+
+fn assert_team_hovers(probe: &Probe, name: &str, text: &str, inline: &str) {
+    assert_eq!(probe.outcome(name, text), "validated", "{name}");
+    assert_eq!(probe.schema_diagnostics(name, text), Vec::new(), "{name}");
+    let (platform, lead) = team_hovers(probe, name, text);
+    assert_eq!(platform, inline, "{name}: the single use is presented as written");
+    assert!(lead.contains("contact"), "{name}: the shared type keeps its name: {lead}");
+}
+
+#[test]
+fn a_workspace_kinds_single_use_object_hovers_inline() {
+    let probe = Probe::new();
+    write(&probe.path("schemas/team.yaml"), TEAM_DEFINITION);
+    assert_team_hovers(&probe, "team.data.yaml", TEAM, INLINE_PLATFORM);
+}
+
+#[test]
+fn a_root_schema_files_single_use_object_hovers_inline() {
+    let probe = Probe::new();
+    let contract = TEAM_DEFINITION.replace("kind: yaml-schema\n", "").replace("    kind: literal(team; required)\n", "");
+    write(&probe.path("contract.yaml"), &contract);
+    let text = TEAM.replace("kind: team\n", "$schema: ./contract.yaml\n");
+    assert_team_hovers(&probe, "service.yaml", &text, INLINE_PLATFORM);
+}
+
+#[test]
+fn an_inline_root_schemas_imported_single_use_object_hovers_inline() {
+    let probe = Probe::new();
+    write(
+        &probe.path("types.yaml"),
+        "kind: schema\ntypes:\n    platform:\n        name: string(required) -> the platform's name\n    contact:\n        email: string -> where to write\n",
+    );
+    let schema = "$schema:\n    platform: platform@./types.yaml -> the supported platform\n    lead: contact@./types.yaml -> who leads\n    deputy: contact@./types.yaml\n";
+    let text = format!("{schema}{}", TEAM.replace("kind: team\n", ""));
+    assert_team_hovers(&probe, "service.yaml", &text, OPTIONAL_PLATFORM);
+}
+
 #[test]
 fn an_undeclared_key_of_a_closed_definition_is_an_error_without_strict_mode() {
     let probe = Probe::new();
