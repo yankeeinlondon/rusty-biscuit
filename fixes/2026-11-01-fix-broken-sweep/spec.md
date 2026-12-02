@@ -5,34 +5,35 @@ created: 2026-12-01
 status: finalized-spec
 area: repo
 reviewed: true
-reviewed-by: "codex/default"
-reviewed-on: "2026-12-01"
-review-iterations: 0
+reviewed-by: codex/default
+reviewed-on: 2026-12-01
+review-iterations: 5
 clarified: false
 implemented: true
 ready: false
 needs-rulings: false
-implemented-by: "claude/opus"
+implemented-by: claude/opus
 $schema:
-    status: |-
-        enum(
-            draft-spec,
-            finalized-spec,
-            planned,
-            implemented,
-            review-findings,
-            human-in-the-loop,
-            completed,
-            on-hold,
-            abandoned
-        ) -> an indicator of progress for this specification
-    reviewed: boolean -> indicates whether the specification file has been reviewed by another agent from the one which created the spec
-    reviewed-by: string -> the agent and model used in the spec review
-    reviewed-on: date -> the date the spec was reviewed
-    review-iterations: number -> the number of implementation reviews have taken place in the review/fix cycle
-    clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
-    implemented: boolean -> indicates whether this spec's plan has been implemented
-    implemented-by: string -> the agent who implemented the plan
+  status: |-
+    enum(
+        draft-spec,
+        finalized-spec,
+        planned,
+        implemented,
+        review-findings,
+        human-in-the-loop,
+        completed,
+        on-hold,
+        abandoned
+    ) -> an indicator of progress for this specification
+  reviewed: boolean -> indicates whether the specification file has been reviewed by another agent from the one which created the spec
+  reviewed-by: string -> the agent and model used in the spec review
+  reviewed-on: date -> the date the spec was reviewed
+  review-iterations: number -> the number of implementation reviews have taken place in the review/fix cycle
+  clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
+  implemented: boolean -> indicates whether this spec's plan has been implemented
+  implemented-by: string -> the agent who implemented the plan
+human-review: false
 ---
 
 # Make Cargo sweep cover linked worktrees and survive their removal

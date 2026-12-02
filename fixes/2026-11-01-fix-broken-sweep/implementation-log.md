@@ -38,22 +38,20 @@ decisions-for-review:
         probing every manifest would hit deliberately broken fixtures. Changing the rule touches only the
         walk in `collect_targets` / `Get-SweepTargets`.
     - |-
-        "A target that contains a checkout" is judged against the checkouts discovery knows about (every live
-        registered worktree of each represented repository, and every selected root, including a non-Git
-        explicit root), plus the target's own nearest enclosing checkout. Discovery does not scan the inside
-        of a target for unrelated nested Git checkouts. Scanning a 200+ GiB target tree on every run would be
-        slow, and Cargo output does not normally hold Git checkouts. If reviewers want that scan, it belongs
-        in the target classification step of both scope modules, bounded by depth.
+        Phase 1 judged containment against the registered worktrees and selected roots it already knew about,
+        plus the target's nearest enclosing checkout. The first review repair added a search inside present
+        targets for independent checkouts holding Cargo output. The second repair extended the search
+        to profile artifact subtrees. It still requires signs of Cargo output inside the independent
+        checkout. The third review correction records what that condition misses.
     - |-
         On Windows, recursive project discovery skips directories whose names start with a dot, the same rule
         as Unix and as cargo-sweep, rather than directories carrying the Windows Hidden attribute. This keeps
         both platforms selecting the same projects from the same tree. Switching to the attribute would be a
         change to one condition in `Get-SweepTargets`.
     - |-
-        Windows dry runs call cargo-sweep with `--dry-run` only, not `--verbose`. The `[INFO] Would clean:` line
-        is all the Windows estimate uses, and verbose output lists every candidate file. The Unix preview does use
-        `--verbose`, because it measures each candidate's allocated blocks itself. Adding verbose output on Windows
-        is one argument in `Invoke-SweepCargo`.
+        Windows dry runs use Cargo Sweep's summary for disjoint targets. A target that contains or is contained by
+        another selected target also uses `--verbose` so the preview can count overlapping candidates once.
+        The Unix preview uses verbose output to measure the candidates' allocated blocks.
     - |-
         The Windows policy also sets `CARGO=<CargoPath>` for cargo-sweep, alongside the planned child-only
         `CARGO_TARGET_DIR`. cargo-sweep's own metadata call then uses the same Cargo as discovery, even when a
@@ -94,19 +92,19 @@ decisions-for-review:
         protect. The other option is to run the pass with partial protection. The rule is in
         `Preview.stale_targets` and `Run.stale_targets`.
     - |-
-        A stale candidate left in place for a verified reason (still fresh, inside or containing a checkout,
-        overlapping a protected path) is listed but does not make the run incomplete. Only an unreadable or
-        uncertain safety check does. Otherwise a cache directory that holds a clone would fail every scheduled
-        run.
+        A stale candidate left in place for a verified reason (inside or containing a checkout, overlapping
+        a protected path) is listed but does not make the run incomplete. A fresh candidate is kept silently.
+        An unreadable or uncertain safety check on a found candidate makes the run incomplete.
     - |-
         Unix cleanup runs cargo-sweep without `--verbose`, which keeps the scheduler log small. The engine checks
         the target path in each completion record, but not the individual removed paths, which only verbose mode
         prints. Preview does check every listed path. Switching cleanup to verbose output is one line in
         `cargo_invocation`, at the cost of a much longer log.
     - |-
-        `SWEEP_MAX_SIZE` and `SWEEP_HARD_MAX_SIZE` are now validated and must look like `120GB`. The old shell
-        passed any value through to cargo-sweep. The integer settings keep the old "must be a non-negative
-        integer" message, and an empty value still means the default.
+        `SWEEP_MAX_SIZE` and `SWEEP_HARD_MAX_SIZE` accept Cargo Sweep's supported decimal and binary units
+        and whole unitless values in MiB. An unsupported unit is rejected before cleanup or registration.
+        The old shell passed any value through to cargo-sweep. The integer settings keep the old
+        "must be a non-negative integer" message, and an empty value still means the default.
     - |-
         Two Unix simplifications. The incremental cap compares allocated size (`du` in cleanup, the shared size
         ledger in preview). The background thread that ran two preview scans in parallel is gone. When earlier
@@ -140,9 +138,9 @@ decisions-for-review:
         The systemd service no longer has the `Documentation=file://…` line, because a checkout path with spaces
         cannot be written there safely. Restoring it needs a URL-encoded path in `systemd_units`.
     - |-
-        On Windows, a failed task replacement restores the saved previous definition whenever the surviving action
-        differs from it (runner, arguments, or working directory), not only when no task survives. Restoring only on
-        a missing task is one condition in `Install-SweepSchedule` plus the test's variants.
+        On Windows, a failed task replacement attempts to restore the saved previous definition when the task
+        is missing or its first action differs in launcher, arguments, or working directory. The comparison
+        currently omits any additional actions.
     - |-
         The Windows remote loader is a file, `scripts/windows-sweep-remote.ps1`, that `sweep-host.sh` encodes
         verbatim (comments included) into `-EncodedCommand`. That keeps it testable on Windows on its own. The plan
@@ -168,12 +166,10 @@ decisions-for-review:
         alternative, which keeps the old behavior, hides a real registration behind a permission problem.
         Reverting is the body of `Find-SweepTask` plus one fixture block.
     - |-
-        The stale-target search still skips a directory it cannot list while looking for Cargo's
-        `CACHEDIR.TAG` markers, without marking the preview incomplete. Skipping can only leave output in
-        place, never remove it. Counting it as uncertainty would make every preview "incomplete" on a host
-        whose cache folder holds another program's private directory. Once a candidate is found, an unreadable
-        entry inside it does keep it and mark the result incomplete, and a test covers that. Changing the
-        search would be one `except` branch in `OrphanScan._tags`.
+        The stale-target search keeps an unreadable directory in place and marks the preview incomplete
+        when the directory could contain a Cargo marker within the configured search depth. The preview
+        names the path and the failed read. Unreadable entries inside a candidate also leave it in place.
+        See the fourth review correction below for the fixture evidence.
     - |-
         The sweep guide's "Run and inspect Cargo sweeps" section in `docs/kache-strategy.md` grew into seven
         task-oriented subsections (scope, targets, reading the preview, running, other machines, installing,
@@ -314,7 +310,7 @@ implemented: true
 | Same root order, targets, and skips from primary, linked (path with spaces), and locked detached worktree; stale registration skipped; nested independent clone not entered; invalid fixture manifest never probed | `WorktreeScopeTests.test_every_live_worktree_selects_the_same_roots_and_targets`; Windows "every live worktree selects the same roots and targets" |
 | Shared configured target recorded once with all users in first-owner order; owning manifest and Cargo cwd; `target` symlink / junction resolved to its physical directory | `test_a_shared_configured_target_is_one_target_with_every_user`; Windows "a shared configured target …" |
 | Explicit roots: argument order, alias dedupe, subdirectory runs Cargo from the Git top level, non-Git root runs from itself, other worktrees protected; missing / non-directory root and default outside Git are located errors | `test_explicit_roots_change_only_the_selected_artifact_scope`; Windows "explicit roots …" |
-| Target inside an unselected checkout or nested clone, equal to a checkout, or containing one is skipped with reason and users; absent external target eligible and marked absent | `test_targets_outside_the_selected_checkouts_are_skipped_and_named`; Windows "targets outside …" |
+| Target inside an unselected checkout or nested clone, equal to a checkout, or containing a known checkout is skipped with reason and users; absent external target eligible and marked absent | `test_targets_outside_the_selected_checkouts_are_skipped_and_named`; Windows "targets outside …" |
 | Reused path → `foreign`; unreadable directory → `directory-unreadable` issue with other targets intact; permission-hidden worktree → `worktree-unreadable` abort; checkout deleted after discovery → `revalidate` `owner-missing` | `test_reused_deleted_and_denied_paths_have_located_outcomes`; Windows "reused, deleted, and denied …" (deny assertion skipped on build-win, see below) |
 | Primary-anchor check: outdated primary named with retry instructions; current primary returned even when called from a linked worktree; bare primary → `primary-unusable`, never substituted | `test_schedules_anchor_only_to_a_current_primary_checkout`; Windows "schedules anchor only …" |
 | Git porcelain shapes: verbatim values with spaces/newlines, unknown attributes kept; empty, unterminated, missing/empty/duplicate `worktree`, broken record boundary rejected | `WorktreeListShapeTests` (2); Windows "worktree list records …", "invalid worktree lists …" |
@@ -513,15 +509,18 @@ orchestrator merged and reviewed the results, ran the gates, and updated the `os
       literally with `%` doubled, and `ExecStart=:/bin/bash "<runner>" run` uses systemd escapes. The
       noninteractive linger messages are unchanged.
     - cron: the marker line is followed by `0 4 * * * cd '<dir>' && env K='v' … /bin/bash '<runner>' run`,
-      with `%` escaped. Marker-paired lines and the exact old markerless signature belong to the schedule;
-      every other line is kept byte-for-byte.
-    - Linux snapshots the unit files, link, crontab, and timer state before changing anything. It retires
-      the other provider first, and on failure restores everything and prints the registration that
-      survived. A user-manager endpoint that does not answer blocks a migration to cron and changes nothing.
+      with `%` escaped. The filter removes the exact old markerless signature and claims the line immediately
+      after a marker only if it matches a supported sweep command.
+    - Linux snapshots the unit files, link, crontab, and timer state before changing anything. It attempts
+      to retire the other provider first and rolls back on reported replacement failures. A denied cron
+      read stops replacement, and failed removal of the last managed line reaches rollback. A user-manager
+      endpoint that does not answer blocks a migration to cron when installed unit files or a link are present.
     - launchd: the plist is staged beside the target and checked with `plutil -lint`. Install then boots out
       the old job, replaces the plist atomically, and bootstraps it in `gui/<uid>`, or `user/<uid>` when
-      there is no GUI domain. A failure restores the old plist and loaded state. Uninstall checks both
-      domains.
+      there is no GUI domain. A replacement failure triggers an attempt to restore the old plist and loaded
+      state. Uninstall checks both domains. Review 2 reproduced a query or removal error that hid a live
+      job. In the current fixtures an unreadable job remains unknown and an unsuccessful bootout reports
+      the loaded job that survives. See the fourth review correction below for the remaining rollback gap.
     - Status reads the live registration:
         - systemd: `busctl --user --json=short get-property … ExecStart` for argv, `systemctl show` for the
           directory and timer state, and the journal when the manager has no exit timestamp
@@ -625,7 +624,8 @@ for the failure cases. `ssh` is a PATH fake on the Unix side; on Windows the loa
   -p darkmatter --features effects-instrumentation,work-counters -E 'test(/shipped_schema_corpus::.*::skills$/)'`,
   the same features `just test` uses for the library: 2 passed, 0 failed.
 - Not run in this phase:
-    - a real systemd or launchd install, which Phase 5 covers on the rigs with temporary data
+    - a real systemd or launchd install. Phase 5 used controlled scheduler responses and read-only
+      inspection of the existing live Linux registration
     - `just cross-check`, which does not cover `scripts/`; build-win was exercised directly instead
     - the Python `ScheduleTests` on bolt (the earlier stall of freshly written fake tools over SSH)
 
@@ -646,9 +646,9 @@ for the failure cases. `ssh` is a PATH fake on the Unix side; on Windows the loa
   `data`, a non-string or empty executable path, and an `Environment` entry without `=` were not rejected. Each
   now names the field (`ExecStart.type`, `ExecStart.data[0].path`, `ExecStart.data[0].argv`,
   `Environment.data[1]`).
-- An empty command list (systemd `ExecStart` data `[]`, plist `ProgramArguments: []`, Windows `Actions` empty or
-  null) read as "could not be read" (Unix) or "Runner unknown" (Windows). It now reads as registered with
-  "no command is registered" / "No action is registered", and the status shows `Runner none`.
+- An empty command list (systemd `ExecStart` data `[]`, plist `ProgramArguments: []`, Windows `Actions` empty)
+  retains the registration and reports "no command is registered" or "No action is registered".
+  A null Windows action list retains the registration and reports `Action unknown: Actions is null`.
 - `windows-sweep-schedule.ps1`: `Get-ScheduledTask -ErrorAction SilentlyContinue` turned any query failure into
   "Not installed". `Find-SweepTask` now treats only `ObjectNotFound` as absent; the preview summary shows
   "Unknown | Registration unreadable: …", and the other operations stop with the error.
@@ -770,7 +770,7 @@ Phase 5 has no code changes. It updates the guides and skills, runs the fixtures
 - `docs/kache-strategy.md`: "Run and inspect Cargo sweeps" rewritten around tasks (command table; which checkouts are covered, with explicit Unix roots, Windows `-RepoRoot`/`-MaxSizeGB`, and the preflight; which targets, including shared and external ones and the unselected-checkout skip; reading the preview, estimated versus observed space, and the schedule lines; running a sweep; sweeping another machine with the per-OS fallback order and the matched script bundle; installing the schedule with cadence, logs, and the primary-checkout contract; a new repair section). Two Mermaid diagrams (install → run-time discovery, repair). The "Sweep script" pass list, the stale-target pass (no longer "orphan by construction"), the native Windows policy, the other-hosts schedule bullets, and "Files and backups" now match the scripts. Historical measurements are kept. The heading anchor `#run-and-inspect-cargo-sweeps` is unchanged.
 - `docs/initialization.md`: the sweep paragraph covers every worktree, the four passes, per-volume caps (80 GB on Windows), and install from any worktree anchoring in the primary.
 - Skills: `rust-devops/SKILL.md` and `os/build-hosts.md` sweep summaries (worktree scope, explicit roots, the caller's scripts on remote hosts, primary-checkout anchoring, corrected fallback order, standing clones outside the scan); `kache/SKILL.md` item 4 (cap depends on the target's own volume; 80 GB on native Windows); `os/macos.md` (wider exec stall, cleanup pattern, runnable subset).
-- Checked against the code where the plan was loose: the Unix fallback is `$CODING_DIR/rusty-biscuit` then the cross-check clone, while Windows also tries the installed task's working directory between them; the systemd timer has `RandomizedDelaySec=30m` (hence the 04:26 next run); Windows waits for `cargo, rustc, clippy-driver, link, lld-link` and Unix for `cargo|rustc|clippy-driver|cargo-nextest`; a deferred run exits 0 unless part of the scope was already unassessed.
+- The Unix fallback is `$CODING_DIR/rusty-biscuit` then the cross-check clone, while Windows also tries the installed task's working directory between them. The systemd timer has `RandomizedDelaySec=30m`. Windows checks for `cargo, rustc, clippy-driver, link, lld-link` and Unix for `cargo|rustc|clippy-driver|cargo-nextest`. On both platforms, a deferral exits 1 if the run has already recorded an assessment issue and exits 0 otherwise.
 - Left as found: three older references to other fixes in unrelated sections of `docs/kache-strategy.md` (lines 4, 10, 73), which break the "docs never name a fix" rule but predate and fall outside this change.
 
 ### Completion audit
@@ -784,12 +784,108 @@ Spec acceptance criteria against evidence (Unix fixture `scripts/test-sweep.py`,
 | One capacity row per volume, threshold crossing from an earlier root, other-volume cap, overlap and hard links once, unreadable input incomplete | `EstimateTests.test_apfs_volumes_with_the_same_capacity_share_a_row`, `…blocks_are_counted_only_when_last_hardlink_is_selected`, `EngineTests.test_an_earlier_owner_reclaim_raises_a_later_target_to_the_roomy_cap`, `…a_target_on_another_volume_gets_its_own_cap_projection_and_delta`, `…a_file_linked_into_two_targets_is_counted_once_and_only_when_both_go`, `…unassessed_input_makes_the_affected_projection_incomplete`; live status shows one `/` row for three checkouts |
 | Stale-target pass reclaims once and protects checkouts, targets, overlaps | `EngineTests.test_stale_external_targets_are_removed_once_and_protected_ones_kept`, `…stale_targets_respect_the_depth_boundary_overlaps_and_uncertainty` |
 | Schedule survives installer removal, picks up new worktrees, names missing runner, replaces legacy, cron migration | `ScheduleTests.test_a_schedule_installed_from_a_linked_worktree_follows_the_primary`, `…a_loaded_legacy_timer_with_a_missing_runner_is_blocked_then_replaced`, `…cron_migrates_in_both_directions_and_keeps_unrelated_entries`, `…a_failed_replacement_restores_the_previous_registration`; Windows "install from a linked worktree anchors a durable task at the primary", "status reads a legacy -RepoRoot task and names its missing runner"; live status names the missing runner and directory on build-linux |
-| Read-only preview, build between passes, partial failure, host-group failure, older fallback checkout | `…the_preview_is_the_same…_and_changes_nothing`, `…a_build_starting_between_passes_defers_successfully`, `…a_failure_logged_with_a_zero_exit_stops_the_run_nonzero`, `DispatcherTests.test_all_visits_local_and_unique_remotes_even_after_failure`, `…a_fallback_checkout_without_the_new_scripts_runs_the_shipped_engine`; Windows "a cargo-sweep error after a completed target fails the run as partial", "a build starting between targets defers…", "the remote loader runs the shipped policy on an older checkout through PowerShell and cmd" |
+| Preview preserves paths, sizes and modification times in the fixture, build between passes, partial failure, host-group failure, older fallback checkout | `…the_preview_is_the_same…_and_changes_nothing` uses a stub sweeper and does not observe inode-change time. See the second review correction below for the live fingerprint write. Other cases are `…a_build_starting_between_passes_defers_successfully`, `…a_failure_logged_with_a_zero_exit_stops_the_run_nonzero`, `DispatcherTests.test_all_visits_local_and_unique_remotes_even_after_failure`, `…a_fallback_checkout_without_the_new_scripts_runs_the_shipped_engine`; Windows "a cargo-sweep error after a completed target fails the run as partial", "a build starting between targets defers…", "the remote loader runs the shipped policy on an older checkout through PowerShell and cmd" |
 | Platform entry points on Linux, WSL2, macOS, native Windows | Linux 54/54, WSL2 54/54, Windows 23/23 (1 known skip), macOS 34/54 (rig stall, see above) |
 | Live read-only preview on build-linux | Recorded above: both linked targets, one shared `/` projection, real schedule state |
 | Actual cleanup and before/after report with temporary data | Rust tool boundary proof above |
 
 - Quoting round trips: `ScheduleTests.test_scheduler_encodings_keep_spaces_and_percent_and_refuse_control_characters` and Windows "arguments survive Windows command-line parsing"; shipped SSH files: `WindowsDispatchTests.test_run_and_status_ship_the_calling_scripts_and_settings` and the 19 files staged above. `git diff --check`: clean (only Git's LF→CRLF notices for the two `.ps1` files).
 - Gates: `git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py` → `packages: [repo-deps, darkmatter]`, `change_class: package` (repo-deps from Phase 4's uncommitted scripts; darkmatter is a narrowed test-input cell for the `.claude/skills` edits), so the gates ran. `just test repo-deps`: 921 passed, 1 skipped, none at or above 5 s. `just _lint repo-deps`: clean. darkmatter narrowed cell, `just test-slice 'test(/^current_root_migration_guard::/) | test(/shipped_schema_corpus::.*::skills$/)'` from `darkmatter/`, after the last skill edit: 6 passed. No other package depends on `repo-deps`'s scripts.
-- Remaining verification failures: the 20 stub-based Unix tests have not run on macOS (bolt exec stall); everything else passed.
+- At the Phase 5 close, the 20 remaining Unix cases lacked macOS results after the exec stall. Review 3 observed three dispatcher failures on bolt. After that repair, Review 4 ran all 115 current cases on bolt successfully.
 - Live operational state, unchanged by this work: the build-linux systemd timer still points at the deleted `fix-biscuit-terminal` worktree and fails with `203/EXEC`; the build-win task is still the legacy registration. Repair, per the guide: update the primary checkout, run `just install-sweep` on that machine, then `just sweep-status`.
+
+### 2026-12-02 review corrections
+
+- The cap entry described a GB-style requirement. A temporary crate queried with the installed
+  cargo-sweep 0.8.0 and the sweep settings loader confirmed that bare values, decimal sizes,
+  and binary units are accepted. The loader also accepts an unknown unit which the real tool rejects.
+- The scheduler entry overstated preservation and rollback. In the shipped scheduler fixture,
+  a failed cron read or final deletion left the old job alongside the newly installed timer.
+  An orphaned management marker followed by a backup command caused that command to be removed.
+- The Phase 3 verification note predicted a live Unix install in Phase 5. The Phase 5 run
+  inventory records controlled scheduler fixtures and read-only live inspection instead.
+- In Review 1, the outcomes entry generalized the Unix deferral result to Windows. At that point
+  the native run loop returned 0 even after its assessment found an issue. The repair changed that
+  path. The current behavior is recorded in the second review correction below.
+- The Phase 1 test mapping overstated containment coverage. The existing fixture checks a target
+  containing a registered worktree. A temporary target containing an independent checkout was
+  admitted on Linux and on native Windows.
+- The stale-candidate note said fresh candidates were listed. A new Cargo-marked directory in
+  the temporary stale-cache fixture remained on disk and was absent from both preview and cleanup
+  output.
+
+### 2026-12-02 second review corrections
+
+- The earlier containment entry described a classifier with no search inside targets. Current
+  Linux and Windows fixtures skip a directly nested independent checkout with build output.
+  A temporary real Cargo target on Linux and the native detector on build-win also showed
+  that a checkout within a profile's `build` subtree was missed at that point. Review 2
+  recorded that boundary as R2-F1. The second repair extended the search into the subtree.
+- The Phase 3 cron entry described pre-repair behavior. Current scheduler fixtures preserve
+  an unrelated line after an orphaned marker, reject denied reads, and report a failed removal.
+  A separate launchd probe refused both query and removal of a loaded agent. Uninstall removed
+  the plist, returned 0 and left the agent loaded. The systemd fixture reproduced the same
+  loss of live state when the user-manager endpoint stopped answering. Review 2 records
+  both cases as R2-F2.
+- The Phase 5 outcomes entry still described the pre-repair Windows deferral. The current
+  native suite's absent-target case removes a worktree after discovery, then triggers a build
+  deferral. It reports the checkout loss and returns 1. A deferral with an assessment issue
+  already recorded behaves the same way on Unix and Windows.
+- The acceptance audit treated the stubbed preview case as proof of a read-only preview.
+  It verifies that the fixture's file entries, sizes and modification times stay the same.
+  In a separate temporary Cargo build with cargo-sweep 0.8.0, a real preview restored the
+  aged fingerprint file's access time and advanced its inode-change time. Review 2 records
+  the live metadata write as R2-F5.
+- The native Windows suite's pass count reports assertion outcomes. A timing repeat on
+  build-win measured the durable scheduled-task case at 12.385 s in the suite and 12.811 s
+  alone, and the remote-loader case at 7.038 s in the suite and 7.153 s alone. Both exceed
+  the five-second Level 1 budget. Review 2 records the timing failures as R2-F6 and R2-F7.
+
+### 2026-12-02 third review corrections
+
+- The containment entry described the first repair's profile-subtree exclusion as current.
+  The Linux and native Windows scope fixtures now enter those subtrees and skip a checkout
+  with its own build output there. The remaining condition looks for output inside the
+  nested checkout. A real Cargo build-script fixture with an independent checkout and
+  an external build target exposed the remaining source-deletion path.
+- The size-cap entry said the loader accepts unsupported units. The current Linux
+  settings, execution and scheduler fixtures reject them before any cleanup or registration
+  and accept the valid decimal, binary and unitless controls.
+- The Phase 5 audit still described the macOS dispatcher cases as unrun. The current test
+  files ran to completion on bolt with Python 3.12.5. The 88-case set passed. Of the other
+  nine cases, six passed and three dispatcher tests failed. The shipped quoting changed the
+  loader on Apple Bash 3.2.57. Running the quote function directly reproduced the corruption.
+  A scratch copy with portable quoting and canonical fixture paths passed all four dispatcher tests.
+- The second review correction describes the live fingerprint metadata write observed in
+  that review. In the current Linux real-Cargo fixture, preview made no timestamp writes
+  and preserved each fingerprint file's access, modification and inode-change times before
+  cleanup removed the aged artifacts. The native suite also now passes the previously slow
+  schedule and loader cases within the five-second limit, including with an ambient process
+  named `cargo.exe`.
+
+### 2026-12-02 fourth review corrections
+
+- The stale-search decision above said unreadable branches were skipped without making the estimate
+  incomplete. The current Linux fixture sets directory and marker permissions, then checks that preview
+  exits 1, names each refused read, and keeps the affected paths. Both targeted stale-target cases passed.
+- The Phase 3 entry still described the earlier hidden launchd job. The current scheduler fixtures passed
+  for a denied query and a refused bootout, keeping the registration unknown or visible as appropriate.
+  A separate rollback probe loaded an `80GB` cap, changed the backing plist to `8GB` without reloading,
+  and refused the replacement bootstrap. Recovery loaded `8GB` from that file. The remaining difference
+  concerns the policy of the surviving job and is recorded in Review 4 under R2-F2.
+- The Phase 5 macOS stall and the Review 3 dispatcher failures describe earlier runs. Review 4 shipped
+  the current scripts to bolt and ran `python3 test-sweep.py` under Python 3.12.5. All 115 cases passed
+  in 51.5 s, including the dispatcher, schedule and preflight cases.
+
+### 2026-12-02 fifth review corrections
+
+- The Windows preview decision said all targets use only Cargo Sweep's summary. The native
+  nested-target fixture on build-win verified the arguments sent to Cargo Sweep. Both nested
+  targets received `--verbose` and the disjoint control did not.
+- The Windows rollback decision described the surviving action comparison without its limit.
+  A temporary Task Scheduler fixture on build-win returned the original first action plus a
+  second sweep action. The comparison kept the changed task when replacement failed. After
+  the rollback wrote the saved definition, the same changed read-back was reported as restored.
+- The Phase 4 result grouped null Windows actions with an empty collection. The current native
+  action-shape fixture on build-win verified that both retain the registration and that null
+  produces `Action unknown: Actions is null` while the empty array reports no action.
