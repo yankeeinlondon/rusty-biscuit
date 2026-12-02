@@ -4,7 +4,8 @@ plan: "claudine/features/2026-11-26-markdown-sequence-states/plan.md"
 implemented-by: "claude/opus"
 started-phase: "1"
 source_files_during_phase_1: []
-docs_updated_during_phase_1: []
+docs_updated_during_phase_1:
+    - claudine/features/2026-11-26-markdown-sequence-states/plan.md
 docs_created_during_phase_1:
     - claudine/features/2026-11-26-markdown-sequence-states/implementation-log.md
     - claudine/features/2026-11-26-markdown-sequence-states/baseline/capture.sh
@@ -34,6 +35,26 @@ decisions-for-review:
       Providers appear in the JSON only when they are a finding. Phase 5 can
       compare all four files. Adding a task tree to the JSON envelope instead
       would have changed behavior in a baseline-only phase.
+    - |-
+      Compare the old and new command-line binaries on the same day because
+      several research prompts print today's date. This keeps the plan's rule
+      to normalize only machine-specific roots and generated IDs. The original
+      reports stay available, and a local copy of the old binary supports the
+      paired comparison. Allowing expected date substitutions would make the
+      comparison possible from the saved reports alone, but would add an
+      exception to that rule. If review chooses substitutions, only the
+      comparison needs to change.
+message-to-agent: |-
+    Phase 1 is the fleet baseline and fixture inventory. Phase 2 can begin
+    with Register Sequence Errors and Define State Schema. Preserve the
+    whole-reference route for all captured fleets. The four non-research
+    kind: sequence rosters and the unkinded components.yaml wrapper fall
+    under the spec's compatibility rule. Phase 5 should run the saved
+    pre-change binary and the new binary on the same day because some prompt
+    previews render ctx.today. The local copies of claudine and
+    claudine-fake-goose are in target/sequence-states-phase-1/. Pass a fresh
+    absolute output directory to baseline/capture.sh for each capture because
+    it appends exit records.
 ---
 
 # Implementation Log for 2026-11-26-markdown-sequence-states (5 phases)
@@ -278,3 +299,75 @@ Most Markdown sources here are built with `write_source(…, &[("sequence", json
 
 - No source code changed. The phase adds only the log, the capture script,
   and the evidence under `baseline/`. The scope check is recorded below.
+
+### Baseline and fixture audit
+
+- The saved evidence contains the 22 research fleets named by
+  `research_sequence_artifacts.rs` and all five additional fleets in the
+  plan. Each has a parseable JSON report, human report, prompt preview,
+  captured stderr, and matching exit status in both modes. Eighteen fleets
+  exited 0 and nine exited 2.
+- Rebuilt the CLI and stubs on Linux at `276e10992` with
+  `cargo build --color=never --locked -p claudine-cli --features test-fixtures --bins`
+  (3 min 15 s, exit 0). Ran `baseline/capture.sh` into a fresh temporary
+  directory. Of the 111 files compared, excluding the revision record,
+  91 matched byte for byte. The other 20 were prompt previews whose only
+  difference was `ctx.today` rendering December 2 in place of December 1.
+  The original reports remain the dated record. Phase 5 can use the local
+  binary and stub in `target/sequence-states-phase-1/` to replay both versions
+  on the same day.
+- For the Phase 5 comparison, the spec's compatibility decision applies to
+  all five non-research cases in the table. The style guide, multiplexers,
+  terminals, and parsing fleets reference whole `kind: sequence` files. The
+  components fleet references an unkinded file with a `sequence` key. Their
+  current findings are part of the baseline. Use separate state-list fixtures
+  to prove the new route.
+- The shipped container corpus walker checks that the example contributes a
+  root lifecycle and shell commands to preflight. Preserve both assertions
+  when moving the executable example to YAML.
+- The compatibility exercise uses the normal `sequence --dry-run` CLI with
+  shipped documents, the real filesystem and native provider stubs. This is
+  an L1 check with F2 coverage of the CLI and document boundary. Phase 1 adds
+  no automated test or parser change. The fixture map above identifies the
+  existing tests that will prove the migration in Phase 4.
+
+### Linux verification
+
+- Scope was calculated from the worktree with
+  `git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py`.
+  It returned `packages: ["darkmatter"]`, `source_packages: []`, and
+  `change_class: "package"`. The plan and log are inputs to two existing
+  Darkmatter feature-corpus tests. This requires the Claudine test and lint
+  gates plus the two selected Darkmatter tests. Phase 1 changes no package
+  code or public symbols.
+- `just check-tier-coverage claudine` passed with zero stranded tests.
+- `just test` from `claudine/` passed all 16,179 selected tests in 13 min 16 s
+  including compilation. Nextest reported 584.455 s for the tests and the
+  recipe recorded zero at or above 5 s. The longest test took 4.187 s.
+  The shipped fleet graph cases confirmed per-row prompt resolution, and the
+  shipped container example checks confirmed the output and preflight graph
+  that Phase 4 will preserve.
+- The Claudine L1 listing contains 16 existing ignored tests. The CLI
+  measurements are `x2_spike_alternative_walks`,
+  `compose_emits_first_stderr_byte_within_budget`,
+  `perf_compose_empty_partial_meets_target`, `perf_compose_long_prefix_meets_target`,
+  `perf_enter_compose_partial_meets_target`, `perf_inline_compose_empty_partial_meets_target`,
+  `bench_raw_darkmatter_compose_passes`, `bench_request_topology_probe_and_reuse`,
+  `bench_resolve_and_prepare_step_by_step`, and
+  `bench_system_prompt_resolution_cold_and_warm`. The library measurements are
+  `pipeline_spike_a4_group_step`, `pipeline_spike_c1_group_leg_state`,
+  `pipeline_spike_c3_container_snapshots`, `pipeline_spike_c6_prewarm_batch`,
+  and `pipeline_spike_c7_literal_hint_prediction`. `child_reports_its_lookup`
+  is invoked as a subprocess fixture by the lookup tests.
+- `just lint` from `claudine/` passed. Its transport guard selected 15 tests,
+  all passed below 5 s. The lifecycle documentation check and Clippy passed.
+- Ran `just _test darkmatter --features effects-instrumentation,work-counters --test l1`
+  from `darkmatter/` with `BISCUIT_TEST_NARROW` set to the resolved plan's
+  exact filter. Both selected tests passed. The other 7,249 cases were
+  excluded by the scope of this run.
+  - `shipped_schema_corpus::shipped_markdown_inline_schemas_parse_passively::claudine_features`
+    parsed the Claudine feature corpus's inline schemas in 0.072 s.
+  - `shipped_schema_corpus::shipped_markdown_named_type_references_resolve::claudine_features`
+    resolved the corpus's named-type references in 0.062 s.
+- `md get` read back every Phase 1 metadata field and the log's handoff
+  and review decisions. Both Phase 1 plan items are checked off.

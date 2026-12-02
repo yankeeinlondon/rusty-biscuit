@@ -4,15 +4,16 @@ area: claudine
 total-phases: 5
 created: 2026-11-30
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1: []
-docs_updated_during_phase_1: []
+docs_updated_during_phase_1:
+- claudine/features/2026-11-26-markdown-sequence-states/plan.md
 docs_created_during_phase_1:
-    - claudine/features/2026-11-26-markdown-sequence-states/implementation-log.md
-    - claudine/features/2026-11-26-markdown-sequence-states/baseline/capture.sh
-    - claudine/features/2026-11-26-markdown-sequence-states/baseline/before/
+- claudine/features/2026-11-26-markdown-sequence-states/implementation-log.md
+- claudine/features/2026-11-26-markdown-sequence-states/baseline/capture.sh
+- claudine/features/2026-11-26-markdown-sequence-states/baseline/before/
 skills_files_updated_during_phase_1: []
 packages: []
 ---
