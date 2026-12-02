@@ -68,15 +68,15 @@ This specification adds explicit `compose:` and `inline-compose:` task executabl
 
 1. **Prerequisite Foundation.** This feature builds directly on `2026-11-22-better-errors-and-dry-run` (implemented first), reusing its shared task schema in `claudine/registration/sequence.yaml`, its `ExecutableField::noun` table, its `dm.reference.missing_document` diagnostic with nearby-file suggestions, its `dm.check.not_checked` reporting, its `removed(...)` schema annotations, and its What/Where/Why/Hint error standard.
 2. **Explicit & Generic Task Executables.**
-   - Preserve all six existing task executables (`prompt`, `shell`, `side_effect`, `group`, `task`, `sequence`) plus zero-executable Markdown body-default steps, and preserve `timeout` as a duration string.
+   - Preserve all six existing task executables (`prompt`, `shell`, `side_effect`, `group`, `task`, `sequence`) for executable tasks and keep `timeout` as a duration string. Markdown rows are states for the document's action.
    - Add two explicit task executables: `compose` and `inline-compose`, accepting **Markdown document file references only**.
    - Keep `prompt` as generic dispatch accepting a **plain `<file-ref>` only** (Markdown, YAML, or supported data sequence formats; no `-> offset` or `::operator` suffixes) capable of executing `compose`, `inline-compose`, or a child `sequence`.
    - Preserve `sequence:`'s full source grammar (`<file-ref> [-> <offset.path>] [::<operator>(<args>)]`) across YAML, JSON, JSON5, JSONL, NDJSON, and Markdown frontmatter, and keep `task: <file-ref>` immutable at the call site (`name` and `when` only).
-   - Keep `with:` and `default-values:` strictly as sibling task options beside the executable; reject both on zero-executable Markdown body steps.
+   - Keep `with:` and `default-values:` as sibling task options beside an executable that permits them. Markdown rows use the Markdown state schema.
 3. **Caller → Callee Layering in `fm` & Child-Sequence Isolation.**
    - Support two distinct value channels — **defined values** (override child-authored values) and **default values** (fill only what nothing else sets, including child-authored values) — within the `fm` workspace without colliding with read-only `seq`, `group`, and `loop` workspaces.
    - Apply uniform `with:` merge semantics with zero special cases: `with:` merges onto the effective `fm` workspace first (so `with: { agent: null }` clears any pinned value), and normal resolution then consults `default-values:` or fails/prompts if required and unresolved.
-   - Pass state from caller to callee by **one rule** for every callee (a prompt document, a group leg, and a child sequence whether written inline as `sequence: [ ... ]`, referenced by `sequence: <file-ref>`, named by a root `sequence: <file-ref>`, or reached through `prompt:`): the callee starts with its own authored `fm`, and the caller passes down its live non-isolated `fm`, the task's `with:`, and inherited `default-values:` (nearer wins). Only the `isolated` constraint stops a key passing implicitly. An inline nested `sequence: [ ... ]` and the same list moved into a referenced file run identically. Informal data-file, offset, or operator step lists feeding a Markdown document's own body steps are that document's step data, not a callee, and read its root `fm`.
+   - Pass state from caller to callee by **one rule** for every callee (a prompt document, a group leg, and a child sequence written inline as `sequence: [ ... ]` or called from a YAML task through `sequence:` or `prompt:`): the callee starts with its own authored `fm`, and the caller passes down its live non-isolated `fm`, the task's `with:`, and inherited `default-values:` (nearer wins). Only the `isolated` constraint stops a key passing implicitly. An inline nested `sequence: [ ... ]` and the same list moved into a referenced file run identically. A Markdown root reference supplies state rows to its own action. A whole `kind: sequence` or unkinded `sequence:` wrapper preserves its existing executable behavior.
    - Forbid runtime `set:` writes to `default-values` (adding `"default-values"` to `SEQUENCE_DECLARATION_KEYS`).
    - Support `with:` and `default-values:` on group legs identically to tasks; support `with:` and `default-values:` on inline nested `sequence: [ ... ]` blocks exactly as on `sequence: <file-ref>`.
 4. **Schema-Driven Frontmatter Isolation (`isolated`).**
@@ -127,7 +127,7 @@ This specification adds explicit `compose:` and `inline-compose:` task executabl
 
 1. **Preserved executables and step shapes:**
    - All six existing task executables remain valid: `prompt`, `shell`, `side_effect`, `group`, `task`, and `sequence`.
-   - Zero-executable body-default steps (in Markdown sequences) remain valid.
+   - Markdown state rows use the document's action, with their own state schema.
    - `timeout` remains a duration string (e.g., `"5m"`, `"30s"`). The original draft's `shell-command` and `timeout: number` sketch is dropped.
 2. **New explicit executables (Markdown only):**
    - `compose`: explicitly composes the referenced **Markdown** document and sends the composed result as the prompt to an agent; rejects inline-compose documents, sequence documents, and non-Markdown files.
@@ -139,8 +139,8 @@ This specification adds explicit `compose:` and `inline-compose:` task executabl
    - When `prompt:` resolves to a formal child sequence file, it passes state as every task does (Decision 2), **rejects** explicit `operation:` / `flow:` on that task (`composition.task_option_invalid`), and **silently ignores** inherited group `operation` / `flow` defaults.
 4. **Immutable `task: <file-ref>` call sites:**
    - `task: <file-ref>` accepts `name` and `when` only at the call site. All inner executable options — including `with:` and `default-values:` — live inside the referenced `kind: task` file.
-5. **Zero-executable Markdown body steps:**
-   - Explicitly reject `with:` and `default-values:` (in addition to `when:`, `loop:`, container events, `timeout:`, `operation:`, `flow:`, and sequence declarations).
+5. **Markdown state rows:**
+   - Apply the Markdown state schema, including its action-key and task-option refusals. The task table below governs executable tasks in YAML sequences, group legs, and `kind: task` files.
 6. **Sibling options only:**
    - `with:` and `default-values:` live strictly as sibling options on the task (or group leg) beside the executable key. The original draft's nested `compose: { file, with, default-values }` long-form sketch is dropped.
 
@@ -152,7 +152,7 @@ This specification adds explicit `compose:` and `inline-compose:` task executabl
 name: "string -> task identifier, exposed as seq.name during execution"
 timeout: "duration -> wall-clock limit before the task times out (e.g. 5m, 30s)"
 
-# Exactly one executable (or zero executables on a Markdown body-default step):
+# Exactly one executable in an executable task:
 compose: "file -> Markdown document executed via compose"
 inline-compose: "file -> Markdown document executed via inline-compose"
 sequence: "file | sequence-step[] -> referenced child sequence (with optional -> offset / ::operator) or inline nested sequence"
@@ -184,7 +184,6 @@ Every task option outside the allowed set for its executable produces `compositi
 | `group: <spec \| ref>` | Inline group object, file, or catalog ref | Yes | Yes | No | No | No | No | No *(live on the `group:` object itself)* | Group itself has no `default-values:`; see Group Leg row below |
 | Group leg (entry in `group.tasks`) | Same as leg's own executable | Per leg's executable | Per leg's executable | Per leg's executable | Per leg's executable | Per leg's executable | Per leg's executable | Per leg's executable | Closed schema (no open step data); supports `with:` / `default-values:` identically to top-level tasks |
 | `task: <file-ref>` | Standalone `kind: task` file | Yes | Yes | **No** | **No** | No | No | No | Immutable at call site; inner executable options (`with:`, `default-values:`, etc.) live inside the `kind: task` file |
-| Zero-executable Markdown body step | Owning Markdown doc body | Yes *(+ open step data)* | **No** | **No** | **No** | No | No | No | Invalid in YAML/data sequences (`composition.no_executable`) |
 
 ---
 
@@ -223,7 +222,7 @@ The owning sequence acts as the caller. Precedence for any non-isolated `fm` key
 
 *(Ruled 2026-11-25. This replaces an earlier "split boundary" under which a referenced child sequence did not receive its caller's authored root `fm`.)*
 
-A child sequence is a callee like any other, whether it is written inline (`sequence: [ ... ]`), referenced by a task (`sequence: <file-ref>`, or a `prompt:` that resolves to a sequence), or named by a root document's `sequence: <file-ref>`. It takes the Decision 2.2 precedence unchanged, and its resolved `fm` is then the live state it passes down as the caller of its own tasks.
+A child sequence is a callee like any other, whether it is written inline (`sequence: [ ... ]`), referenced by a task (`sequence: <file-ref>`, or a `prompt:` that resolves to a sequence). For a YAML task calling a Markdown sequence, either call form enters the child's own authored document. It takes the Decision 2.2 precedence unchanged, and its resolved `fm` is then the live state it passes down as the caller of its own tasks.
 
 - **One rule, no per-form exceptions:** the callee starts with its own authored `fm`, and the caller passes its state down. Only the `isolated` constraint (Decision 3) stops a key passing implicitly. No value-passing rule depends on whether the child is inline or referenced, formal or not, Markdown or YAML. The same rule governs Darkmatter transclusion and lifecycle hand-offs; this specification changes only the sequence hops.
 - **Interchangeability invariant:** moving an inline `sequence: [ ... ]` into its own file and referencing it changes nothing about how it runs. The task entry's `loop`, container events, `$schema`, `$state`, and `template` become the file's root keys; `name`, `when`, `with:`, and `default-values:` stay on the calling task.
@@ -246,7 +245,7 @@ A child sequence is a callee like any other, whether it is written inline (`sequ
 
 - **A child that must keep its own value** for a key the caller also holds marks that key `isolated` in its `$schema`: the callee's isolated keys are never overwritten implicitly (Decision 3.2, item 3), and an explicit `with:` still reaches them.
 - **Runtime `set` inside a child sequence** is a runtime write of the invocation, as today, so the caller reads it afterward in both forms.
-- **Informal step lists are not callees:** when a Markdown document's `sequence:` points to an informal data-file, offset, or operator step list feeding that document's own body steps (for example, `claudine/docs/research/sandboxing/providers/_fleet.md` reading `claudine/docs/providers.yaml`), the target is step data (`is_formal_sequence == false`). Its steps are the owning Markdown document's steps and read that document's `fm`. `is_formal_sequence` decides parsing strictness, body mode, and class checks only, never value passing.
+- **Markdown root row sources:** a whole `kind: list` supplies rendered states, and an offset or operator supplies selected data. Those rows use the Markdown owner's prepared values. A whole `kind: sequence` or unkinded `sequence:` wrapper keeps the existing executable behavior. A YAML task calling a Markdown sequence folds values from the caller into the child's authored frontmatter, filtering inherited values and defaults through `isolated` and applying explicit inputs where the executable supports them.
 
 Precedence inside a child sequence, **highest to lowest** (Decision 2.2 restated for this callee):
 
@@ -395,8 +394,9 @@ One pure classifier in `claudine-lib` replaces the three fragmented checks curre
 | --- | --- | --- | --- | --- | --- |
 | **Compose doc** | Markdown; no `sequence`, no `prompt` | **Allowed** (compose) | Error (`composition.operation_mismatch`) | Error (`composition.operation_mismatch`) | **Allowed** (dispatches to compose) |
 | **Inline-compose doc** | Markdown; no `sequence`, has `prompt` *(+ `sections` once `2026-07-02-inline-sections` lands)* | Error (`composition.operation_mismatch`) | **Allowed** (inline-compose) | Error (`composition.operation_mismatch`) | **Allowed** (dispatches to inline-compose) |
-| **Compose sequence** | Markdown; has `sequence`, no `prompt` (each body-default step composes the document body as its prompt) | Error (`composition.operation_mismatch`) | Error (`composition.operation_mismatch`) | **Allowed** (compose sequence) | **Allowed** (dispatches to child sequence) |
-| **Inline sequence** | Markdown; has `sequence`, has `prompt` *(+ `sections` once `2026-07-02-inline-sections` lands)* (each body-default step mutates the document body inline) | Error (`composition.operation_mismatch`) | Error (`composition.operation_mismatch`) | **Allowed** (inline sequence) | **Allowed** (dispatches to child sequence) |
+| **Compose sequence** | Markdown; has `sequence`, no `prompt` (each state composes the document action) | Error (`composition.operation_mismatch`) | Error (`composition.operation_mismatch`) | **Allowed** (compose sequence) | **Allowed** (dispatches to child sequence) |
+| **Inline sequence** | Markdown; has `sequence`, has `prompt` *(+ `sections` once `2026-07-02-inline-sections` lands)* (each state runs the inline action) | Error (`composition.operation_mismatch`) | Error (`composition.operation_mismatch`) | **Allowed** (inline sequence) | **Allowed** (dispatches to child sequence) |
+| **Whole list document** | YAML with `kind: list`; a Markdown owner can read it as a state source | `composition.list_not_runnable` | `composition.list_not_runnable` | `composition.list_not_runnable` | `composition.list_not_runnable` |
 | **Pure / data sequence** | YAML, JSON, JSON5, JSONL, or NDJSON (formal `kind: sequence`, or informal/foreign array or offset sequence) | Error (`composition.operation_mismatch` — Markdown only) | Error (`composition.operation_mismatch` — Markdown only) | **Allowed** (pure sequence) | **Allowed** (plain `<file-ref>` only; dispatches to child sequence) |
 
 #### 3. YAML & Data Sequence Source Grammar
@@ -410,6 +410,7 @@ sequence: <file-ref> [-> <offset.path>] [::<operator>(<args>)]
 - **Supported source formats:** YAML, JSON, JSON5, JSONL, NDJSON, and Markdown frontmatter.
 - **Offset syntax:** Dot-notation offset via `->` — e.g., `./foobar.yaml -> data` *(note: the initial draft's `./foobar.yaml::data` sketch was a typo; `->` is the offset separator and `::` introduces the operator)*.
 - **Operators:** `::map(from, to)`, `::name(from)`, and `::template(expr)` (at most one operator per reference, parsed span-aware so `->` and `::` inside quotes or `{{ … }}` remain literal).
+- **Whole files and selections:** Dispatching a whole `kind: list` at any executable site, including a group catalog reference, reports `composition.list_not_runnable`. Selecting rows with `->` or `::` reads data using the consumer's role, even for list documents and sequence wrappers.
 - **Strict vs. lenient normalization:** Formal sequence documents (`kind: sequence`) follow strict normalization; informal/foreign data files (e.g., an array of strings or objects, or an offset slice into a data file) follow lenient normalization.
 - **`prompt:` restriction:** `prompt:` does **not** accept `-> <offset.path>` or `::<operator>(<args>)`; data-slicing and operator projection remain exclusive to `sequence:`.
 

@@ -309,7 +309,9 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
    Pass the loaded Markdown's frontmatter by reference. Darkmatter uses a
    `FrontmatterMap` backed by `IndexMap`, so this avoids a JSON map copy.
    Callers classify Markdown after successful load and pass no frontmatter
-   for the data-format check.
+   for the data-format check. At resolved executable sites distinguish whole
+   `kind: list` files and report `composition.list_not_runnable`, including
+   before lookup of an entry in a group catalog.
    Classify first and validate shape separately. A non-null malformed marker
    still selects its class and reports the shape error on that marker.
    A `sections`-only document remains Compose. Keep the verbatim
@@ -329,25 +331,18 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
    `preflight::Loader::load_prompt` currently rejects any `sequence` key and
    assumes a Markdown file. Replace this classification at the load
    boundary and share it with `load_sequence_with` and runtime refresh.
-8. **Carry formal ownership explicitly.** In `sequence/source.rs`, use
-   the shared `is_formal_sequence` predicate for whole references to a
-   non-null `sequence` declaration in Markdown or data documents. No offset
-   or operator means a whole reference. Keep formal data roots strict and
-   foreign lists lenient. Keep Markdown's own valid source forms by routing
-   a whole Markdown sequence through its document planner, including root
-   references; the current `select_items` formal branch expects a list
-   and needs this routing for another Markdown document's source declaration.
-   Apply the class matrix to whole-document calls. An offset or operator on
-   `sequence:` addresses step data and takes precedence over whole-document
-   dispatch, including an offset into ordinary Markdown frontmatter.
-   Selections keep the invoking Markdown owner's body mode. For a formal child Markdown sequence, its own authored
-   class controls the body mode. For a bodyless data owner, zero executables
-   are an error even when the call originates in Markdown. Use the existing
-   `SequencePlan::document_scope` and `SequenceSource` to distinguish these
-   cases. Keep referenced shape, lifecycle and cycle checks on both first
-   read and refresh rather than inferring ownership from extension alone. Formal
-   ownership decides parsing strictness, body mode and class checks only; it
-   never changes value passing (Rule 10).
+8. **Carry formal ownership explicitly.** Keep the Markdown-state source
+   role distinct from executable dispatch. A Markdown root reads a whole
+   `kind: list` as rendered states. A whole `kind: sequence` or unkinded
+   `sequence:` wrapper retains the legacy executable route. An offset or
+   operator takes precedence over whole-file classification and reads the
+   selected data under the consumer's role. A YAML task can call a Markdown
+   sequence with either `prompt:` or `sequence:`, using the child's own
+   authored action and frontmatter. Explicit `compose:` and `inline-compose:`
+   still admit only a single document of their class. Apply executable
+   options to YAML tasks, group legs, and `kind: task` files. Apply the
+   Markdown state schema to Markdown rows. Keep referenced shape, lifecycle,
+   and cycle checks on first read and refresh.
 9. **Route top-level data by file format.** Extend
    `commands/sequence.rs::resolve_sequence_source` beyond its current YAML
    fallback. Resolve once with detailed outcomes; dispatch Markdown to its
@@ -392,6 +387,8 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
     `composition/sequence/task/{sequence,group}.rs` runtime branches. Evaluate the
     callee's isolation against its authored source and matched schema before
     applying caller values, so inputs cannot preempt callee control keys.
+    Use this same fold on executable YAML calls into a Markdown sequence.
+    A Markdown owner's state source reads that owner's prepared values.
 12. **Reuse the caller-file pipeline for winning data defaults.** In Darkmatter
     add `ComposeOptions::with_data_defaults(CallerInputRecords)`. Reuse
     `CallerInputRecord` to hold the value and authoring
@@ -716,16 +713,11 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
 > start Phase 4. The spec stays without `implemented: true`, so `just fix`
 > refuses it until Phase 7 finishes.
 
-**Why.** On 2026-11-26 the author ruled that a Markdown sequence document is
-an action run once per row and has no children: its rows are states only, and
-a Markdown root `sequence:` naming a file supplies states, never a child
-sequence. Phase 4 builds the opposite: "Wire Source Routes" routes whole
-Markdown and formal child sources named by a Markdown root as child
-sequences, and "Fold Caller Values" tests that model. Building it would also
-break the research and terminal fleets, whose rosters are state lists. The
-new model is specified in `2026-11-26-list-documents` (Darkmatter: list
-documents and their rendering) and `2026-11-26-markdown-sequence-states`
-(Claudine: Markdown rows are states).
+**Why.** The list documents and Markdown sequence states work defines the
+source and dispatch contracts this phase must build on. Markdown rows supply
+states to the document action. A whole executable sequence or unkinded
+`sequence:` wrapper retains compatibility for existing fleets. The author
+reviews these corrections before the held sequence work resumes.
 
 **Order of work.**
 
@@ -773,20 +765,22 @@ Markdown row, since those rows lose their actions under the new model.
     planning, proxy/retry and runtime lifecycles. Keep mutations and branch
     snapshots in `RuntimeState`. Test ranked values, leaf origin, nested
     default ordering, and `with:` null against a selected task value.
-  - Validate the interchangeability invariant of Decision 2.4: one child
-    sequence run inline, from a referenced YAML file and from a referenced
-    Markdown file resolves identical values, providers, models, outputs and
-    diagnostics. Caller authored state passes down at every hop and only
-    isolated keys are filtered. An informal list reuses its Markdown owner.
+  - Validate Decision 2.4 by moving the same executable inline list to a
+    referenced YAML file and comparing values, providers, models, outputs,
+    and diagnostics. For a called Markdown sequence, verify the same caller
+    isolation through `prompt:` and `sequence:`, including explicit inputs
+    and inherited defaults where supported. Compare equivalent inline and
+    whole-list states under the Markdown owner's prepared values.
 - [ ] **Wire Source Routes**
   - Wire the shared classifier to `commands/compose/mod.rs` and the
     top-level `commands/sequence.rs` loader. Support bodyless data root
     mappings and arrays with the normal preflight and launch path.
     Verify the existing inline mismatch hint and authored YAML fidelity.
-  - In `sequence/source.rs`, share formal recognition with graph planning
-    and route whole Markdown child sources through their own planner.
-    Preserve ordering, supported list selections and current root dynamic
-    list semantics. The graph task below owns runtime dispatch.
+  - In `sequence/source.rs`, preserve Markdown state sources and the
+    whole-wrapper exception. Reuse the graph's Markdown child planner for
+    executable `prompt:` and `sequence:` calls. Preserve ordering, selection,
+    and dynamic source semantics. Check whole-list dispatch refusal and
+    explicit single-document target classes at the resolved target.
 
 ### Phase 4 integration
 
