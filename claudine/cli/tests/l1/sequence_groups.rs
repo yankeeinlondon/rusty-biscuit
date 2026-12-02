@@ -87,18 +87,15 @@ fn trace(workspace: &Path) -> Vec<String> {
 fn root_sequence_tasks_run_in_declaration_order() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        r#"---
+        r#"kind: sequence
 sequence:
   - name: first
     shell: "printf 'one\n' >> trace.txt"
   - name: second
     shell: "printf 'two\n' >> trace.txt"
----
-
-Body.
 "#,
     )
     .unwrap();
@@ -129,10 +126,10 @@ fn a_group_file_reference_executes_the_same_bundle() {
         "kind: group\nname: bundle\ntasks:\n  - name: first\n    shell: \"printf 'one\\n' >> trace.txt\"\n  - name: second\n    shell: \"printf 'two\\n' >> trace.txt\"\n",
     )
     .unwrap();
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        "---\nsequence:\n  - name: alpha\n    group: bundle/group.yaml\n---\n\nBody.\n",
+        "kind: sequence\nsequence:\n  - name: alpha\n    group: bundle/group.yaml\n",
     )
     .unwrap();
 
@@ -158,10 +155,10 @@ fn a_named_catalog_entry_executes_the_same_bundle() {
         "kind: group-catalog\ngroups:\n  - name: other\n    tasks:\n      - name: unused\n        shell: \"printf 'wrong\\n' >> trace.txt\"\n  - name: bundle\n    tasks:\n      - name: first\n        shell: \"printf 'one\\n' >> trace.txt\"\n      - name: second\n        shell: \"printf 'two\\n' >> trace.txt\"\n",
     )
     .unwrap();
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        "---\nsequence:\n  - name: alpha\n    group: bundle@catalog.yaml\n---\n\nBody.\n",
+        "kind: sequence\nsequence:\n  - name: alpha\n    group: bundle@catalog.yaml\n",
     )
     .unwrap();
 
@@ -181,10 +178,10 @@ fn a_named_catalog_entry_executes_the_same_bundle() {
 fn document_fail_fast_false_is_refused_before_anything_runs() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        r#"---
+        r#"kind: sequence
 fail_fast: false
 sequence:
   - name: alpha
@@ -199,9 +196,6 @@ sequence:
           shell: "printf 'three\n' >> trace.txt"
   - name: beta
     shell: "printf 'later\n' >> trace.txt"
----
-
-Body.
 "#,
     )
     .unwrap();
@@ -221,10 +215,10 @@ Body.
 fn document_fail_fast_true_is_refused_before_anything_runs() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        r#"---
+        r#"kind: sequence
 fail_fast: true
 sequence:
   - name: alpha
@@ -235,9 +229,6 @@ sequence:
           shell: "printf 'one\n' >> trace.txt; exit 3"
   - name: beta
     shell: "printf 'later\n' >> trace.txt"
----
-
-Body.
 "#,
     )
     .unwrap();
@@ -264,10 +255,10 @@ fn group_variables_reach_members_and_do_not_leak_to_the_next_step() {
         "---\nstart:\n  info: 'label is {{ fm.label }}'\n---\n\nMember body.\n",
     )
     .unwrap();
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        r#"---
+        r#"kind: sequence
 sequence:
   - name: alpha
     group:
@@ -283,9 +274,6 @@ sequence:
     prompt: member.md
     with:
       label: "{{ group.label }}"
----
-
-Body.
 "#,
     )
     .unwrap();
@@ -319,10 +307,10 @@ fn outputs_chain_through_root_sequence_tasks() {
         "---\nstart:\n  info: 'prior is {{ fm.prior }}'\n---\n\nMember body.\n",
     )
     .unwrap();
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        r#"---
+        r#"kind: sequence
 sequence:
   - name: producer
     shell: "printf 'produced\n'"
@@ -330,9 +318,6 @@ sequence:
     prompt: member.md
     with:
       prior: "{{ last(seq.outputs) }}"
----
-
-Body.
 "#,
     )
     .unwrap();
@@ -356,10 +341,10 @@ Body.
 fn a_parallel_group_overlaps_its_members() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        r#"---
+        r#"kind: sequence
 sequence:
   - name: alpha
     group:
@@ -371,9 +356,6 @@ sequence:
           shell: "touch started-two; attempts=0; while [ ! -f started-one ] || [ ! -f started-three ]; do attempts=$((attempts + 1)); [ $attempts -lt 500 ] || exit 90; sleep 0.01; done; printf 'two\n' >> trace.txt"
         - name: slow-three
           shell: "touch started-three; attempts=0; while [ ! -f started-one ] || [ ! -f started-two ]; do attempts=$((attempts + 1)); [ $attempts -lt 500 ] || exit 90; sleep 0.01; done; printf 'three\n' >> trace.txt"
----
-
-Body.
 "#,
     )
     .unwrap();
@@ -423,10 +405,10 @@ printf '%s\n' "$name" >> trace.txt
 "#,
     )
     .unwrap();
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        r#"---
+        r#"kind: sequence
 sequence:
   - name: alpha
     group:
@@ -441,9 +423,6 @@ sequence:
           shell: "/bin/sh count-active.sh c"
         - name: d
           shell: "/bin/sh count-active.sh d"
----
-
-Body.
 "#,
     )
     .unwrap();
@@ -470,10 +449,10 @@ fn a_parallel_group_commits_one_named_result() {
         "---\nstart:\n  info: 'entry is {{ fm.entry }}'\n---\n\nReader body.\n",
     )
     .unwrap();
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        r#"---
+        r#"kind: sequence
 sequence:
   - name: alpha
     group:
@@ -487,9 +466,6 @@ sequence:
     prompt: reader.md
     with:
       entry: "slot0={{ last(seq.outputs).first }} slot1={{ last(seq.outputs).second }}"
----
-
-Body.
 "#,
     )
     .unwrap();
@@ -511,10 +487,10 @@ Body.
 fn a_failed_parallel_member_lets_its_siblings_finish() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        r#"---
+        r#"kind: sequence
 sequence:
   - name: alpha
     group:
@@ -526,9 +502,6 @@ sequence:
           shell: "sleep 1 && printf 'survivor\n' >> trace.txt"
   - name: beta
     shell: "printf 'later-step\n' >> trace.txt"
----
-
-Body.
 "#,
     )
     .unwrap();
@@ -560,10 +533,10 @@ fn retired_group_member_setup_is_refused_before_mutation() {
         "---\nstart:\n  info: 'shared is {{ shared }}'\n---\n\nReader body.\n",
     )
     .unwrap();
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        r#"---
+        r#"kind: sequence
 shared: initial
 sequence:
   - name: alpha
@@ -580,9 +553,6 @@ sequence:
             - set: {shared: from-late}
   - name: beta
     prompt: reader.md
----
-
-Body.
 "#,
     )
     .unwrap();
@@ -605,10 +575,10 @@ Body.
 fn parallel_group_members_are_attributed_across_both_channels() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        r#"---
+        r#"kind: sequence
 sequence:
   - name: alpha
     group:
@@ -618,16 +588,13 @@ sequence:
           shell: "printf 'fetched\n'"
         - name: render-page
           shell: "printf 'rendered\n'"
----
-
-Body.
 "#,
     )
     .unwrap();
 
     let (stdout, stderr, code) = run(
         &fixture,
-        &["sequence", "--goose", "--yolo", "seq.md"],
+        &["sequence", "--goose", "--yolo", "seq.yaml"],
     );
 
     assert_eq!(code, 0, "stderr: {stderr}");
@@ -676,10 +643,10 @@ Body.
 fn parallel_body_lines_carry_their_own_tasks_bar_color() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        r#"---
+        r#"kind: sequence
 sequence:
   - name: alpha
     group:
@@ -689,16 +656,13 @@ sequence:
           shell: "printf 'fetched\n'"
         - name: render-page
           shell: "printf 'rendered\n'"
----
-
-Body.
 "#,
     )
     .unwrap();
 
     let (stdout, stderr, code) = run_in_color(
         &fixture,
-        &["sequence", "--goose", "--yolo", "seq.md"],
+        &["sequence", "--goose", "--yolo", "seq.yaml"],
     );
     assert_eq!(code, 0, "stderr:\n{stderr}");
 
@@ -736,11 +700,11 @@ fn bounded_group_frames_share_one_left_edge() {
     let column_of_header = |max_parallel: usize| -> usize {
         let fixture = CliProcessFixture::named("sequence-groups");
         fake_goose(&fixture);
-        let md = fixture.cwd().join("seq.md");
+        let md = fixture.cwd().join("seq.yaml");
         fs::write(
             &md,
             format!(
-                r#"---
+                r#"kind: sequence
 sequence:
   - name: alpha
     group:
@@ -749,16 +713,13 @@ sequence:
       tasks:
         - name: only-task
           shell: "printf 'x\n'"
----
-
-Body.
 "#
             ),
         )
         .unwrap();
         let (_, stderr, code) = run(
         &fixture,
-        &["sequence", "--goose", "--yolo", "seq.md"],
+        &["sequence", "--goose", "--yolo", "seq.yaml"],
     );
         assert_eq!(code, 0, "stderr: {stderr}");
         let line = stderr
@@ -781,10 +742,10 @@ Body.
 fn a_silent_group_run_emits_no_task_frames() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        r#"---
+        r#"kind: sequence
 sequence:
   - name: alpha
     group:
@@ -794,16 +755,13 @@ sequence:
           shell: "printf 'one\n' >> trace.txt"
         - name: second
           shell: "printf 'two\n' >> trace.txt"
----
-
-Body.
 "#,
     )
     .unwrap();
 
     let (_, stderr, code) = run(
         &fixture,
-        &["sequence", "--goose", "--yolo", "seq.md", "--silent"],
+        &["sequence", "--goose", "--yolo", "seq.yaml", "--silent"],
     );
 
     assert_eq!(code, 0, "stderr: {stderr}");
@@ -818,10 +776,10 @@ Body.
 fn perf_reports_the_group_task_hierarchy() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        r#"---
+        r#"kind: sequence
 sequence:
   - name: alpha
     group:
@@ -831,16 +789,13 @@ sequence:
           shell: "printf 'fetched\n'"
         - name: render-page
           shell: "printf 'rendered\n'"
----
-
-Body.
 "#,
     )
     .unwrap();
 
     let (_, stderr, code) = run(
         &fixture,
-        &["sequence", "--goose", "--yolo", "seq.md", "--perf"],
+        &["sequence", "--goose", "--yolo", "seq.yaml", "--perf"],
     );
 
     assert_eq!(code, 0, "stderr: {stderr}");
@@ -889,8 +844,8 @@ exit 0
     fs::write(fixture.cwd().join("one.md"), "---\nprompt: hi\n---\n\nOne.\n").unwrap();
     fs::write(fixture.cwd().join("two.md"), "---\nprompt: hi\n---\n\nTwo.\n").unwrap();
     fs::write(
-        fixture.cwd().join("seq.md"),
-        r#"---
+        fixture.cwd().join("seq.yaml"),
+        r#"kind: sequence
 sequence:
   - name: alpha
     group:
@@ -900,16 +855,13 @@ sequence:
           prompt: one.md
         - name: task-two
           prompt: two.md
----
-
-Body.
 "#,
     )
     .unwrap();
 
     let output = fixture
         .command()
-        .args(["sequence", "--claude", "--yolo", "seq.md"])
+        .args(["sequence", "--claude", "--yolo", "seq.yaml"])
         .assert()
         .get_output()
         .clone();
@@ -980,8 +932,8 @@ fn parallel_group_members_keep_separate_provider_sessions() {
     )
     .unwrap();
     fs::write(
-        fixture.cwd().join("seq.md"),
-        r#"---
+        fixture.cwd().join("seq.yaml"),
+        r#"kind: sequence
 sequence:
   - name: alpha
     group:
@@ -991,9 +943,6 @@ sequence:
           prompt: one.md
         - name: second
           prompt: two.md
----
-
-Body.
 "#,
     )
     .unwrap();
@@ -1001,7 +950,7 @@ Body.
     let output = fixture
         .command()
         .env("CLAUDINE_TEST_SESSIONS", &sessions)
-        .args(["sequence", "--goose", "--yolo", "seq.md", "--perf"])
+        .args(["sequence", "--goose", "--yolo", "seq.yaml", "--perf"])
         .assert()
         .get_output()
         .clone();
@@ -1059,8 +1008,8 @@ fn parallel_members_do_not_depend_on_the_default_thread_stack() {
     )
     .unwrap();
     fs::write(
-        fixture.cwd().join("seq.md"),
-        r#"---
+        fixture.cwd().join("seq.yaml"),
+        r#"kind: sequence
 sequence:
   - name: fanout
     group:
@@ -1070,9 +1019,6 @@ sequence:
           prompt: prompts/router.md
         - name: two
           prompt: prompts/router.md
----
-
-Body.
 "#,
     )
     .unwrap();
@@ -1080,7 +1026,7 @@ Body.
     let output = fixture
         .command()
         .env("RUST_MIN_STACK", (384 * 1024).to_string())
-        .args(["sequence", "--goose", "--yolo", "seq.md"])
+        .args(["sequence", "--goose", "--yolo", "seq.yaml"])
         .output()
         .unwrap();
 

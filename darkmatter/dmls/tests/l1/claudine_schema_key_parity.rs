@@ -12,7 +12,7 @@ use crate::common;
 use common::{LspFixture, LspWorkspace};
 use serde_json::{Value, json};
 
-const DOCUMENT: &str = include_str!("../../../../claudine/lib/tests/fixtures/schema_keys/sequence.md");
+const DOCUMENT: &str = include_str!("../../../../claudine/lib/tests/fixtures/schema_keys/sequence.yaml");
 const EXPECTED: &str = include_str!("../../../../claudine/lib/tests/fixtures/schema_keys/expected.json");
 
 /// The schema diagnostics DMLS publishes for `text`, negotiating `encoding`.
@@ -25,8 +25,8 @@ fn published(text: &str, encoding: &str) -> Vec<Value> {
         "capabilities": { "general": { "positionEncodings": [encoding] }, "textDocument": {} },
         "workspaceFolders": [ { "uri": url::Url::from_directory_path(fixture.repo()).unwrap().as_str(), "name": "repo" } ]
     }));
-    let uri = uri_of(&fixture.document("sequence.md", text));
-    open(&session, &uri, text);
+    let uri = uri_of(&fixture.document("sequence.yaml", text));
+    crate::yaml_document_session::open(&session, &uri, text);
     let diagnostics = session.wait_for_diagnostics(&uri);
     session.shutdown();
     diagnostics
@@ -62,9 +62,7 @@ fn assert_parity(encoding: &str, line_ending: &str) {
                     && diagnostic["data"]["instance_path"] == finding["instance_path"]
             })
             .unwrap_or_else(|| panic!("{encoding} {line_ending:?}: {finding:#} in {published:#?}"));
-        // The editor keeps its own grade for an unknown frontmatter key (a
-        // warning outside strict mode); every other finding has the runtime's.
-        let severity = if finding["severity"] == "warning" || finding["code"] == "dm.schema.unknown_key" { 2 } else { 1 };
+        let severity = if finding["severity"] == "warning" { 2 } else { 1 };
         assert_eq!(diagnostic["severity"], severity, "{diagnostic:#}");
         let message = format!("{}; {}", finding["message"].as_str().unwrap(), finding["hint"].as_str().unwrap());
         assert_eq!(diagnostic["message"], message.as_str(), "{diagnostic:#}");

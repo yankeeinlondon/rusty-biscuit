@@ -874,8 +874,8 @@ fn document_level_prompt_is_prose_while_task_level_prompt_is_a_file_reference() 
     write(&workspace, "referenced.md", "---\ntitle: r\n---\nStep {{ seq.name }}.\n");
     let task_level = write(
         &workspace,
-        "task-level.md",
-        "---\nsequence:\n  - name: alpha\n    prompt: referenced.md\n---\nUnused body\n",
+        "task-level.yaml",
+        "kind: sequence\nsequence:\n  - name: alpha\n    prompt: referenced.md\n",
     );
     let launched = launch(&workspace, &task_level, &[], false);
     assert_eq!(launched.prompts.len(), 1, "stderr:\n{}", launched.stderr);
@@ -928,8 +928,8 @@ fn external_task_group_and_catalog_references_all_load_and_run() {
 
     let doc = write(
         &workspace,
-        "refs.md",
-        "---\nsequence:\n  - name: a\n    task: task.yaml\n  - name: b\n    group: group.yaml\n  - name: c\n    group: build@catalog.yaml\n---\nUnused body\n",
+        "refs.yaml",
+        "kind: sequence\nsequence:\n  - name: a\n    task: task.yaml\n  - name: b\n    group: group.yaml\n  - name: c\n    group: build@catalog.yaml\n",
     );
 
     assert_eq!(
@@ -948,8 +948,8 @@ fn a_reference_inside_an_external_task_resolves_from_that_tasks_directory() {
     write(&workspace, "tasks/task.yaml", "kind: task\nprompt: p.md\n");
     let doc = write(
         &workspace,
-        "refs.md",
-        "---\nsequence:\n  - name: alpha\n    task: tasks/task.yaml\n---\nUnused body\n",
+        "refs.yaml",
+        "kind: sequence\nsequence:\n  - name: alpha\n    task: tasks/task.yaml\n",
     );
 
     assert_eq!(composed_steps(&workspace, &doc, &[]), ["alpha"]);

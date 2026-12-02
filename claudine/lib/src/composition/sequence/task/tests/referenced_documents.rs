@@ -101,8 +101,8 @@ fn a_root_walk_over_catalog_steps_parses_the_catalog_once_at_10_and_100() {
         let children: Vec<Value> = (0..steps)
             .map(|index| json!({ "name": format!("s{index}"), "group": format!("g{index}@catalog.yaml") }))
             .collect();
-        let source = write_source(dir.path(), "seq.md", &[("sequence", Value::Array(children))], "Document body.\n");
-        let resolved = crate::composition::resolve_fixture_source(&source).unwrap();
+        let source = write_sequence_fixture(dir.path(), "seq.yaml", &[("sequence", Value::Array(children))]);
+        let resolved = load_sequence_fixture(&source).unwrap();
         let resolution = crate::test_support::context_for(&resolved.resolved_path);
         let plan = resolve_sequence_plan(&resolved, &resolution).unwrap().expect("fixture declares a sequence");
 

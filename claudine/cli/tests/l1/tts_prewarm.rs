@@ -286,8 +286,8 @@ fn write_three_prompt_sequence(fixture: &CliProcessFixture) -> PathBuf {
     }
     write_document(
         fixture,
-        "seq.md",
-        "---\nsequence:\n    - name: one\n      prompt: a.md\n    - name: two\n      prompt: b.md\n    - name: three\n      prompt: c.md\n---\nSequence.\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n    - name: one\n      prompt: a.md\n    - name: two\n      prompt: b.md\n    - name: three\n      prompt: c.md\n",
     )
 }
 
@@ -491,8 +491,8 @@ fn a_mixed_sequence_prepares_prompts_with_their_playback_configuration() {
         write_document(&fixture, name,
             &format!("---\nfailure:\n    - say: \"{name} failed\"\n---\nWork.\n"));
     }
-    let sequence = write_document(&fixture, "seq.md",
-        "---\nsequence:\n    - name: top\n      prompt: a.md\n    - name: group\n      group:\n          max_parallel: 1\n          tasks:\n              - name: first\n                prompt: m.md\n              - name: second\n                prompt: p.md\n---\nSequence.\n");
+    let sequence = write_document(&fixture, "seq.yaml",
+        "kind: sequence\nsequence:\n    - name: top\n      prompt: a.md\n    - name: group\n      group:\n          max_parallel: 1\n          tasks:\n              - name: first\n                prompt: m.md\n              - name: second\n                prompt: p.md\n");
     let output = observed(&fixture, "record")
         .args(["sequence", "--goose", sequence.to_str().unwrap()]).output().unwrap();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
@@ -521,16 +521,14 @@ fn container_captured_phrases_are_prepared_before_their_first_child_launches() {
         record = record.display(),
     ));
     write_document(&fixture, "prompt.md", "---\n---\nWork.\n");
-    write_document(&fixture, "nested.md", r#"---
+    write_document(&fixture, "nested.yaml", r#"kind: sequence
 failure:
     - say: "referenced {{ env.PREWARM_NAME }}"
 sequence:
     - name: prompt
       prompt: prompt.md
----
-Nested.
 "#);
-    let sequence = write_document(&fixture, "seq.md", r#"---
+    let sequence = write_document(&fixture, "seq.yaml", r#"kind: sequence
 failure:
     - say: "root {{ env.PREWARM_NAME }}"
 sequence:
@@ -544,9 +542,7 @@ sequence:
                     - say: "inline {{ env.PREWARM_NAME }}"
                 sequence:
                     - name: referenced
-                      sequence: nested.md
----
-Sequence.
+                      sequence: nested.yaml
 "#);
     let output = observed(&fixture, "record")
         .env("PREWARM_NAME", "Ada")
@@ -595,7 +591,7 @@ fn deferred_sequence(site: &str, stack: Option<&str>) -> String {
         other => panic!("unknown site {other}"),
     };
     let stack = stack.map(|property| deferred_stack(property, indent)).unwrap_or_default();
-    format!("---\nproject: Widget\nderived: \"{{{{ project }}}} ready\"\nsequence:\n{head}{stack}---\nSequence.\n")
+    format!("kind: sequence\nproject: Widget\nderived: \"{{{{ project }}}} ready\"\nsequence:\n{head}{stack}")
 }
 
 /// Run `claudine sequence` over one task site with the child environment
@@ -605,7 +601,7 @@ fn run_deferred(name: &str, site: &str, stack: Option<&str>) -> (Vec<(String, St
     let fixture = CliProcessFixture::named(name);
     let launches = common::launch_recorder::install(&fixture, "goose", "exit 0");
     write_document(&fixture, "doc.md", DEFERRED_DOCUMENT);
-    let sequence = write_document(&fixture, "seq.md", &deferred_sequence(site, stack));
+    let sequence = write_document(&fixture, "seq.yaml", &deferred_sequence(site, stack));
 
     let today = || chrono::Utc::now().date_naive().to_string();
     let before = today();
@@ -633,7 +629,7 @@ macro_rules! deferred_task_stack_tests {
             let fixture = CliProcessFixture::named(stringify!($test));
             let launches = common::launch_recorder::install(&fixture, "goose", "exit 0");
             write_document(&fixture, "doc.md", DEFERRED_DOCUMENT);
-            let sequence = write_document(&fixture, "seq.md", &deferred_sequence($site, Some($property)));
+            let sequence = write_document(&fixture, "seq.yaml", &deferred_sequence($site, Some($property)));
             let output = observed(&fixture, "record")
                 .args(["sequence", "--goose", sequence.to_str().unwrap()]).output().unwrap();
             let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
@@ -678,9 +674,9 @@ fn a_group_container_with_setup_is_rejected_before_any_preparation() {
     write_document(&fixture, "doc.md", DEFERRED_DOCUMENT);
     let sequence = write_document(
         &fixture,
-        "seq.md",
+        "seq.yaml",
         &format!(
-            "---\nsequence:\n    - name: group\n{}      group:\n          max_parallel: 1\n          tasks:\n              - name: member\n                prompt: doc.md\n---\nSequence.\n",
+            "kind: sequence\nsequence:\n    - name: group\n{}      group:\n          max_parallel: 1\n          tasks:\n              - name: member\n                prompt: doc.md\n",
             deferred_stack("setup", "      "),
         ),
     );

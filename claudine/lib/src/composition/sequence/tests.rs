@@ -1,6 +1,7 @@
 use super::*;
 use super::expr::{SourceExpressionLookup, render_interpolated};
 use super::grammar::{SequenceSourceSpec, SourceOperator, classify_source};
+use super::preflight::runtime_fixture::{load_sequence_fixture, write_sequence_fixture};
 use super::source::resolve_sequence_reference as resolve_sequence_reference_in_context;
 
 /// [`resolve_sequence_reference_in_context`] through the launch context of a
@@ -46,6 +47,11 @@ fn make_source(
         original_text,
         markdown,
     }
+}
+
+fn make_task_source(dir: &TempDir, steps: Value) -> ResolvedCompositionSource {
+    let path = write_sequence_fixture(dir.path(), "test.yaml", &[("sequence", steps)]);
+    load_sequence_fixture(&path).unwrap()
 }
 
 fn init_git_repo(path: &Path) {
@@ -1084,13 +1090,9 @@ fn object_step_extracts_state_and_rejects_reserved_state_key() {
 #[test]
 fn object_step_rejects_two_executables() {
     let dir = TempDir::new().unwrap();
-    let source = make_source(
+    let source = make_task_source(
         &dir,
-        &[(
-            "sequence",
-            json!([{"name": "alpha", "shell": "just test", "prompt": "@p.md"}]),
-        )],
-        "Prompt",
+        json!([{"name": "alpha", "shell": "just test", "prompt": "@p.md"}]),
     );
     let err = resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path)).unwrap_err();
     assert!(
@@ -1111,7 +1113,7 @@ fn with_is_rejected_on_every_executable_that_does_not_read_it() {
         (ExecutableField::Task, json!({"name": "alpha", "task": "./task.yaml", "with": {"x": 1}})),
     ] {
         let dir = TempDir::new().unwrap();
-        let source = make_source(&dir, &[("sequence", json!([step]))], "Prompt");
+        let source = make_task_source(&dir, json!([step]));
         let err = resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path)).unwrap_err();
         assert!(
             matches!(
@@ -1127,13 +1129,9 @@ fn with_is_rejected_on_every_executable_that_does_not_read_it() {
 #[test]
 fn single_executable_step_extracts_executable_and_options() {
     let dir = TempDir::new().unwrap();
-    let source = make_source(
+    let source = make_task_source(
         &dir,
-        &[(
-            "sequence",
-            json!([{"name": "review", "prompt": "@p.md", "with": {"topic": "x"}, "color": "blue"}]),
-        )],
-        "Prompt",
+        json!([{"name": "review", "prompt": "@p.md", "with": {"topic": "x"}, "color": "blue"}]),
     );
     let plan = resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path)).unwrap().unwrap();
     let step = &plan.steps[0];
@@ -1156,7 +1154,11 @@ fn params_on_a_step_is_ordinary_step_data() {
         json!({"name": "body", "params": {"topic": "x"}}),
     ] {
         let dir = TempDir::new().unwrap();
-        let source = make_source(&dir, &[("sequence", json!([step.clone()]))], "Prompt");
+        let source = if step.get("prompt").is_some() || step.get("shell").is_some() {
+            make_task_source(&dir, json!([step]))
+        } else {
+            make_source(&dir, &[("sequence", json!([step]))], "Prompt")
+        };
         let plan = resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path))
             .unwrap_or_else(|err| panic!("{step}: {err:?}"))
             .unwrap();
@@ -1185,7 +1187,7 @@ fn task_with_shape_errors_are_the_with_family_at_the_task() {
         ("group leg", leg(json!(7)), "NotMapping", "sequence[0].group.tasks[0].with"),
     ] {
         let dir = TempDir::new().unwrap();
-        let source = make_source(&dir, &[("sequence", json!([step]))], "Prompt");
+        let source = make_task_source(&dir, json!([step]));
         let err = resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path)).unwrap_err();
         let (got, source_path) = match &err {
             CompositionError::LifecycleWithNotMapping { source_path, .. } => ("NotMapping", source_path),
@@ -1199,7 +1201,7 @@ fn task_with_shape_errors_are_the_with_family_at_the_task() {
     }
 
     let dir = TempDir::new().unwrap();
-    let source = make_source(&dir, &[("sequence", json!([top(json!({}))]))], "Prompt");
+    let source = make_task_source(&dir, json!([top(json!({}))]));
     resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path))
         .expect("`with: {}` is valid");
 }
@@ -1359,21 +1361,17 @@ mod clean_break {
     #[test]
     fn group_loop_is_accepted() {
         let dir = TempDir::new().unwrap();
-        let source = make_source(
+        let source = make_task_source(
             &dir,
-            &[(
-                "sequence",
-                json!([
-                    {
-                        "name": "one",
-                        "group": {
-                            "loop": {"while": "true"},
-                            "tasks": [{"prompt": "x"}]
-                        }
+            json!([
+                {
+                    "name": "one",
+                    "group": {
+                        "loop": {"while": "true"},
+                        "tasks": [{"name": "leg", "prompt": "x"}]
                     }
-                ]),
-            )],
-            "Prompt",
+                }
+            ]),
         );
         resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path))
             .expect("a group carrying a valid `loop` resolves");
@@ -2508,10 +2506,9 @@ mod container_yaml_matrix {
     #[test]
     fn markdown_and_sequence_yaml_fields_matrix() {
         let dir = TempDir::new().unwrap();
-        let control = "sequence: [{name: nested, sequence: []}]\n";
-        // Each row edits one field of the same valid document. An absent task
-        // executable remains a headed step; absent lifecycle stacks do nothing.
-        let edits = [
+        // Each case edits one field of a valid document. Task and lifecycle
+        // options belong to YAML. Markdown shares the name and root checks.
+        let executable_edits = [
             ("control", "sequence: []", "sequence: []", true),
             ("sequence absent", ", sequence: []", "", true),
             ("sequence null", "sequence: []", "sequence: null", false),
@@ -2527,18 +2524,33 @@ mod container_yaml_matrix {
             ("cancelled all bad", "sequence: []", "sequence: [], cancelled: [123]", false),
             ("cancelled duplicate", "sequence: []", "sequence: [], cancelled: [], cancelled: []", false),
             ("cancelled invalid", "sequence: []", "sequence: [], cancelled: [", false),
-            ("name absent", "name: nested, ", "", false),
+            ("setup null regression", "sequence: []", "sequence: [], setup: null", false),
+        ];
+        let name_edits = [
+            ("name absent", "name: nested", "color: red", false),
             ("name empty", "name: nested", "name: ''", false),
             ("name null", "name: nested", "name: null", false),
             ("name wrong type", "name: nested", "name: 123", false),
             ("name duplicate", "name: nested", "name: nested, name: again", false),
             ("name invalid", "name: nested", "name: [", false),
-            ("setup null regression", "sequence: []", "sequence: [], setup: null", false),
         ];
         for markdown in [true, false] {
+            let control = if markdown {
+                "sequence: [{name: nested}]\n"
+            } else {
+                "sequence: [{name: nested, sequence: []}]\n"
+            };
             let path = dir.path().join(if markdown {"sequence.md"} else {"sequence.yaml"});
             let context = crate::test_support::context_for(&path);
-            let mut cases: Vec<_> = edits.iter().map(|(label, from, to, valid)| {
+            let route_edits: &[_] = if markdown {
+                &[
+                    ("control", "name: nested", "name: nested", true),
+                    ("executable null", "name: nested", "name: nested, sequence: null", false),
+                ]
+            } else {
+                &executable_edits
+            };
+            let mut cases: Vec<_> = route_edits.iter().chain(&name_edits).map(|(label, from, to, valid)| {
                 (*label, control.replacen(from, to, 1), *valid)
             }).collect();
             cases.extend([
@@ -2567,7 +2579,7 @@ mod container_yaml_matrix {
                     else {
                         assert_eq!(plan.steps.len(), 1);
                         assert_eq!(plan.steps[0].name, "nested");
-                        assert_eq!(plan.steps[0].executable.is_none(), label == "sequence absent");
+                        assert_eq!(plan.steps[0].executable.is_none(), markdown || label == "sequence absent");
                     }
                 }
             }

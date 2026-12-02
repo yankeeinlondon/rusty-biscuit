@@ -7,6 +7,31 @@
 use super::*;
 use darkmatter::markdown::compose::EffectiveStateBuilder;
 
+pub(crate) fn write_sequence_fixture(dir: &Path, name: &str, values: &[(&str, Value)]) -> String {
+    let mut text = String::from("kind: sequence\n");
+    for (key, value) in values {
+        text.push_str(&format!("{key}: {value}\n"));
+    }
+    let path = dir.join(name);
+    std::fs::write(&path, text).unwrap();
+    path.display().to_string()
+}
+
+pub(crate) fn load_sequence_fixture(path: &str) -> Result<ResolvedCompositionSource, CompositionError> {
+    let file = Path::new(path);
+    if !crate::composition::resolve::is_yaml_source(file) {
+        return crate::composition::resolve_fixture_source(path);
+    }
+    let original_text = std::fs::read_to_string(file).unwrap();
+    let (markdown, _) = crate::composition::resolve::load_yaml_document_from_text(file, &original_text)?;
+    Ok(ResolvedCompositionSource {
+        original_ref: path.to_string(),
+        resolved_path: file.to_path_buf(),
+        original_text,
+        markdown,
+    })
+}
+
 pub(crate) struct RuntimeFixture {
     pub source: ResolvedCompositionSource,
     originals: HashMap<PathBuf, Value>,

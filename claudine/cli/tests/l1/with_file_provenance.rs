@@ -170,8 +170,8 @@ fn a_task_file_with_resolves_from_the_task_file_in_another_directory() {
         &fixture.cwd().join("tasks/task.yaml"),
         "kind: task\nprompt: ../prompts/target/target.md\nwith:\n  notes: ./notes.md\n",
     );
-    let sequence = fixture.cwd().join("sequence.md");
-    write(&sequence, "---\nsequence:\n  - name: one\n    task: tasks/task.yaml\n---\nSequence.\n");
+    let sequence = fixture.cwd().join("sequence.yaml");
+    write(&sequence, "kind: sequence\nsequence:\n  - name: one\n    task: tasks/task.yaml\n");
 
     let assertion = fixture
         .command()
@@ -366,8 +366,8 @@ fn a_proxy_from_a_sequence_task_resolves_from_the_router() {
         &fixture.cwd().join("prompts/router/router.md"),
         "---\ninitialize:\n    - {proxy: {target: '../target/target.md', with: {notes: ./notes.md}}}\n---\nRouter.\n",
     );
-    let sequence = fixture.cwd().join("sequence.md");
-    write(&sequence, "---\nsequence:\n  - name: one\n    prompt: prompts/router/router.md\n---\nSequence.\n");
+    let sequence = fixture.cwd().join("sequence.yaml");
+    write(&sequence, "kind: sequence\nsequence:\n  - name: one\n    prompt: prompts/router/router.md\n");
 
     let assertion = fixture
         .command()

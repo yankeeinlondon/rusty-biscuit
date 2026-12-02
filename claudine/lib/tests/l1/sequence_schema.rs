@@ -1,7 +1,5 @@
-//! The sequence document schema: `claudine/registration/sequence-document.yaml` (a trigger)
-//! and its Markdown state library, judged through the same
-//! trigger discovery, effective schema, and validation DMLS and
-//! `md schema validate` use.
+//! The Markdown sequence trigger and the YAML sequence kind, judged through
+//! the same validation DMLS and `md schema validate` use.
 //!
 //! Every fixture under `tests/fixtures/sequence-schema/` is named by exactly
 //! one test (the `containers-depth4-*` controls by
@@ -11,8 +9,13 @@
 //! `claudine_schemas_embedded.rs`.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
-use claudine::composition::{CompositionError, resolve_composition_source_in_context, resolve_sequence_plan};
+use claudine::composition::{
+    CompositionError, ResolvedCompositionSource, load_yaml_document, resolve_composition_source_in_context,
+    resolve_sequence_plan,
+};
+use darkmatter::markdown::schemas::{Route, ValidationReport, YamlOutcome};
 
 use crate::claudine_schemas::{Discovered, SchemaRepo, problems, shipped_bundle};
 
@@ -29,8 +32,6 @@ use Expect::{Invalid, Valid};
 /// selects it, and the verdict is the expected one.
 fn assert_sequence_rows(rows: &[(&str, &str, Expect)]) {
     let repo = SchemaRepo::new(&shipped_bundle!());
-    // The review-loop example's own `$schema` requires an eager `spec` file.
-    repo.write_document("review-spec.md", "---\ntitle: spec\n---\n");
     let discovered = repo.discover().expect("the shipped bundle loads");
     for (name, text, expect) in rows {
         assert_row(&repo, &discovered, name, text, expect);
@@ -51,7 +52,38 @@ fn assert_row(repo: &SchemaRepo, discovered: &Discovered, name: &str, text: &str
         )
         .expect("judged")
         .report;
-    let found = problems(&report);
+    assert_verdict(name, &report, expect);
+}
+
+pub(super) fn yaml_sequence(path: &Path) -> ResolvedCompositionSource {
+    ResolvedCompositionSource {
+        original_ref: path.display().to_string(),
+        resolved_path: path.to_path_buf(),
+        original_text: std::fs::read_to_string(path).expect("read YAML sequence"),
+        markdown: load_yaml_document(path).expect("YAML sequence mapping"),
+    }
+}
+
+pub(super) fn yaml_contract(discovered: &Discovered, path: &Path, text: &str) -> darkmatter::markdown::schemas::YamlValidation {
+    let YamlOutcome::Validated(validation) = discovered.schemas.validate_yaml_document(text, path).expect("judged") else {
+        panic!("{} must select the registered sequence kind", path.display());
+    };
+    assert_eq!(validation.route, Route::Kind("sequence".into()));
+    validation
+}
+
+fn assert_task_rows(rows: &[(&str, &str, Expect)]) {
+    let repo = SchemaRepo::new(&shipped_bundle!());
+    let discovered = repo.discover().expect("the shipped bundle loads");
+    for (name, text, expect) in rows {
+        let path = repo.write_document(&format!("{name}.yaml"), text);
+        let validation = yaml_contract(&discovered, &path, text);
+        assert_verdict(name, &validation.report, expect);
+    }
+}
+
+fn assert_verdict(name: &str, report: &ValidationReport, expect: &Expect) {
+    let found = problems(report);
     match expect {
         Valid => assert!(report.valid, "{name}: {found:?}"),
         Invalid(expected) => {
@@ -79,35 +111,35 @@ fn shipped_markdown_state_schema_accepts_open_rows_and_keeps_native_types() {
 
 #[test]
 fn every_sequence_example_of_the_container_and_loop_specs_is_valid() {
-    assert_sequence_rows(&[
-        ("example-containers-kinds", include_str!("../fixtures/sequence-schema/example-containers-kinds.md"), Valid),
+    assert_task_rows(&[
+        ("example-containers-kinds", include_str!("../fixtures/sequence-schema/example-containers-kinds.yaml"), Valid),
         (
             "example-containers-tolerant-group",
-            include_str!("../fixtures/sequence-schema/example-containers-tolerant-group.md"),
+            include_str!("../fixtures/sequence-schema/example-containers-tolerant-group.yaml"),
             Valid,
         ),
         (
             "example-containers-sibling-cancellation",
-            include_str!("../fixtures/sequence-schema/example-containers-sibling-cancellation.md"),
+            include_str!("../fixtures/sequence-schema/example-containers-sibling-cancellation.yaml"),
             Valid,
         ),
         (
             "example-containers-teardown-migration",
-            include_str!("../fixtures/sequence-schema/example-containers-teardown-migration.md"),
+            include_str!("../fixtures/sequence-schema/example-containers-teardown-migration.yaml"),
             Valid,
         ),
         (
             "example-containers-published-outputs",
-            include_str!("../fixtures/sequence-schema/example-containers-published-outputs.md"),
+            include_str!("../fixtures/sequence-schema/example-containers-published-outputs.yaml"),
             Valid,
         ),
         (
             "example-loops-looping-prompt-step",
-            include_str!("../fixtures/sequence-schema/example-loops-looping-prompt-step.md"),
+            include_str!("../fixtures/sequence-schema/example-loops-looping-prompt-step.yaml"),
             Valid,
         ),
-        ("example-loops-task-guard", include_str!("../fixtures/sequence-schema/example-loops-task-guard.md"), Valid),
-        ("example-loops-review-loop", include_str!("../fixtures/sequence-schema/example-loops-review-loop.md"), Valid),
+        ("example-loops-task-guard", include_str!("../fixtures/sequence-schema/example-loops-task-guard.yaml"), Valid),
+        ("example-loops-review-loop", include_str!("../fixtures/sequence-schema/example-loops-review-loop.yaml"), Valid),
     ]);
 }
 
@@ -116,23 +148,23 @@ fn every_sequence_example_of_the_container_and_loop_specs_is_valid() {
 /// and fifth levels are judged like the first.
 #[test]
 fn every_container_level_is_typed() {
-    assert_sequence_rows(&[
-        ("level1-valid", include_str!("../fixtures/sequence-schema/level1-valid.md"), Valid),
+    assert_task_rows(&[
+        ("level1-valid", include_str!("../fixtures/sequence-schema/level1-valid.yaml"), Valid),
         (
             "level1-invalid",
-            include_str!("../fixtures/sequence-schema/level1-invalid.md"),
+            include_str!("../fixtures/sequence-schema/level1-invalid.yaml"),
             Invalid(&[("/sequence/0/with", "not of type \"object\"")]),
         ),
-        ("level2-valid", include_str!("../fixtures/sequence-schema/level2-valid.md"), Valid),
+        ("level2-valid", include_str!("../fixtures/sequence-schema/level2-valid.yaml"), Valid),
         (
             "level2-invalid",
-            include_str!("../fixtures/sequence-schema/level2-invalid.md"),
+            include_str!("../fixtures/sequence-schema/level2-invalid.yaml"),
             Invalid(&[("/sequence/0/sequence/0/group", "key `execution` has been removed")]),
         ),
-        ("level3-valid", include_str!("../fixtures/sequence-schema/level3-valid.md"), Valid),
+        ("level3-valid", include_str!("../fixtures/sequence-schema/level3-valid.yaml"), Valid),
         (
             "level3-invalid",
-            include_str!("../fixtures/sequence-schema/level3-invalid.md"),
+            include_str!("../fixtures/sequence-schema/level3-invalid.yaml"),
             Invalid(&[
                 ("/sequence/0/sequence/0/sequence/0/with", "not of type \"object\""),
                 ("/sequence/0/sequence/0/sequence/1/group", "key `execution` has been removed"),
@@ -140,7 +172,7 @@ fn every_container_level_is_typed() {
         ),
         (
             "level4-invalid",
-            include_str!("../fixtures/sequence-schema/level4-invalid.md"),
+            include_str!("../fixtures/sequence-schema/level4-invalid.yaml"),
             Invalid(&[
                 ("/sequence/0/sequence/0/sequence/0/sequence/0/with", "not of type \"object\""),
                 ("/sequence/0/sequence/0/sequence/0/sequence/0/sequence/0/group", "key `execution` has been removed"),
@@ -157,31 +189,31 @@ fn every_container_level_is_typed() {
 /// so the problem is the union's).
 #[test]
 fn removed_and_misspelled_keys_are_reported_by_name() {
-    const ROOT_FAIL_FAST_NULL: &str = "---\nfail_fast: null\nsequence:\n    - name: one\n      shell: just one\n---\nBody.\n";
-    assert_sequence_rows(&[
+    const ROOT_FAIL_FAST_NULL: &str = "kind: sequence\nfail_fast: null\nsequence:\n    - name: one\n      shell: just one\n";
+    assert_task_rows(&[
         (
             "group-execution",
-            include_str!("../fixtures/sequence-schema/group-execution.md"),
+            include_str!("../fixtures/sequence-schema/group-execution.yaml"),
             Invalid(&[("/sequence/0/group", "key `execution` has been removed")]),
         ),
         (
             "group-misspelled-max-parallel",
-            include_str!("../fixtures/sequence-schema/group-misspelled-max-parallel.md"),
+            include_str!("../fixtures/sequence-schema/group-misspelled-max-parallel.yaml"),
             Invalid(&[("/sequence/0/group", "'max_paralel' was unexpected")]),
         ),
         (
             "root-fail-fast",
-            include_str!("../fixtures/sequence-schema/root-fail-fast.md"),
+            include_str!("../fixtures/sequence-schema/root-fail-fast.yaml"),
             Invalid(&[("", "key `fail_fast` has been removed")]),
         ),
         ("root-fail-fast-null", ROOT_FAIL_FAST_NULL, Invalid(&[("", "key `fail_fast` has been removed")])),
     ]);
 
     let repo = SchemaRepo::new(&[]);
-    let path = repo.write_document("root-fail-fast.md", include_str!("../fixtures/sequence-schema/root-fail-fast.md"));
+    let path = repo.write_document("root-fail-fast.yaml", include_str!("../fixtures/sequence-schema/root-fail-fast.yaml"));
     let error = sequence_rejection(&repo, &path).expect("the parser rejects root fail_fast");
     assert!(error.to_string().contains("fail_fast"), "{error}");
-    let path = repo.write_document("root-fail-fast-null.md", ROOT_FAIL_FAST_NULL);
+    let path = repo.write_document("root-fail-fast-null.yaml", ROOT_FAIL_FAST_NULL);
     let error = sequence_rejection(&repo, &path).expect("the parser rejects root `fail_fast: null`");
     assert!(error.to_string().contains("fail_fast"), "{error}");
 }
@@ -190,7 +222,7 @@ fn removed_and_misspelled_keys_are_reported_by_name() {
 /// step data, never a schema error.
 #[test]
 fn undeclared_step_keys_are_step_data() {
-    assert_sequence_rows(&[("step-data", include_str!("../fixtures/sequence-schema/step-data.md"), Valid)]);
+    assert_task_rows(&[("step-data", include_str!("../fixtures/sequence-schema/step-data.yaml"), Valid)]);
 }
 
 /// Every non-null `sequence` selects the trigger; a mapping then fails the
@@ -252,20 +284,25 @@ fn sequence_trigger_activation_follows_the_value_shape() {
 /// beside each is accepted.
 #[test]
 fn task_references_refuse_a_scalar_and_accept_reference_text() {
-    assert_sequence_rows(&[
-        ("task-prompt-reference", "---\nsequence:\n    - name: a\n      prompt: ./p.md\n---\n", Valid),
-        ("task-prompt-number", "---\nsequence:\n    - name: a\n      prompt: 42\n---\n", Invalid(&[("/sequence/0/prompt", "42")])),
-        ("task-group-reference", "---\nsequence:\n    - name: a\n      group: ./g.yaml\n---\n", Valid),
-        ("task-group-boolean", "---\nsequence:\n    - name: a\n      group: true\n---\n", Invalid(&[("/sequence/0/group", "true")])),
-        ("task-sequence-reference", "---\nsequence:\n    - name: a\n      sequence: ./s.yaml\n---\n", Valid),
-        ("task-sequence-number", "---\nsequence:\n    - name: a\n      sequence: 7\n---\n", Invalid(&[("/sequence/0/sequence", "7")])),
+    assert_task_rows(&[
+        (
+            "task-malformed-with",
+            "kind: sequence\nagent: claude\nstart: [{ info: starting }]\nsequence:\n    - name: one\n      prompt: \"@prompts/one.md\"\n      with: \"{{ payload }}\"\n",
+            Invalid(&[("/sequence/0/with", "not of type \"object\"")]),
+        ),
+        ("task-prompt-reference", "kind: sequence\nsequence:\n    - name: a\n      prompt: ./p.md\n", Valid),
+        ("task-prompt-number", "kind: sequence\nsequence:\n    - name: a\n      prompt: 42\n", Invalid(&[("/sequence/0/prompt", "42")])),
+        ("task-group-reference", "kind: sequence\nsequence:\n    - name: a\n      group: ./g.yaml\n", Valid),
+        ("task-group-boolean", "kind: sequence\nsequence:\n    - name: a\n      group: true\n", Invalid(&[("/sequence/0/group", "true")])),
+        ("task-sequence-reference", "kind: sequence\nsequence:\n    - name: a\n      sequence: ./s.yaml\n", Valid),
+        ("task-sequence-number", "kind: sequence\nsequence:\n    - name: a\n      sequence: 7\n", Invalid(&[("/sequence/0/sequence", "7")])),
     ]);
 }
 
-/// A document selecting both `composition.yaml` and `sequence-document.yaml` still
-/// rejects a malformed task `with`: no payload weakens the task type.
+/// The Markdown triggers select an open state schema. The sequence authoring
+/// check still refuses the original executable row.
 #[test]
-fn malformed_task_with_fails_when_both_claudine_triggers_apply() {
+fn a_markdown_row_action_is_refused_when_both_claudine_triggers_apply() {
     let repo = SchemaRepo::new(&shipped_bundle!());
     let discovered = repo.discover().expect("the shipped bundle loads");
     let path = repo.write_document(
@@ -281,10 +318,9 @@ fn malformed_task_with_fails_when_both_claudine_triggers_apply() {
         )
         .expect("judged");
     assert!(judged.claudine, "composition.yaml applies too");
-    assert_eq!(
-        problems(&judged.report).into_iter().map(|(path, _)| path).collect::<BTreeSet<_>>(),
-        BTreeSet::from(["/sequence/0/with".to_string()])
-    );
+    assert!(judged.report.valid, "state fields are open: {:?}", problems(&judged.report));
+    let error = sequence_rejection(&repo, &path).expect("Markdown refuses the task action");
+    assert!(matches!(error, CompositionError::MarkdownRowAction { property, .. } if property == "prompt"));
 }
 
 #[test]
@@ -333,8 +369,12 @@ fn sequence_schema_fixtures_are_all_named() {
 /// it accepts the document.
 fn sequence_rejection(repo: &SchemaRepo, path: &std::path::Path) -> Option<CompositionError> {
     let context = repo.context();
-    let source = resolve_composition_source_in_context(path.to_str().expect("UTF-8 path"), &context)
-        .expect("the document resolves");
+    let source = if claudine::composition::is_yaml_source(path) {
+        yaml_sequence(path)
+    } else {
+        resolve_composition_source_in_context(path.to_str().expect("UTF-8 path"), &context)
+            .expect("the document resolves")
+    };
     resolve_sequence_plan(&source, &context).err()
 }
 
@@ -344,9 +384,9 @@ fn sequence_rejection(repo: &SchemaRepo, path: &std::path::Path) -> Option<Compo
 /// and the copy compiled into the binary give every row the same verdict.
 #[test]
 fn sequence_declarations_are_typed_alike_on_disk_and_embedded() {
-    const VALID: &str = "---\n$schema:\n    spec: string\n$state:\n    color: string(required)\ntemplate:\n    desc: \"{{ color }}\"\nsequence:\n    - name: outer\n      $schema:\n          spec: string\n      $state: ./state.schema.yaml\n      template:\n          rank: 3\n      sequence:\n          - name: inner\n            shell: just inner\n---\nBody.\n";
-    const ROOT_STATE_NUMBER: &str = "---\n$state: 42\nsequence:\n    - one\n---\nBody.\n";
-    const TASK_TEMPLATE_NUMBER: &str = "---\nsequence:\n    - name: outer\n      template: 3\n      sequence:\n          - one\n---\nBody.\n";
+    const VALID: &str = "kind: sequence\n$schema:\n    spec: string\n$state:\n    color: string(required)\ntemplate:\n    desc: \"{{ color }}\"\nsequence:\n    - name: outer\n      $schema:\n          spec: string\n      $state: ./state.schema.yaml\n      template:\n          rank: 3\n      sequence:\n          - name: inner\n            shell: just inner\n";
+    const ROOT_STATE_NUMBER: &str = "kind: sequence\n$state: 42\nsequence:\n    - one\n";
+    const TASK_TEMPLATE_NUMBER: &str = "kind: sequence\nsequence:\n    - name: outer\n      template: 3\n      sequence:\n          - one\n";
     let rows: [(&str, &str, Expect); 3] = [
         ("declarations-valid", VALID, Valid),
         ("root-state-number", ROOT_STATE_NUMBER, Invalid(&[("/$state", "")])),
@@ -360,29 +400,10 @@ fn sequence_declarations_are_typed_alike_on_disk_and_embedded() {
         repo.write_document("state.schema.yaml", "kind: schema\n$schema:\n    rank: number\n");
         rows.iter()
             .map(|(name, text, expect)| {
-                let path = repo.write_document(&format!("{name}.md"), text);
-                let report = discovered
-                    .judge(
-                        &path,
-                        include_str!("../../../registration/composition.yaml"),
-                        include_str!("../../../registration/inline-composition.yaml"),
-                    )
-                    .expect("judged")
-                    .report;
-                let found = problems(&report);
-                match expect {
-                    Valid => assert!(report.valid, "{name}: {found:?}"),
-                    Invalid(expected) => {
-                        assert!(!report.valid, "{name} is invalid");
-                        for (pointer, needle) in *expected {
-                            assert!(
-                                found.iter().any(|(at, message)| at == pointer && message.contains(needle)),
-                                "{name}: expected a problem at `{pointer}` naming `{needle}`, got {found:?}"
-                            );
-                        }
-                    }
-                }
-                (report.valid, found)
+                let path = repo.write_document(&format!("{name}.yaml"), text);
+                let report = yaml_contract(discovered, &path, text).report;
+                assert_verdict(name, &report, expect);
+                (report.valid, problems(&report))
             })
             .collect()
     };
@@ -413,7 +434,7 @@ fn every_claudine_control_is_isolated_but_agent_and_model() {
     let rows: [(&str, &str, &[&str]); 4] = [
         ("isolation-compose", "---\nagent: claude\ntopic: auth\n---\nBody.\n", &[]),
         ("isolation-inline", "---\nprompt: hello\ntopic: auth\n---\n", &["prompt", "sections"]),
-        ("isolation-sequence", "---\ntopic: auth\nsequence:\n    - compose: ./a.md\n---\nBody.\n", &sequence_controls),
+        ("isolation-sequence", "---\ntopic: auth\nsequence:\n    - name: one\n---\nBody.\n", &sequence_controls),
         (
             "isolation-inline-sequence",
             "---\nprompt: hello\ntopic: auth\nsequence:\n    - name: one\n---\n",

@@ -30,7 +30,9 @@ use super::*;
 use crate::composition::error::CompositionError;
 use crate::composition::lifecycle::executor::{ShellRunError, ShellRunner};
 use crate::composition::lifecycle::{LifecycleEmitter, LifecycleSignal};
-use crate::composition::sequence::preflight::runtime_fixture::RuntimeFixture;
+use crate::composition::sequence::preflight::runtime_fixture::{
+    RuntimeFixture, load_sequence_fixture, write_sequence_fixture,
+};
 use crate::composition::sequence::{build_step_overlay, resolve_sequence_plan};
 use crate::events::GlobalSettings;
 use crate::messaging::RuntimeMessagingSettings;
@@ -300,11 +302,10 @@ fn reported_source(path: &Path, message: &str) -> String {
 
 /// A sequence document whose single step is the task under test.
 fn one_step_source(dir: &Path, step: Value) -> String {
-    write_source(
+    write_sequence_fixture(
         dir,
-        "seq.md",
+        "seq.yaml",
         &[("sequence", json!([step]))],
-        "Document body.\n",
     )
 }
 
@@ -343,7 +344,7 @@ impl Fixture {
         // already demand-driven for the same reason, but `resolve_composition_source`
         // walks the *process* CWD's repository topology before either of them
         // runs, which under nextest is the monorepo checkout.
-        let resolved = crate::composition::resolve_fixture_source(source)?;
+        let resolved = load_sequence_fixture(source)?;
         let runtime_fixture = RuntimeFixture::new(&resolved, dir.path());
         let fixture_source = &runtime_fixture.source;
         let plan = resolve_sequence_plan(fixture_source, &crate::test_support::context_for(&resolved.resolved_path))?.expect("fixture declares a sequence");
@@ -2472,24 +2473,22 @@ mod side_effect_tasks {
     #[test]
     fn a_mapping_set_retains_authored_order_in_text_and_outputs() {
         let dir = TempDir::new().unwrap();
-        let path = dir.path().join("seq.md");
+        let path = dir.path().join("seq.yaml");
         fs::write(
             &path,
             concat!(
-                "---\n",
+                "kind: sequence\n",
                 "sequence:\n",
                 "  - name: alpha\n",
                 "    side_effect:\n",
                 "      set:\n",
                 "        z_last_lexically: true\n",
                 "        a_first_lexically: false\n",
-                "---\n\n",
-                "Document body.\n",
             ),
         )
         .unwrap();
         let source = path.display().to_string();
-        let resolved = crate::composition::resolve_fixture_source(&source).unwrap();
+        let resolved = load_sequence_fixture(&source).unwrap();
         assert_eq!(
             resolved
                 .markdown
@@ -2721,9 +2720,9 @@ mod authored_set_order {
         let dir = TempDir::new().unwrap();
         let source = write_authored(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             concat!(
-                "---\n",
+                "kind: sequence\n",
                 "sequence:\n",
                 "  - name: alpha\n",
                 "    group:\n",
@@ -2733,8 +2732,6 @@ mod authored_set_order {
                 "            set:\n",
                 "              z_last_lexically: true\n",
                 "              a_first_lexically: false\n",
-                "---\n\n",
-                "Document body.\n",
             ),
         );
         let fixture = Fixture::build(dir, &source).unwrap();
@@ -2916,9 +2913,9 @@ mod authored_set_order {
         let dir = TempDir::new().unwrap();
         let source = write_authored(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             concat!(
-                "---\n",
+                "kind: sequence\n",
                 "sequence:\n",
                 "  - name: alpha\n",
                 "    shell: \"true\"\n",
@@ -2926,8 +2923,6 @@ mod authored_set_order {
                 "      - set:\n",
                 "          z_last_lexically: \"{{ z_unknown_root() }}\"\n",
                 "          a_first_lexically: \"{{ a_unknown_root() }}\"\n",
-                "---\n\n",
-                "Document body.\n",
             ),
         );
         let fixture = Fixture::build(dir, &source).unwrap();
@@ -3065,16 +3060,14 @@ mod task_stack_diagnostics {
         let dir = TempDir::new().unwrap();
         let source = write_authored(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             concat!(
-                "---\n",
+                "kind: sequence\n",
                 "sequence:\n",
                 "  - name: alpha\n",
                 "    shell: \"true\"\n",
                 "    setup:\n",
                 "      - set: ready\n",
-                "---\n\n",
-                "Document body.\n",
             ),
         );
         let mut fixture = Fixture::build(dir, &source).unwrap();
@@ -3085,7 +3078,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].setup[0].set",
-            Some("set: ready"),
+            None,
         );
         // A stack that will not parse fails the task before setup starts.
         assert!(runtime.snapshot().mutations.is_empty());
@@ -3101,9 +3094,9 @@ mod task_stack_diagnostics {
         let dir = TempDir::new().unwrap();
         let source = write_authored(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             concat!(
-                "---\n",
+                "kind: sequence\n",
                 "sequence:\n",
                 "  - name: alpha\n",
                 "    group:\n",
@@ -3112,8 +3105,6 @@ mod task_stack_diagnostics {
                 "        - shell: \"true\"\n",
                 "          teardown:\n",
                 "            - set: [ready, \"yes\"]\n",
-                "---\n\n",
-                "Document body.\n",
             ),
         );
         let mut fixture = Fixture::build(dir, &source).unwrap();
@@ -3124,7 +3115,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].group.tasks[0].teardown[0].set",
-            Some("set: [ready, \"yes\"]"),
+            None,
         );
         assert!(runtime.snapshot().mutations.is_empty());
         assert_eq!(runtime.output_count(), 0);
@@ -3155,7 +3146,7 @@ mod task_stack_diagnostics {
         // A YAML data document has no frontmatter block to excerpt.
         assert_stack_failure(&outcome, &task_path, "setup[0].set", None);
         assert!(
-            !failure_message(&outcome).contains("seq.md"),
+            !failure_message(&outcome).contains("seq.yaml"),
             "the invoking sequence is not the authoring document: {}",
             failure_message(&outcome),
         );
@@ -3168,17 +3159,15 @@ mod task_stack_diagnostics {
         let dir = TempDir::new().unwrap();
         let source = write_authored(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &format!(
                 concat!(
-                    "---\n",
+                    "kind: sequence\n",
                     "sequence:\n",
                     "  - name: alpha\n",
                     "    shell: \"true\"\n",
                     "    setup:\n",
                     "{}",
-                    "---\n\n",
-                    "Document body.\n",
                 ),
                 failing_set(6),
             ),
@@ -3191,7 +3180,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].setup[0].set.metadata.files[0]",
-            Some("{{unknown_root()}}"),
+            None,
         );
         assert_eq!(outcome.error.as_ref().unwrap().stage, TaskStage::Setup);
         // Atomic: neither half of the mapping commits, and the primary never ran.
@@ -3205,17 +3194,15 @@ mod task_stack_diagnostics {
         let dir = TempDir::new().unwrap();
         let source = write_authored(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &format!(
                 concat!(
-                    "---\n",
+                    "kind: sequence\n",
                     "sequence:\n",
                     "  - name: alpha\n",
                     "    shell: \"true\"\n",
                     "    teardown:\n",
                     "{}",
-                    "---\n\n",
-                    "Document body.\n",
                 ),
                 failing_set(6),
             ),
@@ -3228,7 +3215,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].teardown[0].set.metadata.files[0]",
-            Some("{{unknown_root()}}"),
+            None,
         );
         assert_eq!(outcome.error.as_ref().unwrap().stage, TaskStage::Teardown);
         // The primary ran and succeeded; the teardown mapping still commits
@@ -3274,7 +3261,7 @@ mod task_stack_diagnostics {
             None,
         );
         assert!(
-            !failure_message(&outcome).contains("seq.md"),
+            !failure_message(&outcome).contains("seq.yaml"),
             "the invoking sequence is not the authoring document: {}",
             failure_message(&outcome),
         );
@@ -3289,10 +3276,10 @@ mod task_stack_diagnostics {
         let dir = TempDir::new().unwrap();
         let source = write_authored(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &format!(
                 concat!(
-                    "---\n",
+                    "kind: sequence\n",
                     "sequence:\n",
                     "  - name: alpha\n",
                     "    group:\n",
@@ -3301,8 +3288,6 @@ mod task_stack_diagnostics {
                     "        - shell: \"true\"\n",
                     "          setup:\n",
                     "{}",
-                    "---\n\n",
-                    "Document body.\n",
                 ),
                 failing_set(12),
             ),
@@ -3315,7 +3300,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].group.tasks[0].setup[0].set.metadata.files[0]",
-            Some("{{unknown_root()}}"),
+            None,
         );
         assert!(runtime.snapshot().mutations.is_empty());
     }
@@ -3327,15 +3312,13 @@ mod task_stack_diagnostics {
         let dir = TempDir::new().unwrap();
         let source = write_authored(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             concat!(
-                "---\n",
+                "kind: sequence\n",
                 "sequence:\n",
                 "  - name: alpha\n",
                 "    side_effect:\n",
                 "      set: ready\n",
-                "---\n\n",
-                "Document body.\n",
             ),
         );
         let mut fixture = Fixture::build(dir, &source).unwrap();
@@ -3346,7 +3329,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].side_effect.set",
-            Some("set: ready"),
+            None,
         );
         assert_eq!(outcome.error.as_ref().unwrap().stage, TaskStage::Primary);
         assert!(runtime.snapshot().mutations.is_empty());
@@ -3358,9 +3341,9 @@ mod task_stack_diagnostics {
         let dir = TempDir::new().unwrap();
         let source = write_authored(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             concat!(
-                "---\n",
+                "kind: sequence\n",
                 "sequence:\n",
                 "  - name: alpha\n",
                 "    group:\n",
@@ -3368,8 +3351,6 @@ mod task_stack_diagnostics {
                 "      tasks:\n",
                 "        - side_effect:\n",
                 "            set: [ready, \"yes\"]\n",
-                "---\n\n",
-                "Document body.\n",
             ),
         );
         let mut fixture = Fixture::build(dir, &source).unwrap();
@@ -3380,7 +3361,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].group.tasks[0].side_effect.set",
-            Some("set: [ready, \"yes\"]"),
+            None,
         );
         assert!(runtime.snapshot().mutations.is_empty());
         assert_eq!(runtime.output_count(), 0);
@@ -3405,7 +3386,7 @@ mod task_stack_diagnostics {
 
         assert_stack_failure(&outcome, &task_path, "side_effect.set", None);
         assert!(
-            !failure_message(&outcome).contains("seq.md"),
+            !failure_message(&outcome).contains("seq.yaml"),
             "the invoking sequence is not the authoring document: {}",
             failure_message(&outcome),
         );
@@ -4182,10 +4163,10 @@ mod group_definitions {
     #[test]
     fn an_inline_group_set_failure_keeps_its_authored_document_and_property() {
         let dir = TempDir::new().unwrap();
-        let source_path = dir.path().join("seq.md");
+        let source_path = dir.path().join("seq.yaml");
         fs::write(
             &source_path,
-            "---\nsequence:\n    - name: alpha\n      group:\n        name: bundle\n        tasks:\n            - side_effect:\n                set:\n                    stable: changed\n                    metadata:\n                        files:\n                            - \"{{unknown_root()}}\"\n---\n\nDocument body.\n",
+            "kind: sequence\nsequence:\n    - name: alpha\n      group:\n        name: bundle\n        tasks:\n            - side_effect:\n                set:\n                    stable: changed\n                    metadata:\n                        files:\n                            - \"{{unknown_root()}}\"\n",
         )
         .unwrap();
         let source = source_path.display().to_string();
@@ -4204,7 +4185,7 @@ mod group_definitions {
             &runtime,
             Path::new(&source),
             "tasks[0].group.tasks[0].side_effect.set.metadata.files[0]",
-            Some("{{unknown_root()}}"),
+            None,
         );
     }
 
@@ -4419,9 +4400,9 @@ mod group_definitions {
     fn group_variables_do_not_leak_to_a_later_step() {
         let dir = TempDir::new().unwrap();
         fs::write(dir.path().join("target.md"), "---\ntitle: t\n---\n\nBody.\n").unwrap();
-        let source = write_source(
+        let source = write_sequence_fixture(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([
@@ -4440,7 +4421,6 @@ mod group_definitions {
                     },
                 ]),
             )],
-            "Body.\n",
         );
         let fixture = Fixture::build(dir, &source).unwrap();
         let recorder = Recorder::default();
@@ -4800,9 +4780,9 @@ mod parallel_groups {
     #[test]
     fn a_sibling_mutation_is_invisible_until_the_group_completes() {
         let dir = TempDir::new().unwrap();
-        let source = write_source(
+        let source = write_sequence_fixture(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[
                 ("marker", json!("initial")),
                 ("sequence", json!([
@@ -4827,7 +4807,6 @@ mod parallel_groups {
                     },
                 ])),
             ],
-            "Document body.\n",
         );
         let fixture = Fixture::build(dir, &source).unwrap();
         let recorder = Recorder::default();
@@ -5733,9 +5712,9 @@ mod byte_parity {
     #[test]
     fn primary_setup_and_teardown_run_the_bytes_approval_fixed() {
         let dir = TempDir::new().unwrap();
-        let source = write_source(
+        let source = write_sequence_fixture(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[
                 ("value", json!("original")),
                 (
@@ -5754,7 +5733,6 @@ mod byte_parity {
                     }]),
                 ),
             ],
-            "Document body.\n",
         );
         let fixture = Fixture::build(dir, &source).unwrap();
         let approved = approved(&fixture);
@@ -5799,11 +5777,10 @@ mod byte_parity {
             if let Some(setup) = setup {
                 step["setup"] = json!([{ "shell": setup }]);
             }
-            let source = write_source(
+            let source = write_sequence_fixture(
                 dir.path(),
-                "seq.md",
+                "seq.yaml",
                 &[("group", json!({"label": "document"})), ("sequence", json!([step]))],
-                "Document body.\n",
             );
             let Err(error) = Fixture::build(dir, &source) else {
                 panic!("`{shell:?}`/`{setup:?}`: approval must refuse `group`");
@@ -5821,9 +5798,9 @@ mod byte_parity {
         // Inside a group, `group` is a late value: the member's command is
         // approved as a template and reads its group when it runs.
         let dir = TempDir::new().unwrap();
-        let source = write_source(
+        let source = write_sequence_fixture(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([{"name": "bundle", "group": {
@@ -5832,7 +5809,6 @@ mod byte_parity {
                     "tasks": [{"name": "member", "shell": "echo {{ group.label }}"}]
                 }}]),
             )],
-            "Document body.\n",
         );
         let fixture = Fixture::build(dir, &source).unwrap();
         let PreflightAction::Group(group) = &fixture.task().action else {
@@ -5843,14 +5819,13 @@ mod byte_parity {
         assert!(member.reads_late_value());
 
         let dir = TempDir::new().unwrap();
-        let source = write_source(
+        let source = write_sequence_fixture(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[
                 ("group", json!({"label": "document"})),
                 ("sequence", json!([{"name": "alpha", "shell": "echo {{ fm.group.label }}"}])),
             ],
-            "Document body.\n",
         );
         let fixture = Fixture::build(dir, &source).unwrap();
         assert_eq!(approved(&fixture), vec!["echo document".to_string()]);
@@ -6033,9 +6008,9 @@ mod late_values {
     /// shell command reading `late`.
     fn fixture(late: &str, outputs: Value) -> Fixture {
         let dir = TempDir::new().unwrap();
-        let source = write_source(
+        let source = write_sequence_fixture(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([
@@ -6047,7 +6022,6 @@ mod late_values {
                     },
                 ]),
             )],
-            "Document body.\n",
         );
         let mut fixture = Fixture::build(dir, &source).unwrap();
         // The state the second step reads: the first step's output committed.
@@ -6156,13 +6130,13 @@ mod late_values {
     #[test]
     fn an_ordinary_hole_reads_setup_mutations_at_command_entry() {
         let dir = TempDir::new().unwrap();
-        let source = write_source(dir.path(), "seq.md", &[
+        let source = write_sequence_fixture(dir.path(), "seq.yaml", &[
             ("x", json!("original")),
             ("sequence", json!([
                 { "name": "earlier", "shell": "earlier" },
                 { "name": "later", "setup": [{ "set": { "x": "changed value" } }], "shell": "primary {{ x }}" }
             ])),
-        ], "Body.\n");
+        ]);
         let fixture = Fixture::build(dir, &source).unwrap();
         let recorder = Recorder::default();
         let shell = FakeTaskShell::with_stdout(&["result"]);
@@ -6179,13 +6153,13 @@ mod late_values {
     #[test]
     fn a_blacklisted_later_segment_prevents_the_entire_chain() {
         let dir = TempDir::new().unwrap();
-        let source = write_source(dir.path(), "seq.md", &[
+        let source = write_sequence_fixture(dir.path(), "seq.yaml", &[
             ("action", json!("status")),
             ("sequence", json!([
                 { "name": "earlier", "shell": "earlier" },
                 { "name": "later", "shell": "primary safe && git {{ action }}" }
             ])),
-        ], "Body.\n");
+        ]);
         let fixture = Fixture::build(dir, &source).unwrap();
         let runtime = Arc::new(RuntimeState::new());
         runtime.set(&fixture.engine, "action", json!("reset"), &fixture.frontmatter).unwrap();
@@ -6534,9 +6508,9 @@ mod nested_sequences {
         let dir = TempDir::new().unwrap();
         write_yaml(dir.path(), "a.yaml", &json!({"sequence":[],"initialize":[{"proxy":"b.yaml"}]}));
         write_yaml(dir.path(), "b.yaml", &json!({"sequence":[],"initialize":[{"proxy":"a.yaml"}]}));
-        let source = write_source(dir.path(), "root.md", &[("sequence", json!([
+        let source = write_sequence_fixture(dir.path(), "root.yaml", &[("sequence", json!([
             {"name":"a","sequence":"a.yaml"}, {"name":"b","sequence":"b.yaml"}
-        ]))], "Body.");
+        ]))]);
         let fixture = Fixture::build(dir, &source).unwrap();
         let recorder = Recorder::default();
         let shell = FakeTaskShell::default();
@@ -6552,9 +6526,9 @@ mod nested_sequences {
         let dir = TempDir::new().unwrap();
         write_yaml(dir.path(), "a.yaml", &json!({"sequence":[],"initialize":[{"proxy":"b.yaml"}]}));
         write_yaml(dir.path(), "b.yaml", &json!({"sequence":[{"name":"parallel","group":{"tasks":[{"name":"leg","sequence":[],"initialize":[{"proxy":"a.yaml"}]}]}}]}));
-        let source = write_source(dir.path(), "root.md", &[("sequence", json!([
+        let source = write_sequence_fixture(dir.path(), "root.yaml", &[("sequence", json!([
             {"name":"a","sequence":"a.yaml"}, {"name":"b","sequence":"b.yaml"}
-        ]))], "Body.");
+        ]))]);
         let fixture = Fixture::build(dir, &source).unwrap();
         let recorder = Recorder::default();
         let shell = FakeTaskShell::default();

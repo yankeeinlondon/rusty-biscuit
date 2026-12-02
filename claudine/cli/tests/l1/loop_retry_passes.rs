@@ -19,12 +19,12 @@ echo \"$1$2\"\n";
 /// external log lines, and the process output.
 fn run(doc: &str) -> (Vec<String>, Vec<String>, std::process::Output) {
     let fixture = CliProcessFixture::named("loop-retry");
-    fs::write(fixture.cwd().join("seq.md"), doc).unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), doc).unwrap();
     write_executable(&fixture.bin_dir().join("flaky-step"), STEP);
     let output = fixture
         .command()
         .args(["sequence", "--claude", "--yolo", "--silent"])
-        .arg(fixture.cwd().join("seq.md"))
+        .arg(fixture.cwd().join("seq.yaml"))
         .output()
         .unwrap();
     let read = |name: &str| {
@@ -49,7 +49,7 @@ fn flaky(step: &str, times: usize) -> String {
 #[test]
 fn a_looping_sequence_retry_restores_the_pass_entry_and_keeps_earlier_passes() {
     let doc = format!(
-        r#"---
+        r#"kind: sequence
 note: none
 seen: none
 loop:
@@ -74,7 +74,6 @@ sequence:
     side_effect: {{ set: {{ seen: "a{{{{ loop.count }}}}" }} }}
   - name: b
     shell: '{flaky}'
----
 "#,
         flaky = flaky("b", 2),
         steady = flaky("a", 0),
@@ -110,7 +109,7 @@ sequence:
 #[test]
 fn a_looping_group_retry_rebuilds_the_current_pass_leg_results() {
     let doc = format!(
-        r#"---
+        r#"kind: sequence
 sequence:
   - name: batch
     group:
@@ -132,7 +131,6 @@ sequence:
           shell: "echo L{{{{ loop.count }}}}"
         - name: right
           shell: '{flaky}'
----
 "#,
         flaky = flaky("R", 1)
     );
@@ -159,7 +157,7 @@ sequence:
 #[test]
 fn a_nested_looping_sequence_retry_keeps_its_earlier_passes() {
     let doc = format!(
-        r#"---
+        r#"kind: sequence
 sequence:
   - name: inner
     loop:
@@ -177,7 +175,6 @@ sequence:
         shell: '{flaky}'
 finalize:
   - append_line: ["events.log", "root {{{{ seq.outputs }}}}"]
----
 "#,
         flaky = flaky("b", 1)
     );

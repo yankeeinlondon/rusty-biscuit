@@ -458,7 +458,7 @@ scenarios! {
         id: "cancelled-with-handler",
         exits: [],
         args: ["sequence", "--claude", "--yolo"],
-        documents: [("cancelled-with-handler.md", include_str!("../fixtures/lifecycle_traces/cancelled-with-handler.md"))],
+        documents: [("cancelled-with-handler.yaml", include_str!("../fixtures/lifecycle_traces/cancelled-with-handler.yaml"))],
         trace: include_str!("../fixtures/lifecycle_traces/cancelled-with-handler.trace"),
     }
 
@@ -467,7 +467,7 @@ scenarios! {
         id: "cancelled-without-handler",
         exits: [],
         args: ["sequence", "--claude", "--yolo"],
-        documents: [("cancelled-without-handler.md", include_str!("../fixtures/lifecycle_traces/cancelled-without-handler.md"))],
+        documents: [("cancelled-without-handler.yaml", include_str!("../fixtures/lifecycle_traces/cancelled-without-handler.yaml"))],
         trace: include_str!("../fixtures/lifecycle_traces/cancelled-without-handler.trace"),
     }
 
@@ -476,7 +476,7 @@ scenarios! {
         id: "cancelled-not-opted-in",
         exits: [],
         args: ["sequence", "--claude", "--yolo"],
-        documents: [("cancelled-not-opted-in.md", include_str!("../fixtures/lifecycle_traces/cancelled-not-opted-in.md"))],
+        documents: [("cancelled-not-opted-in.yaml", include_str!("../fixtures/lifecycle_traces/cancelled-not-opted-in.yaml"))],
         trace: include_str!("../fixtures/lifecycle_traces/cancelled-not-opted-in.trace"),
     }
 
@@ -495,7 +495,7 @@ scenarios! {
         exits: [0],
         args: ["sequence", "--claude", "--yolo"],
         documents: [
-            ("sequence-nested-group.md", include_str!("../fixtures/lifecycle_traces/sequence-nested-group.md")),
+            ("sequence-nested-group.yaml", include_str!("../fixtures/lifecycle_traces/sequence-nested-group.yaml")),
             ("sequence-nested-group.step.md", include_str!("../fixtures/lifecycle_traces/sequence-nested-group.step.md")),
         ],
         trace: include_str!("../fixtures/lifecycle_traces/sequence-nested-group.trace"),
@@ -628,7 +628,7 @@ scenarios! {
         exits: [],
         args: ["sequence", "--claude", "--yolo"],
         documents: [
-            ("cancelled-root-sequence.md", include_str!("../fixtures/lifecycle_traces/cancelled-root-sequence.md")),
+            ("cancelled-root-sequence.yaml", include_str!("../fixtures/lifecycle_traces/cancelled-root-sequence.yaml")),
         ],
         trace: include_str!("../fixtures/lifecycle_traces/cancelled-root-sequence.trace"),
     }
@@ -663,7 +663,7 @@ scenarios! {
         exits: [],
         args: ["sequence", "--claude", "--yolo"],
         documents: [
-            ("retry-in-initialize-group-leg.md", include_str!("../fixtures/lifecycle_traces/retry-in-initialize-group-leg.md")),
+            ("retry-in-initialize-group-leg.yaml", include_str!("../fixtures/lifecycle_traces/retry-in-initialize-group-leg.yaml")),
         ],
         trace: include_str!("../fixtures/lifecycle_traces/retry-in-initialize-group-leg.trace"),
     }
@@ -674,15 +674,15 @@ scenarios! {
         exits: [],
         args: ["sequence", "--claude", "--yolo"],
         documents: [
-            ("retry-in-initialize-root-sequence.md", include_str!("../fixtures/lifecycle_traces/retry-in-initialize-root-sequence.md")),
+            ("retry-in-initialize-root-sequence.yaml", include_str!("../fixtures/lifecycle_traces/retry-in-initialize-root-sequence.yaml")),
         ],
         trace: include_str!("../fixtures/lifecycle_traces/retry-in-initialize-root-sequence.trace"),
     }
 }
 
 /// Every `<id>.trace` in the fixture directory has a test and every test has
-/// its `.trace`; every other fixture file belongs to a scenario (`<id>.md` or
-/// `<id>.<role>.md`).
+/// its `.trace`; every other fixture file belongs to a scenario (`<id>.md`, `<id>.yaml`,
+/// or a document with an additional role suffix).
 #[test]
 fn every_trace_fixture_has_exactly_one_test() {
     let directory = biscuit_test_harness::manifest_dir!().join("tests/fixtures/lifecycle_traces");
@@ -701,8 +701,8 @@ fn every_trace_fixture_has_exactly_one_test() {
                 && !tested.iter().any(|id| {
                     name.strip_prefix(id)
                         .is_some_and(|rest| {
-                            rest == ".md"
-                                || (rest.starts_with('.') && (rest.ends_with(".md") || rest.ends_with(".template")))
+                            rest.starts_with('.')
+                                && (rest.ends_with(".md") || rest.ends_with(".yaml") || rest.ends_with(".template"))
                         })
                 })
         })

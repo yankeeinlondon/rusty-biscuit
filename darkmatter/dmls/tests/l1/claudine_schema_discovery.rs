@@ -227,7 +227,11 @@ fn session_diagnostics(workspace: &LspWorkspace, fixture: &Fixture, documents: &
         .iter()
         .map(|(path, text)| {
             let uri = uri_of(path);
-            open(&session, &uri, text);
+            if path.extension().is_some_and(|extension| extension == "yaml") {
+                crate::yaml_document_session::open(&session, &uri, text);
+            } else {
+                open(&session, &uri, text);
+            }
             schema_diagnostics(&session.wait_for_diagnostics(&uri))
         })
         .collect();
@@ -293,21 +297,27 @@ const VALID_LIFECYCLE_DOCUMENT: &str = concat!(
         "---\n\nBody\n",
 );
 
-/// A sequence document with no `$schema` pointer is typed by the
-/// `sequence-document.yaml` trigger: the container specification's example raises no
-/// schema diagnostic, and an undeclared step key is step data.
+/// Both the Markdown state trigger and the installed YAML sequence kind
+/// accept open data on their rows without an authored schema.
 #[test]
-fn sequence_documents_are_typed_by_the_sequence_trigger() {
+fn sequence_documents_use_the_state_trigger_or_the_yaml_kind() {
     let workspace = LspWorkspace::new();
     let fixture = Fixture::new(workspace.path());
-    let kinds = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/example-containers-kinds.md");
-    let step_data = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/step-data.md");
-    let kinds_path = fixture.document("kinds.md", kinds);
-    let step_data_path = fixture.document("step-data.md", step_data);
+    let states = "---\nsequence: [{name: draft, color: blue}]\n---\nReview.\n";
+    let kinds = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/example-containers-kinds.yaml");
+    let step_data = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/step-data.yaml");
+    let states_path = fixture.document("states.md", states);
+    let kinds_path = fixture.document("kinds.yaml", kinds);
+    let step_data_path = fixture.document("step-data.yaml", step_data);
 
-    let found = session_diagnostics(&workspace, &fixture, &[(&kinds_path, kinds), (&step_data_path, step_data)]);
-    assert!(found[0].is_empty(), "kinds: {:?}", found[0]);
-    assert!(found[1].is_empty(), "step data: {:?}", found[1]);
+    let found = session_diagnostics(
+        &workspace,
+        &fixture,
+        &[(&states_path, states), (&kinds_path, kinds), (&step_data_path, step_data)],
+    );
+    assert!(found[0].is_empty(), "states: {:?}", found[0]);
+    assert!(found[1].is_empty(), "kinds: {:?}", found[1]);
+    assert!(found[2].is_empty(), "step data: {:?}", found[2]);
 }
 
 /// A group's removed `execution` key is reported at the group, and a
@@ -317,10 +327,10 @@ fn sequence_documents_are_typed_by_the_sequence_trigger() {
 fn removed_sequence_keys_are_reported_at_their_paths() {
     let workspace = LspWorkspace::new();
     let fixture = Fixture::new(workspace.path());
-    let execution = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/group-execution.md");
-    let fail_fast = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/root-fail-fast.md");
-    let execution_path = fixture.document("execution.md", execution);
-    let fail_fast_path = fixture.document("fail-fast.md", fail_fast);
+    let execution = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/group-execution.yaml");
+    let fail_fast = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/root-fail-fast.yaml");
+    let execution_path = fixture.document("execution.yaml", execution);
+    let fail_fast_path = fixture.document("fail-fast.yaml", fail_fast);
 
     let found = session_diagnostics(&workspace, &fixture, &[(&execution_path, execution), (&fail_fast_path, fail_fast)]);
     assert!(

@@ -5,23 +5,21 @@
 //! Each container path (sequence → sequence, sequence → group,
 //! group → sequence, group → group) is nested to container depth 4, with all
 //! seven events on the innermost container. The controls are the shipped
-//! fixtures `tests/fixtures/sequence-schema/containers-depth4-*.md`, which
+//! fixtures `tests/fixtures/sequence-schema/containers-depth4-*.yaml`, which
 //! `md schema validate` and DMLS read too; every other cell is one edit to a
-//! control, judged through the same trigger discovery, effective schema, and
-//! validation they use. The task parser (`resolve_sequence_plan`) judges the
-//! conditional-depth cells: each container event starts its own count, and
-//! the single-action dictionary cells, which both it and the schema accept.
+//! control, judged through the YAML kind contract. Each container event
+//! starts its own conditional-depth count in the task parser. The parser
+//! and the schema both accept single-action dictionaries.
 
 use std::path::Path;
 
 use biscuit_file::serde_yaml_ng;
-use claudine::composition::{CompositionError, resolve_composition_source_in_context, resolve_sequence_plan};
-use darkmatter::markdown::Markdown;
-use darkmatter::markdown::compose::ComposeSource;
+use claudine::composition::{CompositionError, resolve_sequence_plan};
 use simplified_schema::SchemaPhase;
 use serde_json::{Map, Value, json};
 
 use crate::claudine_schemas::{Discovered, SchemaRepo, problems, shipped_bundle};
+use crate::sequence_schema::{yaml_contract, yaml_sequence};
 
 /// The container kind at one level of a path.
 #[derive(Clone, Copy)]
@@ -110,7 +108,7 @@ fn document(path: ContainerPath, events: &Map<String, Value>) -> (Value, String)
         }
     }
     let (step, holder) = container(path, 1, "/sequence/0".to_string(), events);
-    (json!({ "sequence": [step] }), holder)
+    (json!({ "kind": "sequence", "sequence": [step] }), holder)
 }
 
 /// The control document's events: every event with a valid stack.
@@ -118,15 +116,13 @@ fn control_events() -> Map<String, Value> {
     EVENTS.iter().map(|event| ((*event).to_string(), control_stack(event))).collect()
 }
 
-/// `frontmatter` as a Markdown document.
-fn markdown(frontmatter: &Value) -> String {
-    let yaml = serde_yaml_ng::to_string(frontmatter).expect("the frontmatter serializes");
-    format!("---\n{yaml}---\nBody.\n")
+fn yaml_document(value: &Value) -> String {
+    serde_yaml_ng::to_string(value).expect("the sequence serializes")
 }
 
 /// The control document of `path`.
 fn control(path: ContainerPath) -> String {
-    markdown(&document(path, &control_events()).0)
+    yaml_document(&document(path, &control_events()).0)
 }
 
 /// The control with `event`'s stack replaced by `stack`, and the pointer of
@@ -135,7 +131,7 @@ fn with_event(path: ContainerPath, event: &str, stack: Value) -> (String, String
     let mut events = control_events();
     events.insert(event.to_string(), stack);
     let (frontmatter, holder) = document(path, &events);
-    (markdown(&frontmatter), holder)
+    (yaml_document(&frontmatter), holder)
 }
 
 /// The shipped bundle, discovered once per test.
@@ -153,22 +149,14 @@ impl Judge {
 
     /// The schema verdict on `text`: its validity and every problem.
     fn schema(&self, name: &str, text: &str) -> (bool, Vec<(String, String)>) {
-        let path = self.repo.write_document(&format!("{name}.md"), text);
-        let report = self
-            .discovered
-            .judge(
-                &path,
-                include_str!("../../../registration/composition.yaml"),
-                include_str!("../../../registration/inline-composition.yaml"),
-            )
-            .expect("judged")
-            .report;
+        let path = self.repo.write_document(&format!("{name}.yaml"), text);
+        let report = yaml_contract(&self.discovered, &path, text).report;
         (report.valid, problems(&report))
     }
 
     /// The task parser's rejection of `text`, or `None` when it accepts it.
     fn parser(&self, name: &str, text: &str) -> Option<CompositionError> {
-        let path = self.repo.write_document(&format!("{name}.md"), text);
+        let path = self.repo.write_document(&format!("{name}.yaml"), text);
         rejection(&self.repo, &path)
     }
 
@@ -187,8 +175,7 @@ impl Judge {
 
 fn rejection(repo: &SchemaRepo, path: &Path) -> Option<CompositionError> {
     let context = repo.context();
-    let source = resolve_composition_source_in_context(path.to_str().expect("UTF-8 path"), &context)
-        .expect("the document resolves");
+    let source = yaml_sequence(path);
     resolve_sequence_plan(&source, &context).err()
 }
 
@@ -275,7 +262,7 @@ fn assert_event_profiles_and_depth_counts(path: ContainerPath) {
     for event in ["start", "blocked", "success", "failure", "finalize"] {
         events.insert(event.to_string(), nested(5));
     }
-    let deep = markdown(&document(path, &events).0);
+    let deep = yaml_document(&document(path, &events).0);
     judge.assert_valid(&format!("{} five levels in each event", path.name), &deep);
     if let Some(error) = judge.parser("five-each", &deep) {
         panic!("{}: each event starts its own count: {error}", path.name);
@@ -318,7 +305,7 @@ fn assert_single_action_dictionaries(path: ContainerPath) {
         yaml("{ until: \"{{ true }}\", gate: [{ when: \"ctx.a\", then: { warn: { text: cap } }, else: { ensure_file: { file: pass.txt } } }] }"),
     );
     for (label, events) in [("roots", roots), ("branches", branches)] {
-        let text = markdown(&document(path, &events).0);
+        let text = yaml_document(&document(path, &events).0);
         judge.assert_valid(&format!("{} single-action {label}", path.name), &text);
         if let Some(error) = judge.parser(label, &text) {
             panic!("{}: the task parser accepts the single-action {label}: {error}", path.name);
@@ -368,16 +355,16 @@ macro_rules! container_path_tests {
 container_path_tests! {
     SEQ_SEQ: seq_seq_types_every_event, seq_seq_restricts_cancelled, seq_seq_event_profiles_and_depth_counts,
         seq_seq_takes_single_action_dictionaries
-        => "../fixtures/sequence-schema/containers-depth4-seq-seq.md";
+        => "../fixtures/sequence-schema/containers-depth4-seq-seq.yaml";
     SEQ_GROUP: seq_group_types_every_event, seq_group_restricts_cancelled, seq_group_event_profiles_and_depth_counts,
         seq_group_takes_single_action_dictionaries
-        => "../fixtures/sequence-schema/containers-depth4-seq-group.md";
+        => "../fixtures/sequence-schema/containers-depth4-seq-group.yaml";
     GROUP_SEQ: group_seq_types_every_event, group_seq_restricts_cancelled, group_seq_event_profiles_and_depth_counts,
         group_seq_takes_single_action_dictionaries
-        => "../fixtures/sequence-schema/containers-depth4-group-seq.md";
+        => "../fixtures/sequence-schema/containers-depth4-group-seq.yaml";
     GROUP_GROUP: group_group_types_every_event, group_group_restricts_cancelled, group_group_event_profiles_and_depth_counts,
         group_group_takes_single_action_dictionaries
-        => "../fixtures/sequence-schema/containers-depth4-group-group.md";
+        => "../fixtures/sequence-schema/containers-depth4-group-group.yaml";
 }
 
 #[test]
@@ -389,12 +376,12 @@ fn the_tests_cover_the_four_container_paths() {
 #[test]
 fn deep_container_deferral_does_not_hide_literal_or_shape_errors_in_either_phase() {
     let repo = SchemaRepo::new(&shipped_bundle!());
-    let schemas = repo.discover().expect("the shipped bundle registers").schemas;
+    let discovered = repo.discover().expect("the shipped bundle registers");
     for path in PATHS {
-        let source = repo.write_document("deferred.md", &control(*path));
-        let control = Markdown::try_from(source.as_path()).expect("control loads")
-            .with_source(ComposeSource::File(source.clone()));
-        let effective = schemas.effective_for(&control).expect("resolved").expect("sequence schema");
+        let text = control(*path);
+        let source = repo.write_document("deferred.yaml", &text);
+        let control = yaml_contract(&discovered, &source, &text);
+        let effective = control.effective();
         for (action, problem_suffix) in [
             ("{ min: ['{{ fm.later }}', 3] }", None),
             ("{ min: ['{{ fm.later }}', three] }", Some("/min/1")),
@@ -404,8 +391,7 @@ fn deep_container_deferral_does_not_hide_literal_or_shape_errors_in_either_phase
         ] {
             let (stack, below) = in_conditional(4, "else", action);
             let (text, holder) = with_event(*path, "start", yaml(&stack));
-            let document: Markdown = text.into();
-            let value = crate::claudine_schemas::frontmatter_json(&document);
+            let value = yaml(&text);
             for phase in [SchemaPhase::Launch, SchemaPhase::Completion] {
                 let report = effective.validate_for_phase(&value, phase).expect("phase projects");
                 let label = format!("{} {phase:?}: {action}", path.name);
@@ -439,6 +425,6 @@ fn scalar_steps_and_file_references_stay_valid_at_depth_four() {
             }
             None => container["sequence"] = json!(["plain", 3, true, { "name": "ref", "group": "@groups/legs.yaml" }]),
         }
-        judge.assert_valid(&format!("{} scalar steps and references", path.name), &markdown(&frontmatter));
+        judge.assert_valid(&format!("{} scalar steps and references", path.name), &yaml_document(&frontmatter));
     }
 }

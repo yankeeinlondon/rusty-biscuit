@@ -110,7 +110,7 @@ fn a_yaml_file_without_sequence_is_the_real_runs_refusal() {
 /// An empty list is a sequence of no steps: both runs succeed.
 #[test]
 fn an_empty_sequence_is_clean_in_both_runs() {
-    let pair = pair("seq.md", &[("seq.md", "---\nsequence: []\n---\n")]);
+    let pair = pair("seq.md", &[("seq.md", "---\nsequence: []\n---\nUnused body.\n")]);
     assert_eq!(pair.real.code, Some(0), "stderr:\n{}", pair.real.stderr);
     assert_eq!(pair.dry_code, Some(0), "{:?}", pair.dry);
     assert!(pair.dry.is_empty(), "{:?}", pair.dry);
@@ -121,11 +121,11 @@ fn an_empty_sequence_is_clean_in_both_runs() {
 #[test]
 fn a_roots_own_schema_failure_is_the_real_runs_refusal() {
     let root = format!(
-        "---\n$schema: {{ count: 'number(required)' }}\ncount: abc\n{FINALIZE}sequence:\n  - name: hello\n    shell: echo task-ran\n---\n"
+        "kind: sequence\n$schema: {{ count: 'number(required)' }}\ncount: abc\n{FINALIZE}sequence:\n  - name: hello\n    shell: echo task-ran\n"
     );
-    let pair = pair("seq.md", &[("seq.md", &root)]);
+    let pair = pair("seq.yaml", &[("seq.yaml", &root)]);
     assert_refused(&pair, "composition.schema_validation");
-    assert_eq!(errors(&pair), [("composition.schema_validation".to_string(), Some("seq.md".to_string()), Some(3))]);
+    assert_eq!(errors(&pair), [("composition.schema_validation".to_string(), Some("seq.yaml".to_string()), Some(3))]);
 }
 
 /// A referenced sequence document whose own values fail its `$schema`
@@ -133,11 +133,11 @@ fn a_roots_own_schema_failure_is_the_real_runs_refusal() {
 /// references it, at the value in the referenced file.
 #[test]
 fn a_nested_owners_schema_failure_is_the_real_runs_refusal() {
-    let child = "---\n$schema: { count: 'number(required)' }\ncount: abc\nsequence:\n  - name: inner\n    shell: echo task-ran\n---\n";
-    let root = format!("---\n{FINALIZE}sequence:\n  - name: nested\n    sequence: ./child.md\n---\n");
-    let pair = pair("seq.md", &[("seq.md", &root), ("child.md", child)]);
+    let child = "kind: sequence\n$schema: { count: 'number(required)' }\ncount: abc\nsequence:\n  - name: inner\n    shell: echo task-ran\n";
+    let root = format!("kind: sequence\n{FINALIZE}sequence:\n  - name: nested\n    sequence: ./child.yaml\n");
+    let pair = pair("seq.yaml", &[("seq.yaml", &root), ("child.yaml", child)]);
     assert_refused(&pair, "composition.schema_validation");
-    assert_eq!(errors(&pair), [("composition.schema_validation".to_string(), Some("child.md".to_string()), Some(3))]);
+    assert_eq!(errors(&pair), [("composition.schema_validation".to_string(), Some("child.yaml".to_string()), Some(3))]);
 }
 
 /// A prompt task under a failed owner still has its provider checked (the
@@ -146,10 +146,10 @@ fn a_nested_owners_schema_failure_is_the_real_runs_refusal() {
 #[test]
 fn a_failed_owners_prompt_task_is_not_previewed() {
     let root = format!(
-        "---\n$schema: {{ count: 'number(required)' }}\ncount: abc\n{FINALIZE}sequence:\n  - name: ask\n    prompt: ./ask.md\n    with: {{ count: \"{{{{ count }}}}\" }}\n---\n"
+        "kind: sequence\n$schema: {{ count: 'number(required)' }}\ncount: abc\n{FINALIZE}sequence:\n  - name: ask\n    prompt: ./ask.md\n    with: {{ count: \"{{{{ count }}}}\" }}\n"
     );
     let ask = "---\nagent: goose\n$schema: { count: 'number(required)' }\n---\nCount {{ count }}\n";
-    let pair = pair("seq.md", &[("seq.md", &root), ("ask.md", ask)]);
+    let pair = pair("seq.yaml", &[("seq.yaml", &root), ("ask.md", ask)]);
     assert_eq!(pair.real.code, Some(1), "stderr:\n{}", pair.real.stderr);
     assert!(!pair.real.stdout.contains("Count"), "{}", pair.real.stdout);
     let codes: Vec<String> = errors(&pair).into_iter().map(|(code, ..)| code).collect();

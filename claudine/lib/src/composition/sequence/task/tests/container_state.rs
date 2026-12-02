@@ -16,11 +16,10 @@ fn siblings(containers: usize, container: impl Fn(usize) -> Value) -> Fixture {
     let dir = TempDir::new().unwrap();
     let children: Vec<Value> = (0..containers).map(container).collect();
     let step = json!({ "name": "outer", "sequence": children });
-    let source = write_source(
+    let source = write_sequence_fixture(
         dir.path(),
-        "seq.md",
+        "seq.yaml",
         &[("title", json!("Release")), ("cap", json!(3)), ("n", json!(0)), ("sequence", json!([step]))],
-        "Body.\n",
     );
     Fixture::build(dir, &source).unwrap()
 }
@@ -112,11 +111,10 @@ fn a_container_loop_reads_runtime_writes_through_its_view() {
             "sequence": [{ "name": "work", "shell": "echo pass" }],
         },
     ] });
-    let source = write_source(
+    let source = write_sequence_fixture(
         dir.path(),
-        "seq.md",
+        "seq.yaml",
         &[("cap", json!(1)), ("n", json!(0)), ("seen", json!("no")), ("sequence", json!([step]))],
-        "Body.\n",
     );
     let fixture = Fixture::build(dir, &source).unwrap();
     let recorder = Recorder::default();

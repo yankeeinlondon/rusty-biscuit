@@ -12,24 +12,26 @@
 //! the key.
 
 use biscuit_file::FileResolutionContext;
-use darkmatter::markdown::Markdown;
-use darkmatter::markdown::schemas::DarkmatterSchemas;
+use darkmatter::markdown::schemas::{DarkmatterSchemas, Route, YamlOutcome};
 use serde_json::{Value, json};
 
-const DOCUMENT: &str = include_str!("../fixtures/schema_keys/sequence.md");
+const DOCUMENT: &str = include_str!("../fixtures/schema_keys/sequence.yaml");
 const EXPECTED: &str = include_str!("../fixtures/schema_keys/expected.json");
 
 /// Each finding of `text` as `{code, severity, message, hint, instance_path,
 /// line, column}`, problems then advice.
 fn findings(text: &str) -> Vec<Value> {
     let dir = tempfile::TempDir::new().unwrap();
-    let path = dir.path().join("sequence.md");
+    let path = dir.path().join("sequence.yaml");
     std::fs::write(&path, text).unwrap();
-    let markdown = Markdown::try_from(path.as_path()).unwrap();
     let schemas = claudine::composition::schema::bundle::with_claudine_registration(DarkmatterSchemas::new(
         FileResolutionContext::new(dir.path()),
     ));
-    let report = schemas.validate(&markdown).unwrap();
+    let YamlOutcome::Validated(validation) = schemas.validate_yaml_document(text, &path).unwrap() else {
+        panic!("the sequence file has a registered schema");
+    };
+    assert_eq!(validation.route, Route::Kind("sequence".into()));
+    let report = validation.report;
     let record = |problem: &simplified_schema::ValidationProblem, severity: &str| {
         json!({
             "code": problem.code.diagnostic_code(),
@@ -92,7 +94,7 @@ fn sequence_key_advice_follows_the_selected_executable_and_payload() {
         ("templat", "template", json!({})),
     ];
     let fixture = tempfile::TempDir::new().unwrap();
-    let origin = fixture.path().join("seq.md");
+    let origin = fixture.path().join("seq.yaml");
     let mut rows = Vec::new();
     let mut expected = Vec::new();
     for (variant, accepts) in variants {
@@ -137,7 +139,7 @@ fn sequence_key_advice_follows_the_selected_executable_and_payload() {
             true,
         ).unwrap_or_else(|error| panic!("{executable}: {error}"));
     }
-    let text = format!("---\nsequence: {}\n---\nBody.\n", Value::Array(rows));
+    let text = format!("kind: sequence\nsequence: {}\n", Value::Array(rows));
     let advised: Vec<(String, String)> = findings(&text).into_iter()
         .filter(|row| row["code"] == "dm.schema.near_miss_key")
         .map(|row| (row["instance_path"].as_str().unwrap().into(), row["hint"].as_str().unwrap().into()))
@@ -147,8 +149,6 @@ fn sequence_key_advice_follows_the_selected_executable_and_payload() {
 
 #[test]
 fn the_registered_task_file_schema_uses_the_selected_task_options() {
-    use darkmatter::markdown::schemas::YamlOutcome;
-
     let dir = tempfile::TempDir::new().unwrap();
     let schemas = claudine::composition::schema::bundle::with_claudine_registration(DarkmatterSchemas::new(
         FileResolutionContext::new(dir.path()),

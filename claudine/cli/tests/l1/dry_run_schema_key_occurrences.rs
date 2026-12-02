@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::common::CliProcessFixture;
 
-const PARITY_DOCUMENT: &str = include_str!("../../../lib/tests/fixtures/schema_keys/sequence.md");
+const PARITY_DOCUMENT: &str = include_str!("../../../lib/tests/fixtures/schema_keys/sequence.yaml");
 const PARITY_EXPECTED: &str = include_str!("../../../lib/tests/fixtures/schema_keys/expected.json");
 
 /// A fixture holding `files`, with a `goose` the check only looks up.
@@ -122,12 +122,12 @@ fn a_task_files_typo_is_one_row_at_the_task() {
     let fixture = fixture(
         "keys-task-file",
         &[
-            ("seq.md", "---\nagent: goose\nsequence:\n  - name: t\n    task: ./t.yaml\n---\n"),
+            ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: t\n    task: ./t.yaml\n"),
             ("t.yaml", "kind: task\nprompt: ./x.md\nwhem: \"true\"\n"),
             ("x.md", "x\n"),
         ],
     );
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     assert_eq!(findings(&envelope), vec![whem(at("t.yaml", 3, 1), &["t@sequence[0]"])]);
 }
@@ -160,12 +160,12 @@ fn a_group_files_leg_typo_is_one_row_under_the_leg() {
     let fixture = fixture(
         "keys-group-file",
         &[
-            ("seq.md", "---\nagent: goose\nsequence:\n  - name: g\n    group: ./g.yaml\n---\n"),
+            ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: g\n    group: ./g.yaml\n"),
             ("g.yaml", "kind: group\ntasks:\n  - name: leg\n    prompt: ./x.md\n    whem: \"true\"\n"),
             ("x.md", "x\n"),
         ],
     );
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     assert_eq!(findings(&envelope), vec![whem(at("g.yaml", 5, 5), &["g@sequence[0]", "leg@tasks[0].whem"])]);
 }
@@ -176,19 +176,19 @@ fn a_group_files_leg_typo_is_one_row_under_the_leg() {
 fn twice(name: &str, child: Option<(&str, &str)>) -> Vec<Row> {
     let step = "  - name: s\n    prompt: ./x.md\n    wth: {}\n";
     let root = match child {
-        Some((file, _)) => format!("---\nagent: goose\nsequence:\n  - name: a\n    sequence: ./{file}\n  - name: b\n    sequence: ./{file}\n---\n"),
+        Some((file, _)) => format!("kind: sequence\nagent: goose\nsequence:\n  - name: a\n    sequence: ./{file}\n  - name: b\n    sequence: ./{file}\n"),
         None => {
             let nested = step.lines().map(|line| format!("    {line}\n")).collect::<String>();
-            format!("---\nagent: goose\nsequence:\n  - name: a\n    sequence:\n{nested}  - name: b\n    sequence:\n{nested}---\n")
+            format!("kind: sequence\nagent: goose\nsequence:\n  - name: a\n    sequence:\n{nested}  - name: b\n    sequence:\n{nested}")
         }
     };
-    let mut files = vec![("seq.md", root.as_str()), ("x.md", "x\n")];
+    let mut files = vec![("seq.yaml", root.as_str()), ("x.md", "x\n")];
     let child_text = child.map(|(file, wrap)| (file, wrap.replace("STEP", step)));
     if let Some((file, text)) = &child_text {
         files.push((file, text.as_str()));
     }
     let fixture = fixture(name, &files);
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     findings(&envelope)
 }
@@ -207,21 +207,14 @@ fn a_yaml_sequence_used_twice_advises_each_occurrence() {
     );
 }
 
-/// R1-F7.5: a referenced formal Markdown sequence gives the same advice as
-/// its YAML and inline equivalents, per occurrence.
+/// Inline YAML children give the same advice as referenced YAML children,
+/// with a separate authored trail for each occurrence.
 #[test]
-fn a_markdown_sequence_advises_as_its_yaml_and_inline_equivalents() {
-    let markdown = twice("keys-md-twice", Some(("child.md", "---\nkind: sequence\nsequence:\nSTEP---\n")));
-    assert_eq!(
-        markdown,
-        vec![
-            wth(at("child.md", 6, 5), &["a@sequence[0]", "s@sequence[0].wth"]),
-            wth(at("child.md", 6, 5), &["b@sequence[1]", "s@sequence[0].wth"]),
-        ]
-    );
+fn inline_yaml_sequences_advise_as_their_referenced_equivalents() {
+    let yaml = twice("keys-yaml-twice", Some(("child.yaml", "kind: sequence\nsequence:\nSTEP")));
     let inline = twice("keys-inline-twice", None);
     let advice = |rows: &[Row]| rows.iter().map(|row| (row.code.clone(), row.message.clone(), row.hint.clone())).collect::<Vec<_>>();
-    assert_eq!(advice(&inline), advice(&markdown));
+    assert_eq!(advice(&inline), advice(&yaml));
     assert_eq!(
         inline.iter().map(|row| row.trail.clone()).collect::<Vec<_>>(),
         vec![
@@ -229,6 +222,25 @@ fn a_markdown_sequence_advises_as_its_yaml_and_inline_equivalents() {
             vec!["b@sequence[1]".to_string(), "s@sequence[1].sequence[0].wth".to_string()],
         ]
     );
+}
+
+#[test]
+fn a_called_markdown_sequence_refuses_an_authored_task_key_at_each_occurrence() {
+    let fixture = fixture("keys-markdown-state-refusal", &[
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - {name: a, sequence: ./child.md}\n  - {name: b, sequence: ./child.md}\n"),
+        ("child.md", "---\nkind: sequence\nsequence:\n  - name: s\n    prompt: ./x.md\n    wth: {}\n---\nStep body.\n"),
+        ("x.md", "A refused row must not preview this prompt.\n"),
+    ]);
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
+    assert_eq!(code, Some(2), "{envelope:#}");
+    let errors = findings(&envelope);
+    assert_eq!(errors.len(), 2, "{envelope:#}");
+    for (row, outer) in errors.iter().zip(["a@sequence[0]", "b@sequence[1]"]) {
+        assert_eq!(row.code, "composition.markdown_row_action");
+        assert_eq!(row.at, at("child.md", 5, 5));
+        assert_eq!(row.trail.first().map(String::as_str), Some(outer));
+    }
+    assert!(!envelope.to_string().contains("A refused row must not preview this prompt"));
 }
 
 /// R1-F7.6: a root open step's near miss is one advisory under the
@@ -240,18 +252,18 @@ fn a_root_steps_near_miss_is_advised_and_legal_when_is_not() {
         "keys-root-when",
         &[
             (
-                "seq.md",
-                "---\nagent: goose\nsequence:\n  - name: s\n    prompt: ./x.md\n    wth: {}\n    when: \"true\"\n  - name: g\n    group:\n      tasks:\n        - name: leg\n          prompt: ./x.md\n          when: \"true\"\n  - name: t\n    task: ./t.yaml\n---\n",
+                "seq.yaml",
+                "kind: sequence\nagent: goose\nsequence:\n  - name: s\n    prompt: ./x.md\n    wth: {}\n    when: \"true\"\n  - name: g\n    group:\n      tasks:\n        - name: leg\n          prompt: ./x.md\n          when: \"true\"\n  - name: t\n    task: ./t.yaml\n",
             ),
             ("t.yaml", "kind: task\nprompt: ./x.md\nwhen: \"true\"\n"),
             ("x.md", "x\n"),
         ],
     );
-    let (_, envelope) = check_json(&fixture, "seq.md");
-    assert_eq!(findings(&envelope), vec![wth(at("seq.md", 6, 5), &["s@sequence[0].wth"])]);
+    let (_, envelope) = check_json(&fixture, "seq.yaml");
+    assert_eq!(findings(&envelope), vec![wth(at("seq.yaml", 6, 5), &["s@sequence[0].wth"])]);
 }
 
-const CATALOG_ROOT: &str = "---\nagent: goose\nsequence:\n  - name: g\n    group: second@./cat.yaml\n---\n";
+const CATALOG_ROOT: &str = "kind: sequence\nagent: goose\nsequence:\n  - name: g\n    group: second@./cat.yaml\n";
 
 /// R1-F7.7: a typo in a catalog entry no step selects is not reported, and
 /// the run's exit reflects the selected entry only.
@@ -260,7 +272,7 @@ fn an_unselected_catalog_entry_reports_nothing() {
     let fixture = fixture(
         "keys-catalog-unselected",
         &[
-            ("seq.md", CATALOG_ROOT),
+            ("seq.yaml", CATALOG_ROOT),
             (
                 "cat.yaml",
                 "kind: group-catalog\ngroups:\n  - name: first\n    tasks:\n      - name: a\n        prompt: ./x.md\n        whem: \"true\"\n  - name: second\n    tasks:\n      - name: b\n        prompt: ./x.md\n",
@@ -268,7 +280,7 @@ fn an_unselected_catalog_entry_reports_nothing() {
             ("x.md", "x\n"),
         ],
     );
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(0), "{envelope:#}");
     assert_eq!(findings(&envelope), Vec::new());
 }
@@ -283,8 +295,8 @@ fn a_selected_catalog_entrys_keys_are_reported_at_their_occurrence() {
             "kind: group-catalog\ngroups:\n  - name: first\n    tasks:\n      - name: a\n        prompt: ./x.md\n  - name: second\n{second}    tasks:\n      - name: b\n        prompt: ./x.md\n        whem: \"true\"\n"
         )
     };
-    let leg = fixture("keys-catalog-leg", &[("seq.md", CATALOG_ROOT), ("cat.yaml", &catalog("")), ("x.md", "x\n")]);
-    let (code, envelope) = check_json(&leg, "seq.md");
+    let leg = fixture("keys-catalog-leg", &[("seq.yaml", CATALOG_ROOT), ("cat.yaml", &catalog("")), ("x.md", "x\n")]);
+    let (code, envelope) = check_json(&leg, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     assert_eq!(findings(&envelope), vec![whem(at("cat.yaml", 11, 9), &["g@sequence[0]", "b@groups[1].tasks[0].whem"])]);
 
@@ -292,9 +304,9 @@ fn a_selected_catalog_entrys_keys_are_reported_at_their_occurrence() {
     // so both verdicts are the selecting task's.
     let entry = fixture(
         "keys-catalog-entry",
-        &[("seq.md", CATALOG_ROOT), ("cat.yaml", &catalog("    execution: parallel\n")), ("x.md", "x\n")],
+        &[("seq.yaml", CATALOG_ROOT), ("cat.yaml", &catalog("    execution: parallel\n")), ("x.md", "x\n")],
     );
-    let (code, envelope) = check_json(&entry, "seq.md");
+    let (code, envelope) = check_json(&entry, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let rows = findings(&envelope);
     assert_eq!(rows.len(), 2, "{rows:#?}");
@@ -312,11 +324,11 @@ fn repeated_occurrences_keep_their_trails_on_unchecked_rows() {
     let fixture = fixture(
         "keys-unchecked-twice",
         &[
-            ("seq.md", "---\nagent: goose\nsequence:\n  - name: a\n    sequence: ./child.yaml\n  - name: b\n    sequence: ./child.yaml\n---\n"),
+            ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: a\n    sequence: ./child.yaml\n  - name: b\n    sequence: ./child.yaml\n"),
             ("child.yaml", "kind: sequence\nsequence:\n  - name: s\n    prompt: ./missing.md\n"),
         ],
     );
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let rows = rows(&envelope);
     let missing: Vec<_> = rows.iter().filter(|row| row.code == "dm.reference.missing_document").map(|row| row.trail.clone()).collect();
@@ -348,12 +360,12 @@ fn a_failed_occurrence_does_not_make_the_next_one_a_cycle() {
     let fixture = fixture(
         "keys-failed-twice",
         &[
-            ("seq.md", "---\nagent: goose\nsequence:\n  - name: a\n    sequence: ./child.yaml\n  - name: b\n    sequence: ./child.yaml\n---\n"),
+            ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: a\n    sequence: ./child.yaml\n  - name: b\n    sequence: ./child.yaml\n"),
             ("child.yaml", "kind: sequence\nfail_fast: true\nsequence:\n  - name: s\n    prompt: ./x.md\n"),
             ("x.md", "x\n"),
         ],
     );
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let rows = findings(&envelope);
     assert_eq!(
@@ -364,7 +376,7 @@ fn a_failed_occurrence_does_not_make_the_next_one_a_cycle() {
         ]
     );
 
-    let real = fixture.command().args(["sequence", "seq.md"]).output().unwrap();
+    let real = fixture.command().args(["sequence", "seq.yaml"]).output().unwrap();
     let stderr = String::from_utf8_lossy(&real.stderr);
     assert_eq!(real.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("The run stopped at: `fail_fast` uses the removed `fail_fast` grammar"), "{stderr}");
@@ -374,16 +386,16 @@ fn a_failed_occurrence_does_not_make_the_next_one_a_cycle() {
 /// check, whether the CLI runs it directly or reaches it through a reference.
 fn parity_fixture() -> CliProcessFixture {
     fixture("keys-parity", &[
-        ("sequence.md", PARITY_DOCUMENT),
+        ("sequence.yaml", PARITY_DOCUMENT),
         ("ask.md", "ask\n"),
-        ("ref.md", "---\nagent: goose\nsequence: ./sequence.md\n---\n"),
-        ("outer.yaml", "sequence:\n  - name: parity\n    sequence: ./sequence.md\n"),
+        ("ref.md", "---\nagent: goose\nsequence: ./sequence.yaml\n---\n"),
+        ("outer.yaml", "sequence:\n  - name: parity\n    sequence: ./sequence.yaml\n"),
     ])
 }
 
 #[test]
 fn the_cli_reports_the_direct_parity_fixture_findings() {
-    assert_parity_rows(&parity_fixture(), "sequence.md");
+    assert_parity_rows(&parity_fixture(), "sequence.yaml");
 }
 
 #[test]
@@ -408,7 +420,7 @@ fn assert_parity_rows(fixture: &CliProcessFixture, root: &str) {
                 finding["severity"].as_str().unwrap().to_string(),
                 finding["message"].as_str().unwrap().to_string(),
                 finding["hint"].as_str().map(ToString::to_string),
-                at("sequence.md", finding["line"].as_u64().unwrap(), finding["column"].as_u64().unwrap()),
+                at("sequence.yaml", finding["line"].as_u64().unwrap(), finding["column"].as_u64().unwrap()),
             )
         })
         .collect();
@@ -424,13 +436,13 @@ fn assert_parity_rows(fixture: &CliProcessFixture, root: &str) {
 #[test]
 fn an_already_authored_group_option_is_never_a_rename_target() {
     let sequence = |limit: &str| format!(
-        "---\nagent: goose\nsequence:\n  - name: group\n    group:\n{limit}      max_paralel: 2\n      tasks: [{{name: leg, prompt: ./x.md}}]\n---\n",
+        "kind: sequence\nagent: goose\nsequence:\n  - name: group\n    group:\n{limit}      max_paralel: 2\n      tasks: [{{name: leg, prompt: ./x.md}}]\n",
     );
     let fixture = fixture("keys-already-authored-group-option", &[
-        ("seq.md", &sequence("      max_parallel: 1\n")),
+        ("seq.yaml", &sequence("      max_parallel: 1\n")),
         ("x.md", "x\n"),
     ]);
-    let (_, envelope) = check_json(&fixture, "seq.md");
+    let (_, envelope) = check_json(&fixture, "seq.yaml");
     let findings = findings(&envelope);
     assert_eq!(findings.len(), 1, "{envelope:#}");
     assert_eq!(findings[0].code, "dm.schema.unknown_key");
@@ -438,8 +450,8 @@ fn an_already_authored_group_option_is_never_a_rename_target() {
     assert!(hint.starts_with("remove `max_paralel`"), "{hint}");
     assert!(!hint.contains("`max_parallel`"), "{hint}");
 
-    fs::write(fixture.cwd().join("seq.md"), sequence("")).unwrap();
-    let (_, control) = check_json(&fixture, "seq.md");
+    fs::write(fixture.cwd().join("seq.yaml"), sequence("")).unwrap();
+    let (_, control) = check_json(&fixture, "seq.yaml");
     let control = rows(&control);
     assert_eq!(control.iter().find(|row| row.code == "dm.schema.unknown_key").unwrap().hint.as_deref(), Some("did you mean `max_parallel`?"));
 }
@@ -466,18 +478,18 @@ fn a_template_supplied_prompt_accepts_the_overlay_key_advice() {
 #[test]
 fn a_template_supplied_shell_suppresses_a_competing_prompt_rename() {
     let source = |executable: &str| format!(
-        "---\ntemplate: {{shell: echo ok}}\nsequence:\n  - name: shell\n    {executable}: ./ask.md\n---\n",
+        "kind: sequence\ntemplate: {{shell: echo ok}}\nsequence:\n  - name: shell\n    {executable}: ./ask.md\n",
     );
     let fixture = fixture("keys-template-executable", &[
-        ("sequence.md", &source("promt")),
+        ("sequence.yaml", &source("promt")),
         ("ask.md", "ask\n"),
     ]);
-    let (code, envelope) = check_json(&fixture, "sequence.md");
+    let (code, envelope) = check_json(&fixture, "sequence.yaml");
     assert_eq!(code, Some(0), "{envelope:#}");
     assert!(findings(&envelope).is_empty(), "{envelope:#}");
 
-    fs::write(fixture.cwd().join("sequence.md"), source("prompt")).unwrap();
-    let (code, envelope) = check_json(&fixture, "sequence.md");
+    fs::write(fixture.cwd().join("sequence.yaml"), source("prompt")).unwrap();
+    let (code, envelope) = check_json(&fixture, "sequence.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let rows = findings(&envelope);
     assert_eq!(rows.len(), 1, "{envelope:#}");
@@ -487,14 +499,14 @@ fn a_template_supplied_shell_suppresses_a_competing_prompt_rename() {
 #[test]
 fn an_existing_companion_option_suppresses_an_incompatible_executable_rename() {
     let source = |overlay: &str| format!(
-        "---\nagent: goose\nsequence:\n  - name: draft\n    shel: echo ok\n{overlay}---\nDraft body.\n",
+        "kind: sequence\nagent: goose\nsequence:\n  - name: draft\n    shel: echo ok\n{overlay}",
     );
-    let fixture = fixture("keys-companion-option", &[("sequence.md", &source("    with: {}\n"))]);
-    let (_, envelope) = check_json(&fixture, "sequence.md");
+    let fixture = fixture("keys-companion-option", &[("sequence.yaml", &source("    with: {}\n"))]);
+    let (_, envelope) = check_json(&fixture, "sequence.yaml");
     assert!(rows(&envelope).iter().all(|row| row.code != "dm.schema.near_miss_key"), "{envelope:#}");
 
-    fs::write(fixture.cwd().join("sequence.md"), source("")).unwrap();
-    let (code, envelope) = check_json(&fixture, "sequence.md");
+    fs::write(fixture.cwd().join("sequence.yaml"), source("")).unwrap();
+    let (code, envelope) = check_json(&fixture, "sequence.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let rows = findings(&envelope);
     assert_eq!(rows.len(), 1, "{envelope:#}");
@@ -503,11 +515,15 @@ fn an_existing_companion_option_suppresses_an_incompatible_executable_rename() {
 }
 
 fn root_reference(reference: &str) -> String {
+    format!("agent: goose\nsequence: '{reference}'\n")
+}
+
+fn legacy_markdown_reference(reference: &str) -> String {
     format!("---\nagent: goose\nsequence: '{reference}'\n---\n")
 }
 
 fn nested_reference(reference: &str) -> String {
-    format!("---\nagent: goose\nsequence:\n  - name: outer\n    sequence: '{reference}'\n---\n")
+    format!("kind: sequence\nagent: goose\nsequence:\n  - name: outer\n    sequence: '{reference}'\n")
 }
 
 macro_rules! referenced_key_case {
@@ -518,8 +534,9 @@ macro_rules! referenced_key_case {
             fn check(key: &str) -> (Option<i32>, Value) {
                 let root = $root($reference);
                 let source = $source.replace("wth", key);
-                let fixture = fixture(stringify!($name), &[("seq.md", &root), ($file, &source), ("x.md", "x\n")]);
-                check_json(&fixture, "seq.md")
+                let entry = if root.starts_with("---\n") { "seq.md" } else { "seq.yaml" };
+                let fixture = fixture(stringify!($name), &[(entry, &root), ($file, &source), ("x.md", "x\n")]);
+                check_json(&fixture, entry)
             }
 
             #[test]
@@ -551,13 +568,13 @@ referenced_key_case!(whole_yaml_at_invocation, "steps.yaml",
     "./steps.yaml", root_reference, 5, 5, &["s@sequence[0].wth"]);
 referenced_key_case!(whole_markdown_at_invocation, "steps.md",
     "---\nkind: sequence\nsequence:\n  - name: s\n    prompt: ./x.md\n    wth: {}\n---\n",
-    "./steps.md", root_reference, 6, 5, &["s@sequence[0].wth"]);
+    "./steps.md", legacy_markdown_reference, 6, 5, &["s@sequence[0].wth"]);
 referenced_key_case!(whole_yaml_template_at_invocation, "steps.yaml",
     "kind: sequence\ntemplate: {prompt: ./x.md}\nsequence:\n  - name: s\n    wth: {}\n",
     "./steps.yaml", root_reference, 5, 5, &["s@sequence[0].wth"]);
 referenced_key_case!(whole_markdown_template_at_invocation, "steps.md",
     "---\nkind: sequence\ntemplate: {prompt: ./x.md}\nsequence:\n  - name: s\n    wth: {}\n---\n",
-    "./steps.md", root_reference, 6, 5, &["s@sequence[0].wth"]);
+    "./steps.md", legacy_markdown_reference, 6, 5, &["s@sequence[0].wth"]);
 referenced_key_case!(whole_json_at_invocation, "steps.json",
     "{\n  \"kind\": \"sequence\",\n  \"sequence\": [{\"name\": \"s\", \"prompt\": \"./x.md\",\n    \"wth\": {}}]\n}",
     "./steps.json", root_reference, 4, 5, &["s@sequence[0].wth"]);
@@ -619,12 +636,12 @@ referenced_key_case!(operator_only_on_root_rows, "steps.yaml",
 fn selecting_rows_excludes_the_formal_list_at_the_same_ordinal() {
     let root = "./steps.yaml -> rows";
     let fixture = fixture("key-selected-list", &[
-        ("root.md", &root_reference(root)),
-        ("nested.md", &nested_reference(root)),
+        ("root.yaml", &root_reference(root)),
+        ("nested.yaml", &nested_reference(root)),
         ("steps.yaml", "kind: sequence\nsequence:\n  - {name: excluded, prompt: ./x.md, wth: {}, setup: null}\nrows:\n  - {name: selected, prompt: ./x.md}\n"),
         ("x.md", "x\n"),
     ]);
-    for invocation in ["root.md", "nested.md"] {
+    for invocation in ["root.yaml", "nested.yaml"] {
         let (code, envelope) = check_json(&fixture, invocation);
         assert_eq!(code, Some(0), "{envelope:#}");
         assert!(findings(&envelope).is_empty(), "{envelope:#}");
@@ -634,11 +651,11 @@ fn selecting_rows_excludes_the_formal_list_at_the_same_ordinal() {
 #[test]
 fn selecting_the_formal_list_as_data_ignores_its_owner_template() {
     let fixture = fixture("keys-formal-as-data", &[
-        ("seq.md", &nested_reference("./steps.md -> sequence")),
+        ("seq.yaml", &nested_reference("./steps.md -> sequence")),
         ("steps.md", "---\nkind: sequence\ntemplate: {prompt: ./x.md}\nsequence:\n  - {name: selected, wth: {}}\n---\nSelected data body.\n"),
         ("x.md", "Template prompt body.\n"),
     ]);
-    let output = fixture.command().args(["sequence", "seq.md", "--dry-run"]).output().unwrap();
+    let output = fixture.command().args(["sequence", "seq.yaml", "--dry-run"]).output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{stderr}");
@@ -653,12 +670,12 @@ macro_rules! operator_key_case {
         fn $name() {
             let reference = concat!("./steps.yaml -> sequence::", $operator);
             let fixture = fixture(stringify!($name), &[
-                ("root.md", &root_reference(reference)),
-                ("nested.md", &nested_reference(reference)),
+                ("root.yaml", &root_reference(reference)),
+                ("nested.yaml", &nested_reference(reference)),
                 ("x.md", "x\n"),
                 ("steps.yaml", "kind: sequence\nsequence:\n  - {nmae: selected, prompt: ./x.md, wth: {}, alt: {}}\n"),
             ]);
-            for root in ["root.md", "nested.md"] {
+            for root in ["root.yaml", "nested.yaml"] {
                 let (code, envelope) = check_json(&fixture, root);
                 assert_eq!(code, Some(2), "{envelope:#}");
                 let key_rows = findings(&envelope);
@@ -678,10 +695,10 @@ operator_key_case!(template_reads_the_source_key, "template(nmae)", WTH_HINT);
 #[test]
 fn a_computed_list_has_no_authored_key_to_rename() {
     let fixture = fixture("keys-expression-list", &[
-        ("seq.md", "---\nagent: goose\nitems: [{name: selected, prompt: ./x.md, wth: {}}]\nsequence: '{{ items }}'\n---\n"),
+        ("seq.yaml", "agent: goose\nitems: [{name: selected, prompt: ./x.md, wth: {}}]\nsequence: '{{ items }}'\n"),
         ("x.md", "x\n"),
     ]);
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(0), "{envelope:#}");
     assert!(findings(&envelope).is_empty(), "{envelope:#}");
 }
@@ -691,11 +708,11 @@ macro_rules! referenced_removed_case {
         #[test]
         fn $name() {
             let root = $root(concat!("./", $file));
-            let fixture = fixture(stringify!($name), &[("seq.md", &root), ("x.md", "x\n")]);
+            let fixture = fixture(stringify!($name), &[("seq.yaml", &root), ("x.md", "x\n")]);
             let path = fixture.cwd().join($file);
             for key in ["setup", "project"] {
                 fs::write(&path, $source.replace("FIELD", key)).unwrap();
-                let (code, envelope) = check_json(&fixture, "seq.md");
+                let (code, envelope) = check_json(&fixture, "seq.yaml");
                 let findings = findings(&envelope);
                 if key == "setup" {
                     assert_eq!(code, Some(2), "{envelope:#}");
@@ -731,9 +748,9 @@ macro_rules! closed_reference_case {
     ($name:ident, $file:literal, $executable:literal, $reference:literal, $source:literal, $line:literal, $column:literal) => {
         #[test]
         fn $name() {
-            let root = format!("---\nagent: goose\nsequence:\n  - name: outer\n    {}: {}\n---\n", $executable, $reference);
-            let fixture = fixture(stringify!($name), &[("seq.md", &root), ("x.md", "x\n"), ($file, $source)]);
-            let (code, envelope) = check_json(&fixture, "seq.md");
+            let root = format!("kind: sequence\nagent: goose\nsequence:\n  - name: outer\n    {}: {}\n", $executable, $reference);
+            let fixture = fixture(stringify!($name), &[("seq.yaml", &root), ("x.md", "x\n"), ($file, $source)]);
+            let (code, envelope) = check_json(&fixture, "seq.yaml");
             let key_rows = findings(&envelope);
             assert_eq!(code, Some(2), "{envelope:#}");
             assert_eq!(key_rows.len(), 1, "{envelope:#}");
@@ -742,7 +759,7 @@ macro_rules! closed_reference_case {
             assert_eq!(key_rows[0].hint.as_deref(), Some(WTH_HINT));
 
             fs::write(fixture.cwd().join($file), $source.replace("wth", "with")).unwrap();
-            let (code, envelope) = check_json(&fixture, "seq.md");
+            let (code, envelope) = check_json(&fixture, "seq.yaml");
             assert_eq!(code, Some(0), "{envelope:#}");
             assert!(findings(&envelope).is_empty(), "{envelope:#}");
         }
@@ -772,13 +789,13 @@ macro_rules! markdown_closed_reference {
             use super::*;
 
             fn setup(source: &str) -> CliProcessFixture {
-                fixture(stringify!($role), &[("seq.md", $root), ("x.md", "x\n"), ("child.md", source)])
+                fixture(stringify!($role), &[("seq.yaml", $root), ("x.md", "x\n"), ("child.md", source)])
             }
 
             #[test]
             fn aggregates_independent_typos() {
                 let fixture = setup($source);
-                let (code, envelope) = check_json(&fixture, "seq.md");
+                let (code, envelope) = check_json(&fixture, "seq.yaml");
                 let key_rows = findings(&envelope);
                 assert_eq!(code, Some(2), "{envelope:#}");
                 assert_eq!(key_rows.len(), 1, "{envelope:#}");
@@ -793,7 +810,7 @@ macro_rules! markdown_closed_reference {
             #[test]
             fn one_correction_clears_only_its_key() {
                 let fixture = setup(&$source.replace("whem", "when"));
-                let (code, envelope) = check_json(&fixture, "seq.md");
+                let (code, envelope) = check_json(&fixture, "seq.yaml");
                 let key_rows = findings(&envelope);
                 assert_eq!(code, Some(2), "{envelope:#}");
                 assert_eq!(key_rows.len(), 1, "{envelope:#}");
@@ -806,7 +823,7 @@ macro_rules! markdown_closed_reference {
             #[test]
             fn corrected_keys_are_clean() {
                 let fixture = setup(&$source.replace("whem", "when").replace("wth", "with"));
-                let (code, envelope) = check_json(&fixture, "seq.md");
+                let (code, envelope) = check_json(&fixture, "seq.yaml");
                 assert_eq!(code, Some(0), "{envelope:#}");
                 assert!(findings(&envelope).is_empty(), "{envelope:#}");
             }
@@ -821,7 +838,7 @@ macro_rules! markdown_closed_reference {
                 let marker = fixture.cwd().join("launched.log");
                 let run = || {
                     fixture.command().env("NO_COLOR", "1").env("PROVIDER_MARKER", &marker)
-                        .args(["sequence", "seq.md"]).output().unwrap()
+                        .args(["sequence", "seq.yaml"]).output().unwrap()
                 };
 
                 let stopped = run();
@@ -845,17 +862,17 @@ macro_rules! markdown_closed_reference {
 
 markdown_closed_reference!(
     markdown_task_keys,
-    "---\nagent: goose\nsequence: [{name: outer, task: ./child.md}]\n---\n",
+    "kind: sequence\nagent: goose\nsequence: [{name: outer, task: ./child.md}]\n",
     MARKDOWN_TASK_KEYS, 5, 1, ["outer@sequence[0]"]
 );
 markdown_closed_reference!(
     markdown_group_keys,
-    "---\nagent: goose\nsequence: [{name: outer, group: ./child.md}]\n---\n",
+    "kind: sequence\nagent: goose\nsequence: [{name: outer, group: ./child.md}]\n",
     MARKDOWN_GROUP_KEYS, 6, 5, ["outer@sequence[0]", "leg@tasks[0].whem"]
 );
 markdown_closed_reference!(
     markdown_catalog_keys,
-    "---\nagent: goose\nsequence: [{name: outer, group: picked@./child.md}]\n---\n",
+    "kind: sequence\nagent: goose\nsequence: [{name: outer, group: picked@./child.md}]\n",
     MARKDOWN_CATALOG_KEYS, 11, 9, ["outer@sequence[0]", "leg@groups[1].tasks[0].whem"]
 );
 
@@ -863,11 +880,11 @@ markdown_closed_reference!(
 fn markdown_task_removal_uses_the_shared_replacement_at_its_key() {
     let child = "---\nkind: task\nprompt: ./x.md\nsetup: null\n---\n";
     let fixture = fixture("markdown-task-removal", &[
-        ("seq.md", "---\nagent: goose\nsequence: [{name: outer, task: ./child.md}]\n---\n"),
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence: [{name: outer, task: ./child.md}]\n"),
         ("child.md", child),
         ("x.md", "x\n"),
     ]);
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     let key_rows = findings(&envelope);
     assert_eq!(code, Some(2), "{envelope:#}");
     assert_eq!(key_rows.len(), 1, "{envelope:#}");
@@ -882,9 +899,9 @@ macro_rules! markdown_group_capacity {
             use super::*;
 
             fn check(child: &str) -> (Option<i32>, Vec<Row>) {
-                let root = format!("---\nagent: goose\nsequence: [{{name: outer, group: {}}}]\n---\n", $reference);
-                let fixture = fixture(stringify!($role), &[("seq.md", &root), ("x.md", "x\n"), ("child.md", child)]);
-                let (code, envelope) = check_json(&fixture, "seq.md");
+                let root = format!("kind: sequence\nagent: goose\nsequence: [{{name: outer, group: {}}}]\n", $reference);
+                let fixture = fixture(stringify!($role), &[("seq.yaml", &root), ("x.md", "x\n"), ("child.md", child)]);
+                let (code, envelope) = check_json(&fixture, "seq.yaml");
                 (code, findings(&envelope))
             }
 
@@ -946,11 +963,11 @@ markdown_group_capacity!(
 #[test]
 fn markdown_task_container_schema_cannot_admit_a_task_key() {
     let fixture = fixture("markdown-task-container-schema", &[
-        ("seq.md", "---\nagent: goose\nsequence: [{name: outer, task: ./child.md}]\n---\n"),
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence: [{name: outer, task: ./child.md}]\n"),
         ("child.md", "---\nkind: task\nname: child\n$schema:\n    wth: object\nsequence:\n    - name: ask\n      prompt: ./x.md\nwth: {}\n---\n"),
         ("x.md", "x\n"),
     ]);
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     let key_rows = findings(&envelope);
     assert_eq!(code, Some(2), "{envelope:#}");
     assert_eq!(key_rows.len(), 1, "{envelope:#}");
@@ -962,11 +979,11 @@ fn markdown_task_container_schema_cannot_admit_a_task_key() {
 #[test]
 fn markdown_task_container_schema_remains_a_legal_task_field() {
     let fixture = fixture("markdown-task-container-schema-control", &[
-        ("seq.md", "---\nagent: goose\nsequence: [{name: outer, task: ./child.md}]\n---\n"),
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence: [{name: outer, task: ./child.md}]\n"),
         ("child.md", "---\nkind: task\nname: child\n$schema: {wth: object}\nsequence: [{name: ask, prompt: ./x.md}]\n---\n"),
         ("x.md", "x\n"),
     ]);
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(0), "{envelope:#}");
     assert!(findings(&envelope).is_empty(), "{envelope:#}");
 }
@@ -974,11 +991,11 @@ fn markdown_task_container_schema_remains_a_legal_task_field() {
 #[test]
 fn markdown_group_schema_cannot_admit_a_group_key() {
     let fixture = fixture("markdown-group-schema", &[
-        ("seq.md", "---\nagent: goose\nsequence: [{name: outer, group: ./child.md}]\n---\n"),
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence: [{name: outer, group: ./child.md}]\n"),
         ("child.md", "---\nkind: group\nmax_paralel: 2\n$schema:\n    max_paralel: number\ntasks: [{name: leg, prompt: ./x.md}]\n---\n"),
         ("x.md", "x\n"),
     ]);
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     let key_rows = findings(&envelope);
     assert_eq!(code, Some(2), "{envelope:#}");
     assert_eq!(key_rows.len(), 2, "{envelope:#}");
@@ -991,11 +1008,11 @@ fn markdown_group_schema_cannot_admit_a_group_key() {
 #[test]
 fn markdown_catalog_schema_key_does_not_close_open_root_data() {
     let fixture = fixture("markdown-catalog-schema", &[
-        ("seq.md", "---\nagent: goose\nsequence: [{name: outer, group: picked@./child.md}]\n---\n"),
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence: [{name: outer, group: picked@./child.md}]\n"),
         ("child.md", "---\nkind: group-catalog\nowner: docs\n$schema: {owner: number}\ngroups: [{name: picked, tasks: [{name: leg, prompt: ./x.md}]}]\n---\n"),
         ("x.md", "x\n"),
     ]);
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(0), "{envelope:#}");
     assert!(findings(&envelope).is_empty(), "{envelope:#}");
 }
@@ -1003,11 +1020,11 @@ fn markdown_catalog_schema_key_does_not_close_open_root_data() {
 #[test]
 fn a_closed_json5_group_uses_the_shared_removal_replacement() {
     let fixture = fixture("keys-removed-group", &[
-        ("seq.md", "---\nagent: goose\nsequence: [{name: outer, group: ./group.json5}]\n---\n"),
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence: [{name: outer, group: ./group.json5}]\n"),
         ("group.json5", "{kind: 'group',\n execution: 'serial', tasks: [{name: 'leg', prompt: './x.md',}],}\n"),
         ("x.md", "x\n"),
     ]);
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
     assert_eq!(key_rows.len(), 1, "{envelope:#}");
@@ -1017,7 +1034,7 @@ fn a_closed_json5_group_uses_the_shared_removal_replacement() {
 
     fs::write(fixture.cwd().join("group.json5"),
         "{kind: 'group', max_parallel: 1, tasks: [{name: 'leg', prompt: './x.md',}],}\n").unwrap();
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(0), "{envelope:#}");
     assert!(findings(&envelope).is_empty(), "{envelope:#}");
 }
@@ -1026,7 +1043,7 @@ fn a_closed_json5_group_uses_the_shared_removal_replacement() {
 #[test]
 fn whole_file_root_advice_reaches_human_dry_run_and_live_reports() {
     let fixture = fixture("keys-live-reference", &[
-        ("seq.md", &root_reference("./steps.yaml")),
+        ("seq.yaml", &root_reference("./steps.yaml")),
         ("steps.yaml", "kind: sequence\nsequence:\n  - {name: ask, prompt: ./x.md, wth: {}}\n"),
         ("x.md", "x\n"),
     ]);
@@ -1036,7 +1053,7 @@ fn whole_file_root_advice_reaches_human_dry_run_and_live_reports() {
     let marker = fixture.cwd().join("launched.log");
     let run = |args: &[&str]| {
         fixture.command().env("NO_COLOR", "1").env("PROVIDER_MARKER", &marker)
-            .args(["sequence", "seq.md"]).args(args).output().unwrap()
+            .args(["sequence", "seq.yaml"]).args(args).output().unwrap()
     };
     let dry = run(&["--dry-run"]);
     let dry_text = String::from_utf8_lossy(&dry.stderr);
@@ -1064,10 +1081,10 @@ fn whole_file_root_advice_reaches_human_dry_run_and_live_reports() {
 #[test]
 fn an_unresolved_catalog_reference_does_not_own_other_entries() {
     let fixture = fixture("keys-missing-catalog-entry", &[
-        ("seq.md", "---\nsequence: [{name: outer, group: missing@./catalog.json5}]\n---\n"),
+        ("seq.yaml", "kind: sequence\nsequence: [{name: outer, group: missing@./catalog.json5}]\n"),
         ("catalog.json5", "{kind: 'group-catalog', groups: [{name: 'other', execution: 'serial', tasks: [{name: 'leg', prompt: './x.md', wth: {}}]}]}"),
     ]);
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
     assert_eq!(key_rows.len(), 1, "{envelope:#}");
@@ -1077,10 +1094,10 @@ fn an_unresolved_catalog_reference_does_not_own_other_entries() {
 #[test]
 fn an_unresolved_markdown_catalog_reference_does_not_own_other_entries() {
     let fixture = fixture("markdown-missing-catalog-entry", &[
-        ("seq.md", "---\nsequence: [{name: outer, group: missing@./child.md}]\n---\n"),
+        ("seq.yaml", "kind: sequence\nsequence: [{name: outer, group: missing@./child.md}]\n"),
         ("child.md", MARKDOWN_CATALOG_KEYS),
     ]);
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
     assert_eq!(key_rows.len(), 1, "{envelope:#}");
@@ -1090,10 +1107,10 @@ fn an_unresolved_markdown_catalog_reference_does_not_own_other_entries() {
 #[test]
 fn a_schema_key_only_covers_a_parser_refusal_at_the_same_authored_path() {
     let fixture = fixture("keys-parser-dedup-scope", &[
-        ("seq.md", "---\nsequence:\n  - {name: first, sequence: './steps.yaml -> first'}\n  - {name: second, sequence: './steps.yaml -> second::map(retired, setup)'}\n---\n"),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - {name: first, sequence: './steps.yaml -> first'}\n  - {name: second, sequence: './steps.yaml -> second::map(retired, setup)'}\n"),
         ("steps.yaml", "first: [{name: real, setup: {}}]\nsecond: [{name: mapped, retired: {}}]\n"),
     ]);
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
     assert_eq!(key_rows.len(), 2, "{envelope:#}");
@@ -1110,11 +1127,11 @@ referenced_key_case!(offset_brackets_are_literal_mapping_keys, "steps.yaml",
 #[test]
 fn an_independent_root_refusal_keeps_authored_key_advice_without_a_preview() {
     let fixture = fixture("keys-root-refusal", &[
-        ("seq.md", &root_reference("./steps.yaml")),
+        ("seq.yaml", &root_reference("./steps.yaml")),
         ("steps.yaml", "kind: sequence\nwhen: 'true'\nsequence:\n  - name: s\n    prompt: ./x.md\n    wth: {}\n"),
         ("x.md", "A prompt the unread plan cannot preview.\n"),
     ]);
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
     assert!(key_rows.iter().any(|row| row.message.contains("guard")), "{envelope:#}");
@@ -1126,7 +1143,7 @@ fn an_independent_root_refusal_keeps_authored_key_advice_without_a_preview() {
 #[test]
 fn a_consumed_authored_key_supplies_the_prompt_without_unsafe_advice() {
     let fixture = fixture("keys-map-live", &[
-        ("seq.md", &nested_reference("./steps.yaml -> sequence::map(wth, with)")),
+        ("seq.yaml", &nested_reference("./steps.yaml -> sequence::map(wth, with)")),
         ("steps.yaml", "kind: sequence\nsequence:\n  - {name: ask, prompt: ./x.md, wth: {topic: safe}}\n"),
         ("x.md", "---\n$schema:\n  topic: string(required)\n---\nTopic is {{ topic }}.\n"),
     ]);
@@ -1135,7 +1152,7 @@ fn a_consumed_authored_key_supplies_the_prompt_without_unsafe_advice() {
     fs::copy(biscuit_test_harness::bin_exe!("claudine-fake-goose"), goose).unwrap();
     let marker = fixture.cwd().join("launched.log");
     let command = |args: &[&str]| fixture.command().env("NO_COLOR", "1").env("PROVIDER_MARKER", &marker)
-        .args(["sequence", "seq.md"]).args(args).output().unwrap();
+        .args(["sequence", "seq.yaml"]).args(args).output().unwrap();
 
     let dry = command(&["--dry-run"]);
     assert!(dry.status.success(), "{}", String::from_utf8_lossy(&dry.stderr));
@@ -1152,7 +1169,7 @@ fn a_consumed_authored_key_supplies_the_prompt_without_unsafe_advice() {
 #[test]
 fn a_command_backed_list_remains_unchecked_and_passive() {
     let fixture = fixture("keys-command-list", &[
-        ("seq.md", "---\nsequence: '$(echo unexpected > marker)'\n---\n"),
+        ("seq.md", "---\nsequence: '$(echo unexpected > marker)'\n---\nStep {{ seq.name }}.\n"),
     ]);
     let (code, envelope) = check_json(&fixture, "seq.md");
     assert_eq!(code, Some(0), "{envelope:#}");
@@ -1164,11 +1181,11 @@ fn a_command_backed_list_remains_unchecked_and_passive() {
 #[test]
 fn a_closed_leg_inside_a_selected_row_keeps_its_authored_path() {
     let fixture = fixture("keys-selected-leg", &[
-        ("seq.md", &root_reference("./steps.yaml -> rows[1]")),
+        ("seq.yaml", &root_reference("./steps.yaml -> rows[1]")),
         ("steps.yaml", "rows[1]:\n  - name: group\n    group:\n      tasks:\n        - name: leg\n          prompt: ./x.md\n          whem: 'true'\n"),
         ("x.md", "x\n"),
     ]);
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     assert_eq!(findings(&envelope), vec![
         whem(at("steps.yaml", 7, 11), &["group@rows[1][0]", "leg@rows[1][0].group.tasks[0].whem"]),
@@ -1178,10 +1195,10 @@ fn a_closed_leg_inside_a_selected_row_keeps_its_authored_path() {
 #[test]
 fn a_parser_refusal_is_not_covered_by_another_use_of_the_same_authored_row() {
     let fixture = fixture("keys-parser-dedup-occurrence", &[
-        ("seq.md", "---\nsequence:\n  - {name: first, sequence: './steps.yaml -> rows'}\n  - {name: second, sequence: './steps.yaml -> rows::map(retired, setup)'}\n---\n"),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - {name: first, sequence: './steps.yaml -> rows'}\n  - {name: second, sequence: './steps.yaml -> rows::map(retired, setup)'}\n"),
         ("steps.yaml", "rows: [{name: selected, setup: {}, retired: {source: replacement}}]\n"),
     ]);
-    let (code, envelope) = check_json(&fixture, "seq.md");
+    let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
     assert_eq!(key_rows.len(), 2, "{envelope:#}");
@@ -1204,7 +1221,7 @@ fn indexed_report(fixture: &CliProcessFixture) -> (Vec<Row>, Vec<String>) {
     let preparations = fixture.cwd().join("position-preparations");
     let output = fixture.command()
         .env("CLAUDINE_TEST_POSITION_PREPARATIONS", &preparations)
-        .args(["sequence", "seq.md", "--dry-run", "--json"])
+        .args(["sequence", "seq.yaml", "--dry-run", "--json"])
         .output().unwrap();
     let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(2), "{envelope:#}");
@@ -1217,9 +1234,9 @@ fn indexed_report(fixture: &CliProcessFixture) -> (Vec<Row>, Vec<String>) {
 #[cfg(feature = "test-fixtures")]
 #[test]
 fn selected_json5_reuses_a_position_index_across_rows_and_occurrences() {
-    let root = "---\nagent: goose\nsequence:\n  - {name: first, sequence: './rows.json5'}\n  - {name: again, sequence: './rows.json5'}\n  - {name: other, sequence: './other.json5'}\n---\n";
+    let root = "kind: sequence\nagent: goose\nsequence:\n  - {name: first, sequence: './rows.json5'}\n  - {name: again, sequence: './rows.json5'}\n  - {name: other, sequence: './other.json5'}\n";
     let files = [
-        ("seq.md", root),
+        ("seq.yaml", root),
         ("rows.json5", "// file comment\r\n[\r\n  {name: 'one', prompt: './x.md', wth: {}},\r\n  {name: 'two', prompt: './x.md', wth: {}},\r\n  {name: 'clean', prompt: './x.md', project: {}},\r\n]\r\n"),
         ("other.json5", "[\n  {name: 'three', prompt: './x.md', wth: {}},\n]\n"),
         ("x.md", "x\n"),
@@ -1241,9 +1258,9 @@ fn selected_json5_reuses_a_position_index_across_rows_and_occurrences() {
 #[cfg(feature = "test-fixtures")]
 #[test]
 fn formal_and_selected_yaml_share_authored_positions() {
-    let root = "---\nagent: goose\nsequence:\n  - {name: formal, sequence: './child.yaml'}\n  - {name: selected, sequence: './child.yaml -> rows'}\n---\n";
+    let root = "kind: sequence\nagent: goose\nsequence:\n  - {name: formal, sequence: './child.yaml'}\n  - {name: selected, sequence: './child.yaml -> rows'}\n";
     let child = "kind: sequence\nsequence:\n  - name: one\n    prompt: ./x.md\n    wth: {}\nrows:\n  - name: two\n    prompt: ./x.md\n    wth: {}\n";
-    let fixture = fixture("batched-yaml-diagnostic-positions", &[("seq.md", root), ("child.yaml", child), ("x.md", "x\n")]);
+    let fixture = fixture("batched-yaml-diagnostic-positions", &[("seq.yaml", root), ("child.yaml", child), ("x.md", "x\n")]);
     let (rows, prepared) = indexed_report(&fixture);
     assert_eq!(rows, [
         wth(at("child.yaml", 5, 5), &["formal@sequence[0]", "one@sequence[0].wth"]),
@@ -1258,15 +1275,15 @@ referenced_key_case!(line_delimited_uses_the_readers_admitted_records, "steps.nd
 
 #[cfg(feature = "test-fixtures")]
 #[test]
-fn formal_and_selected_markdown_share_authored_positions() {
-    let root = "---\nagent: goose\nsequence:\n  - {name: formal, sequence: './child.md'}\n  - {name: selected, sequence: './child.md -> rows'}\n---\n";
-    let child = "---\nkind: sequence\nsequence:\n  - name: one\n    prompt: ./x.md\n    wth: {}\nrows:\n  - name: two\n    prompt: ./x.md\n    wth: {}\n---\n";
-    let fixture = fixture("batched-markdown-diagnostic-positions", &[("seq.md", root), ("child.md", child), ("x.md", "x\n")]);
+fn state_and_selected_markdown_share_authored_positions() {
+    let root = "kind: sequence\nagent: goose\nsequence:\n  - {name: formal, sequence: './child.md'}\n  - {name: selected, sequence: './child.md -> rows'}\n";
+    let child = "---\nkind: sequence\nsequence:\n  - name: one\n    prompt: ./x.md\n    wth: {}\nrows:\n  - name: two\n    prompt: ./x.md\n    wth: {}\n---\nState body.\n";
+    let fixture = fixture("batched-markdown-diagnostic-positions", &[("seq.yaml", root), ("child.md", child), ("x.md", "x\n")]);
     let (rows, prepared) = indexed_report(&fixture);
-    assert_eq!(rows, [
-        wth(at("child.md", 6, 5), &["formal@sequence[0]", "one@sequence[0].wth"]),
-        wth(at("child.md", 10, 5), &["selected@sequence[1]", "two@rows[0].wth"]),
-    ]);
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    assert_eq!(rows[0].code, "composition.markdown_row_action");
+    assert_eq!(rows[0].at, at("child.md", 5, 5));
+    assert_eq!(rows[1], wth(at("child.md", 10, 5), &["selected@sequence[1]", "two@rows[0].wth"]));
     assert_eq!(prepared.iter().filter(|file| *file == "child.md").count(), 1, "{prepared:?}");
 }
 
@@ -1293,16 +1310,16 @@ fn selected_reference_locates_its_operand(
     #[case] file: &str, #[case] data: &str, #[case] line: u64, #[case] column: u64,
 ) {
     let root = root_reference(&format!("./{file} -> batch[0]::map(candidate, prompt)"));
-    let fixture = fixture("selected-operand", &[("root.md", &root), ("ok.md", "---\nagent: goose\n---\nOkay."), (file, data)]);
+    let fixture = fixture("selected-operand", &[("root.yaml", &root), ("ok.md", "---\nagent: goose\n---\nOkay."), (file, data)]);
     let errors = |document: &str| {
         let (_, report) = check_json(&fixture, document);
         rows(&report).into_iter().filter(|row| row.severity == "error").collect::<Vec<_>>()
     };
-    let before = errors("root.md");
+    let before = errors("root.yaml");
     assert_eq!(before.len(), 1, "{before:?}");
     assert_eq!(before[0].at, at(file, line, column));
     fs::write(fixture.cwd().join(file), data.replace("./missing.md", "./ok.md")).unwrap();
-    assert!(errors("root.md").is_empty());
+    assert!(errors("root.yaml").is_empty());
 }
 
 #[rstest::rstest]
@@ -1334,15 +1351,15 @@ fn selected_sequence_child_keeps_its_authored_advice(#[case] field: &str, #[case
     let reference = format!("./rows{operator}");
     let source = format!("- name: outer\n  alias: label\n  {field}:\n    - name: leg\n      prompt: ./ok.md\n      wth: {{}}\n");
     let fixture = fixture("selected-sequence-child", &[
-        ("root.md", &root_reference(&reference)), ("rows", &source), ("ok.md", "Okay."),
+        ("root.yaml", &root_reference(&reference)), ("rows", &source), ("ok.md", "Okay."),
     ]);
     let trail = format!("leg@[0].{field}[0].wth");
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(2), "{report:#}");
     assert_eq!(findings(&report), [wth(at("rows", 6, 7), &["outer@[0]", &trail])]);
 
     fs::write(fixture.cwd().join("rows"), source.replace("wth", "with")).unwrap();
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(0), "{report:#}");
     assert!(findings(&report).is_empty(), "{report:#}");
 }
@@ -1354,10 +1371,10 @@ fn selected_group_leg_keeps_its_authored_refusal(#[case] field: &str, #[case] op
     let reference = format!("./rows{operator}");
     let source = format!("- name: outer\n  {field}:\n    tasks:\n      - name: leg\n        prompt: ./ok.md\n        wth: {{}}\n");
     let fixture = fixture("selected-group-leg", &[
-        ("root.md", &root_reference(&reference)), ("rows", &source), ("ok.md", "Okay."),
+        ("root.yaml", &root_reference(&reference)), ("rows", &source), ("ok.md", "Okay."),
     ]);
     let trail = format!("leg@[0].{field}.tasks[0].wth");
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(2), "{report:#}");
     assert_eq!(findings(&report), [Row {
         code: "dm.schema.unknown_key".into(),
@@ -1369,7 +1386,7 @@ fn selected_group_leg_keeps_its_authored_refusal(#[case] field: &str, #[case] op
     }]);
 
     fs::write(fixture.cwd().join("rows"), source.replace("wth", "with")).unwrap();
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(0), "{report:#}");
     assert!(findings(&report).is_empty(), "{report:#}");
 }
@@ -1386,9 +1403,9 @@ fn selected_child_removal_names_the_authored_key(
     let reference = format!("./rows{operator}");
     let source = format!("- name: {container}\n{row}");
     let fixture = fixture("selected-child-removal", &[
-        ("root.md", &root_reference(&reference)), ("rows", &source), ("ok.md", "Okay."),
+        ("root.yaml", &root_reference(&reference)), ("rows", &source), ("ok.md", "Okay."),
     ]);
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     let found = findings(&report);
     assert_eq!(code, Some(2), "{report:#}");
     assert_eq!(found.len(), 1, "{report:#}");
@@ -1399,7 +1416,7 @@ fn selected_child_removal_names_the_authored_key(
 
     let corrected = source.lines().filter(|line| !line.contains("setup: null")).collect::<Vec<_>>().join("\n");
     fs::write(fixture.cwd().join("rows"), corrected).unwrap();
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(0), "{report:#}");
     assert!(findings(&report).is_empty(), "{report:#}");
 }
@@ -1408,7 +1425,7 @@ fn selected_child_removal_names_the_authored_key(
 #[test]
 fn live_selected_group_removal_reports_the_authored_key_and_typed_stop() {
     let fixture = CliProcessFixture::named("selected-group-live-removal");
-    fs::write(fixture.cwd().join("root.md"), root_reference("./rows::map(incoming, group)")).unwrap();
+    fs::write(fixture.cwd().join("root.yaml"), root_reference("./rows::map(incoming, group)")).unwrap();
     fs::write(fixture.cwd().join("rows"), "- name: outer\n  incoming:\n    tasks:\n      - name: leg\n        prompt: ./ok.md\n        setup: null\n").unwrap();
     fs::write(fixture.cwd().join("ok.md"), "Okay.").unwrap();
     fixture.seed_user_config();
@@ -1418,7 +1435,7 @@ fn live_selected_group_removal_reports_the_authored_key_and_typed_stop() {
     let output = fixture.command()
         .env("NO_COLOR", "1").env("PROVIDER_MARKER", &marker)
         .env("CLAUDINE_TEST_DIAGNOSTIC_SNAPSHOT", &snapshot)
-        .args(["sequence", "root.md"]).output().unwrap();
+        .args(["sequence", "root.yaml"]).output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     let (report, cause) = stderr.split_once("The run stopped at:").unwrap_or_else(|| panic!("{stderr}"));
@@ -1434,9 +1451,9 @@ fn live_selected_group_removal_reports_the_authored_key_and_typed_stop() {
 fn missing_reference_in_mapped_group_still_points_to_its_supplier() {
     let source = "\"01\":\r\n  - {name: outer, tag: élève, incoming: {tasks: [{name: leg, prompt: ./oks.md}]}}\r\n";
     let fixture = fixture("mapped-group-missing-reference", &[
-        ("root.md", &root_reference("./rows -> 01::map(incoming, group)")), ("rows", source), ("ok.md", "Okay."),
+        ("root.yaml", &root_reference("./rows -> 01::map(incoming, group)")), ("rows", source), ("ok.md", "Okay."),
     ]);
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     let found = findings(&report);
     assert_eq!(code, Some(2), "{report:#}");
     assert_eq!(found.len(), 1, "{report:#}");
@@ -1448,7 +1465,7 @@ fn missing_reference_in_mapped_group_still_points_to_its_supplier() {
     }), "{report:#}");
 
     fs::write(fixture.cwd().join("rows"), source.replace("oks.md", "ok.md")).unwrap();
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(0), "{report:#}");
     assert!(findings(&report).is_empty(), "{report:#}");
 }
@@ -1470,9 +1487,9 @@ fn selected_template_advice_depends_on_which_key_is_read(
     let reference = format!("./rows::{operator}");
     let source = "- alias: parent\n  pick: 0\n  sequence:\n    - name: leg\n      prompt: ./ok.md\n      wth: {label: parent}\n";
     let fixture = fixture("selected-template-child", &[
-        ("root.md", &root_reference(&reference)), ("rows", source), ("ok.md", "Okay."),
+        ("root.yaml", &root_reference(&reference)), ("rows", source), ("ok.md", "Okay."),
     ]);
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     if warn {
         let parent = format!("{name}@[0]");
         assert_eq!(code, Some(2), "{report:#}");
@@ -1483,7 +1500,7 @@ fn selected_template_advice_depends_on_which_key_is_read(
     }
 
     fs::write(fixture.cwd().join("rows"), source.replace("wth", "with")).unwrap();
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(corrected_exit), "{report:#}");
     let found = findings(&report);
     if corrected_exit == 0 {
@@ -1498,14 +1515,14 @@ fn selected_template_advice_depends_on_which_key_is_read(
 fn a_template_may_read_an_unrelated_absent_reserved_field() {
     let source = "- alias: parent\n  prompt: ./ok.md\n  wth: {}\n";
     let fixture = fixture("selected-template-unrelated-absent", &[
-        ("root.md", &root_reference("./rows::template(when || alias)")), ("rows", source), ("ok.md", "Okay."),
+        ("root.yaml", &root_reference("./rows::template(when || alias)")), ("rows", source), ("ok.md", "Okay."),
     ]);
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(2), "{report:#}");
     assert_eq!(findings(&report), [wth(at("rows", 3, 3), &["parent@[0].wth"])]);
 
     fs::write(fixture.cwd().join("rows"), source.replace("wth", "with")).unwrap();
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(0), "{report:#}");
     assert!(findings(&report).is_empty(), "{report:#}");
 }
@@ -1514,9 +1531,9 @@ fn a_template_may_read_an_unrelated_absent_reserved_field() {
 fn a_mapped_group_key_covers_its_containers_parser_refusal() {
     let source = "- name: outer\n  incoming:\n    execution: serial\n    tasks: [{name: leg, prompt: ./ok.md}]\n";
     let fixture = fixture("selected-group-key", &[
-        ("root.md", &root_reference("./rows::map(incoming, group)")), ("rows", source), ("ok.md", "Okay."),
+        ("root.yaml", &root_reference("./rows::map(incoming, group)")), ("rows", source), ("ok.md", "Okay."),
     ]);
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(2), "{report:#}");
     assert_eq!(findings(&report), [Row {
         code: "dm.schema.removed_key".into(),
@@ -1528,7 +1545,7 @@ fn a_mapped_group_key_covers_its_containers_parser_refusal() {
     }]);
 
     fs::write(fixture.cwd().join("rows"), source.replace("    execution: serial\n", "")).unwrap();
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(0), "{report:#}");
     assert!(findings(&report).is_empty(), "{report:#}");
 }
@@ -1537,25 +1554,25 @@ fn a_mapped_group_key_covers_its_containers_parser_refusal() {
 fn selected_key_advice_cannot_replace_the_consumed_map_operand() {
     let source = "- name: outer\n  prompt: ./ok.md\n  with: {}\n  wth: {}\n";
     let fixture = fixture("selected-replacement-collision", &[
-        ("root.md", &root_reference("./rows::map(with, alias)")), ("rows", source), ("ok.md", "Okay."),
+        ("root.yaml", &root_reference("./rows::map(with, alias)")), ("rows", source), ("ok.md", "Okay."),
     ]);
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(0), "{report:#}");
     assert!(findings(&report).is_empty(), "{report:#}");
 
-    fs::write(fixture.cwd().join("root.md"), root_reference("./rows::map(alternate, alias)")).unwrap();
+    fs::write(fixture.cwd().join("root.yaml"), root_reference("./rows::map(alternate, alias)")).unwrap();
     fs::write(fixture.cwd().join("rows"), source.replace("  with:", "  alternate:")).unwrap();
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(2), "{report:#}");
     assert_eq!(findings(&report), [wth(at("rows", 4, 3), &["outer@[0].wth"])]);
 }
 
 #[test]
 fn selected_numeric_supplier_keys_preserve_the_authored_path_per_occurrence() {
-    let root = "---\nagent: goose\nsequence:\n  - {name: first, sequence: './rows -> rows[1]::map(01, sequence)'}\n  - {name: again, sequence: './rows -> rows[1]::map(01, sequence)'}\n---\n";
+    let root = "kind: sequence\nagent: goose\nsequence:\n  - {name: first, sequence: './rows -> rows[1]::map(01, sequence)'}\n  - {name: again, sequence: './rows -> rows[1]::map(01, sequence)'}\n";
     let source = "rows[1]:\n  - name: outer\n    '01':\n      - name: leg\n        prompt: ./ok.md\n        wth: {}\n";
-    let fixture = fixture("selected-numeric-supplier-key", &[("root.md", root), ("rows", source), ("ok.md", "Okay.")]);
-    let (code, report) = check_json(&fixture, "root.md");
+    let fixture = fixture("selected-numeric-supplier-key", &[("root.yaml", root), ("rows", source), ("ok.md", "Okay.")]);
+    let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(2), "{report:#}");
     assert_eq!(findings(&report), [
         wth(at("rows", 6, 9), &["first@sequence[0]", "outer@rows[1][0]", "leg@rows[1][0].01[0].wth"]),
@@ -1563,7 +1580,7 @@ fn selected_numeric_supplier_keys_preserve_the_authored_path_per_occurrence() {
     ]);
 
     fs::write(fixture.cwd().join("rows"), source.replace("wth", "with")).unwrap();
-    let (code, report) = check_json(&fixture, "root.md");
+    let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(0), "{report:#}");
     assert!(findings(&report).is_empty(), "{report:#}");
 }

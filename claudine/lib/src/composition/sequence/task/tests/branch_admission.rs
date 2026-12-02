@@ -158,7 +158,7 @@ fn run_with(
     let dir = TempDir::new().unwrap();
     let mut keys = frontmatter.to_vec();
     keys.push(("sequence", json!([step])));
-    let source = write_source(dir.path(), "seq.md", &keys, "Body.\n");
+    let source = write_sequence_fixture(dir.path(), "seq.yaml", &keys);
     let fixture = Fixture::build(dir, &source).unwrap();
     let recorder = Recorder::default();
     let fake = FakeTaskShell::default();

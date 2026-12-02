@@ -63,7 +63,7 @@ struct Run {
     runtime: Arc<RuntimeState>,
 }
 
-/// Run the one-step sequence `seq.md` holding `step`, editing `edited` (a
+/// Run the one-step sequence `seq.yaml` holding `step`, editing `edited` (a
 /// file in the fixture directory) when the `edit` child runs. `files` are
 /// written beside it first.
 fn run(files: &[(&str, Value)], step: Value, edited: &str, from: &str, to: &str) -> Run {
@@ -96,14 +96,14 @@ fn assert_refused_before_initialize(run: &Run) {
 
 #[test]
 fn a_check_tightened_by_an_earlier_sibling_refuses_the_container_before_initialize() {
-    let run = run(&[], outer(json!([write_rank(), edit(), checked(LOOSE)])), "seq.md", LOOSE, TIGHT);
+    let run = run(&[], outer(json!([write_rank(), edit(), checked(LOOSE)])), "seq.yaml", LOOSE, TIGHT);
     assert_refused_before_initialize(&run);
 }
 
 #[test]
 fn a_tightened_check_on_a_group_leg_refuses_the_leg_before_initialize() {
     let group = json!({ "name": "legs", "group": { "name": "legs", "tasks": [checked(LOOSE)] } });
-    let run = run(&[], outer(json!([write_rank(), edit(), group])), "seq.md", LOOSE, TIGHT);
+    let run = run(&[], outer(json!([write_rank(), edit(), group])), "seq.yaml", LOOSE, TIGHT);
     // A failed leg withholds its mutations anyway; its events are the proof.
     assert_refused_before_initialize(&run);
 }
@@ -127,7 +127,7 @@ fn a_tightened_check_in_a_referenced_document_refuses_its_child_before_initializ
 
 #[test]
 fn a_check_loosened_by_an_earlier_sibling_admits_the_container() {
-    let run = run(&[], outer(json!([write_rank(), edit(), checked(TIGHT)])), "seq.md", TIGHT, LOOSE);
+    let run = run(&[], outer(json!([write_rank(), edit(), checked(TIGHT)])), "seq.yaml", TIGHT, LOOSE);
     assert!(run.outcome.succeeded(), "{}", failure_message(&run.outcome));
     assert!(run.events.contains(&"notify:inner-initialize".to_string()), "{:?}", run.events);
     assert_eq!(run.runtime.mutations().get("initialized"), Some(&json!(true)));
@@ -135,7 +135,7 @@ fn a_check_loosened_by_an_earlier_sibling_admits_the_container() {
 
 #[test]
 fn an_unchanged_rejecting_check_refuses_the_container_before_initialize() {
-    let run = run(&[], outer(json!([write_rank(), edit(), checked(TIGHT)])), "seq.md", "work", "work");
+    let run = run(&[], outer(json!([write_rank(), edit(), checked(TIGHT)])), "seq.yaml", "work", "work");
     assert_refused_before_initialize(&run);
 }
 
@@ -143,7 +143,7 @@ fn an_unchanged_rejecting_check_refuses_the_container_before_initialize() {
 fn a_false_guard_neither_rereads_nor_judges_the_check() {
     let mut container = checked(LOOSE);
     container["when"] = json!("false");
-    let run = run(&[], outer(json!([write_rank(), edit(), container])), "seq.md", LOOSE, TIGHT);
+    let run = run(&[], outer(json!([write_rank(), edit(), container])), "seq.yaml", LOOSE, TIGHT);
     assert!(run.outcome.succeeded(), "{}", failure_message(&run.outcome));
     assert!(!run.events.iter().any(|event| event.starts_with("notify:inner-")), "{:?}", run.events);
 }
@@ -152,7 +152,7 @@ fn a_false_guard_neither_rereads_nor_judges_the_check() {
 /// error at admission, not a value refusal, and still starts nothing.
 #[test]
 fn an_edited_malformed_declaration_is_a_declaration_error_at_admission() {
-    let run = run(&[], outer(json!([write_rank(), edit(), checked(LOOSE)])), "seq.md",
+    let run = run(&[], outer(json!([write_rank(), edit(), checked(LOOSE)])), "seq.yaml",
         &format!(r#"{{"rank":"{LOOSE}"}}"#), "[]");
     assert!(!run.outcome.succeeded());
     let message = failure_message(&run.outcome);
@@ -170,7 +170,7 @@ fn admission_prepares_only_an_edited_declaration() {
     use crate::work_counters::{Work, snapshot};
     for (from, to, preparations) in [("work", "work", 0), (LOOSE, TIGHT, 1)] {
         let before = snapshot();
-        let run = run(&[], outer(json!([write_rank(), edit(), checked(LOOSE)])), "seq.md", from, to);
+        let run = run(&[], outer(json!([write_rank(), edit(), checked(LOOSE)])), "seq.yaml", from, to);
         let work = snapshot().since(&before);
         // `Fixture::build` prepared the frozen check once.
         assert_eq!(work.get(Work::SequenceSchemaPrepare), 1 + preparations, "{from} -> {to}: {}", failure_message(&run.outcome));
@@ -184,7 +184,7 @@ fn admission_prepares_only_an_edited_declaration() {
 fn the_first_start_still_judges_what_initialize_wrote() {
     let mut container = checked(LOOSE);
     container["initialize"] = json!([{ "notify": "inner-initialize" }, { "set": { "rank": -1 } }]);
-    let run = run(&[], outer(json!([write_rank(), edit(), container])), "seq.md", "work", "work");
+    let run = run(&[], outer(json!([write_rank(), edit(), container])), "seq.yaml", "work", "work");
     assert!(!run.outcome.succeeded());
     let message = failure_message(&run.outcome);
     assert!(message.contains("failed its `$schema` check at `/rank`") || message.contains("at `rank`"), "{message}");

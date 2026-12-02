@@ -86,8 +86,8 @@ fn a_step_declaring_two_executables_names_both_fields() {
     let workspace = CliProcessFixture::named("sequence-errors-cli");
     let doc = write(
         &workspace,
-        "two.md",
-        "---\nsequence:\n  - name: alpha\n    shell: echo hi\n    prompt: other.md\n---\nBody\n",
+        "two.yaml",
+        "kind: sequence\nsequence:\n  - name: alpha\n    shell: echo hi\n    prompt: other.md\n",
     );
 
     let stderr = run_and_flatten(&workspace, &doc, &[]);
@@ -145,8 +145,8 @@ fn a_task_field_meaningless_for_the_executable_is_rejected() {
     // mistake.
     let doc = write(
         &workspace,
-        "field.md",
-        "---\nsequence:\n  - name: alpha\n    shell: echo hi\n    with:\n      topic: x\n---\nBody\n",
+        "field.yaml",
+        "kind: sequence\nsequence:\n  - name: alpha\n    shell: echo hi\n    with:\n      topic: x\n",
     );
 
     let stderr = run_and_flatten(&workspace, &doc, &[]);
@@ -163,7 +163,7 @@ fn assert_malformed_task_with(name: &str, with: &str, says: &str) {
     let doc = write(
         &workspace,
         name,
-        &format!("---\nsequence:\n  - name: beta\n    prompt: child.md\n    with: {with}\n---\nBody\n"),
+        &format!("kind: sequence\nsequence:\n  - name: beta\n    prompt: child.md\n    with: {with}\n"),
     );
     let stderr = run_and_flatten(&workspace, &doc, &[]);
     assert!(stderr.contains(says), "{name}: stderr:\n{stderr}");
@@ -395,8 +395,8 @@ fn removed_serial_execution_names_the_sequence_replacement() {
     let workspace = CliProcessFixture::named("sequence-errors-cli");
     let doc = write(
         &workspace,
-        "mp-serial.md",
-        "---\nsequence:\n  - name: g\n    group:\n      name: G\n      execution: serial\n      max_parallel: 2\n      tasks:\n        - name: member\n          shell: echo hi\n---\nBody\n",
+        "mp-serial.yaml",
+        "kind: sequence\nsequence:\n  - name: g\n    group:\n      name: G\n      execution: serial\n      max_parallel: 2\n      tasks:\n        - name: member\n          shell: echo hi\n",
     );
 
     let stderr = run_and_flatten(&workspace, &doc, &[]);
@@ -411,8 +411,8 @@ fn removed_parallel_execution_names_the_implicit_concurrency_replacement() {
     let workspace = CliProcessFixture::named("sequence-errors-cli");
     let doc = write(
         &workspace,
-        "parallel.md",
-        "---\nsequence:\n  - name: g\n    group:\n      name: G\n      execution: parallel\n      tasks:\n        - name: member\n          shell: echo hi > ran.txt\n---\nBody\n",
+        "parallel.yaml",
+        "kind: sequence\nsequence:\n  - name: g\n    group:\n      name: G\n      execution: parallel\n      tasks:\n        - name: member\n          shell: echo hi > ran.txt\n",
     );
     let stderr = run_and_flatten(&workspace, &doc, &[]);
     assert!(stderr.contains("removed") && stderr.contains("execution") && stderr.contains("omit"), "{stderr}");
@@ -424,8 +424,8 @@ fn max_parallel_below_one_is_rejected() {
     let workspace = CliProcessFixture::named("sequence-errors-cli");
     let doc = write(
         &workspace,
-        "mp-zero.md",
-        "---\nsequence:\n  - name: g\n    group:\n      name: G\n      max_parallel: 0\n      tasks:\n        - name: member\n          shell: echo hi\n---\nBody\n",
+        "mp-zero.yaml",
+        "kind: sequence\nsequence:\n  - name: g\n    group:\n      name: G\n      max_parallel: 0\n      tasks:\n        - name: member\n          shell: echo hi\n",
     );
 
     let stderr = run_and_flatten(&workspace, &doc, &[]);
@@ -440,8 +440,8 @@ fn a_group_with_no_tasks_is_rejected() {
     let workspace = CliProcessFixture::named("sequence-errors-cli");
     let doc = write(
         &workspace,
-        "g-empty.md",
-        "---\nsequence:\n  - name: g\n    group:\n      name: G\n      tasks: []\n---\nBody\n",
+        "g-empty.yaml",
+        "kind: sequence\nsequence:\n  - name: g\n    group:\n      name: G\n      tasks: []\n",
     );
 
     let stderr = run_and_flatten(&workspace, &doc, &[]);
@@ -456,8 +456,8 @@ fn a_named_group_nested_inside_a_group_passes_preflight() {
     let workspace = CliProcessFixture::named("sequence-errors-cli");
     let doc = write(
         &workspace,
-        "g-nested.md",
-        "---\nsequence:\n  - name: g\n    group:\n      name: Outer\n      tasks:\n        - name: inner\n          group:\n            name: Inner\n            tasks:\n              - name: member\n                shell: echo hi\n---\nBody\n",
+        "g-nested.yaml",
+        "kind: sequence\nsequence:\n  - name: g\n    group:\n      name: Outer\n      tasks:\n        - name: inner\n          group:\n            name: Inner\n            tasks:\n              - name: member\n                shell: echo hi\n",
     );
 
     let output = workspace.command().args(["sequence", "--dry-run", "--yolo", doc.to_str().unwrap()]).assert().success().get_output().clone();
@@ -474,8 +474,8 @@ fn a_catalog_reference_to_an_undefined_group_lists_what_is_available() {
     );
     let doc = write(
         &workspace,
-        "cat.md",
-        "---\nsequence:\n  - name: g\n    group: ship@catalog.yaml\n---\nBody\n",
+        "cat.yaml",
+        "kind: sequence\nsequence:\n  - name: g\n    group: ship@catalog.yaml\n",
     );
 
     let stderr = run_and_flatten(&workspace, &doc, &[]);
@@ -515,18 +515,18 @@ fn a_group_document_cannot_be_executed_directly() {
 }
 
 #[test]
-fn a_nested_sequence_prompt_document_is_rejected() {
+fn an_explicit_compose_task_refuses_a_markdown_sequence() {
     let workspace = CliProcessFixture::named("sequence-errors-cli");
     write(&workspace, "inner.md", "---\nsequence:\n  - one\n---\nInner.\n");
     let doc = write(
         &workspace,
-        "seq.md",
-        "---\nsequence:\n  - name: one\n    prompt: inner.md\n---\nBody.\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: one\n    compose: inner.md\n",
     );
 
     let stderr = run_and_flatten(&workspace, &doc, &[]);
     assert!(
-        stderr.contains("prompt task") && stderr.contains("sequence:"),
+        stderr.contains("operation does not match") && stderr.contains("sequence:"),
         "stderr:\n{stderr}"
     );
 }
@@ -538,8 +538,8 @@ fn a_reference_cycle_reports_every_hop() {
     write(&workspace, "b.yaml", "kind: task\ntask: a.yaml\n");
     let doc = write(
         &workspace,
-        "seq.md",
-        "---\nsequence:\n  - name: one\n    task: a.yaml\n---\nBody.\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: one\n    task: a.yaml\n",
     );
 
     let stderr = run_and_flatten(&workspace, &doc, &[]);
@@ -561,8 +561,8 @@ fn a_shell_command_depending_on_outputs_needs_a_template_approval() {
     // asks for no approval at all, so only a real run observes this.
     let doc = write(
         &workspace,
-        "seq.md",
-        "---\nsequence:\n  - name: one\n    shell: \"echo {{ last(seq.outputs) }}\"\n---\nBody.\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: one\n    shell: \"echo {{ last(seq.outputs) }}\"\n",
     );
 
     let stderr = run_live_and_flatten(&workspace, &doc, &[]);
@@ -578,8 +578,8 @@ fn a_parallel_write_back_collision_is_rejected() {
     write(&workspace, "target.md", "---\nprompt: Write something.\n---\nold\n");
     let doc = write(
         &workspace,
-        "seq.md",
-        "---\nsequence:\n  - name: one\n    group:\n      name: racers\n      tasks:\n        - prompt: target.md\n          name: first\n        - prompt: target.md\n          name: second\n---\nBody.\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: one\n    group:\n      name: racers\n      tasks:\n        - prompt: target.md\n          name: first\n        - prompt: target.md\n          name: second\n",
     );
 
     let stderr = run_and_flatten(&workspace, &doc, &[]);
@@ -605,8 +605,8 @@ fn a_zero_shell_timeout_is_rejected() {
     let workspace = CliProcessFixture::named("sequence-errors-cli");
     let doc = write(
         &workspace,
-        "t-zero.md",
-        "---\nsequence:\n  - name: t\n    shell: printf ok\n    timeout: 0s\n---\nBody\n",
+        "t-zero.yaml",
+        "kind: sequence\nsequence:\n  - name: t\n    shell: printf ok\n    timeout: 0s\n",
     );
 
     let stderr = run_live_and_flatten(&workspace, &doc, &["--yolo"]);
@@ -621,8 +621,8 @@ fn a_unitless_shell_timeout_is_rejected() {
     let workspace = CliProcessFixture::named("sequence-errors-cli");
     let doc = write(
         &workspace,
-        "t-bare.md",
-        "---\nsequence:\n  - name: t\n    shell: printf ok\n    timeout: 30\n---\nBody\n",
+        "t-bare.yaml",
+        "kind: sequence\nsequence:\n  - name: t\n    shell: printf ok\n    timeout: 30\n",
     );
 
     let stderr = run_live_and_flatten(&workspace, &doc, &["--yolo"]);
@@ -658,8 +658,8 @@ fn the_removed_ledger_option_is_an_unknown_option() {
     let workspace = CliProcessFixture::named("sequence-errors-cli");
     let doc = write(
         &workspace,
-        "ledger.md",
-        "---\nsequence:\n  - name: only\n    shell: printf ok\n---\nBody\n",
+        "ledger.yaml",
+        "kind: sequence\nsequence:\n  - name: only\n    shell: printf ok\n",
     );
     let file_arg = doc.to_str().unwrap();
     let removed_option = concat!("--budget", "-ledger");
@@ -694,7 +694,7 @@ fn a_refused_messenger_admission_prevents_every_provider_launch() {
     let launches = common::launch_recorder::install(&workspace, "claude", "exit 0");
     common::write_executable(&workspace.bin_dir().join("messenger"), "#!/bin/sh\necho 'agent-invocation limit reached' >&2\nexit 1\n");
     write(&workspace, "prompt.md", "---\nstart:\n  - shell: messenger research admit-agent 2026-09-18-12345678 --root .\n---\nResearch.\n");
-    let sequence = write(&workspace, "run.md", "---\nsequence:\n  - name: first\n    prompt: './prompt.md'\n  - name: second\n    prompt: './prompt.md'\n---\n");
+    let sequence = write(&workspace, "run.yaml", "kind: sequence\nsequence:\n  - name: first\n    prompt: './prompt.md'\n  - name: second\n    prompt: './prompt.md'\n");
     let output = workspace.command().args(["sequence", "--yolo", "--claude", sequence.to_str().unwrap()]).assert().failure().get_output().clone();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("agent-invocation limit"), "{stderr}");
