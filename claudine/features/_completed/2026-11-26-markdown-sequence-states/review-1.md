@@ -5,6 +5,7 @@ findings:
     - id: R1-F1
       priority: high
       description: The editor skips template-operator sequence sources
+      result: fixed
 human-review: false
 human-in-the-loop: null
 has-blocked-findings: false
@@ -13,9 +14,12 @@ recurrence: false
 reviewed-by: "codex/gpt-6.1-sol"
 created: "2026-12-02T20:24:51+00:00"
 spec: "2026-11-26-markdown-sequence-states/spec.md"
-implemented: false
+implemented: true
 description: "A **feature** review of `2026-11-26-markdown-sequence-states/spec.md`"
 feature: "2026-11-26-markdown-sequence-states/review-1.md"
+next: "2026-11-26-markdown-sequence-states/review-2.md"
+implemented-by: "codex/gpt-6.1-sol"
+repaired-on: "2026-12-02T20:33:59+00:00"
 ---
 
 # Review 1: Markdown sequence states
@@ -248,7 +252,7 @@ correction, not a finding or an author-review item. The spec was not edited.
 
 | ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
 | --- | --- | --- | --- |
-| R1-F1 | An incomplete source classifier suppresses validation and completion for supported name-computing operators. | pending | Shared classifier now retains literal targets through template suffixes and feeds authored checks, observation, and completion; all 16 child decisions are verified. Final focused slice: 28 passed, slowest 2.186 s. Added 21 tests in the declared L1 module. No loader/configuration change, OS-specific path logic, terminal interaction, or browser interaction; the configuration matrix and higher tiers do not apply. |
+| R1-F1 | An incomplete source classifier suppresses validation and completion for supported name-computing operators. | fixed | Shared classifier restores literal template sources, known row diagnostics, and completion without expression execution. Every required and discovered instance below is reconciled, including final-gate fixture, schema-corpus, and source-guard defects. All new/renamed tests are in declared L1 modules; no new format loader, terminal/browser behavior, or OS-specific path logic. The configuration matrix and higher tiers do not apply. |
 | R1-F1.1 | Template operator without a prompt reports the missing-action code at the owner sequence key. | fixed | Protocol `markdown_states_template_missing_action` reproduced an empty diagnostic list before repair (1.554 s), then passed (1.681 s); asserts registered missing-action code at owner line 1, character 0 and property sequence. |
 | R1-F1.2 | Literal template source schedules observation and reports shell: null as a row action. | fixed | `markdown_states_template_observation` reaches the slot worker and asserts exactly one shell refusal, owner/source paths, row 1, source key line 4, character 4, and referring key line 1, character 0. |
 | R1-F1.3 | Observation retains file and offset and validates independently known row keys. | fixed | Template observation controls inspect selected /list, reject shell, and ignore the unrelated /other task. Literal::parse now preserves the file and offset through the template suffix. |
@@ -265,10 +269,29 @@ correction, not a finding or an author-review item. The spec was not edited.
 | R1-F1.14 | Template expressions with nested calls or commas keep their literal path and selection; malformed suffixes remain unavailable. | clean | Protocol controls cover nested/comma expressions and empty, unclosed, or trailing/chained template suffixes. Malformed suffixes expose neither observed row errors nor completion fields. |
 | R1-F1.15 | Expression markers inside template arguments do not hide an independently literal file and offset; markers in the target itself still defer it. | fixed | Exact shell-marker suffix reproduction failed with no missing-action diagnostic (1.554 s) and passed after the guard was scoped to the file/offset portion (1.677 s). Shell/expression-marker argument controls assert missing-action, row refusal, required completion, and stale withdrawal; computed file/offset controls remain unavailable. No expression evaluation was added. |
 | R1-F1.16 | The passive shipped-schema corpus catalogs the new Markdown state schema and its core type usage. | fixed | Full L1 and exact rerun exposed CORE_TYPE_USERS missing the feature schema (exact failure 0.192 s). Verified its open state fields declare unknown and added the exact expected inventory entry without relaxing assertions. Sibling published fixtures already include it; the older base-schema fixture excludes sequence types by contract. Exact green: 0.195 s; corpus slice: 27 passed, slowest 1.150 s. |
-| R1-F1.17 | Editor task-guard fixtures use executable YAML sequences while preserving typed PID completion, hover, definitions, invalid calls, and misplaced-key checks at every depth. | pending | Full L1 and exact reruns reproduce two task-guard failures: Markdown state schemas no longer type executable guards; migrate fixtures to their owning YAML route and sweep sibling sites. |
-| R1-F1.17.1 | PID task guards at root, inline sequence, group, and nested lifecycle sites retain completion, hover, and declaration navigation across YAML layouts. | pending | |
-| R1-F1.17.2 | Invalid PID calls retain located diagnostics and misplaced group.when remains unknown on the executable route. | pending | |
-| R1-F1.17.3 | Non-expression when data stays untyped, and Markdown lifecycle guards retain their independent editor coverage. | pending | |
-| R1-F1.18 | Current-member diagnostics exercise sequence task guards on the YAML executable route and preserve all known/unknown member assertions. | pending | Sibling sweep found current_member_diagnostics::sequence_task_guard uses the same obsolete executable Markdown template under Claudine registration; reproduce and migrate it. |
-| R1-F1.19 | YAML expression analysis uses the host that supplied the selected registered kind, preserves catalog presentation, and excludes local kind overrides and ordinary data. | pending | Shared YAML analysis requires host provenance from YamlContract::registered(), rather than re-identifying data through Markdown triggers. |
-| R1-F1.20 | Every PID guard site stays covered by declared L1 tests that meet the 5-second budget. | pending | The migrated all-sites PID test measured 5.219 s alone; split its unchanged matrix into independently scheduled tests with a coverage guard. |
+| R1-F1.17 | Editor task-guard fixtures use executable YAML sequences while preserving typed PID completion, hover, definitions, invalid calls, and misplaced-key checks at every depth. | fixed | Migrated executable probes to YAML and reused shared schema-typed expression analysis on registered kinds. Preserved Markdown lifecycle controls and every original editor assertion; final task-guard slice: 13 passed, slowest 2.826 s. |
+| R1-F1.17.1 | PID task guards at root, inline sequence, group, and nested lifecycle sites retain completion, hover, and declaration navigation across YAML layouts. | fixed | Named L1 cases cover root block/flow/literal/folded guards, inline sequence, group, and nested lifecycle sites, asserting both PID members, replacement ranges, typed hover, and installed declaration navigation. |
+| R1-F1.17.2 | Invalid PID calls retain located diagnostics and misplaced group.when remains unknown on the executable route. | fixed | YAML bad-call probe retains diagnostics at lines 4, 9, 11, and 13; misplaced group.when remains a schema error. Markdown lifecycle bad calls independently assert lines 3 and 5. |
+| R1-F1.17.3 | Non-expression when data stays untyped, and Markdown lifecycle guards retain their independent editor coverage. | fixed | Dedicated data-when test requires four untyped reads with no member completions, typed hover, or definitions. Separate Markdown root-lifecycle case preserves four PID pairs. |
+| R1-F1.18 | Current-member diagnostics exercise sequence task guards on the YAML executable route and preserve all known/unknown member assertions. | fixed | Exact sibling reproduced missing member diagnostics in 1.890 s; YAML fixture retains all six known/unknown member variants and incompatible-call control. Consumer slice: 66 passed, slowest 3.936 s, including this case. |
+| R1-F1.19 | YAML expression analysis uses the host that supplied the selected registered kind, preserves catalog presentation, and excludes local kind overrides and ordinary data. | fixed | Host provenance flows from YamlContract::registered through exact registered-definition identity to cached YamlState.host and the shared expression consumers; local override control excludes registered completions, typed hover, and definitions. Reuses the existing presentation projection. The contract cache keys host revisions; selected schema remains the shape authority. |
+| R1-F1.20 | Every PID guard site stays covered by declared L1 tests that meet the 5-second budget. | fixed | The migrated matrix measured 5.219 s alone. Split all eight unchanged sites into named L1 tests and added exact set equality plus uniqueness checks against the declared matrix. Final 13-test slice has no slow tests; maximum 2.826 s. No performance measurement was deferred. |
+| R1-F1.19.1 | Malformed registered-YAML expressions publish one typed diagnostic, without a duplicate generic schema error; ordinary YAML keeps its selected-schema diagnostics. | fixed | Exact malformed-expression regression reproduced duplicate diagnostics. YAML schema suppression now reads the shared typed-expression inventory; task_guards_malformed_yaml_expression_has_one_diagnostic requires exactly one dm.expression.malformed at line 4. Existing YAML-schema consumers passed. |
+| R1-F1.19.2 | Ordinary YAML interpolation strings stay data while schema-typed guards and registered lifecycle sites retain expression editing. | fixed | Existing ordinary-YAML interpolation regression reproduced completion overreach. Cursor selection now admits only schema-typed expressions or registered lifecycle sites; YAML skips Markdown line fallback and generic string interpolation diagnostics. The 66-test consumer slice passed, including existing YAML data controls. |
+| R1-F1.21 | Canonical docs, repo guidance, and published caller guidance describe registered YAML expression editing and preserve plain-data boundaries. | fixed | Updated host-registration docs and the DMLS repo/caller skills for registered-kind expression editing, source ownership, and YAML data boundaries; corrected the older repo-skill claim that YAML replaces every expression pass. Darkmatter `just publish-skills` passed; read-back of installed use-dmls/schemas.md confirms the new guidance. |
+| R1-F1.22 | The runtime-root catalog guard distinguishes authored YAML group dispatch fields from independently declared runtime roots. | fixed | Exact rerun confirmed the three authored group fields were misclassified as runtime roots. Narrow allowances match those exact dispatch branches; a synthetic root-catalog declaration in the same file remains rejected, and every allowance must match live code. Exact green: 0.069 s; entire undeclared-property slice: 7 passed, slowest 0.144 s. |
+
+### Outcome
+
+**Complete** in 45m 55s.
+
+Parent findings: **1 total = 1 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed**. Remaining finding or instance IDs: **none**.
+
+| Area | Final verification command | Result |
+| --- | --- | --- |
+| Darkmatter | `just build` | Passed for the library, CLI, language server, and Zed CLI. |
+| Darkmatter | `just test` | 19,214 passed; 10 existing ignored tests; zero tests at or above 5 s; slowest 4.206 s. |
+| Darkmatter | `just lint` | Passed, including the Zed WebAssembly check. |
+| Repository root | `just check-tier-coverage darkmatter` | Passed; zero stranded tests. |
+| Darkmatter | `just publish-skills` | Published use-darkmatter and use-dmls; installed caller guidance verified. |
+| Claudine | `just test-slice 'test(/^sequence_list_parity::/) \| test(/^list_sequence_routes::/)'` | 68 passed; slowest 2.727 s. |
