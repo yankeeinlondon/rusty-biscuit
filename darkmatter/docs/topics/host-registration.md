@@ -1822,9 +1822,13 @@ detail fields, including the optional numeric `err.detail.row`.
 
 For a literal reference such as `sequence: ./rows.yaml`, the editor checks
 the current open buffer or the permitted local file and links the referring
-key to the exact source token. Expressions, shell sources, and files whose
-contents depend on initialization stay unavailable until execution. A
-whole-YAML task that dispatches a `kind: list` file gets
+key to the exact source token. Data selections retain this check, including
+`sequence: './rows.yaml -> list::template(name)'`: the editor observes the
+selected row fields and checks the owner's prompt source without evaluating
+the name expression. A computed row name stays unavailable in diagnostic
+details. Expressions that supply the entire source, shell sources, and files
+whose contents depend on initialization stay unavailable until execution.
+A whole-YAML task that dispatches a `kind: list` file gets
 `composition.list_not_runnable`.
 
 - **Registrations load once per configuration.** DMLS reads the home's and

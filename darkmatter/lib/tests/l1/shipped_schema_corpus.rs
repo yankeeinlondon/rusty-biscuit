@@ -398,6 +398,8 @@ const CORE_TYPE_USERS: &[(&str, &[&str])] = &[
     ("claudine/registration/group.yaml", &["unknown"]),
     ("claudine/registration/loop.yaml", &["unknown"]),
     ("claudine/registration/seq.yaml", &["unknown"]),
+    // Markdown rows carry arbitrary authored state.
+    ("claudine/registration/markdown-sequence-state.yaml", &["unknown"]),
     // The parser-checked task and step fields.
     ("claudine/registration/sequence.yaml", &["unknown"]),
     // `set_frontmatter.value` has a native null arm; the undefined actions are

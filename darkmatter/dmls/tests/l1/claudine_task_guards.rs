@@ -13,7 +13,7 @@
 //! [`crate::claudine_schema_discovery`], which installs Claudine's
 //! registration byte for byte, so the shipped schemas type them.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::claudine_schema_discovery::{Fixture, initialize_params, open, uri_of};
 use crate::common::{LspFixture, LspWorkspace};
@@ -58,12 +58,18 @@ impl<'w> Session<'w> {
     /// its published diagnostics.
     fn open(&mut self, name: &str, text: &str) -> (Document, Vec<Value>) {
         let uri = uri_of(&self.fixture.document(name, text));
-        open(&self.lsp, &uri, text);
+        if name.ends_with(".yaml") {
+            self.lsp.notify("textDocument/didOpen", json!({
+                "textDocument": { "uri": uri, "languageId": "yaml", "version": 1, "text": text }
+            }));
+        } else {
+            open(&self.lsp, &uri, text);
+        }
         let diagnostics = self.lsp.wait_for_diagnostics(&uri);
         (Document { uri, text: text.to_string() }, diagnostics)
     }
 
-    /// One answer per `current.<pid>` read in `text`'s frontmatter, in order.
+    /// One answer per `current.<pid>` read in the document, in order.
     fn answers(&mut self, name: &str, text: &str) -> Vec<Answer> {
         let (document, _) = self.open(name, text);
         let mut found = Vec::new();
@@ -130,7 +136,7 @@ fn guard_block(indicator: &str, indent: &str) -> String {
     format!("{indicator}\n{indent}current.claudine_pid > 0 &&\n{indent}current.agent_pid == null\n")
 }
 
-/// `(case, frontmatter, PID pairs)` for every site, each in its own
+/// `(case, declarations, PID pairs)` for every site, each in its own
 /// document: the task guards of R3-F1.1 to R3-F1.4 and the lifecycle and
 /// loop controls of R3-F1.6 and R3-F1.7.
 fn sites() -> Vec<(&'static str, String, usize)> {
@@ -163,7 +169,7 @@ fn sites() -> Vec<(&'static str, String, usize)> {
         (
             "root-lifecycle",
             format!(
-                "sequence:\n  - prompt: ./task.md\nstart:\n  - when: {GUARD}\n    then: [{{ info: one }}]\nloop:\n  while: {GUARD}\n  until: {}  gate:\n    - when: {GUARD}\n      then: [{{ info: two }}]\n",
+                "sequence:\n  - name: one\nstart:\n  - when: {GUARD}\n    then: [{{ info: one }}]\nloop:\n  while: {GUARD}\n  until: {}  gate:\n    - when: {GUARD}\n      then: [{{ info: two }}]\n",
                 guard_block(">-", "    ")
             ),
             4,
@@ -182,35 +188,98 @@ fn sites() -> Vec<(&'static str, String, usize)> {
     ]
 }
 
-/// Every task guard answers for both PID members as a lifecycle guard does,
-/// in every layout and at every depth, while a `when` that is data answers
-/// nothing.
-#[test]
-fn task_guards_answer_for_pid_members_at_every_depth() {
+fn check_task_guard_site(case: &str) {
     let workspace = LspWorkspace::new();
     let mut session = Session::start(&workspace);
-    let mut failures = Vec::new();
-    for (case, frontmatter, pairs) in sites() {
-        let found = session.answers(&format!("{case}.md"), &format!("---\n{frontmatter}---\n\nBody\n"));
-        if let Err(failure) = assert_answers(case, &found, pairs) {
-            failures.push(failure);
-        }
-    }
-
-    // R3-F1.8: a `when` under a task's `with:` (data the task passes on) and
-    // in an undeclared top-level mapping.
-    let data = format!(
-        "---\nsequence:\n  - name: one\n    prompt: ./task.md\n    with:\n      when: {GUARD}\nschedule:\n  when: {GUARD}\n---\n\nBody\n"
-    );
-    let found = session.answers("data-when.md", &data);
+    let (_, declarations, pairs) = sites().into_iter().find(|(name, _, _)| *name == case).expect("declared site");
+    let (name, text) = if case == "root-lifecycle" {
+        (format!("{case}.md"), format!("---\n{declarations}---\n\nBody\n"))
+    } else {
+        (format!("{case}.yaml"), format!("kind: sequence\n{declarations}"))
+    };
+    let found = session.answers(&name, &text);
     session.lsp.shutdown();
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_answers(case, &found, pairs).unwrap_or_else(|failure| panic!("{failure}"));
+}
+
+macro_rules! task_guard_sites {
+    ($($test:ident => $case:literal;)*) => {
+        const TESTED_SITES: &[&str] = &[$($case),*];
+        $(#[test]
+        fn $test() {
+            check_task_guard_site($case);
+        })*
+    };
+}
+
+task_guard_sites! {
+    task_guards_root_block => "root-block";
+    task_guards_root_flow => "root-flow";
+    task_guards_root_literal => "root-literal";
+    task_guards_root_folded => "root-folded";
+    task_guards_inline_sequence => "inline-sequence";
+    task_guards_group => "group";
+    task_guards_markdown_root_lifecycle => "root-lifecycle";
+    task_guards_nested_lifecycle => "nested-lifecycle";
+}
+
+#[test]
+fn task_guards_answer_for_pid_members_at_every_depth() {
+    let declared: std::collections::BTreeSet<_> = sites().into_iter().map(|(case, _, _)| case).collect();
+    let tested: std::collections::BTreeSet<_> = TESTED_SITES.iter().copied().collect();
+    assert_eq!(declared, tested, "every depth and layout has a scheduled test");
+    assert_eq!(tested.len(), TESTED_SITES.len(), "each site is scheduled once");
+}
+
+#[test]
+fn task_guards_leave_data_when_untyped() {
+    let workspace = LspWorkspace::new();
+    let mut session = Session::start(&workspace);
+    let data = format!(
+        "kind: sequence\nsequence:\n  - name: one\n    prompt: ./task.md\n    with:\n      when: {GUARD}\nschedule:\n  when: {GUARD}\n"
+    );
+    let found = session.answers("data-when.yaml", &data);
+    session.lsp.shutdown();
     assert_eq!(found.len(), 4, "{found:?}");
     for answer in &found {
         assert!(answer.completions.is_empty(), "data `when`: {answer:?}");
         assert!(!answer.hover.contains(&format!("current.{}", answer.member)), "data `when`: {answer:?}");
         assert_eq!(answer.definition, None, "data `when`: {answer:?}");
     }
+}
+
+#[test]
+fn task_guards_local_kind_keeps_registered_globals_out() {
+    let workspace = LspWorkspace::new();
+    let fixture = Fixture::new(workspace.path());
+    crate::claudine_schema_discovery::write(
+        &fixture.repo().join("claudine/schemas/sequence.yaml"),
+        "kind: yaml-schema\n$schema:\n  kind: literal(sequence; required)\n  sequence: unknown[]\n  when: expression\n",
+    );
+    let mut lsp = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    lsp.initialize(initialize_params(&fixture.repo()));
+    let mut session = Session { fixture, lsp };
+    let text = format!("kind: sequence\nsequence: []\nwhen: {GUARD}\n");
+    let found = session.answers("local-kind.yaml", &text);
+    session.lsp.shutdown();
+    assert_eq!(found.len(), 2, "{found:?}");
+    for answer in found {
+        assert!(answer.completions.is_empty(), "the local definition owns the kind: {answer:?}");
+        assert!(!answer.hover.contains(&format!("**`current.{}`**", answer.member)), "{answer:?}");
+        assert_eq!(answer.definition, None, "{answer:?}");
+    }
+}
+
+#[test]
+fn task_guards_malformed_yaml_expression_has_one_diagnostic() {
+    let workspace = LspWorkspace::new();
+    let mut session = Session::start(&workspace);
+    let text = "kind: sequence\nsequence:\n  - name: one\n    prompt: ./task.md\n    when: '['\n";
+    let (_, diagnostics) = session.open("malformed.yaml", text);
+    session.lsp.shutdown();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert_eq!(diagnostics[0]["code"], "dm.expression.malformed");
+    assert_eq!(diagnostics[0]["range"]["start"]["line"], 4);
 }
 
 /// The `dm.expression.incompatible_call` diagnostics of `diagnostics`, as
@@ -230,15 +299,19 @@ fn incompatible_lines(diagnostics: &[Value]) -> Vec<u64> {
 fn task_guards_check_pid_arguments_and_group_when_stays_unknown() {
     let workspace = LspWorkspace::new();
     let mut session = Session::start(&workspace);
-    let text = "---\nsequence:\n  - name: one\n    prompt: ./task.md\n    when: \"keys(current.claudine_pid) == []\"\n  - group:\n      tasks:\n        - name: leg\n          prompt: ./task.md\n          when: \"first(current.agent_pid || 1) == 1\"\nstart:\n  - when: \"keys(current.claudine_pid) == []\"\n    then: [{ info: one }]\n  - when: \"first(current.agent_pid || 1) == 1\"\n    then: [{ info: two }]\n---\n\nBody\n";
-    let (_, diagnostics) = session.open("calls.md", text);
+    let text = "kind: sequence\nsequence:\n  - name: one\n    prompt: ./task.md\n    when: \"keys(current.claudine_pid) == []\"\n  - group:\n      tasks:\n        - name: leg\n          prompt: ./task.md\n          when: \"first(current.agent_pid || 1) == 1\"\nstart:\n  - when: \"keys(current.claudine_pid) == []\"\n    then: [{ info: one }]\n  - when: \"first(current.agent_pid || 1) == 1\"\n    then: [{ info: two }]\n";
+    let (_, diagnostics) = session.open("calls.yaml", text);
     let lines = incompatible_lines(&diagnostics);
     for (line, site) in [(4, "root step guard"), (9, "leg guard"), (11, "lifecycle keys"), (13, "lifecycle first")] {
         assert!(lines.contains(&line), "{site} (line {line}) is flagged: {diagnostics:#?}");
     }
 
-    let misplaced = "---\nsequence:\n  - group:\n      when: \"current.claudine_pid > 0\"\n      tasks:\n        - { name: leg, prompt: ./task.md }\n---\n\nBody\n";
-    let (_, diagnostics) = session.open("group-when.md", misplaced);
+    let markdown = "---\nprompt: run\nstart:\n  - when: \"keys(current.claudine_pid) == []\"\n    then: [{ info: one }]\n  - when: \"first(current.agent_pid || 1) == 1\"\n    then: [{ info: two }]\n---\n";
+    let (_, diagnostics) = session.open("lifecycle-calls.md", markdown);
+    assert_eq!(incompatible_lines(&diagnostics), [3, 5], "Markdown lifecycle guards remain typed: {diagnostics:#?}");
+
+    let misplaced = "kind: sequence\nsequence:\n  - group:\n      when: \"current.claudine_pid > 0\"\n      tasks:\n        - { name: leg, prompt: ./task.md }\n";
+    let (_, diagnostics) = session.open("group-when.yaml", misplaced);
     session.lsp.shutdown();
     assert!(
         diagnostics.iter().any(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| code.starts_with("dm.schema."))

@@ -114,6 +114,9 @@ preparation. `SlotSession::observe_local_documents` applies the editor
 read gate and budget and records source/probe dependencies. Diagnose the
 observed token in its source buffer and relate it to the referring key.
 Read the source again through the worker whenever either revision changes.
+Literal row sources retain observation through offsets and `map`, `name`, or
+`template` operators. A template changes only the name: inspect the other row
+keys without evaluating its expression, and keep that computed name unavailable.
 
 ## Composition authority
 

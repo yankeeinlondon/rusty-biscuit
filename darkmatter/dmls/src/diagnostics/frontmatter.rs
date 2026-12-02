@@ -83,11 +83,16 @@ fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec
         host_diagnostics(ctx, overlay.ast.as_deref().filter(|_| !overlay.stale), view, &mut out);
     }
 
-    // A whole YAML document is judged by its selected schema alone: the
-    // passes below assume Markdown (coercion, `style`, expressions,
-    // lifecycle stacks, deferred values).
+    // Whole YAML keeps its selected schema's judgment. A registered host's
+    // expression and lifecycle sites share the frontmatter analysis.
     if let Some(yaml) = &overlay.yaml_document {
         crate::diagnostics::yaml_document::diagnostics(ctx, yaml, &mut out);
+        if overlay.host.is_some() && !overlay.stale
+            && let (Some(validation), Some(ast)) = (yaml.validation(), overlay.ast.as_deref())
+        {
+            let values = crate::providers::frontmatter::expression_values(ctx);
+            typed_expression_diagnostics(ctx, ast, &validation.report, &values, host, &mut out);
+        }
     }
 
     match &overlay.schema {
@@ -131,23 +136,7 @@ fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec
                     &mut out,
                 );
                 style_diagnostics(ctx, ast, &mut out);
-                // One lifecycle host and one library walk serve every
-                // expression inside a stack, schema-typed or not.
-                let discovered;
-                let lifecycle = match host {
-                    Some(host) => host,
-                    None => {
-                        discovered = LifecycleHost::for_document(ctx);
-                        &discovered
-                    }
-                };
-                let guarded = GuardedStackCalls::for_document(ctx, lifecycle);
-                expression_diagnostics(ctx, ast, &report, &expression_values, lifecycle, &guarded, &mut out);
-                // One walk of the stacks, made only if a pass reads it.
-                let stacks = std::cell::OnceCell::new();
-                stack_expression_diagnostics(ctx, ast, &expression_values, (lifecycle, &stacks), &guarded, &mut out);
-                error_code_diagnostics(ctx, ast, (lifecycle, &stacks), &mut out);
-                interpolation_call_diagnostics(ctx, ast, lifecycle, &mut out);
+                typed_expression_diagnostics(ctx, ast, &report, &expression_values, host, &mut out);
             }
         }
         SchemaOutcome::Ready(None) => {}
@@ -230,6 +219,30 @@ pub(crate) fn registration_diagnostic(
     let mut out = diagnostic(range, registration_severity(found), source::SCHEMA, found.code, message);
     out.related_information = registration_related(found, encoding);
     out
+}
+
+fn typed_expression_diagnostics(
+    ctx: &DocumentContext,
+    ast: &FrontmatterAst,
+    report: &ValidationReport,
+    values: &[ExpressionValue<'_>],
+    host: Option<&LifecycleHost>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let discovered;
+    let lifecycle = match host {
+        Some(host) => host,
+        None => {
+            discovered = LifecycleHost::for_document(ctx);
+            &discovered
+        }
+    };
+    let guarded = GuardedStackCalls::for_document(ctx, lifecycle);
+    expression_diagnostics(ctx, ast, report, values, lifecycle, &guarded, out);
+    let stacks = std::cell::OnceCell::new();
+    stack_expression_diagnostics(ctx, ast, values, (lifecycle, &stacks), &guarded, out);
+    error_code_diagnostics(ctx, ast, (lifecycle, &stacks), out);
+    interpolation_call_diagnostics(ctx, ast, lifecycle, out);
 }
 
 /// A registration warning's secondary locations (the earlier declaration a

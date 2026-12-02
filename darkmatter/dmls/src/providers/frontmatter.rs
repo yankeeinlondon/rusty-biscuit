@@ -1568,7 +1568,9 @@ fn line_expression_candidates(
 /// tree describes yet, completes from the authored text, with the globals of
 /// the stack its line belongs to. `None` outside both.
 fn expression_completion(ctx: &DocumentContext, offset: usize) -> Option<Vec<CompletionItem>> {
-    if offset >= crate::providers::dsl::body_base(ctx.text) {
+    if !ctx.overlay.is_some_and(|overlay| overlay.yaml_document.is_some())
+        && offset >= crate::providers::dsl::body_base(ctx.text)
+    {
         return None;
     }
     if let Some(site) = cursor_expression::select(ctx, offset) {

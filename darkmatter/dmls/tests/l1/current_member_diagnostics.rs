@@ -16,7 +16,7 @@
 //! Bare `current` and the placeholder selectors (`current['x']`,
 //! `(current).x`) never fail at run time and stay clean everywhere.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::claudine_host::marked;
 use crate::claudine_schema_discovery::{Fixture, initialize_params, open, uri_of};
@@ -52,7 +52,13 @@ impl<'w> Session<'w> {
             false => self.fixture.outside(name, text),
         };
         let uri = uri_of(&path);
-        open(&self.lsp, &uri, text);
+        if name.ends_with(".yaml") {
+            self.lsp.notify("textDocument/didOpen", json!({
+                "textDocument": { "uri": uri, "languageId": "yaml", "version": 1, "text": text }
+            }));
+        } else {
+            open(&self.lsp, &uri, text);
+        }
         self.lsp.wait_for_diagnostics(&uri)
     }
 }
@@ -89,9 +95,10 @@ fn check_site(site: &str, template: &str) -> Vec<String> {
     let workspace = LspWorkspace::new();
     let mut session = Session::start(&workspace);
     let mut failures = Vec::new();
+    let extension = if template.starts_with("kind: sequence\n") { "yaml" } else { "md" };
     for (index, (read, expected)) in VARIANTS.iter().enumerate() {
         let text = template.replace(READ, read);
-        let diagnostics = session.diagnostics(&format!("{site}-{index}.md"), &text, true);
+        let diagnostics = session.diagnostics(&format!("{site}-{index}.{extension}"), &text, true);
         let found = ranges(&diagnostics, UNKNOWN);
         let wanted: Vec<_> = expected.iter().map(|member| member_range(&text, read, member)).collect();
         if found != wanted {
@@ -100,7 +107,7 @@ fn check_site(site: &str, template: &str) -> Vec<String> {
     }
     let call = "keys(current.claudine_pid)";
     let text = template.replace(READ, call);
-    let diagnostics = session.diagnostics(&format!("{site}-keys.md"), &text, true);
+    let diagnostics = session.diagnostics(&format!("{site}-keys.{extension}"), &text, true);
     if ranges(&diagnostics, INCOMPATIBLE).is_empty() || !ranges(&diagnostics, UNKNOWN).is_empty() {
         failures.push(format!("{site} `{call}`: one argument error, no member error: {diagnostics:#?}"));
     }
@@ -133,7 +140,7 @@ sites! {
     // R3-F2.6
     filter_callback => "---\nagent: claude\n$schema:\n  team: '{ name: string(required) }[](required)'\n---\n\n::filter team \"p => p.name == {READ}\"\n{{ p.name }}\n::end-filter\n";
     // R3-F2.7
-    sequence_task_guard => "---\nsequence:\n  - name: one\n    prompt: ./task.md\n    when: \"{READ}\"\n---\n\nBody\n";
+    sequence_task_guard => "kind: sequence\nsequence:\n  - name: one\n    prompt: ./task.md\n    when: \"{READ}\"\n";
 }
 
 /// The reads that are valid whatever the catalog: bare `current`, a built-in

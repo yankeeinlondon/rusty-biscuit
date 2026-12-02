@@ -111,7 +111,7 @@ pub(crate) fn authored(
     let text = Arc::from(text);
     let source = Document { path, text: &text, ast: FrontmatterAst::parse(&text).and_then(|parsed| parsed.ast) };
     if let Some(rows) = sequence.as_array() {
-        let mut check = States { rules, owner: &source, source: &source, reference: None, projection: None, result: &mut result };
+        let mut check = States { rules, owner: &source, source: &source, reference: None, projection: None, names_available: true, result: &mut result };
         check.template(root);
         check.rows(rows, "/sequence", None);
     }
@@ -137,6 +137,7 @@ struct States<'a, 'd> {
     source: &'a Document<'d>,
     reference: Option<Site>,
     projection: Option<Site>,
+    names_available: bool,
     result: &'a mut SequenceObservation,
 }
 
@@ -183,7 +184,7 @@ impl States<'_, '_> {
                 let detail = if code == ROW_ACTION {
                     json!({
                         "document": path_text(self.owner.path), "source": path_text(self.source.path),
-                        "property": key, "row": ordinal, "name": ordinal.and_then(|_| row.get("name")?.as_str()),
+                        "property": key, "row": ordinal, "name": ordinal.filter(|_| self.names_available).and_then(|_| row.get("name")?.as_str()),
                     })
                 } else {
                     Value::Null
@@ -232,16 +233,17 @@ struct Literal<'a> {
     path: &'a str,
     offset: Option<&'a str>,
     projection: Option<Projection>,
+    template: bool,
     suffix: Option<usize>,
 }
 
 impl<'a> Literal<'a> {
     fn parse(raw: &'a str) -> Option<Self> {
-        if raw.trim().is_empty() || (raw.contains("{{") || raw.contains("$(")) {
+        if raw.trim().is_empty() {
             return None;
         }
         let suffix = find_span_aware(raw, "::");
-        let (file, projection) = match suffix {
+        let (file, projection, template) = match suffix {
             Some(at) => {
                 let operator = raw[at + 2..].trim();
                 let open = operator.find('(')?;
@@ -249,16 +251,27 @@ impl<'a> Literal<'a> {
                 if !operator[close + 1..].trim().is_empty() {
                     return None;
                 }
-                let args = split_operator_args(&operator[open + 1..close]);
-                let (from, to, remove) = match (operator[..open].trim(), args.as_slice()) {
-                    ("map", [from, to]) => (from.clone(), to.clone(), true),
-                    ("name", [from]) => (from.clone(), "name".into(), false),
-                    _ => return None,
+                let verb = operator[..open].trim();
+                let args_text = &operator[open + 1..close];
+                let projection = if verb == "template" {
+                    if args_text.trim().is_empty() { return None; }
+                    None
+                } else {
+                    let args = split_operator_args(args_text);
+                    let (from, to, remove) = match (verb, args.as_slice()) {
+                        ("map", [from, to]) => (from.clone(), to.clone(), true),
+                        ("name", [from]) => (from.clone(), "name".into(), false),
+                        _ => return None,
+                    };
+                    Some(Projection { from, to, remove })
                 };
-                (&raw[..at], Some(Projection { from, to, remove }))
+                (&raw[..at], projection, verb == "template")
             }
-            None => (raw, None),
+            None => (raw, None, false),
         };
+        if file.contains("{{") || file.contains("$(") {
+            return None;
+        }
         let (path, offset) = match find_span_aware(file, "->") {
             Some(at) => {
                 let offset = file[at + 2..].trim();
@@ -269,7 +282,7 @@ impl<'a> Literal<'a> {
             }
             None => (file.trim(), None),
         };
-        (!path.is_empty()).then_some(Self { path, offset, projection, suffix })
+        (!path.is_empty()).then_some(Self { path, offset, projection, template, suffix })
     }
 
     fn whole(&self) -> bool {
@@ -364,7 +377,7 @@ pub(crate) fn observe_markdown(
         suffix.span = start..start + 2;
         Some(suffix)
     });
-    let mut check = States { rules, owner: &owner, source: &source, reference: Some(reference.clone()), projection, result: &mut result };
+    let mut check = States { rules, owner: &owner, source: &source, reference: Some(reference.clone()), projection, names_available: !literal.template, result: &mut result };
     if literal.whole() && kind.and_then(Value::as_str) == Some("list")
         && matches!(extension(source.path).as_str(), "yaml" | "yml")
         && let Some(root) = value.as_object()

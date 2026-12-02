@@ -752,20 +752,35 @@ impl HostView {
         if let Some(hosts) = hosts {
             view.unknown_events = unknown_host_events(&view, hosts, frontmatter);
         }
+        view.with_presentation(installed)
+    }
+
+    /// The host whose registered definition won YAML kind selection.
+    pub(crate) fn for_yaml_kind(
+        installed: &InstalledHosts,
+        source: &simplified_schema::yaml_documents::RegisteredSource,
+    ) -> Option<Self> {
+        let profile = installed.hosts.loaded().profiles.iter().find(|profile| {
+            profile.yaml_kinds().iter().any(|kind| kind.source() == source)
+        })?;
+        Some(Self::of(HostSelection::Registered(Arc::clone(profile)), Vec::new()).with_presentation(Some(installed)))
+    }
+
+    fn with_presentation(mut self, installed: Option<&InstalledHosts>) -> Self {
         if let (HostSelection::Registered(profile), Some(presentation)) =
-            (&view.selection, installed.and_then(|installed| installed.presentation.as_deref()))
+            (&self.selection, installed.and_then(|installed| installed.presentation.as_deref()))
         {
             // The projection was prepared from the same verified snapshots,
             // so the selected manifest names its profile there.
-            view.presented = presentation
+            self.presented = presentation
                 .loaded()
                 .profiles
                 .iter()
                 .find(|presented| presented.manifest().path == profile.manifest().path)
                 .map(|presented| vec![GlobalCatalog::clone(presented.globals())])
-                .filter(|presented| *presented != view.catalogs);
+                .filter(|presented| *presented != self.catalogs);
         }
-        view
+        self
     }
 
     fn of(selection: HostSelection, diagnostics: Vec<RegistrationDiagnostic>) -> Self {

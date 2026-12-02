@@ -321,6 +321,7 @@ impl DocumentOverlay {
         self.stale = yaml.stale;
         self.schema = SchemaOutcome::Ready(yaml.bundle.clone());
         self.analysis = Arc::clone(&yaml.analysis);
+        self.host = yaml.host.clone();
         self.schema_references = Arc::clone(&yaml.schema_references);
         if !yaml.file_failures.is_empty() {
             self.file_failures = Arc::clone(&yaml.file_failures);

@@ -116,6 +116,7 @@ pub(super) struct CachedYaml {
 #[derive(Clone)]
 pub(super) struct YamlState {
     pub(super) overlay: Arc<YamlDocumentOverlay>,
+    pub(super) host: Option<Arc<super::hosts::HostView>>,
     /// The whole document's tree; on a load failure, the last tree that
     /// loaded (then [`Self::stale`]).
     pub(super) ast: Option<Arc<FrontmatterAst>>,
@@ -180,7 +181,15 @@ impl OverlayCache {
             .get(uri_key)
             .map(|cached| cached.state.clone())
             .filter(|state| state.ast.is_some());
-        let state = build(text, path, revision, key, resolution, prepared.as_deref(), last_good, &self.shared_schema);
+        let mut state = build(text, path, revision, key, resolution, prepared.as_deref(), last_good, &self.shared_schema);
+        if let Some(source) = prepared.as_ref()
+            .and_then(|prepared| prepared.contract.as_ref().ok().and_then(Option::as_ref))
+            .and_then(|contract| contract.registered())
+            && let Ok(context) = resolution.context()
+            && let Some(installed) = self.hosts.lookup(context)
+        {
+            state.host = super::hosts::HostView::for_yaml_kind(&installed, source).map(Arc::new);
+        }
         self.yaml_documents.insert(uri_key.to_owned(), CachedYaml { key, state: state.clone() });
         state
     }
@@ -333,6 +342,7 @@ fn parsed_state(
     let suggestions = ast.as_deref().map(|ast| suggestions::yaml_document_lints(text, ast)).unwrap_or_default();
     YamlState {
         overlay: Arc::new(overlay),
+        host: None,
         ast,
         stale: false,
         bundle,
@@ -354,6 +364,7 @@ fn empty_state(
 ) -> YamlState {
     YamlState {
         overlay: Arc::new(YamlDocumentOverlay::new(outcome)),
+        host: None,
         ast: None,
         stale: false,
         bundle: None,
