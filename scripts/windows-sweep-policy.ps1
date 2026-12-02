@@ -4,7 +4,8 @@
 # Windows applies one pass per physical target, cargo-sweep's `--maxsize` cap,
 # invoked without `--recursive` against that target's owning manifest so the
 # cap can never reach a checkout outside the selection. Preview and run share
-# the plan, the target order, and the cap. Preview writes nothing; run logs
+# the plan, the target order, and the cap. Preview credits each artifact once
+# when one target lies inside another; it writes nothing. Run logs
 # each target and the observed free-space change per volume, and exits
 # nonzero after any cleanup error or unassessed part of the scope.
 #
@@ -39,6 +40,14 @@ function Test-SweepSamePath([string]$Left, [string]$Right) {
     return [string]::Equals($Left.TrimEnd('\', '/'), $Right.TrimEnd('\', '/'), [StringComparison]::OrdinalIgnoreCase)
 }
 
+# Whether $Path is $Ancestor or lies below it.
+function Test-SweepWithin([string]$Path, [string]$Ancestor) {
+    $Path = $Path.Replace('/', '\').TrimEnd('\')
+    $Ancestor = $Ancestor.Replace('/', '\').TrimEnd('\')
+    return $Path.Equals($Ancestor, [StringComparison]::OrdinalIgnoreCase) -or
+        $Path.StartsWith($Ancestor + '\', [StringComparison]::OrdinalIgnoreCase)
+}
+
 # Run cargo-sweep's size cap on one planned target and judge the result.
 #
 # The path argument is the owning manifest's directory (cargo-sweep joins it
@@ -47,18 +56,25 @@ function Test-SweepSamePath([string]$Left, [string]$Right) {
 # can log `[ERROR]` or `[WARN] Failed to remove:` and still exit zero, so
 # those diagnostics fail the pass too, as does a missing completion line for
 # the target. Returns the outcome; `Estimate` is Cargo's logical byte count.
+# With -Candidates (a dry run with --verbose), `Candidates` lists the paths
+# Cargo would remove and `Excess` is its size_to_remove, or $null when the
+# target is under the cap.
 function Invoke-SweepCargo {
     param(
         [Parameter(Mandatory)] $Target,
         [Parameter(Mandatory)] [string]$CargoSweepPath,
         [Parameter(Mandatory)] [string]$CargoPath,
         [Parameter(Mandatory)] [int]$MaxSizeGB,
-        [switch]$DryRun
+        [switch]$DryRun,
+        [switch]$Candidates
     )
     $arguments = New-Object System.Collections.Generic.List[string]
     $arguments.Add("sweep")
     if ($DryRun) {
         $arguments.Add("--dry-run")
+    }
+    if ($Candidates) {
+        $arguments.Add("--verbose")
     }
     $arguments.AddRange([string[]]@("--maxsize", "${MaxSizeGB}GB", [System.IO.Path]::GetDirectoryName($Target.Manifest)))
     # CARGO points cargo-sweep's own metadata call at the same Cargo discovery
@@ -76,6 +92,8 @@ function Invoke-SweepCargo {
         Reason = ""
         Estimate = $null
         Summary = ""
+        Candidates = New-Object System.Collections.Generic.List[string]
+        Excess = $null
     }
     try {
         $result = Invoke-SweepProcess -FilePath $CargoSweepPath -ArgumentList $arguments.ToArray() `
@@ -106,6 +124,23 @@ function Invoke-SweepCargo {
             $problems.Add($line)
             continue
         }
+        if ($Candidates) {
+            $listed = [regex]::Match($line, '^\[DEBUG\] Would remove: "(.*)"$')
+            if ($listed.Success) {
+                $path = ConvertFrom-SweepDebugPath $listed.Groups[1].Value
+                if (Test-SweepWithin $path $Target.Path) {
+                    $outcome.Candidates.Add($path)
+                } else {
+                    $problems.Add("cargo-sweep listed $path outside the planned target")
+                }
+                continue
+            }
+            $excess = [regex]::Match($line, '^\[DEBUG\] size_to_remove: ([0-9]+)$')
+            if ($excess.Success) {
+                $outcome.Excess = [double]::Parse($excess.Groups[1].Value, $script:SweepCulture)
+                continue
+            }
+        }
         $match = [regex]::Match($line, '^\[INFO\] ' + [regex]::Escape($verb) + ' (nothing|([0-9.]+) (\w+)) from "(.*)"$')
         if (-not $match.Success) {
             continue
@@ -128,6 +163,9 @@ function Invoke-SweepCargo {
     }
     if (-not $completed -and $problems.Count -eq 0) {
         $problems.Add("cargo-sweep reported no result for the target")
+    }
+    if ($Candidates -and $completed -and $outcome.Estimate -gt 0 -and $outcome.Candidates.Count -eq 0) {
+        $problems.Add("cargo-sweep reported savings without listing them")
     }
     if ($problems.Count -gt 0) {
         $outcome.Failed = $true
@@ -154,8 +192,33 @@ function Get-SweepPlan {
     return [pscustomobject]@{ Selection = $selection; Scope = $scope }
 }
 
-function Get-SweepUserText($Target) {
-    return (@($Target.Users | ForEach-Object { $_.Resolved }) -join ", ")
+# $Lost maps a checkout key to the issue that reported it lost; such a user is
+# marked with the issue's kind, for example "(missing)".
+function Get-SweepUserText($Target, [hashtable]$Lost = @{}) {
+    return (@($Target.Users | ForEach-Object {
+        if ($Lost.ContainsKey($_.Key)) {
+            $code = $Lost[$_.Key].Code
+            "$($_.Resolved) ($($code.Substring($code.LastIndexOf('-') + 1)))"
+        } else {
+            $_.Resolved
+        }
+    }) -join ", ")
+}
+
+# Report each selected checkout that is no longer what discovery recorded, once:
+# record it in $Lost by key and return its issues. Every root is checked,
+# whether or not it owns a present target.
+function Confirm-SweepCheckouts($Checkouts, [hashtable]$Lost) {
+    foreach ($checkout in $Checkouts) {
+        if ($Lost.ContainsKey($checkout.Key)) {
+            continue
+        }
+        $problem = Test-SweepCheckout $checkout
+        if ($problem) {
+            $Lost[$checkout.Key] = $problem
+            $problem
+        }
+    }
 }
 
 function Format-SweepScopeError($Exception) {
@@ -184,9 +247,91 @@ function Format-SweepSize([double]$Bytes, [int]$Width = 12, [switch]$Estimated) 
     return $amount.PadLeft($Width - 4) + " " + $unit.PadRight(3)
 }
 
+# Logical bytes of one cargo-sweep candidate: a file, or every file below a
+# directory. A candidate already gone frees nothing.
+function Get-SweepLogicalSize([string]$Path) {
+    if ([System.IO.File]::Exists($Path)) {
+        return [double](New-Object System.IO.FileInfo -ArgumentList $Path).Length
+    }
+    $bytes = 0.0
+    if ([System.IO.Directory]::Exists($Path)) {
+        $directory = New-Object System.IO.DirectoryInfo -ArgumentList $Path
+        foreach ($file in $directory.EnumerateFiles("*", [System.IO.SearchOption]::AllDirectories)) {
+            $bytes += $file.Length
+        }
+    }
+    return $bytes
+}
+
+# Credit one size-cap dry run of a target that contains, or lies inside,
+# another target in the preview. cargo-sweep sized each target against the
+# unchanged tree, so the same artifacts can be listed under both. $Ledger
+# holds the candidates earlier overlapping targets already credited
+# (`Removed`: path to bytes) or credited only a share of (`Shared`). A
+# candidate is credited once: one inside an earlier candidate is skipped, and
+# one enclosing earlier candidates is credited without their bytes. Bytes earlier
+# targets remove under this target count against its overage, so only the
+# rest of the overage is credited, as an estimated share. Returns `Bytes`,
+# `Share`, and `Problem`, which names an overlap the candidates cannot
+# resolve: an earlier candidate that holds this whole target.
+function Measure-SweepOverlapCredit($Target, $Outcome, $Ledger) {
+    $result = [pscustomobject]@{ Bytes = 0.0; Share = $false; Problem = "" }
+    $books = @($Ledger.Removed, $Ledger.Shared)
+    $earlier = 0.0
+    foreach ($book in $books) {
+        foreach ($path in @($book.Keys)) {
+            if (Test-SweepWithin $Target.Path $path) {
+                $result.Problem = "an earlier target's estimate already removes $path, which holds this target"
+                return $result
+            }
+        }
+    }
+    foreach ($path in @($Ledger.Removed.Keys)) {
+        if (Test-SweepWithin $path $Target.Path) {
+            $earlier += $Ledger.Removed[$path]
+        }
+    }
+    $fresh = New-Object System.Collections.Specialized.OrderedDictionary ([StringComparer]::OrdinalIgnoreCase)
+    $new = 0.0
+    foreach ($candidate in $Outcome.Candidates) {
+        $counted = $false
+        foreach ($book in $books + @($fresh)) {
+            foreach ($path in @($book.Keys)) {
+                $counted = $counted -or (Test-SweepWithin $candidate $path)
+            }
+        }
+        if ($counted) {
+            continue
+        }
+        $bytes = Get-SweepLogicalSize $candidate
+        foreach ($book in $books + @($fresh)) {
+            foreach ($path in @($book.Keys)) {
+                if (Test-SweepWithin $path $candidate) {
+                    $bytes -= $book[$path]
+                }
+            }
+        }
+        $fresh[$candidate] = [Math]::Max(0.0, $bytes)
+        $new += $fresh[$candidate]
+    }
+    # With nothing removed under it yet, Cargo's own selection stands in full.
+    $remaining = if ($earlier -gt 0) { [Math]::Max(0.0, [double]$Outcome.Excess - $earlier) } else { $new }
+    $book = $Ledger.Removed
+    $result.Bytes = $new
+    if ($remaining -lt $new) {
+        $result.Share = $true
+        $result.Bytes = $remaining
+        $book = $Ledger.Shared
+    }
+    foreach ($candidate in @($fresh.Keys)) {
+        $book[$candidate] = $fresh[$candidate]
+    }
+    return $result
+}
+
 # Print the read-only preview and set $script:SweepExitCode: 0 when every
-# selected target was assessed, 1 when the estimate is incomplete or discovery
-# failed. Output is text only, so callers can stream or capture it.
+# selected checkout and target was assessed, 1 when the estimate is incomplete
+# or discovery failed. Output is text only, so callers can stream or capture it.
 # Runs only cargo-sweep's dry run; never cleans, installs, or writes a log.
 function Invoke-SweepPreview {
     param(
@@ -225,13 +370,35 @@ function Invoke-SweepPreview {
     foreach ($issue in $scope.Issues) {
         $incomplete.Add("$($issue.Location) ($($issue.Detail))")
     }
+    # A checkout lost after discovery is named; a target it shares with a
+    # surviving owner is still estimated.
+    $lost = @{}
+    foreach ($issue in @(Confirm-SweepCheckouts $selection.Roots $lost)) {
+        $incomplete.Add("$($issue.Location) ($($issue.Detail))")
+    }
     $sweeperPresent = $CargoSweepPath -and (Test-Path -LiteralPath $CargoSweepPath)
 
     $volumes = New-Object System.Collections.Specialized.OrderedDictionary
     $rows = New-Object System.Collections.Generic.List[object]
     $volumeUnknown = $false
+    # Targets nested in one another are credited from Cargo's candidate paths,
+    # so an artifact both dry runs list counts once; other targets keep
+    # Cargo's logical estimate.
+    $present = @($scope.Targets | Where-Object { $_.Present })
+    $overlapping = @{}
+    foreach ($target in $present) {
+        foreach ($other in $present) {
+            if (-not (Test-SweepSamePath $other.Path $target.Path) -and ((Test-SweepWithin $target.Path $other.Path) -or (Test-SweepWithin $other.Path $target.Path))) {
+                $overlapping[$target.Path] = $true
+            }
+        }
+    }
+    $ledger = [pscustomobject]@{
+        Removed = New-Object System.Collections.Specialized.OrderedDictionary ([StringComparer]::OrdinalIgnoreCase)
+        Shared = New-Object System.Collections.Specialized.OrderedDictionary ([StringComparer]::OrdinalIgnoreCase)
+    }
     foreach ($target in $scope.Targets) {
-        $row = [pscustomobject]@{ Target = $target; Estimate = $null; Volume = $null; State = "" }
+        $row = [pscustomobject]@{ Target = $target; Estimate = $null; Volume = $null; State = ""; Share = $false }
         $rows.Add($row)
         if (-not $target.Present) {
             $row.State = "absent"
@@ -251,8 +418,24 @@ function Invoke-SweepPreview {
             $row.State = "unassessed"
             $incomplete.Add("$($target.Path) ($($label): cargo-sweep is not installed at $CargoSweepPath)")
         } else {
+            $nested = $overlapping.ContainsKey($target.Path)
             $outcome = Invoke-SweepCargo -Target $target -CargoSweepPath $CargoSweepPath -CargoPath $CargoPath `
-                -MaxSizeGB $MaxSizeGB -DryRun
+                -MaxSizeGB $MaxSizeGB -DryRun -Candidates:$nested
+            if (-not $outcome.Failed -and $nested) {
+                try {
+                    $credit = Measure-SweepOverlapCredit $target $outcome $ledger
+                    if ($credit.Problem) {
+                        $outcome.Failed = $true
+                        $outcome.Reason = $credit.Problem
+                    } else {
+                        $outcome.Estimate = $credit.Bytes
+                        $row.Share = $credit.Share
+                    }
+                } catch {
+                    $outcome.Failed = $true
+                    $outcome.Reason = "cannot size the candidates: $(Get-SweepErrorText $_)"
+                }
+            }
             if ($outcome.Failed) {
                 $row.State = "unassessed"
                 $incomplete.Add("$($target.Path) ($($label): $($outcome.Reason))")
@@ -269,6 +452,9 @@ function Invoke-SweepPreview {
             }
         }
     }
+    foreach ($issue in @(Confirm-SweepCheckouts $selection.Roots $lost)) {
+        $incomplete.Add("$($issue.Location) ($($issue.Detail))")
+    }
 
     Write-Output ""
     Write-Output (Heading "Checkouts")
@@ -276,7 +462,8 @@ function Invoke-SweepPreview {
         $notes = @($root.Origin)
         if ($root.Locked) { $notes += "locked" }
         if ($root.Detached) { $notes += "detached" }
-        Write-Output "  $($root.Resolved) ($($notes -join ', '))"
+        $state = if ($lost.ContainsKey($root.Key)) { Style ": $($lost[$root.Key].Detail)" "33" } else { "" }
+        Write-Output "  $($root.Resolved) ($($notes -join ', '))$state"
     }
     $skips = @()
     foreach ($skip in $selection.Skipped) {
@@ -301,7 +488,7 @@ function Invoke-SweepPreview {
         $used = [double]$space.Total - [double]$space.Free
         $reclaim = [Math]::Min($entry.Reclaim, $used)
         $total += $reclaim
-        $after = if ($entry.Incomplete -or $volumeUnknown -or $scope.Issues.Count -gt 0) {
+        $after = if ($entry.Incomplete -or $volumeUnknown -or $scope.Issues.Count -gt 0 -or $lost.Count -gt 0) {
             Style ("Incomplete".PadLeft(14)) "33"
         } else {
             Style ((Format-SweepSize ($space.Free + $reclaim) 14 -Estimated).TrimEnd()) "1;32"
@@ -319,8 +506,9 @@ function Invoke-SweepPreview {
     if ($positive.Count -gt 0) {
         Write-Output "  $label"
         foreach ($item in $positive) {
-            Write-Output ("    {0,-34} {1}" -f $item.Target.Path, (Format-SweepSize $item.Estimate -Estimated).TrimEnd())
-            Write-Output "      used by $(Get-SweepUserText $item.Target)"
+            $note = if ($item.Share) { " (estimated share)" } else { "" }
+            Write-Output ("    {0,-34} {1}{2}" -f $item.Target.Path, (Format-SweepSize $item.Estimate -Estimated).TrimEnd(), $note)
+            Write-Output "      used by $(Get-SweepUserText $item.Target $lost)"
         }
         $amount = (Format-SweepSize $total -Estimated).TrimEnd()
         Write-Output ("  {0} {1}" -f (Style ("Estimated reclaim".PadRight(36)) "1"), (Style $amount "1;32"))
@@ -334,7 +522,7 @@ function Invoke-SweepPreview {
     if ($zero.Count -gt 0) {
         foreach ($item in $zero) {
             $note = if ($item.State -eq "absent") { " (not built yet)" } else { "" }
-            Write-Output "  $($item.Target.Path)$note, used by $(Get-SweepUserText $item.Target)"
+            Write-Output "  $($item.Target.Path)$note, used by $(Get-SweepUserText $item.Target $lost)"
         }
     } else {
         Write-Output "  None"
@@ -347,7 +535,7 @@ function Invoke-SweepPreview {
         # Dot-source windows-sweep-schedule.ps1 to include the schedule.
         $schedule = Get-SweepScheduleSummary -MaxSizeGB $MaxSizeGB
         $parts = $schedule -split ' \| '
-        $statusColor = if ($schedule -match '^Not |missing|unknown|Legacy root|Last result') { "33" } else { "32" }
+        $statusColor = if ($schedule -match '^Not |missing|unknown|Legacy root|Last result (?!success\b)') { "33" } else { "32" }
         $details = ($parts | Select-Object -Skip 1 | ForEach-Object { " " + (Style "|" "2") + " " + $_ }) -join ""
         Write-Output ""
         Write-Output ("{0} {1}{2}" -f (Heading "Schedule"), (Style $parts[0] $statusColor), $details)
@@ -360,10 +548,67 @@ function Format-SweepGiB([double]$Bytes) {
     return [Math]::Round($Bytes / 1GB, 1).ToString($script:SweepCulture)
 }
 
+function Get-SweepStamp { return "[$(Get-Date -Format o)]" }
+
+# Write a build deferral as the run's logged outcome and set
+# $script:SweepExitCode: 0, or 1 when part of the scope was already found
+# unassessed, in which case the last outcome line is `sweep incomplete`.
+function Write-SweepDeferral([string]$Busy, [string[]]$Completed = @(), [string[]]$Incomplete = @()) {
+    $done = if ($Completed.Count) { $Completed -join "; " } else { "none" }
+    Write-Output "$(Get-SweepStamp) Sweep deferred because build processes are active: $Busy. Completed passes: $done"
+    if ($Incomplete.Count -gt 0) {
+        Write-Output "$(Get-SweepStamp) sweep incomplete: $($Incomplete -join '; ')"
+    }
+    $script:SweepExitCode = if ($Incomplete.Count -gt 0) { 1 } else { 0 }
+}
+
+# The scheduled and manual run behind windows-cargo-sweep.ps1, whose output the
+# caller appends to the log. Every way it ends, including a startup deferral,
+# a missing tool, and an unexpected error, writes an outcome line that
+# Get-SweepLastLoggedResult reads, so the log never keeps describing an
+# earlier run. Sets $script:SweepExitCode as Invoke-SweepRun does.
+function Invoke-SweepScheduledRun {
+    param(
+        [Parameter(Mandatory)] [string]$Anchor,
+        [string]$RepoRoot = "",
+        [int]$MaxSizeGB = 80,
+        [string]$CargoPath = "",
+        [Parameter(Mandatory)] [string]$CargoSweepPath
+    )
+    $script:SweepExitCode = 1
+    try {
+        $busy = Get-SweepActiveBuild
+        if ($busy) {
+            Write-SweepDeferral -Busy $busy
+            return
+        }
+        if (-not $CargoPath) {
+            $command = Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $command) {
+                Write-Output "$(Get-SweepStamp) sweep failed before cleanup: cargo.exe is not on PATH; pass -CargoPath. Nothing was cleaned."
+                return
+            }
+            $CargoPath = $command.Source
+        }
+        if (-not (Test-Path -LiteralPath $CargoSweepPath)) {
+            Write-Output ("$(Get-SweepStamp) sweep failed before cleanup: cargo-sweep is not installed at $CargoSweepPath; " +
+                "run 'just _ensure-cargo-sweep'. Nothing was cleaned.")
+            return
+        }
+        Invoke-SweepRun -Anchor $Anchor -RepoRoot $RepoRoot -MaxSizeGB $MaxSizeGB -CargoPath $CargoPath `
+            -CargoSweepPath $CargoSweepPath
+    } catch {
+        # Passes that completed before the error are logged above as `sweep complete`.
+        Write-Output "$(Get-SweepStamp) sweep failed: $(Get-SweepErrorText $_)."
+        $script:SweepExitCode = 1
+    }
+}
+
 # Apply the size cap to every selected target in order and log each step.
 # Sets $script:SweepExitCode: 0 after a complete run or a build deferral, 1 after a
 # cleanup error (which stops further cleanup), a discovery failure, or any
-# target, owner, or volume that could not be assessed.
+# checkout, target, owner, or volume that could not be assessed, including
+# before a deferral.
 function Invoke-SweepRun {
     param(
         [Parameter(Mandatory)] [string]$Anchor,
@@ -396,52 +641,76 @@ function Invoke-SweepRun {
         $incomplete.Add("$($issue.Location): $($issue.Detail)")
         Write-Output "  unassessed $($issue.Location): $($issue.Detail)"
     }
+    # A checkout lost after discovery is named once; a target it shares with a
+    # surviving owner is still cleaned.
+    $lost = @{}
+    function Confirm-Checkouts($Checkouts) {
+        foreach ($issue in @(Confirm-SweepCheckouts $Checkouts $lost)) {
+            $incomplete.Add("$($issue.Location): $($issue.Detail)")
+            Write-Output "  checkout lost $($issue.Location): $($issue.Detail)"
+        }
+    }
+    Confirm-Checkouts $selection.Roots
 
     $completed = New-Object System.Collections.Generic.List[string]
     $baselines = New-Object System.Collections.Specialized.OrderedDictionary
     $failure = $null
-    foreach ($target in $scope.Targets) {
-        $users = Get-SweepUserText $target
-        if (-not $target.Present) {
-            Write-Output "  target absent $($target.Path) (used by $users); nothing to clean"
-            continue
-        }
-        $busy = Get-SweepActiveBuild
-        if ($busy) {
-            $done = if ($completed.Count) { $completed -join "; " } else { "none" }
-            Write-Output "$(Stamp) Sweep deferred because build processes are active: $busy. Completed passes: $done"
-            $script:SweepExitCode = 0
-            return
-        }
-        $moved = Test-SweepTarget $target
-        if ($moved) {
-            $incomplete.Add("$($moved.Location): $($moved.Detail)")
-            Write-Output "  left in place $($target.Path): $($moved.Location): $($moved.Detail)"
-            continue
-        }
-        $volume = $null
-        try {
-            $space = Get-SweepVolumeSpace $target.Path
-            $volume = [string]$space.Volume
-            if (-not $baselines.Contains($volume)) {
-                $baselines[$volume] = $space
+    $deferredBy = $null
+    # Every way out of the target loop, a deferral, a failed pass, or an
+    # unexpected error included, confirms the whole selection before any
+    # outcome is written, so a checkout lost meanwhile is always named. The
+    # check only reads; each target is still revalidated before its pass.
+    try {
+        foreach ($target in $scope.Targets) {
+            $users = Get-SweepUserText $target
+            if (-not $target.Present) {
+                Write-Output "  target absent $($target.Path) (used by $users); nothing to clean"
+                continue
             }
-            $free = "$(Format-SweepGiB $space.Free)"
-        } catch {
-            $incomplete.Add("$($target.Path): cannot read its volume: $($_.Exception.Message)")
-            $free = "unknown"
+            $deferredBy = Get-SweepActiveBuild
+            if ($deferredBy) {
+                break
+            }
+            $moved = Test-SweepTarget $target
+            if ($moved) {
+                if ($moved.Code -like "owner-*") {
+                    $lost[$target.Owner.Key] = $moved
+                }
+                $incomplete.Add("$($moved.Location): $($moved.Detail)")
+                Write-Output "  left in place $($target.Path): $($moved.Location): $($moved.Detail)"
+                continue
+            }
+            Confirm-Checkouts @($target.Users | Select-Object -Skip 1)
+            $volume = $null
+            try {
+                $space = Get-SweepVolumeSpace $target.Path
+                $volume = [string]$space.Volume
+                if (-not $baselines.Contains($volume)) {
+                    $baselines[$volume] = $space
+                }
+                $free = "$(Format-SweepGiB $space.Free)"
+            } catch {
+                $incomplete.Add("$($target.Path): cannot read its volume: $($_.Exception.Message)")
+                $free = "unknown"
+            }
+            Write-Output "$(Stamp) sweep start root=$($target.Owner.Resolved) users=$users target=$($target.Path) free_gib=$free max=${MaxSizeGB}GB"
+            $outcome = Invoke-SweepCargo -Target $target -CargoSweepPath $CargoSweepPath -CargoPath $CargoPath -MaxSizeGB $MaxSizeGB
+            foreach ($line in $outcome.Lines) {
+                Write-Output "    $line"
+            }
+            if ($outcome.Failed) {
+                $failure = "$label on $($target.Path) failed and may have removed part of its artifacts: $($outcome.Reason)"
+                break
+            }
+            $completed.Add("$label on $($target.Path)")
+            Write-Output "$(Stamp) sweep complete root=$($target.Owner.Resolved) target=$($target.Path) result=$($outcome.Summary)"
         }
-        Write-Output "$(Stamp) sweep start root=$($target.Owner.Resolved) users=$users target=$($target.Path) free_gib=$free max=${MaxSizeGB}GB"
-        $outcome = Invoke-SweepCargo -Target $target -CargoSweepPath $CargoSweepPath -CargoPath $CargoPath -MaxSizeGB $MaxSizeGB
-        foreach ($line in $outcome.Lines) {
-            Write-Output "    $line"
-        }
-        if ($outcome.Failed) {
-            $failure = "$label on $($target.Path) failed and may have removed part of its artifacts: $($outcome.Reason)"
-            break
-        }
-        $completed.Add("$label on $($target.Path)")
-        Write-Output "$(Stamp) sweep complete root=$($target.Owner.Resolved) target=$($target.Path) result=$($outcome.Summary)"
+    } finally {
+        Confirm-Checkouts $selection.Roots
+    }
+    if ($deferredBy) {
+        Write-SweepDeferral -Busy $deferredBy -Completed $completed -Incomplete $incomplete
+        return
     }
 
     foreach ($space in $baselines.Values) {
@@ -455,7 +724,8 @@ function Invoke-SweepRun {
     }
     $done = if ($completed.Count) { $completed -join "; " } else { "none" }
     if ($failure) {
-        Write-Output "$(Stamp) sweep failed: $failure. Completed passes: $done"
+        $unassessed = if ($incomplete.Count -gt 0) { ". Left unassessed: $($incomplete -join '; ')" } else { "" }
+        Write-Output "$(Stamp) sweep failed: $failure. Completed passes: $done$unassessed"
         $script:SweepExitCode = 1
         return
     }

@@ -143,7 +143,9 @@ mode=--status
 status=0
 python3 -B "$staged/sweep-report.py" "$mode" < /dev/null || status=$?
 exit "$status"'
-            quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
+            # Quotes stay out of the substitution itself: Bash 3.2 (macOS)
+            # keeps the backslashes of a quoted replacement, Bash 5 does not.
+            quote() { local sq="'" q="'\\''"; printf "'%s'" "${1//$sq/$q}"; }
             command="SWEEP_STATUS_RENDER=$(quote "$render") bash -lc $(quote "$loader") sweep $(quote "$operation") $(quote "$clone")"
             status=0
             COPYFILE_DISABLE=1 tar -C scripts -cf - sweep.sh sweep-report.py sweep_scope.py sweep-schedule.py \

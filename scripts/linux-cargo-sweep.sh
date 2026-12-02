@@ -33,29 +33,45 @@ case "$operation" in
         # Without ROOTs the policy discovers the worktrees from this checkout.
         [[ $# -gt 0 ]] || cd -- "$repo_root"
 
-        mkdir -p "$(dirname "$log_path")"
-        # sweep-schedule.py reads the last `=== exit N ===` line as the
-        # cron schedule's last result.
         status=0
+        if ! reason=$({ mkdir -p -- "$(dirname -- "$log_path")" && : >> "$log_path"; } 2>&1); then
+            # The cleanup still runs: skipping it would let the disk fill, which
+            # is the failure this whole script exists to prevent. Its output
+            # goes to the scheduler (journal or cron mail) instead, and a
+            # nonzero exit keeps the lost history visible as the last result.
+            echo "sweep: history unavailable: could not append to $log_path: ${reason##*: }" >&2
+            bash "$script_dir/sweep.sh" "$@" 2>&1 < /dev/null || status=$?
+            exit $((status == 0 ? 1 : status))
+        fi
+        # sweep-schedule.py reads the newest bracketed block's outcome line
+        # and exit status as cron's last result, and as the systemd timer's
+        # when the block's start falls within that run.
         {
             echo "=== $(date -Is) ==="
             bash "$script_dir/sweep.sh" "$@" 2>&1 < /dev/null || status=$?
             echo "=== exit $status ==="
         } >> "$log_path"
         # Keep the log from growing without bound, which is the failure this
-        # whole script exists to prevent.
-        if [[ $(wc -l < "$log_path") -gt 2000 ]]; then
+        # whole script exists to prevent. A log that can be appended to but not
+        # read is left as it is: the run's own result is already recorded.
+        if lines=$(wc -l < "$log_path" 2> /dev/null) && [[ $lines -gt 2000 ]]; then
             tail -n 1000 "$log_path" > "$log_path.tmp" && mv "$log_path.tmp" "$log_path"
         fi
-        tail -n 20 "$log_path"
+        tail -n 20 "$log_path" 2> /dev/null || true
         exit "$status"
         ;;
 
     install | uninstall | status)
         python3 -B "$script_dir/sweep-schedule.py" linux "$operation"
         if [[ "$operation" == status && -f "$log_path" ]]; then
-            echo "--- last run ---"
-            tail -n 5 "$log_path"
+            # The log is optional history beside the scheduler's result above,
+            # so a log that cannot be read is named rather than failing status.
+            if recent=$(tail -n 5 -- "$log_path" 2>&1); then
+                echo "--- last run ---"
+                printf '%s\n' "$recent"
+            else
+                echo "History unavailable: could not read $log_path: ${recent##*: }"
+            fi
         fi
         ;;
 

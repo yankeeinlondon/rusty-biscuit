@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 from typing import Dict, List, Optional, Tuple
 
@@ -270,6 +271,7 @@ def discover_worktrees(anchor):
                                  f"cannot inspect registered worktree: {error}") from error
         try:
             identity = _identity(path)
+            resolved = os.fspath(Path(path).resolve(strict=True))
         except FileNotFoundError:
             skip("missing")
             continue
@@ -292,7 +294,6 @@ def discover_worktrees(anchor):
             skip("alias", "repeats an earlier worktree through another path")
             continue
         seen.add(identity)
-        resolved = os.fspath(Path(path).resolve(strict=True))
         found.checkouts.append(Checkout(
             path=path, resolved=resolved, identity=identity, origin=origin, cwd=resolved, scope=resolved,
             checkout=resolved, checkout_identity=identity, repository=repository,
@@ -455,10 +456,105 @@ def _key(path):
     return os.path.normcase(os.path.normpath(path))
 
 
+# Directory names the Unix incremental pass removes wherever they lie under a
+# target, including inside a checkout nested there.
+INCREMENTAL_CACHE_DIRS = ("incremental", "incremental.kache-auto")
+
+# cargo-sweep treats any directory holding `.fingerprint` as a profile, so a
+# checkout holding one of these has output the passes reach.
+_REACHABLE_OUTPUT = frozenset((".fingerprint", *INCREMENTAL_CACHE_DIRS))
+
+
+def _holds_build_output(checkout):
+    """Whether a directory named in `_REACHABLE_OUTPUT` lies anywhere below `checkout`.
+
+    Links and `.git` directories are not entered; an unreadable directory
+    raises `OSError`, because reachable output cannot then be ruled out.
+    """
+    pending = [checkout]
+    while pending:
+        with os.scandir(pending.pop()) as listing:
+            for entry in listing:
+                if entry.name == ".git" or not entry.is_dir(follow_symlinks=False):
+                    continue
+                if entry.name in _REACHABLE_OUTPUT:
+                    return True
+                pending.append(entry.path)
+    return False
+
+
+# Profile subdirectories whose entries cargo-sweep removes whole. It removes
+# only hash-named entries there; every entry counts as removable so the rule
+# does not depend on its name parser beyond the profile itself.
+_PROFILE_ARTIFACT_DIRS = frozenset(("build", "deps", "native", ".fingerprint"))
+
+# Why `nested_checkout` reports a checkout.
+REMOVABLE = "removable"
+HOLDS_OUTPUT = "holds-output"
+
+
+def _sweep_removable_name(name):
+    """Whether cargo-sweep removes a profile entry called `name` whole.
+
+    Mirrors cargo-sweep 0.8's `hash_from_path_name`: the text before the first
+    `.` must end in `-` and sixteen hex digits, as Cargo's `{name}-{hash}`
+    units do.
+    """
+    stem = name.split(".", 1)[0]
+    _, dash, digest = stem.rpartition("-")
+    return bool(dash) and len(digest) == 16 and all(c in "0123456789abcdefABCDEF" for c in digest)
+
+
+def nested_checkout(target):
+    """The first Git checkout below `target`, in sorted path order, that cleanup could harm.
+
+    Returns `(checkout, why)`, or None when there is none. `why` is
+    `REMOVABLE` when the checkout lies inside something a pass deletes whole:
+    a directory named in `INCREMENTAL_CACHE_DIRS` anywhere, any entry of a
+    profile's `build`, `deps`, `native` or `.fingerprint`, or a hash-named
+    entry of the profile itself, where a profile is any directory holding
+    `.fingerprint`, as cargo-sweep finds them. A build script's `OUT_DIR`
+    (`build/<unit>-<hash>/out`) is such a place whatever the checkout holds.
+    Otherwise `why` is `HOLDS_OUTPUT` when the checkout holds build output of
+    its own (`_holds_build_output`). A source-only checkout outside those
+    subtrees, such as one directly under the target, is passed over with its
+    subtree.
+
+    Symlinks are not followed, and the search stops at each checkout. An
+    unreadable directory raises `OSError`, leaving the target unassessed.
+    """
+    # Each entry: a directory, whether a pass removes it whole, and whether
+    # it is a profile's artifact directory, every entry of which is removable.
+    pending = [(os.fspath(target), False, False)]
+    while pending:
+        directory, removable, artifacts = pending.pop()
+        with os.scandir(directory) as listing:
+            entries = sorted(listing, key=lambda entry: entry.name)
+        names = {entry.name for entry in entries}
+        if ".git" in names:
+            if removable:
+                return directory, REMOVABLE
+            if _holds_build_output(directory):
+                return directory, HOLDS_OUTPUT
+            continue
+        profile = ".fingerprint" in names
+        children = [(entry.path,
+                     removable or artifacts or entry.name in INCREMENTAL_CACHE_DIRS
+                     or (profile and _sweep_removable_name(entry.name)),
+                     profile and entry.name in _PROFILE_ARTIFACT_DIRS)
+                    for entry in entries if entry.is_dir(follow_symlinks=False)]
+        pending.extend(reversed(children))
+    return None
+
+
 class _Collector:
-    def __init__(self, selection, cargo):
+    def __init__(self, selection, cargo, search_contents):
         self.selection = selection
         self.cargo = cargo
+        self.search_contents = search_contents
+        # Each searched target's `nested_checkout` result, and the targets whose search failed.
+        self.nested: Dict[Identity, Optional[Tuple[str, str]]] = {}
+        self.unassessed = set()
         self.targets: Dict[object, Target] = {}
         self.skipped: Dict[str, TargetSkip] = {}
         self.issues: List[Issue] = []
@@ -556,6 +652,22 @@ class _Collector:
         if enclosing is not None and enclosing_identity not in self.selected:
             skip("unselected-checkout", f"is inside the unselected Git checkout at {enclosing}")
             return
+        if present and self.search_contents:
+            if identity not in self.nested:
+                try:
+                    self.nested[identity] = nested_checkout(resolved)
+                except OSError as error:
+                    self.nested[identity] = None
+                    self.issue(resolved, "target-unreadable",
+                               f"cannot search the target for nested Git checkouts: {error}")
+                    self.unassessed.add(identity)
+            if identity in self.unassessed:
+                return
+            if self.nested[identity] is not None:
+                checkout, why = self.nested[identity]
+                skip("contains-checkout", f"contains the Git checkout at {checkout}, "
+                     + ("which a cleanup pass could delete" if why == REMOVABLE else "which holds Cargo build output"))
+                return
 
         key = identity if present else ("absent", _key(resolved))
         target = self.targets.get(key)
@@ -566,6 +678,16 @@ class _Collector:
                 self.target_ids.add(identity)
         elif all(user.identity != root.identity for user in target.users):
             target.users.append(root)
+
+    def is_manifest(self, manifest, directory):
+        """Whether `manifest` is a file; one that cannot be checked is an issue at `directory`."""
+        try:
+            return stat.S_ISREG(os.stat(manifest).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError as error:
+            self.issue(directory, "directory-unreadable", f"cannot check its Cargo manifest: {error}")
+            return False
 
     def walk(self, root, has_manifest):
         """Yield nested manifests worth asking Cargo about, in sorted path order.
@@ -589,7 +711,7 @@ class _Collector:
                 if ".git" in names:
                     continue
                 manifest = os.path.join(directory, "Cargo.toml")
-                if "Cargo.toml" in names and os.path.isfile(manifest):
+                if "Cargo.toml" in names and self.is_manifest(manifest, directory):
                     if "target" in names or not (has_manifest or covered):
                         yield manifest
                         covered = True
@@ -612,7 +734,7 @@ class _Collector:
 
     def collect(self, root):
         manifest = os.path.join(root.scope, "Cargo.toml")
-        has_manifest = os.path.isfile(manifest)
+        has_manifest = self.is_manifest(manifest, root.scope)
         if has_manifest:
             found = self.probe(manifest, root)
             if found:
@@ -623,38 +745,55 @@ class _Collector:
                 self.add(found[0], found[1], root)
 
 
-def collect_targets(selection, *, cargo="cargo"):
+def collect_targets(selection, *, cargo="cargo", search_contents=True):
     """Resolve the Cargo output of every selected root, one record per physical target.
 
     Targets appear in first-owner order: the selection's root order, and within
     a root its own manifest before nested ones in sorted path order. A target
-    that is a checkout, contains a known checkout, or lies inside a checkout
-    that is not selected is reported in `skipped` and never cleaned.
+    that is a checkout, contains a known checkout or any other checkout cleanup
+    could harm (see `nested_checkout`), or lies inside a checkout that is not selected is
+    reported in `skipped` and never cleaned. Each physical target is searched
+    once; `search_contents=False` skips that search for callers that only
+    protect the resolved paths.
     """
-    collector = _Collector(selection, cargo)
+    collector = _Collector(selection, cargo, search_contents)
     for root in selection.roots:
         collector.collect(root)
     return TargetScope(targets=list(collector.targets.values()), skipped=list(collector.skipped.values()),
                        issues=collector.issues)
 
 
+def revalidate_checkout(checkout, code="checkout", subject="the selected checkout"):
+    """Confirm a selected `checkout` still is what discovery recorded.
+
+    Returns None when unchanged, otherwise an `Issue` coded `{code}-missing`,
+    `{code}-changed`, or `{code}-unreadable`. A Git checkout whose `.git`
+    entry is gone counts as missing.
+    """
+    try:
+        if _identity(checkout.resolved) != checkout.identity or (
+                checkout.checkout and _identity(checkout.checkout) != checkout.checkout_identity):
+            return Issue(checkout.path, f"{code}-changed", f"{subject} was replaced")
+        if checkout.checkout:
+            os.lstat(os.path.join(checkout.checkout, ".git"))
+    except FileNotFoundError:
+        return Issue(checkout.path, f"{code}-missing", f"{subject} no longer exists")
+    except OSError as error:
+        return Issue(checkout.path, f"{code}-unreadable", f"cannot confirm {subject}: {error}")
+    return None
+
+
 def revalidate(target):
     """Confirm `target` and its owner still are what discovery recorded.
 
     Run before each destructive pass. Returns None when unchanged, otherwise an
-    `Issue` naming what moved; the target is then left in place.
+    `Issue` naming what moved; the target is then left in place. The target's
+    other users are not checked here: losing one does not stop the owner's
+    passes (see `revalidate_checkout`).
     """
-    owner = target.owner
-    try:
-        if _identity(owner.resolved) != owner.identity or (
-                owner.checkout and _identity(owner.checkout) != owner.checkout_identity):
-            return Issue(owner.path, "owner-changed", "the checkout that uses this target was replaced")
-        if owner.checkout:
-            os.lstat(os.path.join(owner.checkout, ".git"))
-    except FileNotFoundError:
-        return Issue(owner.path, "owner-missing", "the checkout that uses this target no longer exists")
-    except OSError as error:
-        return Issue(owner.path, "owner-unreadable", f"cannot confirm the checkout that uses this target: {error}")
+    problem = revalidate_checkout(target.owner, "owner", "the checkout that uses this target")
+    if problem is not None:
+        return problem
     try:
         resolved, present = _resolve_existing(target.configured)
         identity = _identity(resolved) if present else None

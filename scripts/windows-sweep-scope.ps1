@@ -34,7 +34,9 @@ $script:SweepGitOverrides = @(
 if (-not ("RustyBiscuit.Sweep.Native" -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -57,6 +59,13 @@ namespace RustyBiscuit.Sweep {
         public string Key;
         public ulong Volume;
         public string Path;
+    }
+
+    // A checkout NestedCheckout found; Removable when a pass deletes it whole
+    // rather than only the build output it holds.
+    public sealed class NestedCheckoutResult {
+        public string Path;
+        public bool Removable;
     }
 
     public sealed class VolumeSpace {
@@ -168,6 +177,109 @@ namespace RustyBiscuit.Sweep {
                 }
             }
             return -1;
+        }
+
+        // cargo-sweep treats any directory holding `.fingerprint` as a
+        // profile, so a checkout holding one of these has output it reaches.
+        static readonly HashSet<string> ReachableOutput = new HashSet<string>(
+            new string[] { ".fingerprint", "incremental" }, StringComparer.OrdinalIgnoreCase);
+
+        // Whether a ReachableOutput directory lies anywhere below `checkout`.
+        // Junctions, links, and `.git` are not entered; an unreadable
+        // directory throws, because reachable output cannot be ruled out.
+        static bool HoldsBuildOutput(DirectoryInfo checkout) {
+            Stack<DirectoryInfo> pending = new Stack<DirectoryInfo>();
+            pending.Push(checkout);
+            while (pending.Count > 0) {
+                foreach (DirectoryInfo child in pending.Pop().GetDirectories()) {
+                    if ((child.Attributes & FileAttributes.ReparsePoint) != 0
+                        || string.Equals(child.Name, ".git", StringComparison.OrdinalIgnoreCase)) {
+                        continue;
+                    }
+                    if (ReachableOutput.Contains(child.Name)) {
+                        return true;
+                    }
+                    pending.Push(child);
+                }
+            }
+            return false;
+        }
+
+        // Profile subdirectories whose entries cargo-sweep removes whole. It
+        // removes only hash-named entries there; every entry counts as
+        // removable so the rule does not depend on its name parser beyond the
+        // profile itself.
+        static readonly HashSet<string> ProfileArtifactDirs = new HashSet<string>(
+            new string[] { "build", "deps", "native", ".fingerprint" }, StringComparer.OrdinalIgnoreCase);
+
+        // Whether cargo-sweep removes a profile entry called `name` whole,
+        // mirroring cargo-sweep 0.8's `hash_from_path_name`: the text before
+        // the first `.` must end in `-` and sixteen hex digits.
+        static bool SweepRemovableName(string name) {
+            int dot = name.IndexOf('.');
+            string stem = dot < 0 ? name : name.Substring(0, dot);
+            int dash = stem.LastIndexOf('-');
+            if (dash < 0 || stem.Length - dash - 1 != 16) {
+                return false;
+            }
+            for (int i = dash + 1; i < stem.Length; i++) {
+                if (!Uri.IsHexDigit(stem[i])) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // The first Git checkout below `target`, in ordinal path order, that
+        // the size pass could harm, or null. Removable is true when the
+        // checkout lies inside something cargo-sweep deletes whole: any entry
+        // of a profile's `build`, `deps`, `native` or `.fingerprint`, or a
+        // hash-named entry of the profile itself, where a profile is any
+        // directory holding `.fingerprint`. A build script's OUT_DIR
+        // (`build\<unit>-<hash>\out`) is such a place whatever the checkout
+        // holds. Otherwise the checkout is reported when it holds build
+        // output of its own (HoldsBuildOutput). A source-only checkout outside
+        // those subtrees, such as one directly under the target, is passed
+        // over with its subtree. Junctions and links are not entered, and the
+        // search stops at each checkout. An unreadable directory throws,
+        // leaving the target unassessed.
+        public static NestedCheckoutResult NestedCheckout(string target) {
+            Stack<Tuple<DirectoryInfo, bool, bool>> pending = new Stack<Tuple<DirectoryInfo, bool, bool>>();
+            pending.Push(Tuple.Create(new DirectoryInfo(target), false, false));
+            while (pending.Count > 0) {
+                Tuple<DirectoryInfo, bool, bool> item = pending.Pop();
+                DirectoryInfo directory = item.Item1;
+                bool removable = item.Item2, artifacts = item.Item3;
+                FileSystemInfo[] entries = directory.GetFileSystemInfos();
+                Array.Sort(entries, (left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
+                bool checkout = false, profile = false;
+                foreach (FileSystemInfo entry in entries) {
+                    if (string.Equals(entry.Name, ".git", StringComparison.OrdinalIgnoreCase)) {
+                        checkout = true;
+                    } else if (string.Equals(entry.Name, ".fingerprint", StringComparison.OrdinalIgnoreCase)) {
+                        profile = true;
+                    }
+                }
+                if (checkout) {
+                    if (removable || HoldsBuildOutput(directory)) {
+                        NestedCheckoutResult found = new NestedCheckoutResult();
+                        found.Path = directory.FullName;
+                        found.Removable = removable;
+                        return found;
+                    }
+                    continue;
+                }
+                for (int i = entries.Length - 1; i >= 0; i--) {
+                    DirectoryInfo child = entries[i] as DirectoryInfo;
+                    if (child == null || (child.Attributes & FileAttributes.ReparsePoint) != 0) {
+                        continue;
+                    }
+                    pending.Push(Tuple.Create(child,
+                        removable || artifacts || (profile && SweepRemovableName(child.Name)),
+                        profile && ProfileArtifactDirs.Contains(child.Name)));
+                }
+            }
+            return null;
         }
 
         public static VolumeSpace Space(string path) {
@@ -759,8 +871,9 @@ function Get-SweepEnclosingCheckout([string]$Path) {
 # Resolve the Cargo output of every selected root, one record per physical
 # target, in first-owner order: the selection's root order, and within a root
 # its own manifest before nested ones in sorted path order. A target that is a
-# checkout, contains a known checkout, or lies inside an unselected checkout
-# is reported in Skipped and never cleaned. Problems assessing a target or
+# checkout, contains a known checkout or any other checkout cleanup could
+# harm (see NestedCheckout, searched once per physical target), or lies inside an
+# unselected checkout is reported in Skipped and never cleaned. Problems assessing a target or
 # directory are returned in Issues and leave that part of the scope in place.
 function Get-SweepTargets {
     param(
@@ -774,6 +887,9 @@ function Get-SweepTargets {
         Metadata = @{}
         TargetKeys = @{}
         Ancestry = @{}
+        # Each searched target's nested checkout ($null for none, $false when
+        # the search failed), by identity key.
+        Nested = @{}
         Known = New-Object System.Collections.Generic.List[object]
         Selected = @{}
     }
@@ -856,6 +972,23 @@ function Get-SweepTargets {
             $reason = "contains-checkout"; $detail = "contains the Git checkout at $($contained[0].Path)"
         } elseif ($enclosing -and -not $state.Selected.ContainsKey($enclosingKey)) {
             $reason = "unselected-checkout"; $detail = "is inside the unselected Git checkout at $enclosing"
+        } elseif ($null -ne $identity) {
+            if (-not $state.Nested.ContainsKey($identity.Key)) {
+                try {
+                    $state.Nested[$identity.Key] = [RustyBiscuit.Sweep.Native]::NestedCheckout($resolved.Path)
+                } catch {
+                    $state.Nested[$identity.Key] = $false
+                    $state.Issues.Add((New-SweepIssue $resolved.Path "target-unreadable" "cannot search the target for nested Git checkouts: $(Get-SweepErrorText $_)"))
+                }
+            }
+            $nested = $state.Nested[$identity.Key]
+            if ($nested -is [bool]) {
+                return
+            }
+            if ($nested) {
+                $harm = if ($nested.Removable) { "which a cleanup pass could delete" } else { "which holds Cargo build output" }
+                $reason = "contains-checkout"; $detail = "contains the Git checkout at $($nested.Path), $harm"
+            }
         }
         if ($reason) {
             $existing = $state.Skipped[$resolved.Path]
@@ -979,22 +1112,34 @@ function Get-SweepTargets {
     }
 }
 
-# Confirm a target and its owner still are what discovery recorded. Run before
-# each destructive pass. Returns $null when unchanged, otherwise an issue
-# naming what moved; the target is then left in place.
-function Test-SweepTarget($Target) {
-    $owner = $Target.Owner
+# Confirm a selected checkout still is what discovery recorded. Returns $null
+# when unchanged, otherwise an issue at its resolved path coded "$Code-missing",
+# "$Code-changed", or "$Code-unreadable". A Git checkout whose .git entry is
+# gone counts as missing.
+function Test-SweepCheckout($Checkout, [string]$Code = "checkout", [string]$Subject = "the selected checkout") {
     try {
-        $ownerIdentity = Get-SweepIdentity $owner.Resolved
-        if ($null -eq $ownerIdentity -or ($owner.Checkout -and -not (Test-SweepGitEntry $owner.Checkout))) {
-            return New-SweepIssue $owner.Path "owner-missing" "the checkout that uses this target no longer exists"
+        $identity = Get-SweepIdentity $Checkout.Resolved
+        if ($null -eq $identity -or ($Checkout.Checkout -and -not (Test-SweepGitEntry $Checkout.Checkout))) {
+            return New-SweepIssue $Checkout.Resolved "$Code-missing" "$Subject no longer exists"
         }
-        if ($ownerIdentity.Key -ne $owner.Key -or
-            ($owner.Checkout -and (Get-SweepIdentityKey $owner.Checkout) -ne $owner.CheckoutKey)) {
-            return New-SweepIssue $owner.Path "owner-changed" "the checkout that uses this target was replaced"
+        if ($identity.Key -ne $Checkout.Key -or
+            ($Checkout.Checkout -and (Get-SweepIdentityKey $Checkout.Checkout) -ne $Checkout.CheckoutKey)) {
+            return New-SweepIssue $Checkout.Resolved "$Code-changed" "$Subject was replaced"
         }
     } catch {
-        return New-SweepIssue $owner.Path "owner-unreadable" "cannot confirm the checkout that uses this target: $(Get-SweepErrorText $_)"
+        return New-SweepIssue $Checkout.Resolved "$Code-unreadable" "cannot confirm $($Subject): $(Get-SweepErrorText $_)"
+    }
+    return $null
+}
+
+# Confirm a target and its owner still are what discovery recorded. Run before
+# each destructive pass. Returns $null when unchanged, otherwise an issue
+# naming what moved; the target is then left in place. The target's other
+# users are not checked here: losing one does not stop the owner's pass.
+function Test-SweepTarget($Target) {
+    $moved = Test-SweepCheckout $Target.Owner "owner" "the checkout that uses this target"
+    if ($moved) {
+        return $moved
     }
     try {
         $resolved = Resolve-SweepExisting $Target.Configured
