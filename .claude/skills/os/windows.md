@@ -515,6 +515,23 @@ Traps 5.1 sets that 7 does not (found 2026-12-01 writing
   (`Register-ScheduledTask`, `Get-ScheduledTask`, …) for dot-sourced module
   functions called from that scope, so a fixture can stub the scheduler
   without touching the real Task Scheduler.
+- `Get-ScheduledTask -TaskName X` (with or without `-TaskPath`) and
+  `Unregister-ScheduledTask -TaskName X` enumerate every task first: about
+  1 s each on `BUILD_WIN` with 261 tasks, so three of them blew a Level 1
+  case's budget. A keyed `Get-CimInstance -CimInstance` on
+  `MSFT_ScheduledTask` (`TaskName`, `TaskPath`) takes about 30 ms, and
+  `Unregister-ScheduledTask -InputObject` about 60 ms. A raw instance's
+  `State` is an `Int32` until the `ScheduledTasks` module is imported, then
+  reads `Ready`; absence is the `ObjectNotFound` category either way
+  (measured 2026-12-02, `Get-SweepScheduledTask` in
+  `windows-sweep-schedule.ps1`).
+- Under .NET Framework, `[System.IO.Path]::IsPathRooted` throws
+  `ArgumentException` for a path holding a character such as `|`, while
+  `Test-Path -LiteralPath` on the same path writes a non-terminating
+  "Illegal characters in path." error and returns `False`. Guard a check of a
+  path read from another program (a scheduled task's `Execute`, for example)
+  so it reports the path instead of failing the whole reader (2026-12-02,
+  `Get-SweepLauncherBlocker` in `windows-sweep-schedule.ps1`).
 - Over Windows OpenSSH, `[Console]::In.ReadToEnd()` in a
   `powershell.exe -EncodedCommand` receives the client's piped stdin whether
   the login shell is PowerShell or `cmd.exe`; the encoded command itself must

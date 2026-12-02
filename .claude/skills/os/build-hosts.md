@@ -326,6 +326,10 @@ whenever the rig has it switched on. Exporting the variables as empty is
 required, because unsetting is not enough: host config or a `cargo` shim can
 bring a wrapper back. Do the same in a private
 scratch checkout on a host that doesn't qualify.
+A test that needs Cargo's own `target/<profile>/incremental` must set them
+empty too: the macOS host's `~/.cargo/config.toml` sets
+`build.rustc-wrapper = "kache"`, and a kache-wrapped build leaves no
+incremental directory even with `CARGO_INCREMENTAL=1` (found 2026-12-02).
 
 - **"Output not writeable" in a Linux archive build** means the target holds
   read-only, cache-linked artifacts: they share device/inode with kache store

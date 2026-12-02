@@ -459,6 +459,12 @@ no longer watches files, so its user docs no longer describe fseventsd.
   rejects an empty `"${arr[@]}"`; write `${arr[@]+"${arr[@]}"}`. Homebrew's
   Bash 5 hides the problem from whoever has it first on PATH. The cross-check
   shipping tests call `/bin/bash` explicitly.
+- **Bash 3.2 keeps the backslashes of a quoted `${v//pat/rep}` replacement**
+  (2026-12-02). `"${1//\'/\'\'}"` gives `'it''s'` on Bash 5 but `'it\'\'s'`
+  on `/bin/bash`, so a shell or PowerShell quoter built that way sends a
+  different command from a Mac. Put the quote characters in variables:
+  `local sq="'" q="'\\''"; printf "'%s'" "${1//$sq/$q}"`. Linux Bash cannot
+  reproduce it; `scripts/test-sweep.py` lints the sweep scripts for it.
 - **System Python is 3.9.** CI Python helpers must run on 3.9 (no
   `TestCase.enterContext`; use `addCleanup`). An L1 fixture that narrows
   `PATH` to `<fixture>/bin:/usr/bin:/bin` also picks up that `python3`, so a

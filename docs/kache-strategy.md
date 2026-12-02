@@ -289,7 +289,54 @@ Targets:
 A configured target is listed as `Skipped`, with the reason, and left alone
 when it lies inside a checkout that is not selected (for example another
 worktree's `target/` when you named explicit roots), when it is itself a Git
-checkout, or when it contains one. External targets that are in use are also
+checkout, when it contains one of this repository's worktrees or a root you
+named, or when it contains any other Git checkout that a cleanup pass could
+harm (described below). The `Skipped` line names the checkout it found:
+
+```text
+  Skipped ~/wt/rusty-biscuit/feat-a/target: contains the Git checkout at ~/wt/rusty-biscuit/feat-a/target/clone, which holds Cargo build output (used by ~/wt/rusty-biscuit/feat-a)
+```
+
+The passes do not stop at the profile directories you know (`target/debug`,
+`target/release`). `cargo-sweep` treats any directory that holds a
+`.fingerprint` directory as a build profile, and deletes whole the
+`<name>-<16 hex digits>` entries Cargo creates for each build unit: those in
+the profile's `build`, `deps`, `native` and `.fingerprint` directories, and
+any directly in the profile. On Linux and macOS the incremental-cache pass
+also deletes any `incremental` or `incremental.kache-auto` directory,
+wherever it lies inside the target. Everything inside such an entry goes with
+it. For example, a build script's output directory,
+`target/debug/build/<crate>-<hash>/out`, is deleted with its build unit.
+
+Cleanup may only delete what Cargo owns and recreates on the next build. A
+separate project cloned somewhere under `target/` is not that: its source
+edits and its own build cache would be lost. So the sweep searches the whole
+target, those profile subdirectories included, for directories holding a
+`.git` entry. It does not follow links, does not look inside a checkout it
+found, and checks each one:
+
+| Where the checkout is, and what it holds | What the sweep does |
+| --- | --- |
+| inside something a pass deletes whole (see above), or anywhere in a profile's `build`, `deps`, `native` or `.fingerprint` whatever its name, and whatever it holds, even if it was built with its output elsewhere | skips the whole target and lists it as `Skipped` |
+| elsewhere, holding a `.fingerprint`, `incremental`, or (Linux and macOS) `incremental.kache-auto` directory anywhere inside it | skips the whole target and lists it as `Skipped` |
+| elsewhere, sources only, for example `target/clone` or a test's fixture repository at `target/debug/.ci-build-wrappers/…/workspace` | sweeps the target as usual; no pass reaches the checkout |
+| a directory the sweep cannot read | lists the target under `Not assessed` and leaves it alone, because a checkout there cannot be ruled out |
+
+For example, with a clone in a build script's output directory:
+
+```text
+  Skipped ~/wt/rusty-biscuit/feat-a/target: contains the Git checkout at ~/wt/rusty-biscuit/feat-a/target/debug/build/x-1a2b3c4d5e6f7a8b/out/clone, which a cleanup pass could delete (used by ~/wt/rusty-biscuit/feat-a)
+```
+
+Native Windows runs only the size pass, so there only `cargo-sweep`'s
+deletions count; a checkout in an `incremental` directory is skipped there
+only when it holds build output of its own.
+
+If any other part of the target cannot be read, the target is also listed
+under `Not assessed` and left alone. To bring a skipped target back into the
+sweep, delete or move the checkout it names.
+
+External targets that are in use are also
 protected from the [stale-target pass](#sweep-script), which only removes
 directories that nothing in scope uses.
 
@@ -330,7 +377,7 @@ No savings expected:
   Cargo size cap (120 GB)
   Stale external targets
 
-Schedule: Systemd timer loaded | Next Wed 2026-12-02 04:26:00 UTC | Last result: success
+Schedule: Systemd timer loaded | Next Wed 2026-12-02 04:26:00 UTC | Last result: complete (2026-12-01T04:12:09+00:00)
     Runner     ~/coding/rusty-biscuit/scripts/linux-cargo-sweep.sh
     Directory  ~/coding/rusty-biscuit
     Settings   same as the manual preview
@@ -344,7 +391,16 @@ Shared blocks and snapshots can reduce actual savings.
   volume, so several worktrees on one disk add up to one projection.
 - **Expected to reclaim** lists the passes that should free space. A size cap
   is marked `(estimated share)` when earlier passes already remove part of the
-  overage; the preview then credits only the remaining part.
+  overage; the preview then credits only the remaining part. Those earlier
+  passes include another target's, when one target directory lies inside
+  another, for example two worktrees configured with `~/.cache/cargo` and
+  `~/.cache/cargo/feat-a`. Cargo sizes each cap against the unchanged
+  directory, so both dry runs can name the same files. The preview counts each
+  file once, and subtracts from the inner target's overage whatever the outer
+  cap already removes inside it (and the other way round when the inner target
+  comes first). If the outer cap removes 16 KiB inside the inner target and
+  the inner target is 12 KiB over its cap, the inner target expects nothing
+  more, as the real run finds.
 - **No savings expected** lists passes that run but should free nothing. Here
   the primary checkout's empty target got the 120 GB cap: its cap was chosen
   from the volume's projected free space before the later worktrees' reclaim
@@ -354,11 +410,37 @@ Shared blocks and snapshots can reduce actual savings.
 - **Not assessed** and `Estimate incomplete` name anything that could not be
   read. The command then exits nonzero, and the affected volume's `Free after`
   reads `Incomplete`.
+- A worktree that is removed, replaced, or made unreadable after the sweep
+  found it (for example, its `.git` entry is deleted while the preview runs)
+  is named in the same way, beside its entry under **Checkouts** and as
+  `(missing)`, `(changed)`, or `(unreadable)` in each target's `used by`
+  list. Every selected worktree is checked, including one whose target does
+  not exist yet. A target it shares with a worktree that is still there is
+  estimated as usual, but the estimate is incomplete:
+
+  ```text
+  Checkouts:
+    ~/coding/rusty-biscuit (primary)
+    ~/wt/rusty-biscuit/feat-a (linked): the selected checkout no longer exists
+
+  Targets:
+    ~/.cache/shared-target  ~40.1 GiB
+      used by ~/coding/rusty-biscuit, ~/wt/rusty-biscuit/feat-a (missing)
+  ...
+  Estimate incomplete for ~/wt/rusty-biscuit/feat-a (the selected checkout no longer exists).
+  ```
 
 On Linux, WSL2, and macOS the estimate uses allocated disk blocks and counts
 each file once across all passes and targets; a file with several hard links
 counts only when its last link would be removed. Native Windows estimates from
-the artifact sizes Cargo reports. On every platform, blocks shared with
+the artifact sizes Cargo reports. For a target that lies inside another
+selected target, or holds one, it sizes the files Cargo lists instead
+(`cargo-sweep --verbose`), so a file both dry runs list counts once, and a
+row marked `(estimated share)` credits only the part of its overage that the
+other target's cap does not already remove. When the other target's cap
+would remove a directory that holds the whole nested target, the two
+estimates cannot be told apart, and the preview reports
+`Estimate incomplete for <target> (… which holds this target)`. On every platform, blocks shared with
 another file (reflinks, ReFS block clones, a kache store) and snapshots can
 make the real gain smaller than the estimate.
 
@@ -368,22 +450,118 @@ which can differ from what the manual preview uses:
 | Detail | Meaning |
 | --- | --- |
 | `Systemd timer`, `Cron entry`, or `Launch agent`, then `loaded` or `installed but not loaded` | Which scheduler holds the job. Two headlines mean two registrations, for example a leftover cron line beside a timer; reinstall to leave one |
-| `Next …`, `Last result: …` | The next run and the outcome of the last one (`none recorded` before the first) |
-| `Cannot start: runner missing: <path>`, `working directory missing: <path>`, `no command is registered` | The job is registered but cannot start; see [Repair a schedule that cannot start](#repair-a-schedule-that-cannot-start) |
+| `Next …`, `Last result: …` | The next run and the outcome of the last one (`none recorded` before the first). See the outcomes below |
+| `Last logged: …` | The newest outcome in the log when it cannot be shown to come from the scheduler's last run: an earlier run, kept as history beside `Last result` |
+| `History unavailable: could not read <path>: <reason>`, `History unavailable: could not read the user journal: <reason>` | The log (or, for a systemd timer, the user journal) exists but could not be read, for example `Permission denied`. History is optional: `Last result` still shows the scheduler's own result, the warning color still follows it, and the preview exits as it would without the problem. A cron entry keeps no result of its own, so it then shows `none recorded`. Fix the file's permissions to see the logged outcome again |
+| `Cannot start: runner missing: <path>`, `working directory missing: <path>`, `interpreter missing: <path>`, `no command is registered` | The job is registered but cannot start; see [Repair a schedule that cannot start](#repair-a-schedule-that-cannot-start) |
+| `Cannot start: the registered command could not be read`, with the reason on the next line, for example `could not read the loaded command: ExecStart.data[1]: not an (sasb...) entry` | The job is registered, but the scheduler described its command in a shape status cannot trust, so what it starts is unknown and `Runner` reads `unknown`. The reason names the field and entry, here the second `ExecStart` command systemd reported: every command is checked, not only the first. Reinstall to replace it |
 | `Runner`, `Directory` | The script and working directory the job runs |
 | `Roots … (registered explicitly; …)` | An older registration that froze a root list instead of discovering worktrees |
 | `Settings SWEEP_MAX_SIZE=100GB (manual 120GB)` | A registered `SWEEP_*` setting that differs from the manual invocation. Only differences are shown; `same as the manual preview` means none |
 | `Settings … inherited from the scheduler: unknown` | Settings the registration does not set, so the scheduler's own environment decides them |
 | `Also sets …` | Other registered `SWEEP_*`, `CARGO*`, or `RUST*` variables, such as `SWEEP_LOG` |
+| `a second copy of the job is loaded in user/501: runner <path>, directory <path>; reinstall to keep one` | macOS only: launchd holds the job in both the `gui/<uid>` and `user/<uid>` domains, each with its own runner and directory. Reinstalling retires both and loads one; the hint is left off when a copy cannot be reloaded (next row) |
+| `the job loaded in user/501 cannot be reloaded from its property list: …; reinstalling is refused until …` | macOS only: the plist launchd loaded that job from is gone, unreported, or now holds a different command, directory, or `SWEEP_*` setting (for example a cap edited without reloading), so a failed reinstall could not put the job back. Run `just uninstall-sweep`, then `just install-sweep` |
+| `Cron entry unknown: …`, `Systemd timer unknown: …`, `Launch agent unknown: …` | The scheduler itself could not be read, so whether it holds a job is unknown. For example `crontab -l` was refused, `the systemd user manager is running but does not answer: …`, or `launchctl print` was denied. A job may still be loaded there even when its files are gone. A readable scheduler is still listed beside it. Until it can be read, install changes nothing, and uninstall leaves that scheduler unchanged, removes the other one it can read, and exits nonzero |
 | `Not installed` | No job is registered; run `just install-sweep` |
 
+`Last result` says what the last scheduled run did, not only whether its
+process exited cleanly. A run that found a build in progress exits 0 so the
+scheduler does not count it as a failure, yet it cleaned nothing. Only the
+run's own log tells these apart: on Linux and WSL2 the runner's log
+(`SWEEP_LOG` or `~/.local/state/rusty-biscuit-sweep.log`), on macOS the
+launch agent's configured output log. The runner writes each run into that
+log between a start line and an exit line, with the outcome in between:
+
+```text
+=== 2026-12-02T04:00:01+00:00 ===
+Sweeping 1 checkout(s):
+...
+Sweep deferred because build processes are active.
+=== exit 0 ===
+```
+
+The status takes the scheduler's own record of its last run, then attaches
+the log's outcome only when it can show that the newest finished run in the
+log *is* that run:
+
+| Scheduler | The logged run is the scheduler's last run when |
+| --- | --- |
+| systemd timer | it started while that run's process was running. systemd records when the process started and exited; when it no longer has them, the user journal's start and finish entries for the job are used |
+| launch agent | it ended with the exit status launchd reports, and no later run has started in the log since. launchd records no run time, but the runner writes its start line before anything can fail, so even a run that stops before it finds the worktrees leaves its own entry |
+| cron entry | always: cron keeps no result of its own, so the newest finished run in the log is the only record |
+
+```mermaid
+flowchart LR
+    S[Scheduler's last run] --> Q{Newest finished run<br/>in the log is that run?}
+    L[Log] --> Q
+    Q -- yes --> A["Last result: the logged outcome (start time)"]
+    Q -- no --> B["Last result: the scheduler's result<br/>Last logged: the logged outcome"]
+```
+
+When the log cannot be tied to the last run, the scheduler's result stays the
+`Last result`, and the log's newest outcome is shown on its own line as
+`Last logged`, the record of an earlier run. An older outcome never replaces
+the scheduler's latest result. Here systemd's last run exited cleanly but
+left nothing in the log (for example, the log was moved), and the deferral is
+from the run before it:
+
+```text
+Schedule: Systemd timer loaded | Next Thu 2026-12-03 04:26:00 UTC | Last result: success
+    Last logged: deferred: build processes were active (2026-12-01T04:12:09+00:00)
+    Runner     ~/coding/rusty-biscuit/scripts/linux-cargo-sweep.sh
+```
+
+A launch agent log written before the runner added start and exit lines is
+only ever shown as `Last logged`, without a start time.
+
+| `Last result` | Meaning |
+| --- | --- |
+| `complete (2026-12-02T04:00:01+00:00)` | Cleanup ran to the end; the time is when the run started |
+| `deferred: build processes were active (…)` | A build was running, so nothing was cleaned; the next run tries again |
+| `incomplete: parts were left unassessed (…)`, `incomplete: deferred, and parts were left unassessed (…)` | Some checkouts or targets could not be assessed; the log lists them |
+| `failed during Incremental caches (…)` | A cleanup pass failed; the log names the target and error |
+| `failed with exit status 1 (…)` | The run failed without an outcome line, for example because it could not find the worktrees; the log holds its error |
+| `failed with exit status 203/EXEC`, `exit-code (exit status 203)`, `timeout (exit status 0)`, `signal (exit status 9)` | The scheduler's own result. A runner that could not start, was stopped by a signal, or ran out of time leaves no finished run in the log, so any logged outcome is an earlier run's `Last logged` |
+| `success` | The scheduler reports a clean exit, but no logged run can be shown to be that one (for example, the log was removed or moved) |
+
+Every result other than `complete` and `success` shows the schedule line in
+the warning color.
+
 On native Windows the schedule is one line of fields separated by `|`: the
-task state (for example `Ready`), `Next …`, any `Runner missing` or
-`Directory missing` blocker, `Legacy root <path>` for an older task that
+task state (for example `Ready`), `Next …`, any blocker that keeps the task
+from starting (`Launcher missing: <path>` when the program the task starts,
+usually `powershell.exe` by full path, is gone; `Launcher unknown: …` when the
+action names no program; `Runner missing: <path>`; `Directory missing: <path>`;
+`Action unknown: …` when Task Scheduler's list of actions cannot be trusted,
+naming `Actions` and the entry, such as `Actions is null`,
+`Actions[1] is not a program action`, or
+`Actions[0].Arguments repeats -MaxSizeGB`. Every action is checked, not only
+the first, and the task still shows as registered; `No action is registered`
+is kept for a task whose action list is empty),
+`Legacy root <path>` for an older task that
 froze `-RepoRoot`, `Cap N GB (manual M GB)` when the registered cap differs
-from the manual one, `Last result` in hexadecimal when it was not a success,
-and the last outcome found in the log. A task that cannot be read shows
-`Unknown | Registration unreadable: <message>` rather than `Not installed`.
+from the manual one, `Last result` as Task Scheduler reports it (`success`,
+`running`, or a hexadecimal code) with the time that run started, and
+`Last logged` with the newest outcome line in the log and its time. Both are
+shown because a manual `just sweep` writes the same log, so no log line can be
+shown to be the task's run; compare the two times. A `Last result` other than
+`success` shows the line in the warning color:
+
+```text
+Schedule: Ready | Next 12/03/2026 04:00:00 | Last result success 2026-12-02T04:00:00+00:00 | Last logged deferred 2026-12-01T04:00:02.0000000+00:00
+```
+
+A log that exists but cannot be read, for example while another process holds
+it open exclusively, replaces `Last logged` with
+`History unavailable: could not read <path>: <reason>`. The rest of the line,
+`Last result` included, is unchanged, and the preview exits as it would
+without the problem. `windows-cargo-sweep.ps1 -Operation status` prints the
+same line in place of the log's last lines and still succeeds.
+
+A task that cannot be read shows
+`Unknown | Registration unreadable: <message>` rather than `Not installed`,
+and install and uninstall stop with that message without changing the task.
 
 ### Run a sweep
 
@@ -396,13 +574,13 @@ it observed on each volume it touched:
 Sweeping 1 checkout(s):
   /tmp/sweep-proof/ws (explicit)
 [census]      0.0 GiB  /tmp/sweep-proof/ws/target
-[Artifacts from removed toolchains] /tmp/sweep-proof/ws/target
 [Artifacts older than 14 days] /tmp/sweep-proof/ws/target
+[Artifacts from removed toolchains] /tmp/sweep-proof/ws/target
 [capacity] 172.8 GiB free >= 100.0 GiB floor at /tmp/sweep-proof/ws/target -- applying unconditional cap
 [Cargo size cap (200 GB)] /tmp/sweep-proof/ws/target
 [volume] /tmp: 172.8 GiB free before, 172.8 GiB after (observed change +120.0 KiB)
 Passes applied:
-  Artifacts from removed toolchains: /tmp/sweep-proof/ws/target (checkout /tmp/sweep-proof/ws)
+  Artifacts older than 14 days: /tmp/sweep-proof/ws/target (checkout /tmp/sweep-proof/ws)
   ...
 Sweep complete.
 ```
@@ -416,12 +594,44 @@ measurement as `volume <root> free_gib=… freed_gib=…`.
 A sweep checks for running build processes before each destructive step:
 `cargo`, `rustc`, `clippy-driver`, and `cargo-nextest` on Linux, WSL2, and
 macOS; `cargo`, `rustc`, `clippy-driver`, `link`, and `lld-link` on native
-Windows. When one is running, the sweep stops cleanly and exits 0. On Linux,
+Windows. When one is running, the sweep stops cleanly and exits 0, or 1 when
+part of the scope was left unassessed, including a worktree that disappeared
+before the sweep stopped. On Linux,
 WSL2, and macOS it prints `Sweep deferred because build processes are active.`
-followed by what it already applied, or `No passes were applied.` If a
+followed by what it already applied, or `No passes were applied.`, then any
+parts left unassessed. Native Windows logs
+`Sweep deferred because build processes are active: rustc. Completed passes: none`
+(or the passes it completed), followed by `sweep incomplete: …` when a part
+was left unassessed. A scheduled run records its deferral in the log like any
+other outcome, so `just sweep-status` shows it as the last logged result. If a
 directory changes while it is being removed, the sweep retries once when no
 build is active. A failed pass stops all further cleanup on that machine and
 exits 1, as does a run that left any part unassessed.
+
+A run checks every selected worktree before its first pass, each target's
+users before each pass on that target, and every selected worktree again
+before it reports any outcome: a completed run, a build deferral, a failed
+pass, or a failed cargo-sweep install. A worktree that is gone or replaced is
+named (`[checkout] <path>: the selected checkout no longer exists`; on native
+Windows, `checkout lost <path>: …`) and the run ends incomplete with exit 1.
+A target whose first listed user is that worktree is left in place, because
+the passes run Cargo from it; a target whose first listed user is still there
+is cleaned as usual.
+
+The outcome itself is still reported, so a deferral or failure keeps its own
+line and the passes it already applied. For example, a worktree removed while
+an earlier target was being cleaned, followed by a build starting, logs on
+native Windows:
+
+```text
+  checkout lost C:\src\repo-feature: the selected checkout no longer exists
+[…] Sweep deferred because build processes are active: rustc. Completed passes: Cargo size cap (80 GB) on C:\src\repo\target
+[…] sweep incomplete: C:\src\repo-feature: the selected checkout no longer exists
+```
+
+A failed pass on native Windows appends the same list to its outcome line
+(`sweep failed: …. Completed passes: …. Left unassessed: …`); Linux, WSL2,
+and macOS list it under `These parts were left unassessed:`.
 
 ### Sweep another machine
 
@@ -476,7 +686,16 @@ worktrees. It registers one job with the platform's scheduler:
 | Native Windows | Task Scheduler task `RustyBiscuit-CargoSweep` | daily 04:00; runs when next possible after a missed start, whether or not you are signed in | `%LOCALAPPDATA%\rusty-biscuit\logs\cargo-sweep.log` |
 
 On Linux and macOS, setting `SWEEP_LOG` when you install moves the log, and
-`XDG_STATE_HOME` moves the Linux default. On Linux and WSL2 the systemd timer
+`XDG_STATE_HOME` moves the Linux default.
+
+If a scheduled run on Linux, WSL2, or native Windows cannot append to its log
+(for example, the path is a directory, or another process holds the file), it
+still cleans up, because skipping the cleanup would let the disk fill. It
+prints `sweep: history unavailable: could not append to <path>: <reason>`
+with the run's output, which reaches the systemd journal or cron's mail
+(Task Scheduler keeps none), and exits nonzero even after a clean run, so the
+scheduler's `Last result` shows that the run left no log entry. On macOS,
+launchd itself writes the job's output to the log. On Linux and WSL2 the systemd timer
 keeps running after you sign out only when linger is enabled. If the installer
 says sweeps may stop after sign-out, an administrator can enable it with
 `sudo loginctl enable-linger "$(id -un)"`.
@@ -519,14 +738,82 @@ That anchoring gives the schedule these properties:
   (`-MaxSizeGB`, 80 GB by default).
 - **There is one managed schedule.** Installing replaces any earlier
   registration, and a failed replacement restores the previous one and says
-  what is registered now. Switching between the systemd timer and cron removes
-  the other. An older cron line without its marker comment
+  what is registered now. A replacement counts as failed when the scheduler
+  reports it registered but reads it back with another command or directory,
+  with a command it cannot fully check (for example
+  `the new registration does not read back cleanly: could not read the loaded command: ExecStart.data[1]: …`,
+  or on native Windows `the task did not read back as written: Action unknown: Actions[1] is null`),
+  or cannot read it back at all. It also fails when the job would run with
+  other settings than the ones installed, each named with both values. On
+  Linux and macOS these are the `SWEEP_*` settings and `SWEEP_LOG`, read from
+  what the scheduler will start the job with, so a systemd drop-in that
+  overrides one counts:
+  `the new registration runs with other settings: SWEEP_MAX_SIZE requested 80GB, registered 8GB`.
+  Settings the installer does not write, such as `PATH`, are not compared.
+  On native Windows they are the task's launcher, runner, directory and every
+  argument, for example
+  `the task did not read back as written: -MaxSizeGB requested 80, registered 8. The previous definition was restored. Now registered: …`;
+  with no previous task the new one is removed. Switching between the systemd timer and cron removes
+  the other, and the timer is started only after the crontab reads back
+  without the sweep line. When the crontab or the timer state cannot be read,
+  for example `reading the crontab failed: … Permission denied`, or a systemd
+  user manager is running but does not answer, install changes nothing and
+  exits nonzero, so cron is never added beside a timer that may still run; only `no crontab for <user>` counts as an
+  empty crontab. The line under the marker comment counts as the sweep job
+  only when its command has a shape the installer writes, either
+  `cd <checkout> && env [NAME=value …] /bin/bash <checkout>/scripts/linux-cargo-sweep.sh run`
+  or the older `<checkout>/scripts/linux-cargo-sweep.sh run <root> …`. A
+  marker above anything else, such as `10 6 * * * /usr/local/bin/backup`, is
+  removed on its own and the line under it is kept; status lists no cron
+  entry for it, and uninstall reports `Removed orphaned cron marker.`. An
+  older cron line without its marker comment
   (`0 4 * * * <checkout>/scripts/linux-cargo-sweep.sh run <checkout>`) is
   recognized and removed along with the marked one, and every other cron line
   is kept.
+- **A rollback is checked, not assumed.** After a failed replacement the
+  restored job is read back and compared with the job read before the change:
+  its command, directory, and the same settings as above. A difference is
+  named with both values instead of being reported as restored, for example
+  on Linux
+  `sweep: rollback could not restore the previous rusty-biscuit-sweep.timer: it runs with other settings: SWEEP_MAX_SIZE previously 80GB, restored 8GB`
+  (a unit file edited without `systemctl --user daemon-reload` returns its
+  edited settings when the rollback reloads it), or
+  `sweep: rollback could not restore the previous cron entry: …`. On native
+  Windows the whole action is compared, cap arguments included, and the
+  scheduler's own error is kept:
+  `Installing the sweep schedule failed: Access is denied. The previous definition was registered again but reads back differently: -MaxSizeGB previously 80, restored 8. Now registered: …`;
+  a restored task that cannot be read is reported as
+  `… registered again but could not be read back. Now registered: unknown, …`.
+- **On macOS each loaded copy comes back as it was.** launchd keeps a job's
+  definition from the moment it was loaded, and `launchctl print` names the
+  plist it came from. A job can be loaded in both the `gui/<uid>` and
+  `user/<uid>` domains, for example one from an older checkout's plist and one
+  from `~/Library/LaunchAgents`. Install first checks that every loaded copy's
+  plist still holds that copy's command, working directory, and `SWEEP_*`
+  and `SWEEP_LOG` settings, then unloads every copy and loads the new job. If
+  loading the new job fails, each domain is reloaded from its own plist, and
+  its command, directory, and settings are read back; a domain that comes
+  back missing or different is named, for example
+  `sweep: rollback could not restore the previous job in user/501: it runs … in …, not … in …`
+  or `…: it runs with other settings: SWEEP_MAX_SIZE previously 80GB, restored 8GB`.
+  A copy whose plist cannot reload it, because the file is gone or was
+  rewritten after loading (an edited cap counts), is never unloaded: install
+  exits nonzero before any change, naming the copy, for example
+  `the job loaded in gui/501 cannot be reloaded from its property list: <plist> now holds other settings: SWEEP_MAX_SIZE loaded 80GB, file 8GB`.
+  Run `just uninstall-sweep`, which removes every copy, then install again.
 
 Run `just uninstall-sweep` to remove the job: the timer and its unit files, the
-managed cron lines, the launch agent, or the scheduled task.
+managed cron lines, the launch agent, or the scheduled task. If a removal
+fails, or a job still reads back afterward, it exits nonzero and lists what
+is registered now, for example
+`sweep: schedule uninstall failed: removing the crontab failed: …` followed by
+`Registered now: Cron entry loaded | …`. On Linux the timer and the cron line
+are removed independently, so one failing does not keep the other. A
+scheduler that cannot be read is left as it is, files included, because a
+job may still be loaded there: uninstall names it and exits nonzero, for
+example `sweep: schedule uninstall failed: the systemd user manager is running but does not answer: …, so its sweep timer cannot be confirmed removed`
+or `… reading the launch agent in gui/501 failed: …`. On macOS the launch
+agent's plist is removed only after launchd reads back without the job.
 
 ### Repair a schedule that cannot start
 
@@ -563,8 +850,10 @@ flowchart TD
 
 After the repair the schedule line has no `Cannot start` or `Roots` details,
 and `Runner` and `Directory` name the primary checkout. The same three steps
-apply on native Windows, where the blockers read `Runner missing` and
-`Directory missing`.
+apply on native Windows, where the blockers read `Launcher missing`,
+`Runner missing`, and `Directory missing`, and `just sweep-status` lists each
+as `Startup blocked: …`. A bare launcher name such as `powershell.exe` is
+looked up when the task starts, so status does not check it.
 
 ## Sweep script
 
@@ -586,8 +875,8 @@ see [Which checkouts a sweep covers](#which-checkouts-a-sweep-covers).
 # Passes 2-4 run from the owning project with CARGO_TARGET_DIR=<target>, never -r.
 # When their combined size per target exceeds SWEEP_INCREMENTAL_MAX_GIB (default 15):
 rm -rf <target>/**/incremental <target>/**/incremental.kache-auto
-cargo sweep --installed      <project>   # drop artifacts from uninstalled toolchains
 cargo sweep --time 14        <project>   # drop artifacts untouched >14 days (SWEEP_TIME_DAYS)
+cargo sweep --installed      <project>   # drop artifacts from uninstalled toolchains
 # Every sweep uses a size cap, oldest-first:
 cargo sweep --maxsize 200GB  <project>
 # Below SWEEP_MIN_FREE_GIB (default 100 GiB) on the target's volume, use 120GB instead:
@@ -596,6 +885,54 @@ cargo sweep --maxsize 120GB  <project>
 
 Plus a `[census]` line logging the 10 largest selected targets before sweeping, and,
 on macOS, `tmutil thinlocalsnapshots` afterwards so freed blocks actually return to the volume.
+
+The age pass runs before the toolchain pass on purpose. `cargo sweep` judges
+an artifact's age, and the size cap's oldest-first order, from the access times
+of its fingerprint files, and `--installed` reads every fingerprint, even with
+`--dry-run`. Run first, it would make every artifact look freshly used.
+
+The preview writes nothing to a target, timestamps included. Its toolchain
+estimate runs the real `cargo sweep --installed --dry-run` on a temporary
+copy: the fingerprint files are copied without changing their access times
+(Linux opens them with `O_NOATIME`; macOS clones them, which only works
+within one APFS volume), and the other entries the pass can remove are copied
+by name only. On macOS, when the temporary directory is on another volume than
+the target, the copy goes in a hidden `.sweep-preview-…` directory in the
+highest directory you can write on the target's volume, such as
+`/Volumes/coding`, and is removed when the estimate is done. It is never
+placed inside the target.
+For example, a target last built 40 days ago shows its artifacts under
+`Artifacts older than 14 days` in the preview, and a `just sweep` straight
+after that preview removes them. When a fingerprint cannot be copied that way
+(on Linux, a file owned by another user; on macOS, a target whose volume has
+no directory you can write outside the target), that target is listed under `Estimate
+incomplete` for `Artifacts from removed toolchains`, and the preview exits 1.
+The same happens when the temporary copy's directory cannot be created at
+all, for example because the temporary directory is full or not writable;
+**Not assessed** then names the target and where the copy was to go. Every
+other pass is still estimated:
+
+```text
+Not assessed:
+  ~/coding/rusty-biscuit/target: the toolchain estimate's scratch copy of its fingerprints could not be created in the system temporary directory: [Errno 28] No space left on device: '/tmp/.sweep-preview-k2j9x1'
+Estimate incomplete for ~/coding/rusty-biscuit/target (Artifacts from removed toolchains).
+```
+
+If the copy cannot be removed after the estimate, the estimate still counts
+and the exit status does not change; a **Scratch not removed** section names
+the leftover `.sweep-preview-…` directory so you can delete it yourself.
+
+A run puts the fingerprints' access times back after its toolchain pass, so
+the size cap, and the next preview or run, see when each artifact was really
+last used. It covers every fingerprint the pass reads, at any depth below the
+target, including those of another checkout's target nested inside it (for
+example `~/.cache/shared/dest/linked` under `~/.cache/shared`), so cleaning
+the outer target does not make the inner checkout's artifacts look newly
+used. If that is refused, for example because another user owns the
+files, the run skips that target's size cap rather than evict by the wrong
+order, names the target under `These parts were left unassessed:` with
+`fingerprint access time(s) refreshed by the toolchain pass could not be put
+back`, and exits 1.
 
 Passes 2–3 do the routine work (50–100+ GiB per run historically). Pass 4 caps
 each target at 200 GB regardless of available disk space, tightening to 120 GB
@@ -606,6 +943,26 @@ while preventing unbounded growth. Set `SWEEP_HARD_MAX_SIZE` to tune the
 unconditional cap, `SWEEP_MAX_SIZE` for the pressure cap, and `SWEEP_MIN_FREE_GIB`
 for the free-space floor. These are sweep-time limits; builds can exceed them
 between sweeps.
+
+A cap accepts exactly the sizes `cargo sweep --maxsize` reads, and the
+preview, the run, and `just install-sweep` all check it before any other work:
+
+| Spelling | Example | Meaning |
+| --- | --- | --- |
+| number and unit | `1.5GB`, `100MiB`, `1 GiB`, `5gb` | Units are B, KB, MB, GB, TB, PB, … (decimal) and KiB, MiB, GiB, TiB, … (binary), in any letter case, except that cargo-sweep reads exactly `KB` as KiB (`kB`, `kb`, and `Kb` are 1000 bytes) |
+| whole number alone | `500` | MiB (cargo-sweep multiplies by 1024 × 1024) |
+| surrounding spaces | `" 200GB "` | Trimmed, then used as `200GB` |
+| unset or empty | | The default |
+
+A misspelled unit (`120bogus`), a decimal without a unit (`1.5`), a sign
+before a unit (`-5GB`), a whole number with spaces around it (`" 500 "`, which
+cargo-sweep also refuses), or a whole number too large to multiply into bytes is
+refused with the variable and value named, for example
+`sweep: SWEEP_MAX_SIZE must be a size cargo-sweep accepts, … got: '120bogus'`,
+and the command exits 2 before discovery, cleanup, or schedule registration.
+`SWEEP_TIME_DAYS` and `SWEEP_ORPHAN_DAYS` are likewise refused above the
+number of days whose seconds fit in 64 bits, which cargo-sweep would
+otherwise wrap into a much shorter age.
 
 **The cap is chosen per target from its own volume.** A sweep reads the free
 space of the volume that holds each target just before that target's cap, so
@@ -646,6 +1003,12 @@ candidate is kept, and listed with its reason, when it:
 - cannot be confirmed safe, for example because a path is unreadable. Only this case marks the
   sweep incomplete.
 
+A directory within the searched depth that cannot be listed, or a `CACHEDIR.TAG` that cannot be
+read, is kept the same way: the preview lists it as `Kept <path>: cannot search for stale targets`,
+`cannot check for a Cargo marker`, or `cannot confirm it is Cargo output`, a run logs it as
+`[orphan] <path> left in place: …`, and both exit 1, because a stale target behind it cannot be
+ruled out.
+
 When discovery reported a problem with any checkout, the whole pass is skipped (the preview
 marks it not assessed): an unassessed checkout may configure a target the pass could not
 protect.
@@ -664,7 +1027,11 @@ managed `incremental.kache-auto` directories. All matching directories within ea
 `target` share one `SWEEP_INCREMENTAL_MAX_GIB` budget (default 15 GiB), across
 profiles and cache types. When their combined size exceeds the limit, all those
 incremental directories are removed. For example, 10 GiB in each cache type totals
-20 GiB and triggers cleanup even though neither alone exceeds 15 GiB. Kache's adaptive
+20 GiB and triggers cleanup even though neither alone exceeds 15 GiB. When part of a target
+cannot be searched, the caches that were found are still measured and removed over the limit, but
+the pass is not listed as applied: the run logs `[incremental] <target>: not every directory could
+be searched for incremental caches` and exits 1, and the preview marks that target's estimate
+incomplete. Kache's adaptive
 incremental compilation can create managed state even when ordinary Cargo
 incremental directories are absent.
 
@@ -675,7 +1042,12 @@ integration. It selects checkouts and targets the same way as the Unix sweep
 (every live worktree, or the one `-RepoRoot`), and applies one pass: an 80 GB
 size cap on each target (`-MaxSizeGB`). It skips safely while Cargo, rustc,
 Clippy, or a linker is active, and logs each target's free space and the
-per-volume change to `%LOCALAPPDATA%\rusty-biscuit\logs\cargo-sweep.log`. Run
+per-volume change to `%LOCALAPPDATA%\rusty-biscuit\logs\cargo-sweep.log`.
+Every run that is not `-DryRun` ends with one outcome line in that log, even
+when it stops before cleanup: `sweep finished`, `sweep incomplete`,
+`Sweep deferred`, or `sweep failed` (for example
+`sweep failed before cleanup: cargo-sweep is not installed at …`). The
+schedule status reports the last of these as `Last logged`. Run
 `just install-sweep` once to register the current-user task for every
 day at 04:00 (see [Install the local schedule](#install-the-local-schedule)).
 Inspect it with `just sweep-status`. The daily task is a
@@ -743,7 +1115,7 @@ fails in ways that read as a missing key or a missing mount point.
 
 ## Target size limits: **200GB**, or **120GB** under disk pressure
 
-- `cargo-sweep`'s size unit is **decimal** and defaults to MB unsuffixed → 200GB = **186.3 GiB**, 120GB = **111.8 GiB**.
+- `cargo-sweep`'s `GB` unit is **decimal** → 200GB = **186.3 GiB**, 120GB = **111.8 GiB**. An unsuffixed number is MiB.
 - Reference: a clean full workspace build+test (`just test`, 72 packages) = **71 G**, already with
   `debug = "line-tables-only"`. So ~41 GiB of headroom above a legitimate pre-release run.
 - Sized from the sweep log, not a guess: single-target reclaims have hit 107 GiB, and live targets
