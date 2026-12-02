@@ -30,7 +30,8 @@ reviewed-by: "codex/gpt-6.2-sol"
 reviewed-on: "2026-12-01"
 review-iterations: 0
 needs-rulings: false
-implemented: false
+implemented: true
+implemented-by: "claude/opus"
 ---
 
 # Stop copying shared named types the resolver could reference
