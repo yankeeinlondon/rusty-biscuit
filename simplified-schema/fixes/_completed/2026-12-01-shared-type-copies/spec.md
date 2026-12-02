@@ -28,11 +28,11 @@ $schema:
 reviewed: true
 reviewed-by: codex/gpt-6.2-sol
 reviewed-on: 2026-12-01
-review-iterations: 5
+review-iterations: 7
 needs-rulings: false
 implemented: true
 implemented-by: claude/opus
-ready: false
+ready: true
 human-review: false
 ---
 

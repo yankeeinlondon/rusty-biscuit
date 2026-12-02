@@ -5,6 +5,7 @@ findings:
   - id: R5-F1
     priority: high
     description: Stored types report redundant size limits and reject a valid key exclusion
+    result: fixed
 human-review: false
 human-in-the-loop: null
 has-blocked-findings: false
@@ -13,10 +14,13 @@ reviewed-by: "codex/gpt-6.2-sol"
 recurrence: false
 created: "2026-12-02T06:44:18+00:00"
 spec: "2026-12-01-shared-type-copies/spec.md"
-implemented: false
+implemented: true
 description: "A **fix** review of `2026-12-01-shared-type-copies/spec.md`"
 fix: "2026-12-01-shared-type-copies/review-5.md"
 previous: "2026-12-01-shared-type-copies/review-4.md"
+next: "2026-12-01-shared-type-copies/review-6.md"
+implemented-by: claude/opus
+repaired-on: "2026-12-02T07:30:52+00:00"
 ---
 
 # Review 5 — Shared type copies
@@ -108,14 +112,28 @@ The Linux Level 1 runs passed 2,786 Simplified Schema tests with its usual featu
 
 | ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
 | --- | --- | --- | --- |
-| R5-F1 | Stored types report redundant size limits and reject a valid key exclusion | pending | |
-| R5-F1.1 | Direct named object use with tighter, looser, equal `max-keys` and overlapping `min-keys` reports only the effective bound, with the merged declaration's conversion diagnostics | pending | |
-| R5-F1.2 | Alias use and alias declaration (`Narrow: Settings(max-keys(2))`) keep one effective bound | pending | |
-| R5-F1.3 | Repeated `uncounted-keys(note)` direct, through an alias, and with a tighter `max-keys` prepares and reports one count | pending | |
-| R5-F1.4 | Named list and aliased named list with `max`/`min`/`unique` report once and keep item conversion | pending | |
-| R5-F1.5 | Root union keeps the first arm on a tie; nested tagged union returns one count failure | pending | |
-| R5-F1.6 | Darkmatter unphased, launch, completion, and the editor's Markdown and whole-YAML routes see the effective constraint | pending | |
-| R5-F1.7 | Controls: no postfix, distinct list container, property-union arms, tuples and unions keep their current behavior | pending | |
-| R5-F1.8 | Default preparation: valid default kept, invalid default reports one effective count | pending | |
-| R5-F1.9 | Named-type guide documents when constraints merge in a copy | pending | |
-| R5-F1.10 | Shipped artifacts: size cap and freshness rechecked after the eligibility change | pending | |
+| R5-F1 | Stored types report redundant size limits and reject a valid key exclusion. **Defect class:** size constraints that must merge into one assertion (an object's key counts and key exclusion, a list's item counts and `unique`) are split across a reference, so the stored body and the use judge them separately. | fixed | Every child row below is fixed or clean. The rule is in `use_is_representable` in [recursive.rs](simplified-schema/lib/src/resolve/recursive.rs). A new `UseSummary.sized` flag marks a body (through aliases, object `$constraints`, or a named list's list constraints) that has its own size constraint, and the new `is_size_constraint` lists `min-keys`, `max-keys`, `uncounted-keys`, `min-items`, `max-items`, `min`, `max`, `not-empty`, and `unique`. A use is copied when the body is sized and the use, or the alias between them, carries a size constraint. The old exclusion-only `key_scope` comparison is removed. Ordinary uses keep their reference. Sites checked: direct uses (`can_reference`), alias uses (`alias_use_keeps_reference`), alias declarations (their own reference goes through `can_reference`), named lists and their aliases, union arms (`arm_keeps_reference` already copies any postfix), `T[](…)` (the list constraints apply to the list, not the body, so the use stays a reference), and `substitute.rs` (compares values only, decides nothing). Recursive uses cannot be copied and keep their existing beside-the-reference handling, as the spec's recursion rules require. Without the change, 8 of the 14 new Simplified Schema tests and both new Darkmatter tests fail. |
+| R5-F1.1 | Direct named object use with tighter, looser, equal `max-keys` and overlapping `min-keys` reports only the effective bound, with the merged declaration's conversion diagnostics | fixed | `shared_merged_constraints::a_direct_object_use_reports_only_the_effective_key_bound`: one `ConstraintViolation` at `/settings` in strict and soft for each bound, identical to the inlined control, with no `$ref`. `a_value_between_the_limits_converts_like_the_merged_declaration`: the same problems as the inlined form in both modes, with no extra post-conversion assertion. |
+| R5-F1.2 | Alias use and alias declaration (`Narrow: Settings(max-keys(2))`) keep one effective bound | fixed | `shared_merged_constraints::an_alias_keeps_one_effective_bound_wherever_the_postfix_is` covers `Alias(required; max-keys(2))` and `Narrow` used as `Narrow(required)`. Each gives one problem. |
+| R5-F1.3 | Repeated `uncounted-keys(note)` direct, through an alias, and with a tighter `max-keys` prepares and reports one count | fixed | `shared_merged_constraints::a_repeated_key_exclusion_keeps_the_inherited_count`: direct and plain-alias repetitions prepare and accept three counted keys plus `note`. With a tighter `max-keys(2)` the value gives one count failure. The existing `darkmatter/lib/tests/l1/shared_acyclic_selection.rs::a_key_exclusion_that_changes_the_body_bound_inlines_that_use_only` asserted that a repeated exclusion kept its reference. It now expects the copy (one reference, `ordinary` only), and its acceptance assertions are unchanged and pass. |
+| R5-F1.4 | Named list and aliased named list with `max`/`min`/`unique` report once and keep item conversion | fixed | `shared_merged_constraints::a_named_list_reports_the_effective_item_bound_once` covers `max` (required, optional, and through an alias), the `min` pair, and repeated `unique`, each with one problem at `/rows`. `a_copied_named_list_still_converts_its_items` shows soft mode converting `width: "1"` to `1`. |
+| R5-F1.5 | Root union keeps the first arm on a tie; nested tagged union returns one count failure | fixed | `shared_merged_constraints::an_untagged_root_union_keeps_the_first_arm_on_a_tie`: one `ConstraintViolation` from arm 0 in strict and soft. `a_tagged_union_alternative_returns_one_count_failure`: one problem at `/wrapper/settings`. |
+| R5-F1.6 | Darkmatter unphased, launch, completion, and the editor's Markdown and whole-YAML routes see the effective constraint | fixed | `darkmatter/lib/tests/l1/shared_acyclic_consumers.rs::a_use_site_size_constraint_over_a_bounded_type_reports_one_effective_bound_in_every_phase` covers the tighter bound, the repeated exclusion (valid, zero problems), and the untagged root union (arm 0). Each runs unphased and with `eager` at Launch and Completion, and ordered problems equal the pre-change single-use selection control. `darkmatter/dmls/tests/l1/recursive_schema_editor.rs::a_size_constraint_over_a_bounded_shared_type_publishes_one_diagnostic` is headless and checks that the `.md` and whole-YAML routes each publish exactly one `dm.schema.constraint` at `/settings`. |
+| R5-F1.7 | Controls: no postfix, distinct list container, property-union arms, tuples and unions keep their current behavior | clean | `shared_merged_constraints::a_use_without_a_size_constraint_stays_a_reference`: no postfix keeps `$ref` and `$defs`. `Settings[](max(1))` stays a reference and reports at its own paths. `a_constrained_import_in_a_property_union_matches_the_copy` passed before and after the change. `an_ordinary_use_beside_a_copied_exclusion_keeps_its_reference` shows the plain use keeps `$ref` while the exclusion use is copied. Tuple and union bodies are never `sized`, and their uses already refuse size postfixes. **Decision:** a size postfix over a body with no constraint of that kind stays a reference. `a_size_constraint_over_an_unbounded_body_stays_a_reference_with_the_same_report` matches the inlined control's codes, messages, paths, order, and arm indices in strict and soft, for object `max-keys`, `max-keys` with `uncounted-keys`, and list `max` with `unique`. I rejected copying every size postfix, because it stores fewer bodies and the parity test shows no benefit. `contradictory_bounds_remain_a_constraint_conflict` shows the copy still returns the same preparation error as the inlined control. |
+| R5-F1.8 | Default preparation: valid default kept, invalid default reports one effective count | fixed | `shared_merged_constraints::a_default_is_judged_against_the_effective_bound`: soft mode accepts and fills an in-bounds default, and the four-key default's error names only "more than 2". |
+| R5-F1.9 | Named-type guide documents when constraints merge in a copy | fixed | [Named-type guide](simplified-schema/docs/topics/language/objects-and-named-types.md#when-one-use-is-copied-instead) now states the merge rule. It adds a table showing, for each use, whether it refers to the stored body and which constraint takes effect, plus the repaired repeated-exclusion example, the conflict note, and the recursive-type note. The module, `UseSummary.bounds`, and `use_is_representable` doc comments, and the `use_is_representable` bullet in `.claude/skills/darkmatter/schema.md`, now match. The Simplified Schema skill does not state the rule. |
+| R5-F1.10 | Shipped artifacts: size cap and freshness rechecked after the eligibility change | clean | Shipped payloads did not change, so nothing was regenerated, no `PREPARATION_REVISION` was bumped, and the sizes recorded in the review still hold. The freshness and Claudine 1,300,000-byte cap tests passed in the full runs below. |
+
+### Outcome
+
+**Complete.** Elapsed about 39 minutes (07:30:52 to 08:10 UTC).
+
+Parent findings: 1 total = 1 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed. No finding or child row remains open.
+
+Final verification on Linux, after the last change:
+
+- `just test` in `simplified-schema/` passed 2,800 tests with its usual features and 2,323 without default features, none at or above 5 s. `just lint` passed.
+- `just test` in `darkmatter/` passed 19,173 tests with 10 skipped, none at or above 5 s, including the DMLS suite. `just lint` passed. The first run failed on the stale `shared_acyclic_selection` assertion recorded in R5-F1.3. The rerun after that update passed.
+- `just test` in `claudine/` passed 16,179 tests with 16 skipped, none at or above 5 s.
+- `just check-tier-coverage` found zero stranded tests in `simplified-schema`, `darkmatter`, and `claudine`.
+- I skipped the Windows cross-check. The change is resolver logic with no path, process, or OS-specific code.
