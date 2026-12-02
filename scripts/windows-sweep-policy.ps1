@@ -251,7 +251,7 @@ function Format-SweepSize([double]$Bytes, [int]$Width = 12, [switch]$Estimated) 
 # directory. A candidate already gone frees nothing.
 function Get-SweepLogicalSize([string]$Path) {
     if ([System.IO.File]::Exists($Path)) {
-        return [double](New-Object System.IO.FileInfo -ArgumentList $Path).Length
+        return [double][System.IO.FileInfo]::new($Path).Length
     }
     $bytes = 0.0
     if ([System.IO.Directory]::Exists($Path)) {
@@ -261,6 +261,39 @@ function Get-SweepLogicalSize([string]$Path) {
         }
     }
     return $bytes
+}
+
+# $Path and each directory above it, normalized as Test-SweepWithin compares
+# them, nearest first.
+function Get-SweepPathChain([string]$Path) {
+    $chain = [System.Collections.Generic.List[string]]::new()
+    $current = $Path.Replace('/', '\').TrimEnd('\')
+    while ($current) {
+        $chain.Add($current)
+        $cut = $current.LastIndexOf('\')
+        if ($cut -le 0) {
+            break
+        }
+        $current = $current.Substring(0, $cut).TrimEnd('\')
+    }
+    return ,$chain
+}
+
+# Record the path that $Chain (from Get-SweepPathChain) leads with as
+# credited with $Bytes, adding them to its own and each ancestor's total in
+# $Below.
+function Add-SweepCredit([hashtable]$Credited, [hashtable]$Below, $Chain, [double]$Bytes) {
+    if ($Chain.Count -eq 0) {
+        return
+    }
+    $Credited[$Chain[0]] = $true
+    foreach ($ancestor in $Chain) {
+        if ($Below.ContainsKey($ancestor)) {
+            $Below[$ancestor] += $Bytes
+        } else {
+            $Below[$ancestor] = $Bytes
+        }
+    }
 }
 
 # Credit one size-cap dry run of a target that contains, or lies inside,
@@ -291,28 +324,37 @@ function Measure-SweepOverlapCredit($Target, $Outcome, $Ledger) {
             $earlier += $Ledger.Removed[$path]
         }
     }
+    # Credited paths and the bytes credited at or below each directory, keyed
+    # as Test-SweepWithin compares paths, so each candidate checks only its
+    # own ancestors instead of every earlier candidate.
+    $credited = New-Object System.Collections.Hashtable ([StringComparer]::OrdinalIgnoreCase)
+    $below = New-Object System.Collections.Hashtable ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($book in $books) {
+        foreach ($path in @($book.Keys)) {
+            Add-SweepCredit $credited $below (Get-SweepPathChain $path) $book[$path]
+        }
+    }
     $fresh = New-Object System.Collections.Specialized.OrderedDictionary ([StringComparer]::OrdinalIgnoreCase)
     $new = 0.0
     foreach ($candidate in $Outcome.Candidates) {
+        $chain = Get-SweepPathChain $candidate
         $counted = $false
-        foreach ($book in $books + @($fresh)) {
-            foreach ($path in @($book.Keys)) {
-                $counted = $counted -or (Test-SweepWithin $candidate $path)
+        foreach ($path in $chain) {
+            if ($credited.ContainsKey($path)) {
+                $counted = $true
+                break
             }
         }
         if ($counted) {
             continue
         }
         $bytes = Get-SweepLogicalSize $candidate
-        foreach ($book in $books + @($fresh)) {
-            foreach ($path in @($book.Keys)) {
-                if (Test-SweepWithin $path $candidate) {
-                    $bytes -= $book[$path]
-                }
-            }
+        if ($below.ContainsKey($chain[0])) {
+            $bytes -= $below[$chain[0]]
         }
         $fresh[$candidate] = [Math]::Max(0.0, $bytes)
         $new += $fresh[$candidate]
+        Add-SweepCredit $credited $below $chain $fresh[$candidate]
     }
     # With nothing removed under it yet, Cargo's own selection stands in full.
     $remaining = if ($earlier -gt 0) { [Math]::Max(0.0, [double]$Outcome.Excess - $earlier) } else { $new }
@@ -563,10 +605,10 @@ function Write-SweepDeferral([string]$Busy, [string[]]$Completed = @(), [string[
 }
 
 # The scheduled and manual run behind windows-cargo-sweep.ps1, whose output the
-# caller appends to the log. Every way it ends, including a startup deferral,
-# a missing tool, and an unexpected error, writes an outcome line that
-# Get-SweepLastLoggedResult reads, so the log never keeps describing an
-# earlier run. Sets $script:SweepExitCode as Invoke-SweepRun does.
+# caller appends to the log through Copy-SweepRunOutput. Every way it ends,
+# including a startup deferral, a missing tool, and an unexpected error, writes
+# an outcome line that Get-SweepLastLoggedResult reads, so the log never keeps
+# describing an earlier run. Sets $script:SweepExitCode as Invoke-SweepRun does.
 function Invoke-SweepScheduledRun {
     param(
         [Parameter(Mandatory)] [string]$Anchor,
@@ -601,6 +643,25 @@ function Invoke-SweepScheduledRun {
         # Passes that completed before the error are logged above as `sweep complete`.
         Write-Output "$(Get-SweepStamp) sweep failed: $(Get-SweepErrorText $_)."
         $script:SweepExitCode = 1
+    }
+}
+
+# Passes each line of a scheduled run's output on and appends it to $Log, a
+# StreamWriter, or to nothing when the log could not be opened. The first
+# failed write (a full volume, a byte range another process locked) has its
+# reason kept in $script:SweepLogProblem and ends the logging, never the run,
+# so a log that stops accepting output cannot interrupt cleanup.
+function Copy-SweepRunOutput {
+    param([Parameter(ValueFromPipeline)] [string]$Line, $Log)
+    process {
+        $Line
+        if ($Log -and -not $script:SweepLogProblem) {
+            try {
+                $Log.WriteLine($Line)
+            } catch {
+                $script:SweepLogProblem = Get-SweepErrorText $_
+            }
+        }
     }
 }
 

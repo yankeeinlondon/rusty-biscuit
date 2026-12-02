@@ -58,6 +58,38 @@ function Get-SweepDefaultLogPath {
     return Join-Path $env:LOCALAPPDATA "rusty-biscuit\logs\cargo-sweep.log"
 }
 
+# The file a job started in $Directory opens for $Path, as { Path; Unknown }:
+# Path is absolute, or $null with Unknown saying why it cannot be told. Task
+# Scheduler starts the runner in its action's working directory, and the runner
+# opens a relative -LogPath there, never where status runs. Only a drive path
+# (C:\x) or a UNC path is absolute: \x is relative to the job's drive, and C:x to
+# drive C:'s current directory, which is the job's directory only on its drive.
+function Resolve-SweepJobPath([string]$Path, [string]$Directory) {
+    $absolute = '^([A-Za-z]:[\\/]|[\\/]{2})'
+    if ($Path -match $absolute) {
+        return [pscustomobject]@{ Path = $Path; Unknown = $null }
+    }
+    $resolved, $unknown = $null, $null
+    if (-not $Directory) {
+        $unknown = "$Path is relative and the task has no working directory"
+    } elseif ($Directory -notmatch $absolute) {
+        $unknown = "$Path is relative and the task's working directory $Directory is not an absolute path"
+    } elseif ($Path -match '^([A-Za-z]):(.*)$' -and $Matches[1] -ne $Directory.Substring(0, 1)) {
+        $unknown = "$Path names the current directory of drive $($Matches[1]):, which the task does not set"
+    } else {
+        try {
+            $resolved = if ($Path -match '^[\\/]') {
+                [System.IO.Path]::GetPathRoot($Directory).TrimEnd('\', '/') + $Path
+            } else {
+                [System.IO.Path]::Combine($Directory, ($Path -replace '^[A-Za-z]:', ''))
+            }
+        } catch {
+            $unknown = "$Path is not a valid path in $Directory"
+        }
+    }
+    return [pscustomobject]@{ Path = $resolved; Unknown = $unknown }
+}
+
 # The task registered at the root folder, where install writes it. A keyed
 # lookup costs tens of milliseconds; Get-ScheduledTask -TaskName enumerates
 # every task on the host first, about a second on a host with a few hundred.
@@ -133,7 +165,11 @@ function Get-SweepActionProblem($Task) {
 
 # The registered task as it is, or $null when none is registered. `Blockers`
 # names each path that keeps the action from starting; `ActionProblem` is set
-# when the action could not be read, so what the task starts is unknown.
+# when the action could not be read, so what the task starts is unknown. A task
+# runs its actions in turn: the fields describe the first, which starts the
+# job, and `MoreActions` holds each later one as text, in order. `LogPath` is
+# the -LogPath as registered, which comparisons use; `HistoryLog` is the file
+# the job writes, or $null with `HistoryUnknown` saying why it cannot be told.
 function Get-SweepScheduleState([string]$TaskName = $script:SweepTaskName) {
     $task = Find-SweepTask $TaskName
     if (-not $task) {
@@ -157,6 +193,15 @@ function Get-SweepScheduleState([string]$TaskName = $script:SweepTaskName) {
     }
     if ($actionProblem) {
         $action, $execute, $argumentText, $arguments, $named = $null, "", "", @(), @{}
+    }
+    $more = New-Object System.Collections.Generic.List[string]
+    if ($action) {
+        for ($i = 1; $i -lt $task.Actions.Count; $i++) {
+            $item = $task.Actions[$i]
+            $text = "$([string]$item.Execute) $([string]$item.Arguments)".TrimEnd()
+            if ([string]$item.WorkingDirectory) { $text += " in $([string]$item.WorkingDirectory)" }
+            $more.Add($text)
+        }
     }
     $directory = if ($action) { [string]$action.WorkingDirectory } else { "" }
     $runner = $named["File"]
@@ -182,6 +227,7 @@ function Get-SweepScheduleState([string]$TaskName = $script:SweepTaskName) {
     }
     $info = Get-ScheduledTaskInfo -TaskName $TaskName -ErrorAction SilentlyContinue
     $logPath = if ($named["LogPath"]) { $named["LogPath"] } else { Get-SweepDefaultLogPath }
+    $history = Resolve-SweepJobPath $logPath $directory
     return [pscustomobject]@{
         TaskName = $TaskName
         State = "$($task.State)"
@@ -195,20 +241,36 @@ function Get-SweepScheduleState([string]$TaskName = $script:SweepTaskName) {
         CargoPath = $named["CargoPath"]
         CargoSweepPath = $named["CargoSweepPath"]
         LogPath = $logPath
+        HistoryLog = $history.Path
+        HistoryUnknown = $history.Unknown
         NextRun = if ($info -and $info.NextRunTime -gt [datetime]::MinValue) { $info.NextRunTime } else { $null }
         LastRun = if ($info -and $info.LastRunTime -gt [datetime]'2000-01-01') { $info.LastRunTime } else { $null }
         LastResult = if ($info) { [int64]$info.LastTaskResult } else { $null }
         Blockers = $blockers.ToArray()
         ActionProblem = $actionProblem
+        MoreActions = $more.ToArray()
     }
+}
+
+# Whether the log holds history: $false when nothing is at the path, which is
+# no history yet. Throws when something there cannot be read as a log (a
+# directory), as Get-Content does for a locked or denied file.
+function Test-SweepLogPresent([string]$LogPath) {
+    if (Test-Path -LiteralPath $LogPath -PathType Leaf) {
+        return $true
+    }
+    if (Test-Path -LiteralPath $LogPath) {
+        throw "the path is a directory, not a log file"
+    }
+    return $false
 }
 
 # The last outcome line written to the log, with its time, or $null. Manual
 # runs write the same log, so this need not be the scheduled task's last run.
-# Throws when the log exists but cannot be read; status callers report that
-# with Format-SweepHistoryProblem instead of failing.
+# Throws when something at the log path cannot be read; status callers report
+# that with Format-SweepHistoryProblem instead of failing.
 function Get-SweepLastLoggedResult([string]$LogPath) {
-    if (-not (Test-Path -LiteralPath $LogPath -PathType Leaf)) {
+    if (-not (Test-SweepLogPresent $LogPath)) {
         return $null
     }
     $pattern = '^\[(?<at>[^\]]+)\] (?<what>sweep finished|sweep failed|sweep incomplete|Sweep deferred)'
@@ -220,7 +282,8 @@ function Get-SweepLastLoggedResult([string]$LogPath) {
 }
 
 # The log is optional history beside Task Scheduler's result, so a log that
-# exists but cannot be read (locked, denied) is named with its OS reason.
+# exists but cannot be read (locked, denied, a directory) is named with its
+# reason.
 function Format-SweepHistoryProblem([string]$LogPath, $ErrorRecord) {
     return "History unavailable: could not read ${LogPath}: $(Get-SweepErrorText $ErrorRecord)"
 }
@@ -253,6 +316,7 @@ function Get-SweepScheduleSummary([string]$TaskName = $script:SweepTaskName, [in
     $parts.Add($state.State)
     if ($state.NextRun) { $parts.Add("Next $($state.NextRun)") }
     foreach ($blocker in $state.Blockers) { $parts.Add($blocker) }
+    foreach ($more in $state.MoreActions) { $parts.Add("Then runs $more") }
     if ($state.RepoRoot) { $parts.Add("Legacy root $($state.RepoRoot)") }
     if (-not $state.MaxSizeGB) {
         $parts.Add("Cap unknown")
@@ -269,17 +333,22 @@ function Get-SweepScheduleSummary([string]$TaskName = $script:SweepTaskName, [in
         } else { "" }
         $parts.Add("Last result $result$ran")
     }
-    try {
-        $logged = Get-SweepLastLoggedResult $state.LogPath
-        if ($logged) { $parts.Add("Last logged $logged") }
-    } catch {
-        $parts.Add((Format-SweepHistoryProblem $state.LogPath $_))
+    if ($state.HistoryUnknown) {
+        $parts.Add("History unavailable: the log path is unknown: $($state.HistoryUnknown)")
+    } else {
+        try {
+            $logged = Get-SweepLastLoggedResult $state.HistoryLog
+            if ($logged) { $parts.Add("Last logged $logged") }
+        } catch {
+            $parts.Add((Format-SweepHistoryProblem $state.HistoryLog $_))
+        }
     }
     return $parts -join " | "
 }
 
 # Schedule-only status: the registration as read back, then the log tail, or
-# the located reason an existing log could not be read.
+# the located reason an existing log could not be read or why the registered
+# log's location is unknown.
 function Write-SweepScheduleStatus([string]$TaskName = $script:SweepTaskName, [string]$LogPath = "") {
     $state = Get-SweepScheduleState $TaskName
     if (-not $state) {
@@ -292,7 +361,7 @@ function Write-SweepScheduleStatus([string]$TaskName = $script:SweepTaskName, [s
             "Repository anchor" = $state.RepositoryAnchor
             "Legacy root" = $state.RepoRoot
             "Cap" = if ($state.MaxSizeGB) { "$($state.MaxSizeGB) GB" } else { "unknown" }
-            "Log" = $state.LogPath
+            "Log" = $state.HistoryLog
             "Next run" = $state.NextRun
             "Last run" = $state.LastRun
             "Last result" = Format-SweepTaskResult $state.LastResult
@@ -300,29 +369,36 @@ function Write-SweepScheduleStatus([string]$TaskName = $script:SweepTaskName, [s
         foreach ($key in $rows.Keys) {
             if ($rows[$key]) { Write-Output ("{0,-18} {1}" -f "$($key):", $rows[$key]) }
         }
+        foreach ($more in $state.MoreActions) { Write-Output ("{0,-18} {1}" -f "Then runs:", $more) }
         foreach ($blocker in $state.Blockers) {
             Write-Output "Startup blocked: $blocker"
         }
-        $LogPath = $state.LogPath
-    }
-    if (-not $LogPath) { $LogPath = Get-SweepDefaultLogPath }
-    if (Test-Path -LiteralPath $LogPath -PathType Leaf) {
-        try {
-            $tail = @(Get-Content -LiteralPath $LogPath -Tail 5 -ErrorAction Stop)
-        } catch {
-            Write-Output (Format-SweepHistoryProblem $LogPath $_)
+        if ($state.HistoryUnknown) {
+            Write-Output "History unavailable: the log path is unknown: $($state.HistoryUnknown)"
             return
         }
-        Write-Output "--- last run ---"
-        $tail
+        $LogPath = $state.HistoryLog
     }
+    if (-not $LogPath) { $LogPath = Get-SweepDefaultLogPath }
+    try {
+        if (-not (Test-SweepLogPresent $LogPath)) {
+            return
+        }
+        $tail = @(Get-Content -LiteralPath $LogPath -Tail 5 -ErrorAction Stop)
+    } catch {
+        Write-Output (Format-SweepHistoryProblem $LogPath $_)
+        return
+    }
+    Write-Output "--- last run ---"
+    $tail
 }
 
 # Each action setting two schedule states (shaped as Get-SweepScheduleState
 # returns them) disagree on, as "<setting> <Wanted> <a>, <Got> <b>"; empty when
 # they agree. The named settings come first; any other argument difference is
-# reported once as the whole argument list. Paths compare case-insensitively,
-# as Windows resolves them. A $null Actual is a task that is not registered.
+# reported once as the whole argument list. Later actions are compared as
+# one ordered list. Paths compare case-insensitively, as Windows resolves
+# them. A $null Actual is a task that is not registered.
 function Get-SweepActionDifference($Expected, $Actual, [string]$Wanted = "requested", [string]$Got = "registered") {
     if (-not $Actual) { return @("no task is registered") }
     $differences = New-Object System.Collections.Generic.List[string]
@@ -341,18 +417,23 @@ function Get-SweepActionDifference($Expected, $Actual, [string]$Wanted = "reques
     if ($differences.Count -eq 0 -and $a -ne $b) {
         $differences.Add("arguments $Wanted $a, $Got $b")
     }
+    $a, $b = (@($Expected.MoreActions) -join "; "), (@($Actual.MoreActions) -join "; ")
+    if ($a -ne $b) {
+        $differences.Add("later actions $Wanted $(if ($a) { $a } else { 'none' }), $Got $(if ($b) { $b } else { 'none' })")
+    }
     return $differences.ToArray()
 }
 
 function Get-SweepActionKey($State) {
     if (-not $State) { return "" }
-    return "$($State.Execute)`n$($State.Arguments -join "`n")`n$($State.WorkingDirectory)"
+    return "$($State.Execute)`n$($State.Arguments -join "`n")`n$($State.WorkingDirectory)`n$($State.MoreActions -join "`n")"
 }
 
 function Get-SweepStateText($State) {
     if (-not $State) { return "no task is registered" }
     if ($State.ActionProblem) { return "'$($State.TaskName)' is registered; $($State.ActionProblem)" }
-    return "'$($State.TaskName)' runs $($State.Runner) from $($State.WorkingDirectory)"
+    $then = if (@($State.MoreActions).Count -gt 0) { ", then $(@($State.MoreActions) -join '; ')" } else { "" }
+    return "'$($State.TaskName)' runs $($State.Runner) from $($State.WorkingDirectory)$then"
 }
 
 # What is registered now, for a failure message; a task that cannot be read is named as unknown, never as absent.
@@ -367,8 +448,8 @@ function Get-SweepRegisteredText([string]$TaskName) {
 # Register the task against the primary checkout of the repository holding
 # $Source. The primary is validated before any scheduler command. A
 # replacement that fails, or reads back other than as written, restores the
-# previous definition when its action no longer survives (or removes the new
-# task when there was none), reads the restored action back against the one
+# previous definition when its actions no longer survive (or removes the new
+# task when there was none), reads the restored actions back against the ones
 # read before the change, and throws naming any difference and the
 # registration that is left.
 function Install-SweepSchedule {
@@ -382,6 +463,12 @@ function Install-SweepSchedule {
     )
     $primary = (Assert-SweepPrimaryAnchor $Source).Resolved
     $runner = Join-Path $primary "scripts\windows-cargo-sweep.ps1"
+    # A relative log is registered under the primary, where the task runs, so every reader names one file.
+    $log = Resolve-SweepJobPath $LogPath $primary
+    if (-not $log.Path) {
+        throw "Cannot register -LogPath: $($log.Unknown)."
+    }
+    $LogPath = $log.Path
     $powerShell = (Get-Command powershell.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $arguments = @(
         "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $runner, "-Operation", "run",
@@ -394,7 +481,7 @@ function Install-SweepSchedule {
     $expected = [pscustomobject]@{
         Execute = $powerShell; Arguments = $arguments; WorkingDirectory = $primary; Runner = $runner
         RepositoryAnchor = $primary; RepoRoot = $null; MaxSizeGB = "$MaxSizeGB"; CargoPath = $CargoPath
-        CargoSweepPath = $CargoSweepPath; LogPath = $LogPath
+        CargoSweepPath = $CargoSweepPath; LogPath = $LogPath; MoreActions = @()
     }
 
     $previous = Get-SweepScheduleState $TaskName
@@ -438,7 +525,7 @@ function Install-SweepSchedule {
             } catch {
                 $restored = " Restoring the previous definition failed: $((Get-SweepErrorText $_).TrimEnd('.'))."
             }
-            # A written definition is restored only once its full action, the cap
+            # A written definition is restored only once every action, the cap
             # and tool and log arguments included, reads back as it was before.
             if ($written) {
                 try {

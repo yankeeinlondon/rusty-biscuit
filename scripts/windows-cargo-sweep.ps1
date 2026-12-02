@@ -66,28 +66,41 @@ if ($DryRun) {
 
 # Every scheduled run that can append to the log ends in an outcome line
 # there, a startup build deferral and a missing tool included, so status never
-# reads an earlier run.
-$logProblem = $null
+# reads an earlier run. Unavailable history never stops the cleanup: skipping
+# it would let the disk fill, which the schedule exists to prevent. Task
+# Scheduler keeps no output, so a nonzero exit is what keeps the lost history
+# visible as the task's last result.
+$script:SweepLogProblem = $null
+$log = $null
 try {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $LogPath) | Out-Null
-    ([System.IO.File]::Open($LogPath, "Append", "Write", "ReadWrite")).Dispose()
+    # Held for the whole run, so no other process can take an exclusive handle
+    # between a check and the writes. UTF-16LE with a BOM on a new file, as Tee-Object
+    # wrote this log in Windows PowerShell 5.1, so older entries stay readable.
+    $log = New-Object System.IO.StreamWriter(
+        [System.IO.File]::Open($LogPath, "Append", "Write", "ReadWrite"), [System.Text.Encoding]::Unicode)
+    $log.AutoFlush = $true
 } catch {
-    $logProblem = Get-SweepErrorText $_
+    $script:SweepLogProblem = Get-SweepErrorText $_
+    Write-Output "sweep: history unavailable: could not append to ${LogPath}: $script:SweepLogProblem"
 }
+$opened = [bool]$log
 $script:SweepExitCode = 1
-if ($logProblem) {
-    # The cleanup still runs: skipping it would let the disk fill, which the
-    # schedule exists to prevent. Task Scheduler keeps no output, so a nonzero
-    # exit is what keeps the lost history visible as the task's last result.
-    Write-Output "sweep: history unavailable: could not append to ${LogPath}: $logProblem"
-    & {
-        Invoke-SweepScheduledRun -Anchor $anchor -RepoRoot $RepoRoot -MaxSizeGB $MaxSizeGB -CargoPath $CargoPath `
-            -CargoSweepPath $CargoSweepPath
-    } *>&1 | Out-String -Stream
-    exit $(if ($script:SweepExitCode -eq 0) { 1 } else { $script:SweepExitCode })
-}
 & {
     Invoke-SweepScheduledRun -Anchor $anchor -RepoRoot $RepoRoot -MaxSizeGB $MaxSizeGB -CargoPath $CargoPath `
         -CargoSweepPath $CargoSweepPath
-} *>&1 | Tee-Object -FilePath $LogPath -Append
+} *>&1 | Out-String -Stream | Copy-SweepRunOutput -Log $log
+if ($log) {
+    try {
+        $log.Dispose()
+    } catch {
+        if (-not $script:SweepLogProblem) {
+            $script:SweepLogProblem = Get-SweepErrorText $_
+        }
+    }
+}
+if ($script:SweepLogProblem) {
+    if ($opened) { Write-Output "sweep: history unavailable: could not write to ${LogPath}: $script:SweepLogProblem" }
+    exit $(if ($script:SweepExitCode -eq 0) { 1 } else { $script:SweepExitCode })
+}
 exit $script:SweepExitCode

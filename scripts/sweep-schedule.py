@@ -75,8 +75,15 @@ class Registration:
     result, so there it is the log's. `last_logged` is the log's newest outcome
     when it could not be tied to that run: history, never the last result.
     `history` names each history source (the log, the user journal) that
-    exists but could not be read, with its location and the OS reason; it is
-    shown beside the scheduler's result and never changes it.
+    exists but could not be read, with its location and the OS reason, or
+    why the log's location is unknown; it is shown beside the scheduler's
+    result and never changes it. `log` is the absolute path of the file the
+    job itself writes, resolved from the registration and the environment its
+    scheduler passes the job, and anchored at the directory the job opens it
+    from, never at the shell running status; None when that cannot be told,
+    because the registration's environment, or the scheduler's for a setting
+    the registration leaves to it, could not be read, or because the path is
+    relative and the job's directory is unknown.
     """
 
     provider: str
@@ -92,6 +99,7 @@ class Registration:
     unreadable: Optional[str] = None
     history: List[str] = field(default_factory=list)
     commands: Optional[List[List[str]]] = None
+    log: Optional[str] = None
 
     @property
     def invocation(self):
@@ -169,10 +177,15 @@ def policy_environment(settings):
     return dict(zip(KNOBS, (str(value) for value in values)))
 
 
-def registered_environment(settings, env):
+def registered_environment(settings, env, directory):
+    """The policy knobs and SWEEP_LOG to register for a job that runs in `directory`.
+
+    A relative SWEEP_LOG is stored under `directory`, so the registration,
+    its read-back, and every status reader name one file wherever they run.
+    """
     values = policy_environment(settings)
     if env.get("SWEEP_LOG"):
-        values["SWEEP_LOG"] = env["SWEEP_LOG"]
+        values["SWEEP_LOG"] = os.path.join(directory, env["SWEEP_LOG"])
     return values
 
 
@@ -206,10 +219,115 @@ def _home():
     return os.environ.get("HOME") or os.path.expanduser("~")
 
 
-def linux_log_path(environment=None):
-    explicit = (environment or {}).get("SWEEP_LOG") or os.environ.get("SWEEP_LOG")
-    state = os.environ.get("XDG_STATE_HOME") or os.path.join(_home(), ".local", "state")
-    return explicit or os.path.join(state, "rusty-biscuit-sweep.log")
+@dataclass
+class UnreadableEnvironment:
+    """A scheduler environment that could not be read; `reason` names where and why."""
+
+    reason: str
+
+
+def linux_log_path(environment, scheduler=None):
+    """(path, None) for the log a registered Linux job appends to, as the job spells it, or (None, why it is unknown).
+
+    Resolved as the runner's `${SWEEP_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/...}`
+    resolves it inside the job, one name at a time: the registered
+    `environment`'s value when it sets the name, even to empty, else the one
+    the `scheduler` passes every job (systemd's user manager's environment;
+    for cron, the crontab's settings above the entry, from `cron_settings`;
+    None is no settings). An empty value falls through to the next
+    name, and a HOME set nowhere is this account's home. A scheduler
+    environment that is an `UnreadableEnvironment` leaves the log unknown as
+    soon as a name the registration does not set is needed. The shell running
+    status is never consulted: its SWEEP_LOG or XDG_STATE_HOME describes a
+    manual run, not the job. A relative result is relative to the job's
+    directory, which `linux_job_log` supplies.
+    """
+    if environment is None:
+        return None, "the registered environment could not be read"
+
+    def setting(name):
+        if name in environment:
+            return environment[name]
+        if isinstance(scheduler, UnreadableEnvironment):
+            raise LookupError(scheduler.reason)
+        return (scheduler or {}).get(name, "")
+
+    try:
+        log = setting("SWEEP_LOG")
+        if log:
+            return log, None
+        state = setting("XDG_STATE_HOME") or os.path.join(setting("HOME") or _home(), ".local", "state")
+    except LookupError as unknown:
+        return None, str(unknown)
+    return os.path.join(state, "rusty-biscuit-sweep.log"), None
+
+
+def anchored_log(path, base, unknown_base):
+    """(absolute path, None) for a log path a job opens from directory `base`, or (None, why that is unknown).
+
+    Schedulers and the runners keep a relative log path as written and open it
+    from the job's own directory, so it names a file only together with that
+    directory; the directory status runs in plays no part. `base` None is a
+    directory that cannot be told, for the reason `unknown_base`. An absolute
+    path is returned unchanged.
+    """
+    if os.path.isabs(path):
+        return path, None
+    if base is None or not os.path.isabs(base):
+        return None, f"{path} is relative and {unknown_base}"
+    return os.path.join(base, path), None
+
+
+def linux_job_log(entry, scheduler=None):
+    """(absolute path, None) of the log the registered Linux job `entry` appends to, or (None, why it is unknown).
+
+    `scheduler` is as for `linux_log_path`. `linux-cargo-sweep.sh run`
+    without roots changes to its own checkout, the physical parent of its
+    `scripts` directory, before it opens the log; with explicit roots (a
+    legacy registration) it stays in the registered working directory.
+    """
+    log, unknown = linux_log_path(entry.environment, scheduler)
+    if log is None or os.path.isabs(log):
+        return log, unknown
+    runner = entry.runner
+    if entry.roots:
+        return anchored_log(log, entry.directory, "the job runs with explicit roots from its working directory, "
+                                                  "which the registration does not name as an absolute path")
+    if runner and os.path.isabs(runner):
+        return os.path.join(os.path.dirname(os.path.realpath(os.path.dirname(runner))), log), None
+    return anchored_log(log, None, "the registered runner, whose checkout the job runs in, is unknown")
+
+
+def registered_log_run(entry, scheduler=None):
+    """Resolve `entry.log` and return the newest run logged there, as `last_logged_run` does.
+
+    `scheduler` is as for `linux_log_path`. A log whose location cannot be
+    told is left None and named in the entry's history with the reason,
+    rather than guessed.
+    """
+    entry.log, unknown = linux_job_log(entry, scheduler)
+    if entry.log is None:
+        entry.history.append(f"the log path is unknown: {unknown}")
+        return None
+    return last_logged_run(entry.log, entry.history)
+
+
+def history_tails(registrations, count=5):
+    """The last `count` lines of each registered log, headed by the registrations that write it.
+
+    A log that is absent, not a regular file, or unreadable has no tail; the
+    status above already names one that exists but cannot be read.
+    """
+    sources = {}
+    for entry in registrations:
+        if entry.log:
+            sources.setdefault(entry.log, {})[PROVIDER_LABELS[entry.provider]] = None
+    lines = []
+    for path, labels in sources.items():
+        recent = _read_lines(path) if os.path.isfile(path) else None
+        if recent is not None:
+            lines += [f"--- last run: {', '.join(labels)} log {path} ---", *recent[-count:]]
+    return lines
 
 
 # Logged outcomes. A build deferral exits 0, so a scheduler's exit status
@@ -370,10 +488,10 @@ def systemd_units(directory, runner, environment):
 
 
 def parse_unit(text):
-    """The first command, directory, and environment of a service file, unexpanded.
+    """The commands, directory, and environment of a service file, unexpanded.
 
-    As in systemd, ExecStart lines accumulate and an empty one clears those
-    before it; the first command is the one that starts the job.
+    As in systemd, ExecStart lines accumulate in order and an empty one clears
+    those before it. The commands are None when the file has no ExecStart.
     """
     commands, directory, environment = None, None, {}
     for line in text.splitlines():
@@ -388,8 +506,7 @@ def parse_unit(text):
             for word in shlex.split(value):
                 name, _, setting = word.partition("=")
                 environment[name] = setting
-    argv = None if commands is None else (commands[0] if commands else [])
-    return argv, directory, environment
+    return commands, directory, environment
 
 
 def systemd_manager():
@@ -407,6 +524,19 @@ def systemd_manager():
     return False
 
 
+def manager_environment():
+    """The environment the systemd user manager passes every service, or an `UnreadableEnvironment`.
+
+    Read from the manager's structured `Environment` property: the text
+    `show-environment` prints shell-escapes values with spaces.
+    """
+    try:
+        return _environment_entries(_bus_property("Environment", "as", path="/org/freedesktop/systemd1",
+                                                  interface="org.freedesktop.systemd1.Manager"))
+    except ValueError as error:
+        return UnreadableEnvironment(f"could not read the systemd user manager's environment: {error}")
+
+
 def user_manager_endpoint():
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     return os.path.exists(os.path.join(runtime, "systemd", "private"))
@@ -422,10 +552,13 @@ def _bus_path(unit):
         character if character.isalnum() else f"_{ord(character):02x}" for character in unit)
 
 
-def _bus_property(name, signature, array=True):
-    """The `data` of a busctl JSON reply whose `type` starts with `signature`."""
+def _bus_property(name, signature, array=True, path=None, interface="org.freedesktop.systemd1.Service"):
+    """The `data` of a busctl JSON reply whose `type` starts with `signature`.
+
+    Reads the sweep service's property unless `path` and `interface` name another object.
+    """
     code, out, err = run(["busctl", "--user", "--json=short", "get-property", "org.freedesktop.systemd1",
-                          _bus_path(f"{UNIT}.service"), "org.freedesktop.systemd1.Service", name])
+                          path or _bus_path(f"{UNIT}.service"), interface, name])
     if code != 0:
         raise ValueError(err.strip() or f"busctl exit status {code}")
     document = json.loads(out, object_pairs_hook=sweep_scope._unique_object)
@@ -439,11 +572,11 @@ def _bus_property(name, signature, array=True):
     return document["data"]
 
 
-def _bus_argv():
-    """The first ExecStart command's argv; [] when the unit has no ExecStart.
+def _bus_commands():
+    """Each ExecStart command's argv, in order; [] when the unit has no ExecStart.
 
-    Every command is validated before the first is used, so a malformed later
-    one makes the whole command unknown rather than passing unseen.
+    A malformed command anywhere makes the whole list unknown rather than
+    passing unseen.
     """
     data = _bus_property("ExecStart", "a(sasb")
     for index, entry in enumerate(data):
@@ -454,7 +587,7 @@ def _bus_argv():
         argv = entry[1]
         if not isinstance(argv, list) or not argv or not all(isinstance(word, str) for word in argv):
             raise ValueError(f"ExecStart.data[{index}].argv: not a nonempty string array")
-    return data[0][1] if data else []
+    return [entry[1] for entry in data]
 
 
 def _bus_window():
@@ -468,12 +601,16 @@ def _bus_window():
     return times[0] / 1e6, times[1] / 1e6
 
 
-def _bus_environment():
-    data = _bus_property("Environment", "as")
+def _environment_entries(data):
+    """An `as` Environment property's NAME=value entries as a dict; raises on any other entry."""
     for index, entry in enumerate(data):
         if not isinstance(entry, str) or "=" not in entry:
             raise ValueError(f"Environment.data[{index}]: not a NAME=value string")
     return dict(entry.partition("=")[::2] for entry in data)
+
+
+def _bus_environment():
+    return _environment_entries(_bus_property("Environment", "as"))
 
 
 def journal_outcome(unreadable=None):
@@ -531,8 +668,8 @@ def inspect_systemd():
         if manager:
             return Registration("systemd", False, f"{UNIT}.timer", unreadable=str(error))
         # Without a user manager there is no loaded timer, only unit files.
-        timer = {}
-    if timer.get("LoadState") == "loaded":
+        timer = None
+    if timer and timer.get("LoadState") == "loaded":
         try:
             service = _show(f"{UNIT}.service", "WorkingDirectory", "Result", "ExecMainExitTimestamp",
                             "ExecMainStatus", "FragmentPath")
@@ -545,7 +682,8 @@ def inspect_systemd():
                              directory=service.get("WorkingDirectory") or None,
                              next_run=timer.get("NextElapseUSecRealtime") or None, problems=problems)
         try:
-            found.argv = _bus_argv()
+            found.commands = _bus_commands()
+            found.argv = found.commands[0] if found.commands else []
             found.environment = _bus_environment()
         except ValueError as error:
             found.problems.append(f"could not read the loaded command: {error}")
@@ -557,7 +695,7 @@ def inspect_systemd():
             scheduler, window = journal_outcome(found.history)
         # A block belongs to the last run only when it started while that run's
         # process did; a failed start, a signal, or a timeout leaves an older block.
-        logged = last_logged_run(linux_log_path(found.environment), found.history)
+        logged = registered_log_run(found, manager_environment())
         found.last_result, found.last_logged = reconcile(scheduler, logged, started_within(window, logged))
         return found
     if not os.path.exists(paths["service"]):
@@ -565,9 +703,17 @@ def inspect_systemd():
     found = Registration("systemd", False, paths["service"])
     try:
         with open(paths["service"], encoding="utf-8") as unit:
-            found.argv, found.directory, found.environment = parse_unit(unit.read())
+            found.commands, found.directory, found.environment = parse_unit(unit.read())
+        if found.commands is not None:
+            found.argv = found.commands[0] if found.commands else []
     except (OSError, ValueError) as error:
         found.problems.append(f"could not read {paths['service']}: {error}")
+    # Nothing runs it now. A manager that answered would start it with its own
+    # environment; without one there is none to inherit, so the unit and the
+    # runner's defaults name its log.
+    found.log, unknown = linux_job_log(found, {} if timer is None else manager_environment())
+    if found.log is None and found.environment is not None:
+        found.history.append(f"the log path is unknown: {unknown}")
     return found
 
 
@@ -665,6 +811,41 @@ def parse_cron_command(line):
     return words, directory, environment
 
 
+# A crontab line `name = value`; cron(8) reads it as a setting, not a command,
+# when its first token is followed (after optional blanks) by `=`.
+CRON_SETTING = re.compile(r"""[ \t]*(?:"([^"=]+)"|'([^'=]+)'|([^\s=]+))[ \t]*=[ \t]*(.*)""", re.S)
+CRON_QUOTED = re.compile(r"""(?:"([^"]*)"|'([^']*)')[ \t]*""", re.S)
+
+
+def cron_settings(lines, index):
+    """The environment settings cron passes the command at row `index`.
+
+    As cron reads a crontab: a blank line or one whose first non-blank
+    character is `#` is ignored; a `name = value` line sets `name` for every
+    command below it, a later setting overriding an earlier one. The value is
+    trimmed, and a value opening with a quote is the text up to the matching
+    quote, which only blanks may follow; nothing is expanded. cron itself
+    supplies HOME, so a HOME absent here is the account's.
+    """
+    settings = {}
+    for line in lines[:index]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        setting = CRON_SETTING.fullmatch(line)
+        if not setting:
+            continue
+        double, single, bare, value = setting.groups()
+        if value[:1] in ("'", '"'):
+            quoted = CRON_QUOTED.fullmatch(value)
+            if not quoted:
+                continue
+            value = quoted.group(1) if quoted.group(1) is not None else quoted.group(2)
+        else:
+            value = value.rstrip(" \t")
+        settings[double or single or bare] = value
+    return settings
+
+
 def inspect_cron():
     try:
         text = read_crontab()
@@ -683,7 +864,8 @@ def inspect_cron():
         except ValueError as error:
             entry.problems.append(f"could not read the cron entry: {error}")
         # cron keeps no result of its own, so the log's newest finished run is the only record.
-        logged = last_logged_run(linux_log_path(entry.environment), entry.history)
+        # The crontab's settings above the entry reach the job beneath its inline `env`.
+        logged = registered_log_run(entry, cron_settings(lines, index))
         entry.last_result = logged.result if logged else None
         found.append(entry)
     return found
@@ -695,8 +877,9 @@ def plist_path():
     return os.path.join(_home(), "Library", "LaunchAgents", f"{LABEL}.plist")
 
 
-def launchd_log_path():
-    return os.environ.get("SWEEP_LOG") or os.path.join(_home(), "Library", "Logs", "rusty-biscuit-sweep.log")
+def launchd_log_path(environment):
+    """The launch agent's StandardOutPath: the registered `environment`'s SWEEP_LOG, else the default."""
+    return environment.get("SWEEP_LOG") or os.path.join(_home(), "Library", "Logs", "rusty-biscuit-sweep.log")
 
 
 def launchd_domains():
@@ -839,15 +1022,24 @@ def inspect_launchd():
         ran = bool(last) and last != "(never exited)"
         code = re.match(r"-?\d+", last) if ran else None
         scheduler = ("success" if last == "0" else f"failed with exit status {last}") if ran else None
-        log = stdout or launchd_log_path()
-        logged = last_logged_run(log, found.history)
+        # The loaded job's StandardOutPath, never the shell's SWEEP_LOG:
+        # without one launchd discards the output. launchd reports a relative
+        # one as written and opens it from the job's working directory.
+        if stdout:
+            found.log, unknown = anchored_log(stdout, directory, "the loaded job has no working directory")
+        if found.log:
+            logged = last_logged_run(found.log, found.history)
+        else:
+            logged = None
+            found.history.append(f"the log path is unknown: {unknown}" if stdout else
+                                 "the loaded job has no stdout path, so launchd keeps no log of its runs")
         # The runner brackets every invocation it starts, a failure before
         # worktree discovery included, so a newest block that finished as
         # launchd says the last run did is that run's. launchd keeps no run time.
         belongs = bool(code and logged and logged.newest and logged.status == int(code.group()))
         found.last_result, found.last_logged = reconcile(scheduler, logged, belongs)
         if logged is None and not found.history:
-            found.last_logged = legacy_launchd_run(log)
+            found.last_logged = legacy_launchd_run(found.log)
         if argv is None:
             found.problems.append("launchctl did not report the job's arguments")
         reloadable = True
@@ -919,7 +1111,10 @@ def describe(registrations, manual):
         # never changes the scheduler's result or the warning it owns.
         details += [f"History unavailable: {reason}" for reason in entry.history]
         details.append(f"Runner     {entry.runner or ('none' if entry.argv == [] else 'unknown')}")
+        details += [f"Then runs  {shlex.join(command)}" for command in (entry.invocation or [])[1:]]
         details.append(f"Directory  {entry.directory or 'not set'}")
+        if entry.log:
+            details.append(f"Log        {entry.log}")
         if entry.roots:
             details.append(f"Roots      {' '.join(entry.roots)} (registered explicitly; "
                            f"the manual preview covers every worktree)")
@@ -994,29 +1189,36 @@ def _timer_active():
 
 
 def _cron_entries(text):
-    """(argv, directory, environment) of each managed cron command in `text`; None for one that cannot be parsed."""
+    """([argv], directory, environment) of each managed cron command in `text`; None for one that cannot be parsed."""
     lines = text.split("\n") if text else []
     entries = []
     for index in managed_cron_lines(lines):
         if lines[index] != CRON_MARKER:
             try:
-                entries.append(parse_cron_command(lines[index]))
+                argv, directory, environment = parse_cron_command(lines[index])
+                entries.append(([argv], directory, environment))
             except ValueError:
                 entries.append(None)
     return entries
 
 
+def _shown(commands):
+    """A command list for a message: a lone command as its argv, several as the list."""
+    return commands[0] if commands and len(commands) == 1 else commands
+
+
 def _restored_differences(before, after):
     """Why a job read back after a rollback is not the one read before the change; empty when it is.
 
-    `before` and `after` are (argv, directory, environment) or None; an
-    environment of None was not readable, so only the command is compared.
+    `before` and `after` are (commands, directory, environment) or None, with
+    every command the job runs in order; an environment of None was not
+    readable, so only the commands are compared.
     """
     if before is None or after is None:
         return [] if before == after else ["it could not be read back"]
     differences = []
     if after[:2] != before[:2]:
-        differences.append(f"it runs {after[0]} in {after[1]}, not {before[0]} in {before[1]}")
+        differences.append(f"it runs {_shown(after[0])} in {after[1]}, not {_shown(before[0])} in {before[1]}")
     if before[2] is not None:
         settings = policy_differences(before[2], after[2], "previously", "restored")
         if settings:
@@ -1052,7 +1254,7 @@ class LinuxSnapshot:
         found = inspect_systemd()
         if found is None or found.unreadable or not found.loaded:
             return None
-        return found.argv, found.directory, found.environment
+        return found.invocation, found.directory, found.environment
 
     def restore(self):
         failures = []
@@ -1099,7 +1301,7 @@ class LinuxSnapshot:
                 if found is not None and found.unreadable:
                     failures.append(f"the previous {UNIT}.timer: {found.unreadable}")
                 else:
-                    now = (found.argv, found.directory, found.environment) if found and found.loaded else None
+                    now = (found.invocation, found.directory, found.environment) if found and found.loaded else None
                     failures += [f"the previous {UNIT}.timer: {difference}"
                                  for difference in _restored_differences(self.loaded, now)]
         return failures
@@ -1135,7 +1337,7 @@ def _remove_units(paths):
 
 
 def _verify(found, directory, argv, environment):
-    """Raise unless the scheduler reports the command, directory, and policy settings install wrote.
+    """Raise unless the scheduler reports only the command install wrote, its directory, and its policy settings.
 
     `environment` is the registered environment; the settings compared are the
     ones the scheduler will start the job with (systemd's effective D-Bus
@@ -1152,8 +1354,10 @@ def _verify(found, directory, argv, environment):
     # A read-back the inspection could not fully validate is not the registration that was written.
     if found.problems:
         raise ScheduleError(f"the new registration does not read back cleanly: {'; '.join(found.problems)}")
-    if found.argv != argv or found.directory != directory:
-        raise ScheduleError(f"the scheduler reports {found.argv} in {found.directory}, expected {argv} in {directory}")
+    # Every command counts: one a drop-in adds would run with the sweep.
+    if found.invocation != [argv] or found.directory != directory:
+        raise ScheduleError(f"the scheduler reports {_shown(found.invocation)} in {found.directory}, "
+                            f"expected {argv} in {directory}")
     if found.environment is None:
         raise ScheduleError(f"the new registration runs with other settings: {policy_differences(environment, None)[0]}")
 
@@ -1183,7 +1387,8 @@ def install_linux(directory, runner, environment):
             os.symlink(snapshot.paths["timer"], snapshot.paths["link"])
             _must(["systemctl", "--user", "daemon-reload"], "reloading the systemd user manager")
             _must(["systemctl", "--user", "start", f"{UNIT}.timer"], "starting the timer")
-            _verify(inspect_systemd(), directory, argv, environment)
+            installed = inspect_systemd()
+            _verify(installed, directory, argv, environment)
             print(f"Installed systemd user timer '{UNIT}.timer' (daily, catches up missed runs).")
             _report_linger()
         else:
@@ -1199,11 +1404,12 @@ def install_linux(directory, runner, environment):
             cron = inspect_cron()
             if len(cron) != 1:
                 raise ScheduleError(f"the crontab holds {len(cron)} managed sweep entries, expected 1")
-            _verify(cron[0], directory, argv, environment)
+            installed = cron[0]
+            _verify(installed, directory, argv, environment)
             print("Installed cron entry (daily 04:00). No systemd user instance, so missed runs are skipped.")
     except (ScheduleError, OSError) as error:
         _fail(error, snapshot.restore(), "linux")
-    print(f"Runner: {runner}\nDirectory: {directory}\nLog: {linux_log_path(environment)}")
+    print(f"Runner: {runner}\nDirectory: {directory}\nLog: {installed.log or 'unknown'}")
 
 
 def _report_linger():
@@ -1235,7 +1441,7 @@ def _fail(error, restore_failures, platform, operation="install"):
 
 
 def install_macos(directory, runner, environment):
-    path, log = plist_path(), launchd_log_path()
+    path, log = plist_path(), launchd_log_path(environment)
     domain = "gui/" + str(os.getuid()) if run(["launchctl", "print", f"gui/{os.getuid()}"])[0] == 0 \
         else f"user/{os.getuid()}"
     try:
@@ -1404,10 +1610,14 @@ def main(argv=None):
         print(f"sweep: {error}", file=sys.stderr)
         return 2
     if operation == "status":
-        for headline, _, details in describe(inspect(platform), policy_environment(settings)):
+        registrations = inspect(platform)
+        for headline, _, details in describe(registrations, policy_environment(settings)):
             print(headline)
             for detail in details:
                 print(f"  {detail}")
+        # Linux status ends with each registered log's tail, as its wrapper always did; macOS status never had one.
+        for line in history_tails(registrations) if platform == "linux" else []:
+            print(line)
         return 0
     if operation == "uninstall":
         try:
@@ -1418,7 +1628,7 @@ def main(argv=None):
         return 0
     try:
         directory, runner = primary_checkout(platform)
-        environment = registered_environment(settings, os.environ)
+        environment = registered_environment(settings, os.environ, directory)
         # Refuse an unrepresentable path before any scheduler state changes.
         for value in (directory, runner, *environment.values()):
             _representable(value, "the scheduler")

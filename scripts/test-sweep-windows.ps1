@@ -876,6 +876,43 @@ Invoke-Case "an earlier candidate holding a whole nested target leaves that targ
     Assert-Contains $preview "Incomplete"
 }
 
+Invoke-Case "nested-target accounting looks up earlier candidates instead of comparing every pair" {
+    param($Root)
+    $count = 512
+    $deps = Join-Path $Root "outer\inner\deps"
+    [void][System.IO.Directory]::CreateDirectory($deps)
+    $candidates = New-Object System.Collections.Generic.List[string]
+    for ($index = 0; $index -lt $count; $index++) {
+        $file = Join-Path $deps ("lib{0:D4}.rlib" -f $index)
+        [System.IO.File]::WriteAllBytes($file, [byte[]](1, 2, 3, 4))
+        $candidates.Add($file)
+    }
+    Write-Fixture (Join-Path $deps "extra.bin") ("x" * 100)
+    # The same artifact in another spelling is still one candidate.
+    $candidates.Add($candidates[0].ToUpperInvariant().Replace('\', '/'))
+    $calls = @{ Count = 0 }
+    $realWithin = ${function:Test-SweepWithin}
+    function Test-SweepWithin([string]$Path, [string]$Ancestor) {
+        $calls.Count++
+        return & $realWithin $Path $Ancestor
+    }
+    $ledger = [pscustomobject]@{
+        Removed = New-Object System.Collections.Specialized.OrderedDictionary ([StringComparer]::OrdinalIgnoreCase)
+        Shared = New-Object System.Collections.Specialized.OrderedDictionary ([StringComparer]::OrdinalIgnoreCase)
+    }
+    $outer = Measure-SweepOverlapCredit ([pscustomobject]@{ Path = (Join-Path $Root "outer") }) `
+        ([pscustomobject]@{ Candidates = $candidates; Excess = $null }) $ledger
+    Assert-Equal @((4 * $count), $false, "") @($outer.Bytes, $outer.Share, $outer.Problem) "outer credit"
+    # The inner target's directory candidate encloses everything the outer one credited.
+    $inner = Measure-SweepOverlapCredit ([pscustomobject]@{ Path = (Join-Path $Root "outer\inner") }) `
+        ([pscustomobject]@{ Candidates = @($deps); Excess = (4 * $count + 100) }) $ledger
+    Assert-Equal @(100, $false, "") @($inner.Bytes, $inner.Share, $inner.Problem) "inner credit"
+    # Comparing every pair made about count * count comparisons.
+    if ($calls.Count -gt 4 * $count) {
+        throw "$($calls.Count) path comparisons for $count candidates"
+    }
+}
+
 Invoke-Case "a cargo-sweep error after a completed target fails the run as partial" {
     param($Root)
     $f = New-PolicyFixture $Root
@@ -984,6 +1021,9 @@ Invoke-Case "the public script limits a -RepoRoot run and logs its partial failu
     Assert-Equal 1 $run.ExitCode "partial failure exit"
     Assert-Equal @("sweep|--maxsize|7GB|$($f.Linked)>$($f.Linked)>$(Join-Path $f.Linked 'target')") (Get-FakeCalls)
     $logged = [System.IO.File]::ReadAllText((Join-Path $Root "logs\sweep.log"))
+    # A new log is UTF-16LE with a byte order mark, as Tee-Object wrote it in Windows PowerShell 5.1.
+    $bytes = [System.IO.File]::ReadAllBytes((Join-Path $Root "logs\sweep.log"))
+    Assert-Equal "255,254" "$($bytes[0]),$($bytes[1])" "UTF-16LE byte order mark"
     Assert-Contains $logged "sweep start roots=$($f.Linked) max=7GB"
     Assert-Contains $logged "sweep failed: Cargo size cap (7 GB) on $(Join-Path $f.Linked 'target')"
     Assert-Equal $true (Test-Path (Join-Path $f.Primary "target\stale.bin")) "primary untouched"
@@ -1197,9 +1237,12 @@ $script:ReplacementScheduler = {
             return
         }
         if ($script:DropOnFailure) { $script:Registered = $null }
+        if ($script:LeaveOnFailure) { $script:Registered = $script:LeaveOnFailure }
         throw "Access is denied."
     }
     function Unregister-ScheduledTask { $script:Calls.Add("unregister"); $script:Registered = $null }
+    # The task a failed registration leaves behind, when it is neither the previous one nor removed.
+    $script:LeaveOnFailure = $null
 }
 
 Invoke-Case "a failed replacement restores the previous task and names what is registered" {
@@ -1442,6 +1485,125 @@ Invoke-Case "an install whose policy arguments read back changed fails and rolls
     Assert-Contains (Get-SweepScheduleSummary -TaskName "stub" -MaxSizeGB 7) "Cap 80 GB (manual 7 GB)"
 }
 
+# A task runs its actions in turn, so a valid action after the written one is a
+# different registration: install fails through the usual rollback, and a
+# survivor or restored task is compared on every action.
+Invoke-Case "an install whose read-back adds a valid later action fails and rolls back" {
+    param($Root)
+    $f = New-ScopeFixture $Root
+    Copy-SweepScripts $f.Primary
+    $old = [pscustomobject]@{ State = "Ready"; Actions = @([pscustomobject]@{
+        Execute = "powershell.exe"; WorkingDirectory = "C:\old checkout"
+        Arguments = '-File "C:\old checkout\scripts\windows-cargo-sweep.ps1" -RepoRoot "C:\old checkout"' }) }
+    function Get-SweepScheduledTask { $script:Calls.Add("get"); return $script:Registered }
+    function Get-ScheduledTaskInfo { return $null }
+    function Export-ScheduledTask { $script:Calls.Add("export"); return "<Task>old</Task>" }
+    function Register-ScheduledTask {
+        param($TaskName, $Action, $Trigger, $Settings, $Principal, $Description, $Xml, [switch]$Force)
+        if ($Xml) {
+            $script:Calls.Add("restore $Xml")
+            $script:Registered = $old
+            return
+        }
+        $script:Calls.Add("register")
+        # The action as written, then a valid one asking for an 8 GB cap.
+        $extra = [pscustomobject]@{ Execute = $Action.Execute; WorkingDirectory = $Action.WorkingDirectory
+                                    Arguments = $Action.Arguments.Replace(" -MaxSizeGB 80 ", " -MaxSizeGB 8 ") }
+        $script:Registered = [pscustomobject]@{ State = "Ready"; Actions = @($Action, $extra) }
+    }
+    function Unregister-ScheduledTask { $script:Calls.Add("unregister"); $script:Registered = $null }
+    foreach ($cell in @(
+        @{ Before = $old; Expect = @("get", "export", "register", "get", "get", "restore <Task>old</Task>", "get")
+           Part = "The previous definition was restored. Now registered: 'stub' runs C:\old checkout\scripts\windows-cargo-sweep.ps1 from C:\old checkout." },
+        @{ Before = $null; Expect = @("get", "register", "get", "get", "get", "unregister", "get")
+           Part = "The new task was removed. Now registered: no task is registered." })) {
+        $script:Registered = $cell.Before
+        $script:Calls = New-Object System.Collections.Generic.List[string]
+        $message = $null
+        try {
+            Install-SweepSchedule -Source $f.Linked -MaxSizeGB 80 -CargoPath "C:\c.exe" -CargoSweepPath "C:\s.exe" `
+                -LogPath "C:\l.log" -TaskName "stub" | Out-Null
+        } catch {
+            $message = $_.Exception.Message
+        }
+        if (-not $message) { throw "a read-back with a valid later action reported success" }
+        Assert-Contains $message "failed: the task did not read back as written: later actions requested none, registered "
+        Assert-Contains $message " -MaxSizeGB 8 -CargoPath "
+        Assert-Contains $message $cell.Part
+        Assert-Equal $cell.Expect $script:Calls "read-back calls with a valid later action"
+    }
+
+    # Status still describes such a task by its first action and names each later one.
+    $script:Registered = $null
+    $script:Calls = New-Object System.Collections.Generic.List[string]
+    Register-ScheduledTask -Action ([pscustomobject]@{ Execute = "powershell.exe"; WorkingDirectory = "C:\w"
+        Arguments = '-File "C:\w\scripts\windows-cargo-sweep.ps1" -MaxSizeGB 80 -LogPath "C:\l.log"' })
+    $status = (Write-SweepScheduleStatus "stub") -join "`n"
+    Assert-Contains $status "Runner:            C:\w\scripts\windows-cargo-sweep.ps1`nWorking directory: C:\w"
+    Assert-Contains $status "Then runs:         powershell.exe -File ""C:\w\scripts\windows-cargo-sweep.ps1"" -MaxSizeGB 8 -LogPath ""C:\l.log"" in C:\w"
+    Assert-Contains (Get-SweepScheduleSummary -TaskName "stub" -MaxSizeGB 80) " | Then runs powershell.exe -File "
+}
+
+Invoke-Case "a failed replacement compares every action when deciding and reporting a restore" {
+    param($Root)
+    $f = New-ScopeFixture $Root
+    Copy-SweepScripts $f.Primary
+    . $script:ReplacementScheduler
+    $script:DenyQuery, $script:RegisterAs = "", $null
+    $first = $old.Actions[0]
+    $extra = [pscustomobject]@{ Execute = "powershell.exe"; WorkingDirectory = "C:\old checkout"
+        Arguments = '-File "C:\old checkout\scripts\windows-cargo-sweep.ps1" -RepoRoot "C:\old checkout" -MaxSizeGB 8' }
+    $twice = [pscustomobject]@{ State = "Ready"; Actions = @($first, $extra) }
+    $then = ', then powershell.exe -File "C:\old checkout\scripts\windows-cargo-sweep.ps1" -RepoRoot "C:\old checkout" -MaxSizeGB 8 in C:\old checkout'
+
+    # The failed registration keeps the first action and appends another: not the previous task, so it is restored.
+    $script:DropOnFailure, $script:LeaveOnFailure, $script:RestoreAs, $script:Registered = $false, $twice, $null, $old
+    $script:Calls = New-Object System.Collections.Generic.List[string]
+    $message = $null
+    try {
+        Install-SweepSchedule -Source $f.Linked -MaxSizeGB 80 -CargoPath "C:\c.exe" -CargoSweepPath "C:\s.exe" `
+            -LogPath "C:\l.log" -TaskName "stub" | Out-Null
+    } catch {
+        $message = $_.Exception.Message
+    }
+    if (-not $message) { throw "the failed replacement reported success" }
+    Assert-Contains $message ("Installing the sweep schedule failed: Access is denied. The previous definition was restored. " +
+                              "Now registered: 'stub' runs C:\old checkout\scripts\windows-cargo-sweep.ps1 from C:\old checkout.")
+    Assert-Equal @("get", "export", "register", "get", "restore <Task>old</Task>", "get") $script:Calls
+
+    # The previous task is removed, and the restore brings it back with another action: named, not restored.
+    $script:DropOnFailure, $script:LeaveOnFailure, $script:RestoreAs, $script:Registered = $true, $null, $twice, $old
+    $script:Calls = New-Object System.Collections.Generic.List[string]
+    $message = $null
+    try {
+        Install-SweepSchedule -Source $f.Linked -MaxSizeGB 80 -CargoPath "C:\c.exe" -CargoSweepPath "C:\s.exe" `
+            -LogPath "C:\l.log" -TaskName "stub" | Out-Null
+    } catch {
+        $message = $_.Exception.Message
+    }
+    $script:RestoreAs = $null
+    if (-not $message) { throw "the failed replacement reported success" }
+    Assert-Contains $message ("Access is denied. The previous definition was registered again but reads back differently: " +
+                              "later actions previously none, restored powershell.exe -File ")
+    Assert-Contains $message ("Now registered: 'stub' runs C:\old checkout\scripts\windows-cargo-sweep.ps1 from C:\old checkout" +
+                              "$then.")
+    if ($message.Contains("was restored")) { throw "a restore with another action was reported restored: $message" }
+    Assert-Equal @("get", "export", "register", "get", "restore <Task>old</Task>", "get") $script:Calls
+
+    # Control: a survivor holding exactly the previous actions is left alone.
+    $script:DropOnFailure, $script:LeaveOnFailure, $script:Registered = $false, $null, $twice
+    $script:Calls = New-Object System.Collections.Generic.List[string]
+    $message = $null
+    try {
+        Install-SweepSchedule -Source $f.Linked -MaxSizeGB 80 -CargoPath "C:\c.exe" -CargoSweepPath "C:\s.exe" `
+            -LogPath "C:\l.log" -TaskName "stub" | Out-Null
+    } catch {
+        $message = $_.Exception.Message
+    }
+    Assert-Contains $message "Access is denied. Now registered: 'stub' runs C:\old checkout\scripts\windows-cargo-sweep.ps1 from C:\old checkout$then."
+    Assert-Equal @("get", "export", "register", "get", "get") $script:Calls
+}
+
 Invoke-Case "status reads a legacy -RepoRoot task and names its missing runner" {
     param($Root)
     $directory = Join-Path $Root "old checkout"
@@ -1513,6 +1675,93 @@ Invoke-Case "status preview shows the task's last result and keeps the log as se
     Assert-Contains $status "Last result:       success"
     Assert-Contains $status ("Last run:          {0}" -f [datetime]"2026-12-02T04:00:00")
     Assert-Contains $status "--- last run ---`n$($older.TrimEnd())`n$($during.TrimEnd())"
+}
+
+Invoke-Case "a relative -LogPath is read in the task's working directory, never where status runs" {
+    param($Root)
+    $primary = Join-Path $Root "primary"
+    $inspecting = Join-Path $Root "inspecting"
+    $job = Join-Path $primary "logs\sweep.log"
+    $finished = "[2026-12-02T04:00:41.0000000+00:00] sweep finished. Completed passes: 80 GB cap"
+    foreach ($log in @(@($job, $finished), @((Join-Path $inspecting "logs\sweep.log"),
+            "[2026-12-02T04:00:42.0000000+00:00] Sweep deferred because build processes are active: cargo. Completed passes: none"))) {
+        [void][System.IO.Directory]::CreateDirectory((Split-Path $log[0]))
+        [System.IO.File]::WriteAllText($log[0], "$($log[1])`r`n", [System.Text.Encoding]::Unicode)
+    }
+    $runner = Join-Path $primary "scripts\windows-cargo-sweep.ps1"
+    Write-Fixture $runner ""
+    $script:RelativeTask = @{ Directory = $primary; LogPath = "logs\sweep.log"; Runner = $runner }
+    function Get-SweepScheduledTask {
+        return [pscustomobject]@{ State = "Ready"; Actions = @([pscustomobject]@{ Execute = "powershell.exe"
+            WorkingDirectory = $script:RelativeTask.Directory
+            Arguments = "-NoProfile -File `"$($script:RelativeTask.Runner)`" -Operation run -MaxSizeGB 80 " +
+                        "-LogPath `"$($script:RelativeTask.LogPath)`"" }) }
+    }
+    function Get-ScheduledTaskInfo {
+        return [pscustomobject]@{ NextRunTime = [datetime]::MinValue; LastRunTime = [datetime]::MinValue; LastTaskResult = 0 }
+    }
+    # Status runs from another checkout, which holds a deferral at the same relative path.
+    $location, $process = (Get-Location).Path, [Environment]::CurrentDirectory
+    Set-Location -LiteralPath $inspecting
+    [Environment]::CurrentDirectory = $inspecting
+    try {
+        foreach ($logPath in @("logs\sweep.log", $job)) {
+            $script:RelativeTask.LogPath = $logPath
+            Assert-Equal @($logPath, $job, $null) @((Get-SweepScheduleState "stub").LogPath,
+                (Get-SweepScheduleState "stub").HistoryLog, (Get-SweepScheduleState "stub").HistoryUnknown) "log $logPath"
+            Assert-Equal "Ready | Last result success | Last logged finished 2026-12-02T04:00:41.0000000+00:00" `
+                (Get-SweepScheduleSummary -TaskName "stub" -MaxSizeGB 80) "summary for $logPath"
+            $status = (Write-SweepScheduleStatus -TaskName "stub") -join "`n"
+            Assert-Contains $status "Log:               $job"
+            if (-not $status.EndsWith("--- last run ---`n$finished")) { throw "status tail for ${logPath}: $status" }
+        }
+
+        # Without a working directory the file is unknown: nothing is read, and Task Scheduler's result stays.
+        $script:RelativeTask.Directory, $script:RelativeTask.LogPath = "", "logs\sweep.log"
+        $unknown = "History unavailable: the log path is unknown: logs\sweep.log is relative and the task has no working directory"
+        Assert-Equal "Ready | Last result success | $unknown" (Get-SweepScheduleSummary -TaskName "stub" -MaxSizeGB 80) "unknown summary"
+        $status = (Write-SweepScheduleStatus -TaskName "stub" -LogPath (Join-Path $inspecting "logs\sweep.log")) -join "`n"
+        Assert-Contains $status "Last result:       success"
+        if (-not $status.EndsWith($unknown)) { throw "unknown status: $status" }
+        foreach ($absent in @("Log:", "--- last run", "deferred", "finished")) {
+            if ($status.Contains($absent)) { throw "unknown status shows ${absent}: $status" }
+        }
+    } finally {
+        Set-Location -LiteralPath $location
+        [Environment]::CurrentDirectory = $process
+    }
+
+    # A path rooted on the job's drive or naming another drive's current directory, and a UNC control.
+    foreach ($cell in @(@("\logs\x.log", "C:\w", "C:\logs\x.log", $null), @("c:logs\x.log", "C:\w", "C:\w\logs\x.log", $null),
+            @("D:logs\x.log", "C:\w", $null, "D:logs\x.log names the current directory of drive D:, which the task does not set"),
+            @("\\srv\share\x.log", "", "\\srv\share\x.log", $null))) {
+        $resolved = Resolve-SweepJobPath $cell[0] $cell[1]
+        Assert-Equal @($cell[2], $cell[3]) @($resolved.Path, $resolved.Unknown) "resolve $($cell[0]) in $($cell[1])"
+    }
+}
+
+Invoke-Case "install registers a relative -LogPath under the primary checkout" {
+    param($Root)
+    $f = New-InstallFixture $Root
+    $script:StubTask = $null
+    function Get-SweepScheduledTask { return $script:StubTask }
+    function Get-ScheduledTaskInfo { return $null }
+    function Register-ScheduledTask {
+        param($TaskName, $Action, $Trigger, $Settings, $Principal, $Description, [switch]$Force)
+        $script:StubTask = [pscustomobject]@{ State = "Ready"; Actions = @($Action) }
+    }
+    $location = (Get-Location).Path
+    Set-Location -LiteralPath $f.Linked
+    try {
+        $installed = (Install-SweepSchedule -Source $f.Linked -MaxSizeGB 7 -CargoPath $script:Cargo `
+            -CargoSweepPath $script:FakeSweep -LogPath "logs\sweep.log" -TaskName "stub") -join "`n"
+    } finally {
+        Set-Location -LiteralPath $location
+    }
+    $log = Join-Path $f.Primary "logs\sweep.log"
+    Assert-Contains $installed "Log: $log"
+    $state = Get-SweepScheduleState "stub"
+    Assert-Equal @($log, $log, $null) @($state.LogPath, $state.HistoryLog, $state.HistoryUnknown) "registered log"
 }
 
 Invoke-Case "a locked history log leaves the preview, both status forms, and the public status complete" {
@@ -1602,6 +1851,62 @@ Invoke-Case "a scheduled run that cannot append its log still sweeps and exits n
     Assert-Contains $text "sweep finished"
     Assert-Equal @("sweep|--maxsize|80GB|$($f.Linked)>$($f.Linked)>$(Join-Path $f.Linked 'target')") (Get-FakeCalls)
     Assert-Equal 0 ([System.IO.FileInfo]$log).Length "log length"
+}
+
+Invoke-Case "a scheduled run whose log refuses writes after opening still sweeps and exits nonzero" {
+    param($Root)
+    $f = New-PolicyFixture $Root
+    $log = Join-Path $Root "logs\sweep.log"
+    [void][System.IO.Directory]::CreateDirectory((Split-Path $log))
+    [System.IO.File]::WriteAllText($log, "")
+    # The runner's open succeeds beside this handle; every write then falls in
+    # the locked range and fails, as one to a full volume does.
+    $holder = [System.IO.File]::Open($log, "Open", "ReadWrite", "ReadWrite")
+    try {
+        $holder.Lock(0, 1TB)
+        $run = Invoke-PublicSweep $f $Root @()
+    } finally {
+        $holder.Dispose()
+    }
+    $text = [System.Text.Encoding]::UTF8.GetString($run.Stdout)
+    Assert-Equal 1 $run.ExitCode ($text + $run.Stderr)
+    Assert-Contains $text "sweep finished"
+    Assert-Contains $text "sweep: history unavailable: could not write to ${log}: "
+    Assert-Contains $text "locked a portion of the file"
+    Assert-Equal @("sweep|--maxsize|80GB|$($f.Linked)>$($f.Linked)>$(Join-Path $f.Linked 'target')") (Get-FakeCalls)
+    Assert-Equal $false (Test-Path (Join-Path $f.Linked "target\stale.bin")) "the linked checkout's stale artifact"
+    Assert-Equal 0 ([System.IO.FileInfo]$log).Length "log length"
+}
+
+Invoke-Case "a directory at the registered log path is reported by both status forms" {
+    param($Root)
+    $runner = Join-Path $Root "scripts\windows-cargo-sweep.ps1"
+    Write-Fixture $runner ""
+    $log = Join-Path $Root "logs\cargo-sweep.log"
+    function Get-SweepScheduledTask {
+        return [pscustomobject]@{ State = "Ready"; Actions = @([pscustomobject]@{ Execute = "powershell.exe"; WorkingDirectory = $Root
+            Arguments = "-NoProfile -File `"$runner`" -Operation run -RepositoryAnchor `"$Root`" -MaxSizeGB 80 -LogPath `"$log`"" }) }
+    }
+    function Get-ScheduledTaskInfo {
+        return [pscustomobject]@{ NextRunTime = [datetime]"2026-12-03T04:00:00"; LastRunTime = [datetime]"2026-12-02T04:00:00"
+                                  LastTaskResult = 1 }
+    }
+    $ran = ([datetime]"2026-12-02T04:00:00").ToString("yyyy-MM-dd'T'HH:mm:sszzz", [System.Globalization.CultureInfo]::InvariantCulture)
+    $head = "Ready | Next $([datetime]'2026-12-03T04:00:00') | Last result 0x00000001 $ran"
+    $problem = "History unavailable: could not read ${log}: the path is a directory, not a log file"
+
+    # Control: nothing at the path is no history, and no problem.
+    Assert-Equal $head (Get-SweepScheduleSummary -TaskName "stub") "summary without a log"
+    $status = (Write-SweepScheduleStatus -TaskName "stub") -join "`n"
+    if ($status.Contains("History unavailable") -or $status.Contains("--- last run ---")) { throw "an absent log was reported:`n$status" }
+
+    [void][System.IO.Directory]::CreateDirectory($log)
+    Assert-Equal "$head | $problem" (Get-SweepScheduleSummary -TaskName "stub") "summary with a directory log"
+    $status = (Write-SweepScheduleStatus -TaskName "stub") -join "`n"
+    Assert-Contains $status "Last result:       0x00000001"
+    Assert-Contains $status "Log:               $log"
+    Assert-Contains $status "`n$problem"
+    if ($status.Contains("--- last run ---")) { throw "a tail was printed for a directory log:`n$status" }
 }
 
 # Run a command line with $InputText on stdin, as sshd does for a login shell.

@@ -29,6 +29,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 import errno
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -318,7 +319,12 @@ def fingerprint_times(target):
     times = {}
     for top in fingerprint_dirs(target):
         for directory, names, files in os.walk(top):
-            for path in (directory, *(os.path.join(directory, name) for name in (*names, *files))):
+            # A directory the walk descends into is recorded on its own turn,
+            # after this walk has listed it: listing it can refresh its access
+            # time, and putting back a time this snapshot changed is a write
+            # the restore would then report as refused.
+            unvisited = [name for name in names if os.path.islink(os.path.join(directory, name))]
+            for path in (directory, *(os.path.join(directory, name) for name in (*unvisited, *files))):
                 try:
                     entry = os.lstat(path)
                 except OSError:
@@ -568,6 +574,9 @@ class Allocation:
         self.removed: Dict[str, int] = {}
         self.links_seen = Counter()
         self.unreadable: List[str] = []
+        # APFS containers holding a volume whose capacity could not be read:
+        # that volume's cleanup also frees space its container siblings share.
+        self.unsized_containers = set()
 
     def volume(self, path):
         """The capacity pool of `path`; APFS volumes sharing container capacity share one."""
@@ -580,9 +589,11 @@ class Allocation:
         except OSError:
             total = used = free = None
         pool = device
-        if sys.platform == "darwin" and total is not None:
+        if sys.platform == "darwin":
             container = apfs_container(path)
-            if container:
+            if container and total is None:
+                self.unsized_containers.add(container)
+            elif container:
                 # Volumes with individual capacity limits keep their own row.
                 pool = (container, total)
                 label = f"{label} ({container})"
@@ -608,10 +619,12 @@ class Allocation:
         candidate is its ancestor, so no entry or link is credited twice.
         """
         roots, entries, complete = [], [], True
+        batch = set()
         for candidate in sorted({os.path.normpath(path) for path in candidates}, key=len):
-            if self._covered(candidate, roots):
+            if self._covered(candidate, batch):
                 continue
             roots.append(candidate)
+            batch.add(candidate)
             pending = [candidate]
             while pending:
                 path = pending.pop()
@@ -877,6 +890,10 @@ class Preview:
         self.lost: Dict[sweep_scope.Identity, sweep_scope.Issue] = {}
         for root in selection.roots:
             self.pool(root.resolved)
+        # Each target's pool as discovered, so a target moved or removed during
+        # its passes still marks, and caps, the pool its cleanup would free.
+        self.target_pools = {target.path: self.pool(target.path)
+                             for _, targets in owned_targets(selection, scope) for target in targets}
 
     def confirm_checkouts(self):
         for root in self.selection.roots:
@@ -896,9 +913,18 @@ class Preview:
             self.all_incomplete = True
             return None
 
+    def uncertain(self, pool):
+        """Whether `pool`'s projection may miss cleanup: it reads Incomplete and takes the pressure cap.
+
+        `None` is a pool that could not be identified.
+        """
+        volume = self.disk.volumes.get(pool)
+        return (self.all_incomplete or pool in self.incomplete_pools or volume is None or volume.free is None
+                or (isinstance(pool, tuple) and pool[0] in self.disk.unsized_containers))
+
     def unassessed(self, target, label):
         self.missing.append((target.path, label))
-        pool = self.pool(target.path)
+        pool = self.target_pools[target.path]
         if pool is not None:
             self.incomplete_pools.add(pool)
 
@@ -978,12 +1004,12 @@ class Preview:
                                       f"removed: {error}")
 
     def choose_cap(self, target):
-        pool = self.pool(target.path)
-        volume = self.disk.volumes.get(pool)
-        if volume is None or volume.free is None or pool in self.incomplete_pools:
+        pool = self.target_pools[target.path]
+        if self.uncertain(pool):
             if pool is not None:
                 self.incomplete_pools.add(pool)
             return self.settings.max_size
+        volume = self.disk.volumes[pool]
         projected = volume.free + sum(items[pool] for items in self.savings.values())
         roomy = projected >= self.settings.min_free_gib * GIB
         return self.settings.hard_max_size if roomy else self.settings.max_size
@@ -1280,6 +1306,67 @@ def print_scope(selection, scope, out=print):
         out(f"Not assessed: {issue}")
 
 
+class OutputGuard:
+    """A stand-in for stdout or stderr that a failed write cannot interrupt.
+
+    The first write error is kept in `failure` and later output is dropped, so
+    an output that fills up or closes mid-run loses the report, never the
+    remaining cleanup.
+    """
+
+    def __init__(self, stream):
+        self.stream, self.failure = stream, None
+
+    def write(self, text):
+        if self.failure is None:
+            try:
+                self.stream.write(text)
+            except OSError as error:
+                self.failure = error
+        return len(text)
+
+    def flush(self):
+        if self.failure is None:
+            try:
+                self.stream.flush()
+            except OSError as error:
+                self.failure = error
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+def execute_guarded(settings, selection, scope, install_tools):
+    """`execute` with its output guarded; a lost report turns a successful exit into 1."""
+    saved = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = guards = OutputGuard(saved[0]), OutputGuard(saved[1])
+    try:
+        code = execute(settings, selection, scope, install_tools)
+        for guard in guards:
+            guard.flush()
+    finally:
+        sys.stdout, sys.stderr = saved
+    lost = [guard for guard in guards if guard.failure is not None]
+    if not lost:
+        return code
+    for guard in lost:
+        # Whatever the failed stream still buffers would fail again at exit.
+        try:
+            null = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(null, guard.stream.fileno())
+            finally:
+                os.close(null)
+        except (OSError, ValueError, io.UnsupportedOperation):
+            pass
+    failure = lost[0].failure
+    try:
+        print(f"sweep: output unavailable: {failure.strerror or failure}", file=sys.stderr, flush=True)
+    except OSError:
+        pass
+    return code or 1
+
+
 def execute(settings, selection, scope, install_tools):
     run = Run(settings, selection, scope)
     print(f"Sweeping {len(selection.roots)} checkout(s):")
@@ -1390,7 +1477,7 @@ def draw(preview, schedule=None, *, mode="plain"):
             cells = " ".join("unknown".rjust(12) for _ in range(3))
         else:
             cells = " ".join(size_cell(size) for size in (volume.total, volume.used, volume.free))
-        if preview.all_incomplete or pool in preview.incomplete_pools or volume.free is None:
+        if preview.uncertain(pool):
             after = style("Incomplete".rjust(14), "33")
         else:
             after = style(size_cell(volume.free + totals[pool], 14, estimated=True).rstrip(), "1;32")
@@ -1492,7 +1579,7 @@ def main(argv=None):
         print(f"sweep: {error.location}: {error.detail}", file=sys.stderr)
         return 1
     if not options["dry_run"]:
-        return execute(settings, selection, scope, options["install_tools"])
+        return execute_guarded(settings, selection, scope, options["install_tools"])
 
     preview = Preview(settings, selection, scope)
     drive(preview, settings, selection, scope)

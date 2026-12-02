@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
+import errno
 import importlib.util
 import io
 import json
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -130,6 +132,37 @@ class EstimateTests(unittest.TestCase):
             self.assertNotEqual(disk.volume("/"), disk.volume("/restricted"))
         self.assertEqual(len(disk.volumes), 2)
 
+    def test_an_apfs_volume_with_unreadable_capacity_leaves_its_container_siblings_uncertain(self):
+        devices = {"/": 10, "/coding": 11, "/other": 12}
+        containers = {"/": "disk3", "/coding": "disk3", "/other": "disk5"}
+        settings = report.load_settings({"SWEEP_MIN_FREE_GIB": "1"})
+        empty = SimpleNamespace(roots=[], targets=[], issues=[])
+        for unreadable in (None, "/"):
+            def usage(path):
+                if path == unreadable:
+                    raise OSError(errno.EIO, "Input/output error")
+                return 1000 * report.GIB, 100 * report.GIB, 900 * report.GIB
+            with (self.subTest(unreadable=unreadable),
+                  patch.object(report.sys, "platform", "darwin"),
+                  patch.object(report.os, "stat", lambda path: SimpleNamespace(st_dev=devices[path])),
+                  patch.object(report, "mount_point", lambda path: path),
+                  patch.object(report, "volume_usage", usage),
+                  patch.object(report, "apfs_container", lambda path: containers[path])):
+                preview = report.Preview(settings, empty, empty)
+                pools = {path: preview.pool(path) for path in devices}
+                # Each fake volume path stands for a target on that volume.
+                preview.target_pools.update(pools)
+                caps = {path: preview.choose_cap(SimpleNamespace(path=path)) for path in devices}
+                if unreadable is None:
+                    self.assertEqual(caps, dict.fromkeys(devices, "200GB"))
+                    self.assertTrue(preview.complete)
+                else:
+                    # The unreadable volume's cleanup frees space its sibling shares; another container is unaffected.
+                    self.assertEqual(caps, {"/": "120GB", "/coding": "120GB", "/other": "200GB"})
+                    self.assertEqual([preview.uncertain(pools[path]) for path in ("/coding", "/other")],
+                                     [True, False])
+                    self.assertFalse(preview.complete)
+
     @patch.object(report, "apfs_container", lambda path: None)
     def test_blocks_are_counted_only_when_last_hardlink_is_selected(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -181,6 +214,18 @@ class EstimateTests(unittest.TestCase):
                     self.assertEqual(sum(entry[3] for entry in entries), 4096)
                     self.assertEqual(sum(disk.commit(roots, entries)[1].values()),
                                      allocated(parent, parent / "out", parent / "output"))
+
+    def test_a_scan_of_many_independent_candidates_stays_linear(self):
+        # A list scan of the batch for each ancestor took about 5 s here; a set takes about 0.05 s.
+        with tempfile.TemporaryDirectory() as directory:
+            deps = os.path.join(directory, "target", "debug", "deps")
+            paths = [os.path.join(deps, f"lib{index:05d}.rlib") for index in range(16384)]
+            disk = report.Allocation()
+            started = time.perf_counter()
+            roots, _, _ = disk.scan(paths)
+            elapsed = time.perf_counter() - started
+        self.assertEqual(sorted(roots), paths)
+        self.assertLess(elapsed, 1.0)
 
     @patch.object(report, "apfs_container", lambda path: None)
     def test_a_link_credited_under_a_later_parent_waits_for_its_outside_link(self):
@@ -483,6 +528,9 @@ class FakeScheduler:
     def __init__(self, units):
         self.units = units
         self.manager = True
+        # The user manager's Environment property: the environment every service inherits.
+        # `"manager-environment" in self.fail` makes reading it fail.
+        self.manager_environment = {}
         self.loaded = None
         self.active = False
         self.result, self.exit_timestamp, self.journal = "success", "", []
@@ -515,7 +563,10 @@ class FakeScheduler:
         if tool == "systemctl":
             return self.systemctl(rest[1:])
         if tool == "busctl":
-            return self.busctl(rest[-1])
+            interface, name = rest[-2:]
+            if interface == "org.freedesktop.systemd1.Manager":
+                return self.manager_bus(name)
+            return self.busctl(name)
         if tool == "journalctl":
             if self.journal_error:
                 return self.journal_error[0], "", self.journal_error[1]
@@ -559,6 +610,10 @@ class FakeScheduler:
             self.active = True
         elif verb == "stop":
             self.active = False
+        elif verb == "show-environment":
+            # systemctl shell-escapes a value with spaces, so only the liveness probe may read this.
+            return 0, "".join(f"{key}=$'{value}'\n" if " " in value else f"{key}={value}\n"
+                              for key, value in self.manager_environment.items()), ""
         elif verb == "is-active":
             return 0 if self.active else 3, "active\n" if self.active else "inactive\n", ""
         elif verb == "show":
@@ -575,12 +630,24 @@ class FakeScheduler:
                 "ExecMainExitTimestamp": self.exit_timestamp,
                 "FragmentPath": str(self.units / "rusty-biscuit-sweep.service")}
 
+    def manager_bus(self, name):
+        if not self.manager:
+            return 1, "", "Failed to connect to bus: No such file or directory\n"
+        if "manager-environment" in self.fail:
+            return 1, "", "Failed to get property Environment on interface org.freedesktop.systemd1.Manager: " \
+                          "Access denied\n"
+        if name != "Environment":
+            raise AssertionError(f"unexpected Manager property {name}")
+        return 0, json.dumps({"type": "as", "data": [f"{key}={value}"
+                                                     for key, value in self.manager_environment.items()]}), ""
+
     def busctl(self, name):
         if name.startswith("ExecMain"):
             return 0, json.dumps({"type": "t", "data": self.exec_window[name == "ExecMainExitTimestamp"]}), ""
-        argv, _, environment = schedule.parse_unit(self.loaded)
+        commands, _, environment = schedule.parse_unit(self.loaded)
         if name == "ExecStart":
-            return 0, json.dumps({"type": "a(sasbttttuii)", "data": [[argv[0], argv, False, 0, 0, 0, 0, 0, 0, 0]]}), ""
+            return 0, json.dumps({"type": "a(sasbttttuii)",
+                                  "data": [[argv[0], argv, False, 0, 0, 0, 0, 0, 0, 0] for argv in commands or []]}), ""
         # A service-level override appends its assignment; systemd applies the last one.
         override = [f"{name}={effective}" for name, (written, effective) in self.alter.items()
                     if environment.get(name) == written]
@@ -601,7 +668,8 @@ class FakeScheduler:
                 source = self.paths.get(domain)
                 lines = [f"{target} = {{", *([f"\tpath = {source}"] if source else []),
                          "\tstate = not running", "\targuments = {",
-                         *(f"\t\t{word}" for word in argv), "\t}", f"\tworking directory = {directory}",
+                         *(f"\t\t{word}" for word in argv), "\t}",
+                         *([f"\tworking directory = {directory}"] if directory is not None else []),
                          "\tinherited environment = {", "\t\tPATH => /usr/bin", "\t}", "\tenvironment = {",
                          *(f"\t\t{key} => {value}" for key, value in environment.items()), "\t}",
                          "\tendpoints = {", '\t\t"x" = {', "\t\t\tport = 0", "\t\t}", "\t}",
@@ -700,6 +768,8 @@ class ScheduleTests(unittest.TestCase):
         for tool in ("cargo", "pgrep"):
             (self.tools / tool).chmod(0o755)
         self.fake = FakeScheduler(self.units)
+        # A user manager that imported the session's state directory, as the runner then sees it.
+        self.fake.manager_environment = {"HOME": str(self.home), "XDG_STATE_HOME": str(self.home / "state")}
         self.env = {"HOME": str(self.home), "XDG_DATA_HOME": str(self.home / "data"),
                     "XDG_STATE_HOME": str(self.home / "state"), "XDG_CACHE_HOME": str(self.home / "cache"),
                     "XDG_RUNTIME_DIR": str(self.home / "run"), "USER": "fixture"}
@@ -876,9 +946,12 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(self.schedule("linux", "install")[0], 0)
         [found] = self.inspect()
         self.assertEqual((found.provider, found.last_result), ("cron", None))
+        # cron itself sets no XDG_STATE_HOME and the crontab holds none, so the runner's default is under HOME.
+        default = self.home / ".local" / "state" / "rusty-biscuit-sweep.log"
+        self.assertEqual(found.log, str(default))
         for run, expected in self.EXPECTED.items():
             with self.subTest(run=run):
-                self.write_runner_log("complete", run)
+                self.write_runner_log("complete", run, path=default)
                 [found] = self.inspect()
                 self.assertEqual((found.last_result, found.last_logged),
                                  (f"{expected} (2026-12-02T04:00:00+00:00)", None))
@@ -886,7 +959,7 @@ class ScheduleTests(unittest.TestCase):
                 self.assertIn(f"Last result: {expected} (2026-12-02", headline)
                 self.assertEqual(warn, run != "complete")
         # A run still writing its block does not hide the last finished one.
-        path = self.write_runner_log("complete", "deferred")
+        path = self.write_runner_log("complete", "deferred", path=default)
         path.write_text(path.read_text() + "=== 2026-12-03T04:00:00+00:00 ===\nSweeping 1 checkout(s):\n")
         self.assertEqual(self.inspect()[0].last_result,
                          "deferred: build processes were active (2026-12-02T04:00:00+00:00)")
@@ -1056,6 +1129,7 @@ class ScheduleTests(unittest.TestCase):
                 code, out, err = self.schedule("linux", "status", SWEEP_LOG=str(cell))
                 self.assertEqual((code, err), (0, ""))
                 self.assertIn(f"  History unavailable: could not read {cell}: {reason}\n", out)
+                self.assertNotIn("--- last run", out)
         # The journal fallback: an unreadable journal is named, and the log is still read.
         readable = self.write_runner_log("complete", path=self.home / "readable.log")
         self.assertEqual(self.schedule("linux", "install", SWEEP_LOG=str(readable))[0], 0)
@@ -1081,6 +1155,7 @@ class ScheduleTests(unittest.TestCase):
                 code, out, err = self.schedule("linux", "status")
                 self.assertEqual((code, err), (0, ""))
                 self.assertIn(f"  History unavailable: could not read {cell}: {reason}\n", out)
+                self.assertNotIn("--- last run", out)
         for cell, reason in cells:
             with self.subTest(provider="launchd", log=reason):
                 self.assertEqual(self.schedule("macos", "install", SWEEP_LOG=str(cell))[0], 0)
@@ -1096,23 +1171,31 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(self.schedule("macos", "install", SWEEP_LOG=str(self.home / "absent.log"))[0], 0)
         self.assertEqual(self.inspect("macos")[0].history, [])
 
-    def stub_tools(self, log):
-        """A PATH directory whose systemctl and busctl report a loaded timer whose last run exited 1."""
+    def stub_tools(self, log, manager=()):
+        """A PATH directory whose systemctl and busctl report a loaded timer whose last run exited 1.
+
+        The unit registers SWEEP_LOG=`log` unless `log` is None; the user
+        manager's Environment holds `manager`, or cannot be read when it is None.
+        """
         stubs = self.root / "stubs"
         stubs.mkdir()
         runner = self.primary / "scripts" / "linux-cargo-sweep.sh"
         argv = ["/bin/bash", str(runner), "run"]
-        replies = {"ExecStart": {"type": "a(sasbttttuii)", "data": [[argv[0], argv, False, 0, 0, 0, 0, 0, 0, 0]]},
-                   "Environment": {"type": "as", "data": [f"SWEEP_LOG={log}"]}}
+        service, managed = "org.freedesktop.systemd1.Service", "org.freedesktop.systemd1.Manager"
+        replies = {f"{service} ExecStart": {"type": "a(sasbttttuii)",
+                                            "data": [[argv[0], argv, False, 0, 0, 0, 0, 0, 0, 0]]},
+                   f"{service} Environment": {"type": "as", "data": [] if log is None else [f"SWEEP_LOG={log}"]}}
+        if manager is not None:
+            replies[f"{managed} Environment"] = {"type": "as", "data": list(manager)}
         (stubs / "systemctl").write_text(
             "#!/bin/sh\ncase \"$2 $3\" in\n"
             "  show-environment*) exit 0 ;;\n"
             "  *.timer) echo LoadState=loaded; echo 'NextElapseUSecRealtime=Thu 2026-12-03 04:00:00 UTC' ;;\n"
             f"  *.service) echo Result=exit-code; echo ExecMainStatus=1; echo WorkingDirectory={self.primary}; "
             "echo 'ExecMainExitTimestamp=Wed 2026-12-02 04:21:57 UTC' ;;\nesac\n")
-        (stubs / "busctl").write_text("#!/bin/sh\ncase \"$7\" in\n" + "".join(
-            f"  {name}) printf '%s\\n' '{json.dumps(reply)}' ;;\n" for name, reply in replies.items())
-            + "  *) echo 'no such property' >&2; exit 1 ;;\nesac\n")
+        (stubs / "busctl").write_text("#!/bin/sh\ncase \"$6 $7\" in\n" + "".join(
+            f"  '{name}') printf '%s\\n' '{json.dumps(reply)}' ;;\n" for name, reply in replies.items())
+            + "  *) echo \"Failed to get property $7 on interface $6: Access denied\" >&2; exit 1 ;;\nesac\n")
         (stubs / "crontab").write_text("#!/bin/sh\necho 'no crontab for fixture' >&2\nexit 1\n")
         for tool in ("systemctl", "busctl", "crontab"):
             (stubs / tool).chmod(0o755)
@@ -1120,29 +1203,618 @@ class ScheduleTests(unittest.TestCase):
 
     def test_the_linux_status_wrapper_names_an_unreadable_log_and_keeps_the_last_result(self):
         log = self.home / "state" / "rusty-biscuit-sweep.log"
-        cells = [cell for cell in self.unreadable_logs(log) if cell[1] == "Permission denied"]
-        if not cells:
-            self.skipTest("root reads a mode 000 file, and the wrapper skips a log that is not a regular file")
-        [(cell, reason)] = cells
-        stubs = self.stub_tools(cell)
-        env = dict(os.environ, **self.env, SWEEP_LOG=str(cell), PATH=f"{stubs}:/usr/bin:/bin")
-        done = subprocess.run(["bash", str(self.primary / "scripts" / "linux-cargo-sweep.sh"), "status"],
-                              env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
-        self.assertIn("Systemd timer loaded | Next Thu 2026-12-03 04:00:00 UTC | "
-                      "Last result: exit-code (exit status 1)\n", done.stdout)
-        self.assertIn(f"  History unavailable: could not read {cell}: {reason}\n", done.stdout)
-        self.assertTrue(done.stdout.endswith(f"\nHistory unavailable: could not read {cell}: {reason}\n"),
-                        done.stdout)
-        self.assertNotIn("tail:", done.stdout)
-        self.assertNotIn("--- last run ---", done.stdout)
-        # Control: a readable log keeps its tail.
+        stubs = None
+        for cell, reason in self.unreadable_logs(log):
+            with self.subTest(log=reason):
+                # The registered path, not the shell's, is the one status reads and tails.
+                stubs = self.stub_tools(cell) if stubs is None else stubs
+                (stubs / "busctl").write_text((stubs / "busctl").read_text().replace(str(log), str(cell)))
+                env = dict(os.environ, **self.env, SWEEP_LOG=str(self.home / "manual.log"),
+                           PATH=f"{stubs}:/usr/bin:/bin")
+                done = subprocess.run(["bash", str(self.primary / "scripts" / "linux-cargo-sweep.sh"), "status"],
+                                      env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+                self.assertIn("Systemd timer loaded | Next Thu 2026-12-03 04:00:00 UTC | "
+                              "Last result: exit-code (exit status 1)\n", done.stdout)
+                self.assertIn(f"  Log        {cell}\n", done.stdout)
+                self.assertIn(f"  History unavailable: could not read {cell}: {reason}\n", done.stdout)
+                self.assertEqual(done.stdout.count("History unavailable"), 1, done.stdout)
+                self.assertNotIn("tail:", done.stdout)
+                self.assertNotIn("--- last run", done.stdout)
+        if os.geteuid() == 0:
+            return
+        # Control: a readable log keeps its tail, named with its source.
+        cell = log
+        (stubs / "busctl").write_text((stubs / "busctl").read_text().replace(str(log.parent / "log-is-a-directory"),
+                                                                             str(log)))
+        env = dict(os.environ, **self.env, PATH=f"{stubs}:/usr/bin:/bin")
         cell.chmod(0o644)
         done = subprocess.run(["bash", str(self.primary / "scripts" / "linux-cargo-sweep.sh"), "status"],
                               env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertTrue(done.stdout.endswith("--- last run ---\n=== 2026-12-01T04:00:00+00:00 ===\n"
+        self.assertTrue(done.stdout.endswith(f"--- last run: Systemd timer log {cell} ---\n"
+                                             "=== 2026-12-01T04:00:00+00:00 ===\n"
                                              "Sweep complete.\n=== exit 0 ===\n"), done.stdout)
+
+    DEFERRED_DAY_2 = "deferred: build processes were active (2026-12-02T04:00:00+00:00)"
+
+    @staticmethod
+    def tail(path, count=5):
+        return "".join(line + "\n" for line in path.read_text().splitlines()[-count:])
+
+    def assert_status_reads(self, log, label, result, warns, **shell):
+        """Status, run with `shell` settings, reports `result` from `log` and ends with that log's tail."""
+        code, out, err = self.schedule("linux", "status", **shell)
+        self.assertEqual((code, err), (0, ""))
+        [headline] = [line for line in out.splitlines() if line.startswith(label)]
+        self.assertTrue(headline.endswith(f"| Last result: {result}"), headline)
+        self.assertIn(f"  Log        {log}\n", out)
+        self.assertTrue(out.endswith(f"--- last run: {label} log {log} ---\n{self.tail(log)}"), out)
+        for other in shell.values():
+            self.assertNotIn(other, out)
+        with patch.dict(os.environ, shell):
+            [(_, warn, _)] = schedule.describe(self.inspect(), {})
+        self.assertEqual(warn, warns)
+
+    def test_cron_status_reads_the_installed_jobs_log_never_the_shells(self):
+        self.fake.manager = False
+        code, out, _ = self.schedule("linux", "install")
+        # cron itself sets no XDG_STATE_HOME and the crontab holds none, so the runner's default is under HOME.
+        default = self.home / ".local" / "state" / "rusty-biscuit-sweep.log"
+        self.assertEqual(code, 0)
+        self.assertIn(f"Log: {default}\n", out)
+        self.write_runner_log("complete", "deferred", path=default)
+        manual = self.write_runner_log("complete", "deferred", "complete", path=self.home / "manual.log")
+        for shell in ({}, {"SWEEP_LOG": str(manual)}, {"XDG_STATE_HOME": str(self.home / "elsewhere")}):
+            with self.subTest(shell=shell):
+                self.assert_status_reads(default, "Cron entry", self.DEFERRED_DAY_2, True, **shell)
+        # An override given at install moves the job's log, and status follows it.
+        custom = self.write_runner_log("deferred", "complete", path=self.home / "custom.log")
+        code, out, _ = self.schedule("linux", "install", SWEEP_LOG=str(custom))
+        self.assertEqual(code, 0)
+        self.assertIn(f"Log: {custom}\n", out)
+        self.assert_status_reads(custom, "Cron entry", "complete (2026-12-02T04:00:00+00:00)", False)
+        # A legacy entry names no log, so the runner's default applies.
+        self.fake.crontab = f"{schedule.CRON_MARKER}\n0 4 * * * /a/scripts/linux-cargo-sweep.sh run /a\n"
+        self.assertEqual(self.inspect()[0].log, str(default))
+
+    # The settings cron passes the job, one per variable the runner reads its log from, each quoted around a space.
+    CRON_WIDE = {"SWEEP_LOG": ('SWEEP_LOG = "{}"', ("job logs", "cron.log"), ()),
+                 "XDG_STATE_HOME": ("XDG_STATE_HOME='{}'", ("job state",), ("rusty-biscuit-sweep.log",)),
+                 "HOME": ('HOME="{}"', ("other home",), (".local", "state", "rusty-biscuit-sweep.log"))}
+
+    def cron_wide(self, name):
+        """(the crontab line setting `name`, the log the job then writes)."""
+        line, value, under = self.CRON_WIDE[name]
+        value = self.root.joinpath(*value)
+        return line.format(value), value.joinpath(*under)
+
+    def test_cron_status_reads_the_log_the_crontabs_own_settings_name(self):
+        self.fake.manager = False
+        default = self.write_runner_log("complete", "deferred", path=self.home / ".local" / "state"
+                                        / "rusty-biscuit-sweep.log")
+        for name in self.CRON_WIDE:
+            with self.subTest(name=name):
+                setting, log = self.cron_wide(name)
+                custom = self.write_runner_log("deferred", "complete", path=log)
+                kept = ["MAILTO=me@example.com", setting, "15 3 * * * /usr/bin/true backup"]
+                self.fake.crontab = "\n".join([*kept, ""])
+                code, out, err = self.schedule("linux", "install")
+                self.assertEqual((code, err), (0, ""))
+                # The settings stay above the appended entry, so the job inherits them.
+                lines = self.fake.crontab.split("\n")
+                self.assertEqual((lines[:3], lines[3]), (kept, schedule.CRON_MARKER))
+                self.assertIn(f"Log: {custom}\n", out)
+                # Its Log row, its tail, its headline, and the warning all follow that log, not the default.
+                self.assert_status_reads(custom, "Cron entry", "complete (2026-12-02T04:00:00+00:00)", False)
+                self.assertNotIn(str(default), self.schedule("linux", "status")[1])
+
+    def test_cron_settings_reach_the_entry_as_cron_reads_them(self):
+        self.fake.manager = False
+        self.assertEqual(self.schedule("linux", "install")[0], 0)
+        managed = self.fake.crontab.rstrip("\n").split("\n")
+        default = str(self.home / ".local" / "state" / "rusty-biscuit-sweep.log")
+        state = str(self.root / "st ate" / "rusty-biscuit-sweep.log")
+        cells = {"a setting below the entry": ([], ["SWEEP_LOG=/below.log"], default),
+                 "a later setting overrides an earlier one": (["SWEEP_LOG=/a.log", "SWEEP_LOG=/b.log"], [], "/b.log"),
+                 "blanks around = and an unquoted value with a space": (["  SWEEP_LOG\t =  /x y.log  "], [], "/x y.log"),
+                 "a single-quoted name and value": (["'SWEEP_LOG'='/q l.log'"], [], "/q l.log"),
+                 # The quoted value keeps its leading blank, so it is relative: the job opens it in its checkout.
+                 "a double-quoted name and value": (['"SWEEP_LOG" = " /q d.log "'], [],
+                                                    str(self.primary) + "/ /q d.log "),
+                 "comments and blank lines": (["# SWEEP_LOG=/comment.log", "", "   # SWEEP_LOG=/c.log"], [], default),
+                 "a schedule line holding =": (["30 2 * * * env SWEEP_LOG=/s.log /bin/true",
+                                                "@daily SWEEP_LOG=/d.log /bin/true"], [], default),
+                 "an unterminated quote": (['SWEEP_LOG="/u.log'], [], default),
+                 "an empty SWEEP_LOG": ([f"XDG_STATE_HOME={state[:-24]}", "SWEEP_LOG="], [], state),
+                 "an empty quoted SWEEP_LOG": ([f"XDG_STATE_HOME={state[:-24]}", 'SWEEP_LOG=""'], [], state),
+                 "an empty SWEEP_LOG alone": (["SWEEP_LOG="], [], default),
+                 "a legacy entry": ([f"XDG_STATE_HOME={state[:-24]}",
+                                     "0 4 * * * /a/scripts/linux-cargo-sweep.sh run /a"], None, state)}
+        for cell, (above, below, log) in cells.items():
+            with self.subTest(cell=cell):
+                self.fake.crontab = "\n".join([*above, *(managed if below is not None else []), *(below or []), ""])
+                [found] = self.inspect()
+                self.assertEqual((found.log, found.history), (log, []))
+
+    def test_cron_inline_settings_override_the_crontabs(self):
+        self.fake.manager = False
+        inline = self.write_runner_log("complete", "complete", path=self.home / "inline logs" / "job.log")
+        wide = self.write_runner_log("complete", "deferred", path=self.root / "job logs" / "cron.log")
+        for name in ("SWEEP_LOG", "XDG_STATE_HOME"):
+            with self.subTest(name=name):
+                self.fake.crontab = f"{self.cron_wide(name)[0]}\nSWEEP_TIME_DAYS=1\n"
+                code, out, _ = self.schedule("linux", "install", SWEEP_LOG=str(inline))
+                self.assertEqual(code, 0)
+                self.assertIn(f"Log: {inline}\n", out)
+                self.assert_status_reads(inline, "Cron entry", "complete (2026-12-02T04:00:00+00:00)", False)
+                self.assertNotIn(str(wide), self.schedule("linux", "status")[1])
+                # Every policy knob is set inline too, so a crontab-wide one never reaches the job or its settings.
+                [found] = self.inspect()
+                [(_, _, details)] = schedule.describe([found], found.environment)
+                self.assertFalse([detail for detail in details if "inherited" in detail or "=1 " in detail], details)
+
+    def test_the_linux_status_wrapper_reads_the_cron_log_the_crontab_names(self):
+        stubs = self.root / "stubs"
+        stubs.mkdir()
+        setting, log = self.cron_wide("XDG_STATE_HOME")
+        custom = self.write_runner_log("deferred", "complete", path=log)
+        default = self.write_runner_log("complete", "deferred", path=self.home / ".local" / "state"
+                                        / "rusty-biscuit-sweep.log")
+        runner = str(self.primary / "scripts" / "linux-cargo-sweep.sh")
+        entry = schedule.cron_entry(str(self.primary), runner, {knob: "1" for knob in schedule.KNOBS})
+        crontab = self.root / "crontab.txt"
+        crontab.write_text(f"MAILTO=me@example.com\n{setting}\n{schedule.CRON_MARKER}\n{entry}\n")
+        # No user manager answers, so status reads cron.
+        (stubs / "systemctl").write_text("#!/bin/sh\necho 'Failed to connect to bus: No medium found' >&2\nexit 1\n")
+        (stubs / "crontab").write_text(f"#!/bin/sh\n[ \"$1\" = -l ] && exec cat {shlex.quote(str(crontab))}\nexit 1\n")
+        for tool in ("systemctl", "crontab"):
+            (stubs / tool).chmod(0o755)
+        env = dict(os.environ, **self.env, PATH=f"{stubs}:/usr/bin:/bin")
+        env.pop("SWEEP_LOG", None)
+        done = subprocess.run(["bash", runner, "status"], env=env, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        self.assertIn("Cron entry loaded | Next daily at 04:00 | Last result: complete (2026-12-02T04:00:00+00:00)\n",
+                      done.stdout)
+        self.assertIn(f"  Log        {custom}\n", done.stdout)
+        self.assertTrue(done.stdout.endswith(f"--- last run: Cron entry log {custom} ---\n{self.tail(custom)}"),
+                        done.stdout)
+        self.assertNotIn(str(default), done.stdout)
+        preview = subprocess.run(["bash", str(self.primary / "scripts" / "sweep.sh"), "--status"], cwd=self.primary,
+                                 env=dict(env, PATH=f"{stubs}:{self.tools}:/usr/bin:/bin", SWEEP_STATUS_RENDER="plain"),
+                                 capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        self.assertIn("Schedule: Cron entry loaded | Next daily at 04:00 | "
+                      "Last result: complete (2026-12-02T04:00:00+00:00)\n", preview.stdout)
+        self.assertIn(f"    Log        {custom}\n", preview.stdout)
+        self.assertNotIn(str(default), preview.stdout)
+
+    def test_systemd_status_resolves_the_log_from_the_registration_and_its_manager(self):
+        code, out, _ = self.schedule("linux", "install")
+        # The fixture's manager passes XDG_STATE_HOME to the job.
+        default = self.home / "state" / "rusty-biscuit-sweep.log"
+        self.assertEqual(code, 0)
+        self.assertIn(f"Log: {default}\n", out)
+        self.fake.exit_timestamp = "Wed 2026-12-02 04:21:57 UTC"
+        self.fake.exec_window = tuple(map(usec, self.DAY_2))
+        self.write_runner_log("complete", "deferred")
+        # The manual log's block 2 starts at the same time, inside the scheduler's window.
+        manual = self.write_runner_log("complete", "complete", path=self.home / "manual.log")
+        for shell in ({}, {"SWEEP_LOG": str(manual)}):
+            with self.subTest(shell=shell):
+                self.assert_status_reads(default, "Systemd timer", self.DEFERRED_DAY_2, True, **shell)
+        # A manager without XDG_STATE_HOME leaves the runner's default under HOME, whatever the shell says.
+        self.fake.manager_environment = {"HOME": str(self.home)}
+        self.assertEqual(self.inspect()[0].log, str(self.home / ".local" / "state" / "rusty-biscuit-sweep.log"))
+        # A SWEEP_LOG the manager passes reaches the job; one the unit registers wins over it.
+        self.fake.manager_environment = {"SWEEP_LOG": str(manual)}
+        self.assertEqual(self.last(), ("complete (2026-12-02T04:00:00+00:00)", None))
+        custom = self.write_runner_log("complete", "failed", path=self.home / "custom.log")
+        self.assertEqual(self.schedule("linux", "install", SWEEP_LOG=str(custom))[0], 0)
+        self.assertEqual(self.inspect()[0].log, str(custom))
+        self.assertEqual(self.last(), ("failed during Artifacts older than 14 days (2026-12-02T04:00:00+00:00)", None))
+        # An environment that cannot be read leaves the log unknown rather than guessed.
+        with patch.object(schedule, "_bus_environment", side_effect=ValueError("Environment: not an array")):
+            [found] = self.inspect()
+        self.assertEqual((found.log, found.last_result, found.last_logged), (None, "success", None))
+        self.assertIn("the log path is unknown: the registered environment could not be read", found.history)
+        self.assertNotIn("  Log ", "\n".join(schedule.describe([found], {})[0][2]))
+        self.assertEqual(schedule.history_tails([found]), [])
+
+    MANAGER_UNREADABLE = ("the log path is unknown: could not read the systemd user manager's environment: "
+                          "Failed to get property Environment on interface org.freedesktop.systemd1.Manager: "
+                          "Access denied")
+
+    def assert_no_log_shown(self, found):
+        """`found` names no log: no Log row, no Last logged, and nothing tailed."""
+        [(_, _, details)] = schedule.describe([found], {})
+        self.assertFalse([line for line in details if line.startswith(("Log ", "Last logged"))], details)
+        self.assertEqual(schedule.history_tails([found]), [])
+
+    def test_an_unreadable_manager_environment_leaves_the_systemd_log_unknown(self):
+        self.assertEqual(self.schedule("linux", "install")[0], 0)
+        self.fake.exit_timestamp = "Wed 2026-12-02 04:21:57 UTC"
+        self.fake.exec_window = tuple(map(usec, self.DAY_2))
+        # The default log holds a complete run; the manager points the job at a custom log whose run deferred.
+        default = self.write_runner_log("complete", "complete")
+        custom = self.write_runner_log("complete", "deferred", path=self.home / "custom.log")
+        self.fake.manager_environment = {"HOME": str(self.home), "SWEEP_LOG": str(custom)}
+        [found] = self.inspect()
+        self.assertEqual((found.log, found.last_result, found.history), (str(custom), self.DEFERRED_DAY_2, []))
+
+        self.fake.fail.add("manager-environment")
+        [found] = self.inspect()
+        # The scheduler's own result stays; the log is neither guessed nor read.
+        self.assertEqual((found.log, found.last_result, found.last_logged), (None, "success", None))
+        self.assertEqual((found.history, found.problems), ([self.MANAGER_UNREADABLE], []))
+        self.assert_no_log_shown(found)
+        code, out, err = self.schedule("linux", "status")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("Systemd timer loaded | Next Wed 2026-12-02 04:26:00 UTC | Last result: success\n", out)
+        self.assertIn(f"  History unavailable: {self.MANAGER_UNREADABLE}\n", out)
+        for absent in ("--- last run", "Last logged", "  Log ", str(default), str(custom)):
+            self.assertNotIn(absent, out)
+        # The registration still verifies, so install succeeds and says the log is unknown.
+        code, out, err = self.schedule("linux", "install")
+        self.assertEqual(code, 0, err)
+        self.assertIn("\nLog: unknown\n", out)
+
+        # Control: a SWEEP_LOG the unit registers needs nothing from the manager.
+        code, out, err = self.schedule("linux", "install", SWEEP_LOG=str(custom))
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"\nLog: {custom}\n", out)
+        [found] = self.inspect()
+        self.assertEqual((found.log, found.last_result, found.history), (str(custom), self.DEFERRED_DAY_2, []))
+        # Control: an unreadable unit environment is still named as that, whatever the manager.
+        with patch.object(schedule, "_bus_environment", side_effect=ValueError("Environment: not an array")):
+            [found] = self.inspect()
+        self.assertEqual((found.log, found.last_result), (None, "success"))
+        self.assertEqual(found.history, ["the log path is unknown: the registered environment could not be read"])
+
+        # Each name the runner reads is taken from the unit when it sets it, even empty, and is unknown otherwise.
+        state = self.home / "unit state"
+        for settings, expected in (
+                ({"SWEEP_LOG": "", "XDG_STATE_HOME": str(state)}, str(state / "rusty-biscuit-sweep.log")),
+                ({"SWEEP_LOG": "", "XDG_STATE_HOME": "", "HOME": str(state)},
+                 str(state / ".local" / "state" / "rusty-biscuit-sweep.log")),
+                ({"XDG_STATE_HOME": str(state)}, None),
+                ({"SWEEP_LOG": ""}, None),
+                ({"SWEEP_LOG": "", "XDG_STATE_HOME": ""}, None)):
+            with self.subTest(unit=settings):
+                self.fake.loaded = schedule.systemd_units(str(self.primary), "/r", settings)[0]
+                [found] = self.inspect()
+                self.assertEqual(found.log, expected)
+                self.assertEqual(found.history, [] if expected else [self.MANAGER_UNREADABLE])
+
+    def test_the_manager_environment_reply_is_validated_before_it_names_the_log(self):
+        self.assertEqual(self.schedule("linux", "install")[0], 0)
+        valid = {"type": "as", "data": [f"HOME={self.home}"]}
+        cells = [
+            ((1, "", "Failed to connect to bus: Permission denied\n"), "Failed to connect to bus: Permission denied"),
+            ((0, '{"type":', ""), "Expecting value"),
+            ((0, '{"type":"as","data":[],"data":[]}', ""), "duplicate key"),
+            ((0, json.dumps(valid) + "x", ""), "Extra data"),
+            ((0, json.dumps({"type": "a{ss}", "data": []}), ""), "Environment.type: expected as..."),
+            ((0, json.dumps({"data": []}), ""), "Environment.type"),
+            ((0, json.dumps({"type": "as"}), ""), "Environment: the reply has no data member"),
+            ((0, json.dumps({"type": "as", "data": f"HOME={self.home}"}), ""), "Environment.data: not an array"),
+            ((0, json.dumps({"type": "as", "data": [f"HOME={self.home}", 5]}), ""),
+             "Environment.data[1]: not a NAME=value string"),
+            ((0, json.dumps({"type": "as", "data": ["HOME"]}), ""), "Environment.data[0]: not a NAME=value string"),
+        ]
+        prefix = "the log path is unknown: could not read the systemd user manager's environment: "
+        for reply, problem in cells:
+            with self.subTest(reply=reply), patch.object(self.fake, "manager_bus", lambda name, reply=reply: reply):
+                [found] = self.inspect()
+                self.assertEqual((found.loaded, found.log, found.problems), (True, None, []))
+                [history] = found.history
+                self.assertTrue(history.startswith(prefix), history)
+                self.assertIn(problem, history)
+                self.assert_no_log_shown(found)
+        # An empty environment is a known one: the runner's defaults apply under this account's home.
+        with patch.object(self.fake, "manager_bus", lambda name: (0, json.dumps({"type": "as", "data": []}), "")):
+            [found] = self.inspect()
+        self.assertEqual((found.log, found.history),
+                         (str(self.home / ".local" / "state" / "rusty-biscuit-sweep.log"), []))
+
+    def test_manager_environment_values_with_spaces_name_the_systemd_log(self):
+        # The fake's show-environment shell-escapes these as systemctl does; the structured property does not.
+        spaced = self.root / "sweep logs"
+        runs = {"SWEEP_LOG": (spaced / "job.log", {"SWEEP_LOG": str(spaced / "job.log")}),
+                "XDG_STATE_HOME": (spaced / "state dir" / "rusty-biscuit-sweep.log",
+                                   {"XDG_STATE_HOME": str(spaced / "state dir")}),
+                "HOME": (spaced / "home dir" / ".local" / "state" / "rusty-biscuit-sweep.log",
+                         {"HOME": str(spaced / "home dir")})}
+        for name, (log, environment) in runs.items():
+            with self.subTest(name=name):
+                self.fake.manager_environment = environment
+                self.write_runner_log("complete", "deferred", path=log)
+                code, out, err = self.schedule("linux", "install")
+                self.assertEqual(code, 0, err)
+                self.assertIn(f"\nLog: {log}\n", out)
+                [found] = self.inspect()
+                self.assertEqual((found.log, found.last_logged, found.history), (str(log), self.DEFERRED_DAY_2, []))
+                self.assertEqual(schedule.history_tails([found])[0], f"--- last run: Systemd timer log {log} ---")
+
+    def test_an_unloaded_unit_reads_its_log_from_an_answering_manager_only(self):
+        self.assertEqual(self.schedule("linux", "install")[0], 0)
+        # The unit files remain, but the manager no longer has the timer loaded.
+        self.fake.loaded = None
+        custom = self.home / "manager.log"
+        self.fake.manager_environment = {"SWEEP_LOG": str(custom)}
+        [found] = self.inspect()
+        self.assertEqual((found.loaded, found.log, found.history), (False, str(custom), []))
+        self.fake.fail.add("manager-environment")
+        [found] = self.inspect()
+        self.assertEqual((found.loaded, found.log, found.history), (False, None, [self.MANAGER_UNREADABLE]))
+        # No user manager: nothing is inherited, so the runner's defaults name the log.
+        self.fake.manager = False
+        [found] = self.inspect()
+        self.assertEqual((found.log, found.history),
+                         (str(self.home / ".local" / "state" / "rusty-biscuit-sweep.log"), []))
+
+    def test_the_linux_status_wrapper_names_an_unreadable_manager_environment(self):
+        default = self.write_runner_log("complete", "complete")
+        stubs = self.stub_tools(None, manager=None)
+        env = dict(os.environ, **self.env, PATH=f"{stubs}:/usr/bin:/bin")
+        done = subprocess.run(["bash", str(self.primary / "scripts" / "linux-cargo-sweep.sh"), "status"],
+                              env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        self.assertIn("Last result: exit-code (exit status 1)\n", done.stdout)
+        self.assertIn(f"  History unavailable: {self.MANAGER_UNREADABLE}\n", done.stdout)
+        for absent in ("--- last run", "Last logged", "  Log ", str(default)):
+            self.assertNotIn(absent, done.stdout)
+        # The manual preview's schedule section reports the same registration.
+        preview = subprocess.run(["bash", str(self.primary / "scripts" / "sweep.sh"), "--status"], cwd=self.primary,
+                                 env=dict(env, PATH=f"{stubs}:{self.tools}:/usr/bin:/bin", SWEEP_STATUS_RENDER="plain"),
+                                 capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        self.assertIn("Schedule: Systemd timer loaded | Next Thu 2026-12-03 04:00:00 UTC | "
+                      "Last result: exit-code (exit status 1)\n", preview.stdout)
+        self.assertIn(f"    History unavailable: {self.MANAGER_UNREADABLE}\n", preview.stdout)
+        for absent in ("Last logged", "    Log ", str(default)):
+            self.assertNotIn(absent, preview.stdout)
+        # Control: the manager's SWEEP_LOG, spaces and all, names the log status tails.
+        spaced = self.write_runner_log("complete", "deferred", path=self.root / "sweep logs" / "job.log")
+        busctl = (stubs / "busctl").read_text()
+        (stubs / "busctl").write_text(busctl.replace(
+            "  *)", f"  'org.freedesktop.systemd1.Manager Environment') printf '%s\\n' "
+                    f"'{json.dumps({'type': 'as', 'data': [f'SWEEP_LOG={spaced}']})}' ;;\n  *)"))
+        done = subprocess.run(["bash", str(self.primary / "scripts" / "linux-cargo-sweep.sh"), "status"],
+                              env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        self.assertIn(f"  Log        {spaced}\n", done.stdout)
+        self.assertTrue(done.stdout.endswith(f"--- last run: Systemd timer log {spaced} ---\n{self.tail(spaced)}"),
+                        done.stdout)
+
+    def test_linux_status_tails_each_registered_log_under_its_registration(self):
+        runner = str(self.primary / "scripts" / "linux-cargo-sweep.sh")
+        timer_log = self.write_runner_log("complete", "deferred", path=self.home / "timer.log")
+        cron_log = self.write_runner_log("deferred", "complete", path=self.home / "cron.log")
+        self.assertEqual(self.schedule("linux", "install", SWEEP_LOG=str(timer_log))[0], 0)
+        for log, tails in ((cron_log, [("Systemd timer", timer_log), ("Cron entry", cron_log)]),
+                           (timer_log, [("Systemd timer, Cron entry", timer_log)])):
+            with self.subTest(cron=log.name):
+                entry = schedule.cron_entry(str(self.primary), runner, {"SWEEP_LOG": str(log)})
+                self.fake.crontab = f"{schedule.CRON_MARKER}\n{entry}\n"
+                code, out, _ = self.schedule("linux", "status", SWEEP_LOG=str(self.home / "manual.log"))
+                self.assertEqual(code, 0)
+                expected = "".join(f"--- last run: {label} log {path} ---\n{self.tail(path)}" for label, path in tails)
+                self.assertTrue(out.endswith(expected), out)
+
+    def test_the_linux_status_wrapper_tails_the_registered_log_not_the_shells(self):
+        registered = self.write_runner_log("complete", "deferred", path=self.home / "registered.log")
+        manual = self.write_runner_log("deferred", "complete", path=self.home / "manual.log")
+        stubs = self.stub_tools(registered)
+        env = dict(os.environ, **self.env, SWEEP_LOG=str(manual), PATH=f"{stubs}:/usr/bin:/bin")
+        done = subprocess.run(["bash", str(self.primary / "scripts" / "linux-cargo-sweep.sh"), "status"],
+                              env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        self.assertIn("| Last result: exit-code (exit status 1)\n", done.stdout)
+        self.assertIn(f"  Last logged: {self.DEFERRED_DAY_2}\n", done.stdout)
+        self.assertTrue(done.stdout.endswith(f"--- last run: Systemd timer log {registered} ---\n"
+                                             f"{self.tail(registered)}"), done.stdout)
+        self.assertNotIn("Sweep complete.", done.stdout)
+        self.assertNotIn(str(manual), done.stdout)
+
+    def test_launchd_status_without_a_stdout_path_never_reads_the_shells_log(self):
+        log = self.write_runner_log("complete", path=self.home / "agent.log")
+        self.assertEqual(self.schedule("macos", "install", SWEEP_LOG=str(log))[0], 0)
+        self.fake.stdout, self.fake.last_exit = None, "1"
+        with patch.dict(os.environ, SWEEP_LOG=str(log)):
+            [found] = self.inspect("macos")
+        self.assertEqual((found.log, found.last_result, found.last_logged),
+                         (None, "failed with exit status 1", None))
+        self.assertEqual(found.history, ["the loaded job has no stdout path, so launchd keeps no log of its runs"])
+
+    # Each variable the runner reads its log from, set to a relative value: (value, the log under the job's directory).
+    RELATIVE = {"SWEEP_LOG": ("logs/job.log", ("logs", "job.log")),
+                "XDG_STATE_HOME": ("logs", ("logs", "rusty-biscuit-sweep.log")),
+                "HOME": ("logs", ("logs", ".local", "state", "rusty-biscuit-sweep.log"))}
+    COMPLETE_DAY_2 = "complete (2026-12-02T04:00:00+00:00)"
+
+    def from_linked(self):
+        """Run the rest of the test from the linked worktree, as status run there would."""
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.linked)
+
+    def relative_logs(self, parts):
+        """(the job's log under the primary, whose last run completed; a decoy at the same relative path in the
+        linked worktree, whose last run deferred)."""
+        job = self.write_runner_log("complete", "complete", path=self.primary.joinpath(*parts))
+        decoy = self.write_runner_log("complete", "deferred", path=self.linked.joinpath(*parts))
+        return job, decoy
+
+    def assert_reads_job_log(self, found, log, label, result=COMPLETE_DAY_2):
+        """`found` names `log` and reports `result` from it in its detail and tail; the decoy appears nowhere."""
+        self.assertEqual((found.log, found.history, found.last_result), (str(log), [], result))
+        [(headline, _, details)] = schedule.describe([found], {})
+        self.assertTrue(headline.endswith(f"| Last result: {result}"), headline)
+        self.assertIn(f"Log        {log}", details)
+        self.assertEqual(schedule.history_tails([found])[0], f"--- last run: {label} log {log} ---")
+
+    def test_a_relative_systemd_log_is_read_in_the_jobs_checkout_never_the_inspecting_one(self):
+        self.from_linked()
+        runner = str(self.primary / "scripts" / "linux-cargo-sweep.sh")
+        self.assertEqual(self.schedule("linux", "install")[0], 0)
+        installed = self.fake.loaded
+        self.fake.exit_timestamp = "Wed 2026-12-02 04:21:57 UTC"
+        self.fake.exec_window = tuple(map(usec, self.DAY_2))
+        for name, (value, parts) in self.RELATIVE.items():
+            job, decoy = self.relative_logs(parts)
+            # The unit registers it; the names before it are set empty so the manager's do not apply.
+            unit = {**{other: "" for other in list(self.RELATIVE)[:list(self.RELATIVE).index(name)]}, name: value}
+            with self.subTest(source="unit", name=name):
+                self.fake.loaded = schedule.systemd_units(str(self.primary), runner, unit)[0]
+                [found] = self.inspect()
+                self.assert_reads_job_log(found, job, "Systemd timer")
+            with self.subTest(source="unloaded unit file", name=name):
+                (self.units / "rusty-biscuit-sweep.service").write_text(self.fake.loaded)
+                self.fake.loaded = None
+                [found] = self.inspect()
+                # Nothing runs it now, so no history is read, but its log is still the job's file.
+                self.assertEqual((found.loaded, found.log, found.history), (False, str(job), []))
+            with self.subTest(source="manager", name=name):
+                (self.units / "rusty-biscuit-sweep.service").write_text(installed)
+                self.fake.loaded = installed
+                self.fake.manager_environment = {name: value}
+                [found] = self.inspect()
+                self.assert_reads_job_log(found, job, "Systemd timer")
+                self.fake.loaded = None
+                [found] = self.inspect()
+                self.assertEqual((found.loaded, found.log, found.history), (False, str(job), []))
+                self.fake.loaded = installed
+                self.fake.manager_environment = {"HOME": str(self.home)}
+            for path in (job, decoy):
+                path.unlink()
+        # The real runner, started from the linked worktree, writes the relative log in its own checkout.
+        self.registered_run(["/bin/bash", runner, "run"], self.linked, {"SWEEP_LOG": "logs/real.log"})
+        self.assertTrue((self.primary / "logs" / "real.log").read_text().endswith("=== exit 0 ===\n"))
+        self.assertFalse((self.linked / "logs" / "real.log").exists())
+
+    def test_a_relative_cron_log_is_read_in_the_jobs_checkout_never_the_inspecting_one(self):
+        self.from_linked()
+        self.fake.manager = False
+        runner = str(self.primary / "scripts" / "linux-cargo-sweep.sh")
+        for name, (value, parts) in self.RELATIVE.items():
+            job, decoy = self.relative_logs(parts)
+            entry = schedule.cron_entry(str(self.primary), runner, {})
+            for source, crontab in (
+                    ("inline", f"{schedule.CRON_MARKER}\n{schedule.cron_entry(str(self.primary), runner, {name: value})}\n"),
+                    ("crontab-wide", f"{name}={value}\n{schedule.CRON_MARKER}\n{entry}\n")):
+                with self.subTest(source=source, name=name):
+                    self.fake.crontab = crontab
+                    [found] = self.inspect()
+                    self.assert_reads_job_log(found, job, "Cron entry")
+                    # Without the job's log the deferral beside the inspecting checkout is still not its history.
+                    job.rename(job.with_name("aside"))
+                    [found] = self.inspect()
+                    self.assertEqual((found.log, found.last_result), (str(job), None))
+                    job.with_name("aside").rename(job)
+            for path in (job, decoy):
+                path.unlink()
+
+    def test_a_legacy_relative_log_is_read_in_its_working_directory_or_left_unknown(self):
+        self.from_linked()
+        # A legacy unit with explicit roots stays in its working directory, not the runner's checkout.
+        legacy = self.root / "legacy dir"
+        job = self.write_runner_log("complete", "complete", path=legacy / "logs" / "job.log")
+        self.write_runner_log("complete", "deferred", path=self.primary / "logs" / "job.log")
+        self.write_runner_log("complete", "deferred", path=self.linked / "logs" / "job.log")
+        runner = self.primary / "scripts" / "linux-cargo-sweep.sh"
+        self.legacy_timer(self.primary)
+        self.fake.loaded = (f"[Service]\nType=oneshot\nWorkingDirectory={legacy}\nEnvironment=SWEEP_LOG=logs/job.log\n"
+                            f'ExecStart="{runner}" run "{self.primary}"\n')
+        self.fake.exit_timestamp = "Wed 2026-12-02 04:21:57 UTC"
+        self.fake.exec_window = tuple(map(usec, self.DAY_2))
+        [found] = self.inspect()
+        self.assertEqual(found.roots, [str(self.primary)])
+        self.assert_reads_job_log(found, job, "Systemd timer")
+        # A legacy cron line names no directory, so its relative log is unknown and nothing is read.
+        self.fake.manager = False
+        self.fake.crontab = (f"SWEEP_LOG=logs/job.log\n{schedule.CRON_MARKER}\n"
+                             "0 4 * * * /a/scripts/linux-cargo-sweep.sh run /a\n")
+        [found] = [entry for entry in self.inspect() if entry.provider == "cron"]
+        self.assertEqual((found.log, found.last_result, found.last_logged), (None, None, None))
+        self.assertEqual(found.history, ["the log path is unknown: logs/job.log is relative and the job runs with "
+                                         "explicit roots from its working directory, which the registration does "
+                                         "not name as an absolute path"])
+        self.assert_no_log_shown(found)
+
+    def test_the_linux_status_wrapper_and_preview_from_a_linked_worktree_read_the_jobs_relative_log(self):
+        job, decoy = self.relative_logs(("logs", "sweep.log"))
+        stubs = self.root / "stubs"
+        stubs.mkdir()
+        entry = schedule.cron_entry(str(self.primary), str(self.primary / "scripts" / "linux-cargo-sweep.sh"),
+                                    {"SWEEP_LOG": "logs/sweep.log"})
+        crontab = self.root / "crontab.txt"
+        crontab.write_text(f"{schedule.CRON_MARKER}\n{entry}\n")
+        (stubs / "systemctl").write_text("#!/bin/sh\necho 'Failed to connect to bus: No medium found' >&2\nexit 1\n")
+        (stubs / "crontab").write_text(f"#!/bin/sh\n[ \"$1\" = -l ] && exec cat {shlex.quote(str(crontab))}\nexit 1\n")
+        for tool in ("systemctl", "crontab"):
+            (stubs / tool).chmod(0o755)
+        env = dict(os.environ, **self.env, PATH=f"{stubs}:/usr/bin:/bin")
+        env.pop("SWEEP_LOG", None)
+        done = subprocess.run(["bash", str(self.linked / "scripts" / "linux-cargo-sweep.sh"), "status"],
+                              cwd=self.linked, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        self.assertIn(f"Cron entry loaded | Next daily at 04:00 | Last result: {self.COMPLETE_DAY_2}\n", done.stdout)
+        self.assertIn(f"  Log        {job}\n", done.stdout)
+        self.assertTrue(done.stdout.endswith(f"--- last run: Cron entry log {job} ---\n{self.tail(job)}"), done.stdout)
+        self.assertNotIn("deferred", done.stdout)
+        preview = subprocess.run(["bash", str(self.linked / "scripts" / "sweep.sh"), "--status"], cwd=self.linked,
+                                 env=dict(env, PATH=f"{stubs}:{self.tools}:/usr/bin:/bin", SWEEP_STATUS_RENDER="plain"),
+                                 capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        self.assertIn(f"Schedule: Cron entry loaded | Next daily at 04:00 | Last result: {self.COMPLETE_DAY_2}\n",
+                      preview.stdout)
+        self.assertIn(f"    Log        {job}\n", preview.stdout)
+        self.assertNotIn(str(decoy), preview.stdout)
+
+    def test_a_relative_launchd_stdout_path_is_read_in_the_jobs_working_directory(self):
+        self.from_linked()
+        self.assertEqual(self.schedule("macos", "install")[0], 0)
+        job, decoy = self.relative_logs(("logs", "job.log"))
+        self.fake.stdout, self.fake.last_exit = "logs/job.log", "0"
+        [found] = self.inspect("macos")
+        self.assert_reads_job_log(found, job, "Launch agent")
+        # A pre-bracket log is read from the same file.
+        job.write_text("Sweeping 1 checkout(s):\nSweep complete.\n")
+        decoy.write_text("Sweeping 1 checkout(s):\n" + self.DEFERRED + "\n")
+        [found] = self.inspect("macos")
+        self.assertEqual((found.last_result, found.last_logged), ("success", "complete"))
+        # Without a working directory the relative path names no known file, so nothing is read.
+        domain, argv, _, environment = self.fake.agent
+        self.fake.agent = (domain, argv, None, environment)
+        [found] = self.inspect("macos")
+        self.assertEqual((found.log, found.last_result, found.last_logged), (None, "success", None))
+        self.assertEqual(found.history, ["the log path is unknown: logs/job.log is relative and the loaded job has "
+                                         "no working directory"])
+        self.assert_no_log_shown(found)
+
+    def test_a_relative_sweep_log_is_installed_under_the_primary_checkout(self):
+        self.from_linked()
+        log = self.primary / "logs" / "job.log"
+        code, out, err = self.schedule("macos", "install", SWEEP_LOG="logs/job.log")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"\nLog: {log}\n", out)
+        # launchd opens its log from the primary, so that is the directory install prepares.
+        self.assertTrue((self.primary / "logs").is_dir())
+        self.assertFalse((self.linked / "logs").exists())
+        plist = plistlib.loads((self.home / "Library" / "LaunchAgents" / f"{schedule.LABEL}.plist").read_bytes())
+        self.assertEqual((plist["StandardOutPath"], plist["StandardErrorPath"], plist["EnvironmentVariables"]["SWEEP_LOG"]),
+                         (str(log), str(log), str(log)))
+        self.assertEqual(self.inspect("macos")[0].log, str(log))
+        for manager in (True, False):
+            with self.subTest(provider="systemd" if manager else "cron"):
+                self.fake.manager = manager
+                code, out, err = self.schedule("linux", "install", SWEEP_LOG="logs/job.log")
+                self.assertEqual(code, 0, err)
+                self.assertIn(f"\nLog: {log}\n", out)
+                found = [entry for entry in self.inspect() if entry.loaded][0]
+                self.assertEqual((found.environment["SWEEP_LOG"], found.log), (str(log), str(log)))
+        self.assertFalse((self.linked / "logs").exists())
 
     def test_a_linux_run_that_cannot_append_its_log_still_sweeps_and_exits_nonzero(self):
         log = self.home / "state" / "log-is-a-directory"
@@ -1758,7 +2430,7 @@ class ScheduleTests(unittest.TestCase):
         service, _ = schedule.systemd_units(directory, runner, {"SWEEP_LOG": "/l 1%/log"})
         self.assertIn("WorkingDirectory=/a b/50%%\n", service)
         self.assertIn('ExecStart=:/bin/bash "/a b/50%%/x\\"y\\\\z.sh" run\n', service)
-        self.assertEqual(schedule.parse_unit(service), (["/bin/bash", runner, "run"], directory,
+        self.assertEqual(schedule.parse_unit(service), ([["/bin/bash", runner, "run"]], directory,
                                                         {"SWEEP_LOG": "/l 1%/log"}))
         entry = schedule.cron_entry(directory, runner, {"SWEEP_LOG": "/l 1%/log"})
         self.assertEqual(schedule.parse_cron_command(entry), (["/bin/bash", runner, "run"], directory,
@@ -1839,11 +2511,11 @@ class ScheduleTests(unittest.TestCase):
         self.assertIn("could not read the loaded command: ExecStart.data[1]: not an (sasb...) entry", out)
         self.assertIn("Runner     unknown", out)
         self.assertNotIn(f"Runner     {runner}", out)
-        # Two valid commands: the first is the one that starts the job.
+        # Two valid commands: the first is the one that starts the job, and both are kept in order.
         second = ["/bin/true", ["/bin/true"], False, 0, 0, 0, 0, 0, 0, 0]
         with self.bus_reply({"type": kind, "data": [entry, second]}):
             [found] = self.inspect()
-        self.assertEqual((found.argv, found.problems), (argv, []))
+        self.assertEqual((found.argv, found.invocation, found.problems), (argv, [argv, ["/bin/true"]], []))
 
         for reply, problem in ((["SWEEP_TIME_DAYS=3", 5], "Environment.data[1]"),
                                (["SWEEP_TIME_DAYS"], "Environment.data[0]"),
@@ -1905,6 +2577,106 @@ class ScheduleTests(unittest.TestCase):
         # Control: the unmodified reply installs.
         self.assertEqual(self.schedule("linux", "install")[0], 0)
 
+    def exec_start_after(self, extra, when):
+        """Patch busctl to list the valid command `extra` after the loaded ones while `when(loaded)` holds."""
+        original = self.fake.busctl
+
+        def busctl(name):
+            code, out, err = original(name)
+            if name != "ExecStart" or not when(self.fake.loaded):
+                return code, out, err
+            reply = json.loads(out)
+            return code, json.dumps(dict(reply, data=[*reply["data"], [extra[0], extra, False, 0, 0, 0, 0, 0, 0, 0]])), err
+        return patch.object(self.fake, "busctl", busctl)
+
+    def test_an_install_whose_service_runs_another_command_fails_and_restores_the_previous_one(self):
+        # A drop-in adds a valid second command to the written service; only the first is the sweep.
+        runner = str(self.primary / "scripts" / "linux-cargo-sweep.sh")
+        argv = ["/bin/bash", runner, "run"]
+        self.assertEqual(self.schedule("linux", "install", SWEEP_MAX_SIZE="50GB")[0], 0)
+        previous = self.fake.loaded
+        with self.exec_start_after(["/bin/false"], lambda loaded: "80GB" in loaded):
+            code, _, err = self.schedule("linux", "install", SWEEP_MAX_SIZE="80GB")
+        self.assertEqual(code, 1)
+        self.assertIn(f"schedule install failed: the scheduler reports {[argv, ['/bin/false']]} in {self.primary}, "
+                      f"expected {argv} in {self.primary}\n", err)
+        self.assertNotIn("rollback could not restore", err)
+        self.assertEqual(self.fake.loaded, previous)
+        self.assertIn("Registered now: Systemd timer loaded", err)
+        self.assertNotIn("Then runs", err)
+        # With nothing before it, the same read-back leaves nothing registered.
+        self.assertEqual(self.schedule("linux", "uninstall")[0], 0)
+        with self.exec_start_after(["/bin/false"], lambda loaded: True):
+            code, _, err = self.schedule("linux", "install")
+        self.assertEqual(code, 1)
+        self.assertIn(f"the scheduler reports {[argv, ['/bin/false']]} in {self.primary}", err)
+        self.assertIn("No sweep schedule is registered now.", err)
+        # Status still describes such a job by its first command and names the one after it.
+        self.assertEqual(self.schedule("linux", "install")[0], 0)
+        with self.exec_start_after(["/bin/false"], lambda loaded: True):
+            code, out, err = self.schedule("linux", "status")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"Runner     {runner}\n  Then runs  /bin/false\n", out)
+
+    def test_a_cron_install_that_reads_back_another_command_fails_and_restores_the_previous_entry(self):
+        # cron has one command per row: a command chained onto the written row unmanages it, and a
+        # second row is a second managed entry; the post-install count refuses both.
+        self.fake.manager = False
+        self.assertEqual(self.schedule("linux", "install", SWEEP_MAX_SIZE="50GB")[0], 0)
+        previous = self.fake.crontab
+        original = self.fake.__call__
+        for edit, count in ((lambda row: row + " && /bin/false", 0), (lambda row: f"{row}\n{schedule.CRON_MARKER}\n{row}", 2)):
+            def written(argv, stdin=None, edit=edit):
+                if argv == ["crontab", "-"] and "SWEEP_MAX_SIZE=80GB" in stdin:
+                    lines = stdin.split("\n")
+                    row = lines.index(schedule.CRON_MARKER) + 1
+                    lines[row] = edit(lines[row])
+                    stdin = "\n".join(lines)
+                return original(argv, stdin)
+            self.module.run = written
+            try:
+                code, _, err = self.schedule("linux", "install", SWEEP_MAX_SIZE="80GB")
+            finally:
+                self.module.run = self.fake
+            with self.subTest(count=count):
+                self.assertEqual(code, 1)
+                self.assertIn(f"schedule install failed: the crontab holds {count} managed sweep entries, "
+                              "expected 1\n", err)
+                self.assertNotIn("rollback could not restore", err)
+                self.assertEqual(self.fake.crontab, previous)
+
+    def test_a_systemd_rollback_names_a_restored_timer_that_runs_another_command(self):
+        runner = str(self.primary / "scripts" / "linux-cargo-sweep.sh")
+        argv = ["/bin/bash", runner, "run"]
+        self.assertEqual(self.schedule("linux", "install", SWEEP_MAX_SIZE="50GB")[0], 0)
+        replaced = []
+
+        # The previous timer comes back from the rollback with its cap and first command, plus a second command.
+        def restored_with_more(loaded):
+            if "80GB" in loaded:
+                replaced.append(True)
+            return bool(replaced) and "50GB" in loaded
+        self.fake.alter = {"SWEEP_MAX_SIZE": ("80GB", "8GB")}
+        with self.exec_start_after(["/bin/true"], restored_with_more):
+            code, _, err = self.schedule("linux", "install", SWEEP_MAX_SIZE="80GB")
+            self.fake.alter = {}
+            self.assertEqual(code, 1)
+            self.assertIn("schedule install failed: the new registration runs with other settings: "
+                          "SWEEP_MAX_SIZE requested 80GB, registered 8GB\n", err)
+            self.assertIn(f"rollback could not restore the previous rusty-biscuit-sweep.timer: it runs "
+                          f"{[argv, ['/bin/true']]} in {self.primary}, not {argv} in {self.primary}\n", err)
+            self.assertIn("Registered now: Systemd timer loaded", err)
+            self.assertIn("  Then runs  /bin/true\n", err)
+            code, out, err = self.schedule("linux", "status", SWEEP_MAX_SIZE="50GB")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"Runner     {runner}\n  Then runs  /bin/true\n", out)
+        # Control: a restored timer with the same commands is not reported.
+        self.fake.alter = {"SWEEP_MAX_SIZE": ("80GB", "8GB")}
+        code, _, err = self.schedule("linux", "install", SWEEP_MAX_SIZE="80GB")
+        self.fake.alter = {}
+        self.assertEqual(code, 1)
+        self.assertNotIn("rollback could not restore", err)
+
     def test_policy_differences_compare_only_the_settings_install_writes(self):
         written = {"SWEEP_MAX_SIZE": "80GB", "SWEEP_TIME_DAYS": "14"}
         self.assertEqual(schedule.policy_differences(written, dict(written, PATH="/usr/bin", XPC_SERVICE_NAME="x")), [])
@@ -1964,16 +2736,21 @@ class ScheduleTests(unittest.TestCase):
         self.units.mkdir(parents=True)
         service = self.units / "rusty-biscuit-sweep.service"
         first, second = "/opt/a b/linux-cargo-sweep.sh", "/opt/other.sh"
-        for text, argv in (
-                (f'ExecStart=/bin/bash "{first}" run\nExecStart={second}\n', ["/bin/bash", first, "run"]),
+        for text, argv, invocation in (
+                (f'ExecStart=/bin/bash "{first}" run\nExecStart={second}\n', ["/bin/bash", first, "run"],
+                 [["/bin/bash", first, "run"], [second]]),
                 (f"ExecStart={second}\nExecStart=\nExecStart=/bin/bash {first.replace(' ', '_')} run\n",
-                 ["/bin/bash", first.replace(" ", "_"), "run"]),
-                (f"ExecStart={second}\nExecStart=\n", []),
-                ("WorkingDirectory=/opt\n", None)):
+                 ["/bin/bash", first.replace(" ", "_"), "run"], [["/bin/bash", first.replace(" ", "_"), "run"]]),
+                (f"ExecStart={second}\nExecStart=\n", [], []),
+                ("WorkingDirectory=/opt\n", None, None)):
             with self.subTest(text=text):
                 service.write_text("[Service]\n" + text)
                 [found] = self.inspect()
                 self.assertEqual((found.provider, found.loaded, found.argv), ("systemd", False, argv))
+                self.assertEqual(found.invocation, invocation)
+                [(_, _, details)] = schedule.describe([found], {})
+                self.assertEqual([line for line in details if line.startswith("Then runs")],
+                                 [f"Then runs  {shlex.join(command)}" for command in (invocation or [])[1:]])
 
     def test_launch_agent_files_with_invalid_shapes_are_reported_not_trusted(self):
         plist = self.home / "Library" / "LaunchAgents" / f"{schedule.LABEL}.plist"
@@ -2093,6 +2870,142 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(invalid.returncode, 2)
             self.assertIn("SWEEP_MIN_FREE_GIB must be a non-negative integer, got: lots", invalid.stderr)
             self.assertFalse(marker.exists())
+
+
+class RunnerOutputTests(unittest.TestCase):
+    """The scheduled runners finish cleanup when the output recording it stops accepting writes."""
+
+    # Over 64 KiB, more than a pipe buffer, so a relay that stopped reading would stall the cleanup,
+    # yet under the 2000 lines at which the Linux runner trims its log.
+    LINES, PAD = 1500, "x" * 40
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        for name in ("linux-cargo-sweep.sh", "macos-cargo-sweep.sh", "cargo-path.sh"):
+            shutil.copyfile(SCRIPTS / name, scripts / name)
+        # The engine's stand-in, started as the runners start sweep.sh, marks where the cleanup reached.
+        (scripts / "sweep.sh").write_text(
+            'touch "$SWEEP_MARKS/started"\n'
+            f'for i in $(seq {self.LINES}); do echo "cleanup output line $i: {self.PAD}"; done\n'
+            'touch "$SWEEP_MARKS/finished"\nexit "${SWEEP_FAKE_EXIT:-0}"\n')
+        self.marks = self.root / "marks"
+        self.marks.mkdir()
+        self.env = dict(os.environ, HOME=str(self.root), XDG_STATE_HOME=str(self.root / "state"),
+                        SWEEP_MARKS=str(self.marks))
+        self.env.pop("SWEEP_LOG", None)
+
+    def run_runner(self, name, stdout=subprocess.PIPE, **env):
+        """Run `name run`; assert the cleanup started and finished; return the completed process."""
+        for mark in self.marks.iterdir():
+            mark.unlink()
+        done = subprocess.run(["bash", str(self.root / "scripts" / name), "run"], cwd=self.root,
+                              env=dict(self.env, **env), stdout=stdout, stderr=subprocess.PIPE,
+                              stdin=subprocess.DEVNULL, text=True, timeout=60)
+        self.assertEqual(sorted(mark.name for mark in self.marks.iterdir()), ["finished", "started"], done.stderr)
+        return done
+
+    def failing_outputs(self):
+        """(descriptor, OS reason) outputs that open but refuse writes: a full device, and a pipe nobody reads."""
+        outputs = []
+        if os.path.exists("/dev/full"):
+            full = os.open("/dev/full", os.O_WRONLY)
+            self.addCleanup(os.close, full)
+            outputs.append((full, "No space left on device"))
+        read, write = os.pipe()
+        os.close(read)
+        self.addCleanup(os.close, write)
+        outputs.append((write, "the output was closed"))
+        return outputs
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux runner (GNU date)")
+    def test_a_linux_run_whose_log_refuses_writes_still_sweeps_and_reports_the_lost_history(self):
+        # /dev/full opens, and every write to it fails with ENOSPC.
+        done = self.run_runner("linux-cargo-sweep.sh", SWEEP_LOG="/dev/full")
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertEqual(done.stderr, "sweep: history unavailable: could not write to /dev/full: No space left on device\n")
+        # A cleanup failure keeps its own status.
+        self.assertEqual(self.run_runner("linux-cargo-sweep.sh", SWEEP_LOG="/dev/full", SWEEP_FAKE_EXIT="3").returncode, 3)
+        # Control: a writable log records the whole bracketed run, and the run succeeds.
+        log = self.root / "state" / "rusty-biscuit-sweep.log"
+        done = self.run_runner("linux-cargo-sweep.sh")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertRegex(log.read_text(), rf"\A=== \S+ ===\n(cleanup output line \d+: {self.PAD}\n){{{self.LINES}}}=== exit 0 ===\n\Z")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux runner (GNU date)")
+    def test_a_linux_run_without_its_log_still_sweeps_when_the_scheduler_output_refuses_writes(self):
+        log = self.root / "log-is-a-directory"
+        log.mkdir()
+        for output, reason in self.failing_outputs():
+            with self.subTest(reason=reason):
+                done = self.run_runner("linux-cargo-sweep.sh", stdout=output, SWEEP_LOG=str(log))
+                self.assertEqual(done.returncode, 1)
+                self.assertEqual(done.stderr, f"sweep: history unavailable: could not append to {log}: Is a directory\n"
+                                              "sweep: history unavailable: could not write to the scheduler output: "
+                                              f"{reason}\n")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux runner (GNU date)")
+    def test_a_linux_log_that_cannot_be_trimmed_is_reported_and_keeps_the_result(self):
+        log = self.root / "state" / "rusty-biscuit-sweep.log"
+        log.parent.mkdir()
+        log.write_text("older run\n" * 2500)
+        (self.root / "state" / "rusty-biscuit-sweep.log.tmp").mkdir()
+        done = self.run_runner("linux-cargo-sweep.sh")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stderr, f"sweep: {log} was not trimmed: Is a directory\n")
+        self.assertTrue(log.read_text().endswith("=== exit 0 ===\n"))
+        self.assertEqual(len(log.read_text().splitlines()), 2500 + self.LINES + 2)
+        # Control: the same log is trimmed to its newest 1000 lines.
+        (self.root / "state" / "rusty-biscuit-sweep.log.tmp").rmdir()
+        done = self.run_runner("linux-cargo-sweep.sh")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(len(log.read_text().splitlines()), 1000)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux runner (GNU date)")
+    def test_a_cron_job_writes_the_log_status_resolves_from_its_crontab(self):
+        runner = str(self.root / "scripts" / "linux-cargo-sweep.sh")
+        knobs = {knob: "1" for knob in schedule.KNOBS}
+        inline = str(self.root / "inline logs" / "job.log")
+        cells = {"a crontab-wide XDG_STATE_HOME": ([f"XDG_STATE_HOME='{self.root / 'job state'}'"], knobs),
+                 "a crontab-wide HOME": ([f'HOME = "{self.root / "other home"}"'], knobs),
+                 "an inline SWEEP_LOG over a crontab-wide one": ([f"SWEEP_LOG={self.root / 'wide.log'}"],
+                                                                 dict(knobs, SWEEP_LOG=inline))}
+        expected = [str(self.root / "job state" / "rusty-biscuit-sweep.log"),
+                    str(self.root / "other home" / ".local" / "state" / "rusty-biscuit-sweep.log"), inline]
+        for (cell, (settings, environment)), log in zip(cells.items(), expected):
+            with self.subTest(cell=cell):
+                lines = ["MAILTO=me@example.com", *settings, schedule.CRON_MARKER,
+                         schedule.cron_entry(str(self.root), runner, environment)]
+                found = schedule.Registration("cron", True, "crontab")
+                found.argv, found.directory, found.environment = schedule.parse_cron_command(lines[-1])
+                schedule.registered_log_run(found, schedule.cron_settings(lines, len(lines) - 1))
+                # cron starts the command's shell with its own HOME and the crontab's settings, and nothing else.
+                cron = {"HOME": str(self.root), "PATH": "/usr/bin:/bin", "SWEEP_MARKS": str(self.marks),
+                        **schedule.cron_settings(lines, len(lines) - 1)}
+                for mark in self.marks.iterdir():
+                    mark.unlink()
+                done = subprocess.run(["/bin/sh", "-c", lines[-1].split(None, 5)[5].replace("\\%", "%")], env=cron,
+                                      capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+                self.assertEqual(sorted(mark.name for mark in self.marks.iterdir()), ["finished", "started"])
+                self.assertEqual(found.log, log)
+                self.assertTrue(Path(log).read_text().endswith("=== exit 0 ===\n"), log)
+
+    def test_a_macos_run_whose_output_refuses_writes_still_sweeps_and_exits_nonzero(self):
+        for output, reason in self.failing_outputs():
+            with self.subTest(reason=reason):
+                done = self.run_runner("macos-cargo-sweep.sh", stdout=output)
+                self.assertEqual(done.returncode, 1)
+                self.assertEqual(done.stderr, f"sweep: history unavailable: could not write the run's output: {reason}\n")
+                failed = self.run_runner("macos-cargo-sweep.sh", stdout=output, SWEEP_FAKE_EXIT="3")
+                self.assertEqual(failed.returncode, 3)
+        # Control: launchd's log receives the whole bracketed run.
+        done = self.run_runner("macos-cargo-sweep.sh")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertRegex(done.stdout, rf"\A=== \S+ ===\n(cleanup output line \d+: {self.PAD}\n){{{self.LINES}}}=== exit 0 ===\n\Z")
 
 
 class PreflightTests(unittest.TestCase):
@@ -2615,9 +3528,9 @@ class EngineTests(ScopeFixture):
         for checkout in (self.primary, self.linked):
             (checkout / "target").mkdir()
 
-    def sweep(self, *argv, cargo=None, building=lambda: False, usage=None, remove=None, cwd=None, env=None):
+    def sweep(self, *argv, cargo=None, building=lambda: False, usage=None, remove=None, cwd=None, env=None, out=None):
         """Run the engine in-process; return (exit code, stdout, stderr)."""
-        out, err = io.StringIO(), io.StringIO()
+        out, err = out or io.StringIO(), io.StringIO()
         previous = os.getcwd()
         os.chdir(cwd or self.linked)
         # diskutil can take ~30 s a call on a macOS host reached over SSH; the
@@ -2925,6 +3838,78 @@ class EngineTests(ScopeFixture):
         self.assertIn(f"Not assessed:\n  {denied}: cannot search for Cargo projects", out)
         self.assertIn(f"  {self.primary / 'target'}  ~0.0 B", out)
 
+    def caps(self, cargo):
+        return [(call[2], call[0][-2]) for call in cargo.calls if "--maxsize" in call[0]]
+
+    def test_a_target_moved_during_its_passes_takes_the_pressure_cap_on_its_discovered_volume(self):
+        primary, linked = str(self.primary / "target"), str(self.linked / "target")
+        moved = self.root / "moved"
+        floor = report.GIB
+        usage = lambda path: (10 * floor, 5 * floor, 5 * floor)  # noqa: E731
+
+        def move(arguments):
+            if "--time" in arguments and (self.primary / "target").exists():
+                (self.primary / "target").rename(moved)
+
+        def restore():
+            if moved.exists():
+                moved.rename(self.primary / "target")
+        self.addCleanup(restore)
+        failed = {(primary, "--time", True): (0, ["[ERROR] cannot read fingerprint"])}
+        for argv in (["--dry-run"], ["--status"]):
+            with self.subTest(argv=argv), patch.object(report, "schedule_report", lambda settings: []):
+                restore()
+                cargo = FakeCargoSweep(failed, after=move)
+                code, out, err = self.sweep(*argv, cargo=cargo, usage=usage, env={"SWEEP_MIN_FREE_GIB": "1"})
+                self.assertEqual(code, 1, out + err)
+                self.assertEqual(self.caps(cargo), [(primary, "120GB"), (linked, "120GB")])
+                self.assertIn("Incomplete", out.split("Disk space:")[1].split("Expected")[0])
+                self.assertIn(f"Estimate incomplete for {primary} (Artifacts older than 14 days)", out)
+
+        # The discovered volume is known, so a target on another volume keeps its own projection.
+        other = self.root / "other volume"
+        external = other / "target"
+        (external / "debug").mkdir(parents=True)
+        self.configure(self.linked, external)
+        mount = lambda path: "/other" if str(path).startswith(str(other)) else "/main"  # noqa: E731
+        restore()
+        with OtherDevice(other), patch.object(report, "mount_point", mount):
+            cargo = FakeCargoSweep(failed, after=move)
+            code, out, err = self.sweep("--dry-run", cargo=cargo, usage=usage, env={"SWEEP_MIN_FREE_GIB": "1"})
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(self.caps(cargo), [(primary, "120GB"), (str(external), "200GB")])
+        rows = out.split("Disk space:\n")[1].split("\n\n")[0].splitlines()[1:]
+        self.assertEqual([(row.split()[0], row.split()[-1] == "Incomplete") for row in rows],
+                         [("/main", True), ("/other", False)])
+
+    def test_a_scope_wide_assessment_failure_takes_the_pressure_cap_on_every_volume(self):
+        denied = self.primary / "crates" / "private"
+        denied.mkdir(parents=True)
+        denied.chmod(0)
+        self.addCleanup(denied.chmod, 0o755)
+        floor = report.GIB
+        usage = lambda path: (10 * floor, 5 * floor, 5 * floor)  # noqa: E731
+        cargo = FakeCargoSweep()
+        code, out, err = self.sweep("--dry-run", cargo=cargo, usage=usage, env={"SWEEP_MIN_FREE_GIB": "1"})
+        self.assertEqual(code, 1, out + err)
+        self.assertIn(f"Not assessed:\n  {denied}: cannot search for Cargo projects", out)
+        self.assertEqual([cap for _, cap in self.caps(cargo)], ["120GB", "120GB"])
+        self.assertIn("Incomplete", out.split("Disk space:")[1].split("Expected")[0])
+
+    def test_unreadable_free_space_takes_the_pressure_cap_in_preview_and_execution(self):
+        def usage(path):
+            raise OSError(errno.EIO, "Input/output error")
+        for argv in (["--dry-run"], []):
+            with self.subTest(argv=argv):
+                cargo = FakeCargoSweep()
+                code, out, err = self.sweep(*argv, cargo=cargo, usage=usage, env={"SWEEP_MIN_FREE_GIB": "1"})
+                self.assertEqual(code, 1, out + err)
+                self.assertEqual([cap for _, cap in self.caps(cargo)], ["120GB", "120GB"])
+                if argv:
+                    self.assertIn("Incomplete", out.split("Disk space:")[1].split("Expected")[0])
+                else:
+                    self.assertIn("free space unavailable -- applying maxsize backstop", out)
+
     def test_incremental_caches_are_removed_by_execution_only(self):
         cache = self.primary / "target" / "debug" / "incremental" / "crate-1"
         cache.mkdir(parents=True)
@@ -3159,6 +4144,31 @@ class EngineTests(ScopeFixture):
         self.assertEqual([(i.location, i.code) for i in result.issues], [(str(target), "target-unreadable")])
 
 
+    def test_cleanup_finishes_and_fails_when_its_output_stops_accepting_writes(self):
+        class FullOutput(io.StringIO):
+            """Accepts `room` writes, then fails each one as a full volume does."""
+
+            def __init__(self, room):
+                super().__init__()
+                self.room = room
+
+            def write(self, text):
+                if self.room == 0:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                self.room -= 1
+                return super().write(text)
+
+        control = FakeCargoSweep()
+        code, out, err = self.sweep(cargo=control)
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(out.endswith("Sweep complete.\n"))
+        cargo = FakeCargoSweep()
+        code, _, err = self.sweep(cargo=cargo, out=FullOutput(1))
+        self.assertEqual(code, 1)
+        self.assertEqual(err, "sweep: output unavailable: No space left on device\n")
+        self.assertEqual(cargo.calls, control.calls)
+        self.assertEqual(len(cargo.calls), 6)
+
     def test_a_failure_logged_with_a_zero_exit_stops_the_run_nonzero(self):
         primary = str(self.primary / "target")
         for line in ('[WARN] Failed to remove: "x"', "[ERROR] permission denied"):
@@ -3179,6 +4189,11 @@ class EngineTests(ScopeFixture):
         (target / "debug" / "deps").mkdir()
         past = time.time() - 40 * 86400
         os.utime(fingerprint, (past, past))
+        # A directory just created has atime == mtime, so relatime refreshes its
+        # access time on the first read only if the clock ticked in between;
+        # an access time after both its change times keeps it fixed.
+        for directory in (fingerprint.parent, fingerprint.parent.parent):
+            os.utime(directory, (time.time() + 60, past))
         real_utime, writes = os.utime, []
 
         def refuse(*args, **kwargs):
