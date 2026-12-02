@@ -820,9 +820,18 @@ What the baseline shows:
 - **The five state-roster fleets fail today with `composition.no_executable`.**
   These are terminals, multiplexing, components, style-guide, and parsing.
   Their rows are state rows with no action, so the current runner refuses
-  them. The Markdown-state route in this feature is what makes them
-  runnable. Their "after" plans are therefore expected to differ: each row
-  should become a run of the document's own prompt.
+  them. Their whole `kind: sequence` references, or the components fleet's
+  unkinded `sequence:` wrapper, keep the existing executable route. This
+  feature preserves those refusals; separate state-list fixtures exercise
+  the new Markdown route.
+
+  Review correction, 2026-12-02: this paragraph originally predicted that
+  the feature would make these five fleets runnable and change their plans.
+  That was incorrect. Direct runs of the current `target/debug/claudine
+  sequence <fleet> --dry-run --json`, using an isolated home and compiled
+  provider stubs, returned exit 2 and retained `composition.no_executable`
+  for all five. Their diagnostic-code sets match the saved baseline and
+  the compatibility ruling recorded later in this log.
 - **Four research fleets fail today with `dm.expression.evaluation_failure`**
   (agent-cli, agent-errors, reasoning-level, steering). These are
   pre-existing failures in the row prompt `_research.md`, not in sequence

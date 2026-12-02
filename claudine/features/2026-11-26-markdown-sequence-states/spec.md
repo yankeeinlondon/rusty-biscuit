@@ -5,36 +5,38 @@ status: planned
 area: claudine
 needs-rulings: false
 reviewed: true
-reviewed-by: "codex/gpt-6.2-sol"
-reviewed-on: "2026-11-30"
-review-iterations: 0
+reviewed-by: codex/gpt-6.2-sol
+reviewed-on: 2026-11-30
+review-iterations: 1
 depends-on:
-    - 2026-11-26-list-documents
+- 2026-11-26-list-documents
 related:
-    - 2026-11-26-list-documents
-    - 2026-11-18-ergonomic-sequences
+- 2026-11-26-list-documents
+- 2026-11-18-ergonomic-sequences
 $schema:
-    status: |-
-        enum(
-            draft-spec,
-            finalized-spec,
-            planned,
-            implemented,
-            review-findings,
-            human-in-the-loop,
-            completed,
-            on-hold,
-            abandoned
-        ) -> an indicator of progress for this specification
-    reviewed: boolean -> indicates whether the specification file has been reviewed by another agent from the one which created the spec
-    reviewed-by: string -> the agent and model used in the spec review
-    reviewed-on: date -> the date the spec was reviewed
-    review-iterations: number -> the number of implementation reviews have taken place in the review/fix cycle
-    clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
-    implemented: boolean -> indicates whether this spec's plan has been implemented
-    implemented-by: string -> the agent who implemented the plan
+  status: |-
+    enum(
+        draft-spec,
+        finalized-spec,
+        planned,
+        implemented,
+        review-findings,
+        human-in-the-loop,
+        completed,
+        on-hold,
+        abandoned
+    ) -> an indicator of progress for this specification
+  reviewed: boolean -> indicates whether the specification file has been reviewed by another agent from the one which created the spec
+  reviewed-by: string -> the agent and model used in the spec review
+  reviewed-on: date -> the date the spec was reviewed
+  review-iterations: number -> the number of implementation reviews have taken place in the review/fix cycle
+  clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
+  implemented: boolean -> indicates whether this spec's plan has been implemented
+  implemented-by: string -> the agent who implemented the plan
 implemented: true
-implemented-by: "codex/gpt-6.2-sol"
+implemented-by: codex/gpt-6.2-sol
+ready: false
+human-review: false
 ---
 
 # Markdown sequences are state lists
