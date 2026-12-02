@@ -759,3 +759,9 @@ Phase 3's three implementation tasks are checked in the plan. The
 required full Linux test gate remains blocked by the executable
 fixture migration. The feature cannot be reported as passing that
 gate.
+
+## Phase 4
+
+- Migrate executable fixtures through the same public boundaries their assertions cover. The subprocess traces and container example exercise Claudine's normal entry point with authored files (L1, F2 for the CLI/filesystem contract). Darkmatter independently replays the trace expectations (L1, F1 for the lifecycle policy with scripted host outcomes).
+- Preserve the TTS prewarm assertions on early candidates, before-launch ordering, no-launch rejection, and provider settings. The existing L1 subprocess tests use the original prompts and recorder with the executable sequence moved to YAML (F2 for CLI orchestration, F1 for synthesized provider behavior).
+- Keep executable schema, key-location, and dispatch assertions on the YAML contract through the installed-schema consumers and Claudine CLI. Keep state authoring, Markdown trigger selection, and early refusals on the Markdown contract. No input reader changes are planned in this phase. The existing input robustness matrices remain in force.
