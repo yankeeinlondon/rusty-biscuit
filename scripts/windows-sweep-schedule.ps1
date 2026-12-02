@@ -58,29 +58,48 @@ function Get-SweepDefaultLogPath {
     return Join-Path $env:LOCALAPPDATA "rusty-biscuit\logs\cargo-sweep.log"
 }
 
+# The registered task, or $null only when Task Scheduler reports it absent;
+# any other query failure throws rather than reading as "not installed".
+function Find-SweepTask([string]$TaskName) {
+    try {
+        return Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+    } catch {
+        if ($_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::ObjectNotFound) {
+            return $null
+        }
+        throw
+    }
+}
+
 # The registered task as it is, or $null when none is registered. `Blockers`
 # names each path that keeps the action from starting.
 function Get-SweepScheduleState([string]$TaskName = $script:SweepTaskName) {
-    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    $task = Find-SweepTask $TaskName
     if (-not $task) {
         return $null
     }
-    $action = @($task.Actions)[0]
-    $arguments = @(Split-SweepCommandLine ([string]$action.Arguments))
+    # A task with no action is still registered; it has nothing to start.
+    $actions = @($task.Actions | Where-Object { $null -ne $_ })
+    $action = if ($actions.Count -gt 0) { $actions[0] } else { $null }
+    $execute = if ($action) { [string]$action.Execute } else { "" }
+    $argumentText = if ($action) { [string]$action.Arguments } else { "" }
+    $arguments = @(Split-SweepCommandLine $argumentText)
     $named = @{}
     for ($i = 0; $i -lt $arguments.Count - 1; $i++) {
         if ($arguments[$i] -match '^-(File|RepoRoot|RepositoryAnchor|MaxSizeGB|CargoPath|CargoSweepPath|LogPath)$') {
             $named[$Matches[1]] = $arguments[$i + 1]
         }
     }
-    $directory = [string]$action.WorkingDirectory
+    $directory = if ($action) { [string]$action.WorkingDirectory } else { "" }
     $runner = $named["File"]
     if ($runner -and -not [System.IO.Path]::IsPathRooted($runner) -and $directory) {
         $runner = Join-Path $directory $runner
     }
     $blockers = New-Object System.Collections.Generic.List[string]
-    if (-not $runner) {
-        $blockers.Add("Runner unknown: $($action.Execute) $($action.Arguments)")
+    if (-not $action) {
+        $blockers.Add("No action is registered")
+    } elseif (-not $runner) {
+        $blockers.Add("Runner unknown: $execute $argumentText")
     } elseif (-not (Test-Path -LiteralPath $runner -PathType Leaf)) {
         $blockers.Add("Runner missing: $runner")
     }
@@ -92,7 +111,7 @@ function Get-SweepScheduleState([string]$TaskName = $script:SweepTaskName) {
     return [pscustomobject]@{
         TaskName = $TaskName
         State = "$($task.State)"
-        Execute = [string]$action.Execute
+        Execute = $execute
         Arguments = $arguments
         WorkingDirectory = $directory
         Runner = $runner
@@ -138,7 +157,11 @@ function Format-SweepTaskResult($Code) {
 # " | ". Registered settings that differ from the manual invocation are named
 # so a reader can tell which limits the scheduled job uses.
 function Get-SweepScheduleSummary([string]$TaskName = $script:SweepTaskName, [int]$MaxSizeGB = 80) {
-    $state = Get-SweepScheduleState $TaskName
+    try {
+        $state = Get-SweepScheduleState $TaskName
+    } catch {
+        return "Unknown | Registration unreadable: $(Get-SweepErrorText $_)"
+    }
     if (-not $state) {
         return "Not installed"
     }
@@ -261,7 +284,7 @@ function Install-SweepSchedule {
 }
 
 function Uninstall-SweepSchedule([string]$TaskName = $script:SweepTaskName) {
-    if (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) {
+    if (-not (Find-SweepTask $TaskName)) {
         Write-Output "Sweep schedule '$TaskName' is not installed; nothing to remove."
         return
     }

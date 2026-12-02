@@ -29,6 +29,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import xml.parsers.expat
 from typing import Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -56,7 +57,8 @@ class Registration:
 
     `argv` and `directory` are read from the live registration when it is
     loaded and from its file otherwise; `argv` is None when it could not be
-    read. `roots` are explicit roots a legacy registration froze in.
+    read and empty when the registration holds no command. `roots` are
+    explicit roots a legacy registration froze in.
     """
 
     provider: str
@@ -87,7 +89,9 @@ class Registration:
         """Paths that keep the job from starting, each checked on its own."""
         found = []
         runner = self.runner
-        if runner is None:
+        if self.argv == []:
+            found.append("no command is registered")
+        elif runner is None:
             found.append("the registered command could not be read")
         elif not os.path.isfile(runner):
             found.append(f"runner missing: {runner}")
@@ -228,29 +232,44 @@ def _bus_path(unit):
         character if character.isalnum() else f"_{ord(character):02x}" for character in unit)
 
 
-def _bus_property(name):
+def _bus_property(name, signature):
+    """The `data` of a busctl JSON reply whose `type` starts with `signature`."""
     code, out, err = run(["busctl", "--user", "--json=short", "get-property", "org.freedesktop.systemd1",
                           _bus_path(f"{UNIT}.service"), "org.freedesktop.systemd1.Service", name])
     if code != 0:
         raise ValueError(err.strip() or f"busctl exit status {code}")
     document = json.loads(out, object_pairs_hook=sweep_scope._unique_object)
     if not isinstance(document, dict) or "data" not in document:
-        raise ValueError("the reply has no data member")
+        raise ValueError(f"{name}: the reply has no data member")
+    kind = document.get("type")
+    if not isinstance(kind, str) or not kind.startswith(signature):
+        raise ValueError(f"{name}.type: expected {signature}..., got {kind!r}")
+    if not isinstance(document["data"], list):
+        raise ValueError(f"{name}.data: not an array")
     return document["data"]
 
 
 def _bus_argv():
-    data = _bus_property("ExecStart")
-    if (not isinstance(data, list) or not data or not isinstance(data[0], list) or len(data[0]) < 2
-            or not isinstance(data[0][1], list) or not all(isinstance(word, str) for word in data[0][1])):
-        raise ValueError("ExecStart is not an a(sasb...) array with an argv")
-    return data[0][1]
+    """The first ExecStart command's argv; [] when the unit has no ExecStart."""
+    data = _bus_property("ExecStart", "a(sasb")
+    if not data:
+        return []
+    entry = data[0]
+    if not isinstance(entry, list) or len(entry) < 3:
+        raise ValueError("ExecStart.data[0]: not an (sasb...) entry")
+    if not isinstance(entry[0], str) or not entry[0]:
+        raise ValueError("ExecStart.data[0].path: not a nonempty string")
+    argv = entry[1]
+    if not isinstance(argv, list) or not argv or not all(isinstance(word, str) for word in argv):
+        raise ValueError("ExecStart.data[0].argv: not a nonempty string array")
+    return argv
 
 
 def _bus_environment():
-    data = _bus_property("Environment")
-    if not isinstance(data, list) or not all(isinstance(entry, str) for entry in data):
-        raise ValueError("Environment is not a string array")
+    data = _bus_property("Environment", "as")
+    for index, entry in enumerate(data):
+        if not isinstance(entry, str) or "=" not in entry:
+            raise ValueError(f"Environment.data[{index}]: not a NAME=value string")
     return dict(entry.partition("=")[::2] for entry in data)
 
 
@@ -429,18 +448,25 @@ class _UniqueDict(dict):
 
 
 def read_plist(data):
-    document = plistlib.loads(data, dict_type=_UniqueDict)
+    try:
+        document = plistlib.loads(data, dict_type=_UniqueDict)
+    except xml.parsers.expat.ExpatError as error:
+        # Malformed or trailing XML; not a ValueError, so callers would miss it.
+        raise ValueError(f"the property list is not well-formed: {error}") from None
     if not isinstance(document, dict):
         raise ValueError("the property list is not a dictionary")
-    argv = document.get("ProgramArguments")
-    if not isinstance(argv, list) or not argv or not all(isinstance(word, str) for word in argv):
-        raise ValueError("ProgramArguments is not a nonempty string array")
+    if "ProgramArguments" not in document:
+        raise ValueError("ProgramArguments is missing")
+    argv = document["ProgramArguments"]
+    # An empty array is a job with no command, which `blockers` names.
+    if not isinstance(argv, list) or not all(isinstance(word, str) for word in argv):
+        raise ValueError("ProgramArguments is not a string array")
     directory = document.get("WorkingDirectory")
     environment = document.get("EnvironmentVariables", {})
     if directory is not None and not isinstance(directory, str):
         raise ValueError("WorkingDirectory is not a string")
-    if not isinstance(environment, dict):
-        raise ValueError("EnvironmentVariables is not a dictionary")
+    if not isinstance(environment, dict) or not all(isinstance(value, str) for value in environment.values()):
+        raise ValueError("EnvironmentVariables is not a dictionary of strings")
     return argv, directory, dict(environment)
 
 
@@ -541,7 +567,7 @@ def describe(registrations, manual):
         blockers = entry.blockers
         details = [f"Cannot start: {blocker}" for blocker in blockers]
         details += entry.problems
-        details.append(f"Runner     {entry.runner or 'unknown'}")
+        details.append(f"Runner     {entry.runner or ('none' if entry.argv == [] else 'unknown')}")
         details.append(f"Directory  {entry.directory or 'not set'}")
         if entry.roots:
             details.append(f"Roots      {' '.join(entry.roots)} (registered explicitly; "

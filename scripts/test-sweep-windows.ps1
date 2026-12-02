@@ -403,13 +403,25 @@ function Assert-Contains([string]$Text, [string]$Needle) {
     }
 }
 
+# Every entry under $Root but the fake's own call log: files with their size and
+# write time, directories by presence. NTFS reports a directory's write time
+# lazily, so a fresh fixture's directories can show a later setup time on a
+# second read without anything having been written.
+function Get-TreeState([string]$Root) {
+    return @(Get-ChildItem -LiteralPath $Root -Recurse -Force | Where-Object { $_.Name -ne "invocations.log" } |
+        ForEach-Object { if ($_.PSIsContainer) { "$($_.FullName)|dir" } else { "$($_.FullName)|$($_.LastWriteTimeUtc.Ticks)|$($_.Length)" } } |
+        Sort-Object)
+}
+
 Invoke-Case "preview and run share scope, order, and nonrecursive cargo-sweep calls" {
     param($Root)
     $f = New-PolicyFixture $Root
     $primaryTarget = Join-Path $f.Primary "target"
     $linkedTarget = Join-Path $f.Linked "target"
+    $before = Get-TreeState $Root
     $preview = (Invoke-SweepPreview -Anchor $f.Linked -CargoPath $script:Cargo -CargoSweepPath $script:FakeSweep) -join "`n"
     Assert-Equal 0 $script:SweepExitCode "preview exit"
+    Assert-Equal $before (Get-TreeState $Root) "the preview changed the fixture"
     Assert-Equal @("sweep|--dry-run|--maxsize|80GB|$($f.Primary)>$($f.Primary)>$primaryTarget",
                    "sweep|--dry-run|--maxsize|80GB|$($f.Linked)>$($f.Linked)>$linkedTarget") (Get-FakeCalls) "preview calls"
     Assert-Equal 1 @($preview -split "`n" | Where-Object { $_ -match '^  [A-Z]:\\\s' }).Count "one volume row"
@@ -757,6 +769,113 @@ Invoke-Case "the remote loader runs the shipped policy on an older checkout thro
     Assert-Equal 1 $failed.ExitCode $failed.Output
     Assert-Contains $failed.Output "Nothing was cleaned."
     Assert-Equal 0 @(Get-ChildItem -LiteralPath $staging -Force).Count "staging after failure"
+}
+
+Invoke-Case "task actions with missing or empty fields read as registered with a named blocker" {
+    param($Root)
+    $runner = Join-Path $Root "scripts\windows-cargo-sweep.ps1"
+    Write-Fixture $runner ""
+    $script:FixtureTask = $null
+    function Get-ScheduledTask { return $script:FixtureTask }
+    function Get-ScheduledTaskInfo { return $null }
+    Assert-Equal $null (Get-SweepScheduleState "stub") "no registration"
+    Assert-Equal "Not installed" (Get-SweepScheduleSummary -TaskName "stub")
+
+    $control = "-NoProfile -File `"$runner`" -Operation run -RepositoryAnchor `"$Root`" -MaxSizeGB 80"
+    function Assert-TaskShape($Actions, [string[]]$Blockers, $Runner) {
+        $script:FixtureTask = [pscustomobject]@{ State = "Ready"; Actions = $Actions }
+        $state = Get-SweepScheduleState "stub"
+        if (-not $state) { throw "a registered task read as not installed" }
+        Assert-Equal @($Blockers) @($state.Blockers) "blockers"
+        Assert-Equal $Runner $state.Runner "runner"
+        $summary = Get-SweepScheduleSummary -TaskName "stub" -MaxSizeGB 80
+        foreach ($blocker in $Blockers) { Assert-Contains $summary $blocker }
+    }
+    function New-Action($Arguments, $Directory = $Root) {
+        return [pscustomobject]@{ Execute = "powershell.exe"; Arguments = $Arguments; WorkingDirectory = $Directory }
+    }
+    Assert-TaskShape @(New-Action $control) @() $runner
+    Assert-TaskShape @() @("No action is registered") $null
+    Assert-TaskShape $null @("No action is registered") $null
+    Assert-TaskShape @(New-Action $null) @("Runner unknown: powershell.exe ") $null
+    Assert-TaskShape @(New-Action "") @("Runner unknown: powershell.exe ") $null
+    Assert-TaskShape @(New-Action "-NoProfile -File") @("Runner unknown: powershell.exe -NoProfile -File") $null
+    $gone = Join-Path $Root "gone"
+    Assert-TaskShape @(New-Action $control $gone) @("Directory missing: $gone") $runner
+
+    # Only "not found" means not installed; any other query failure is shown, not hidden.
+    function Get-ScheduledTask {
+        Write-Error -Message "Access is denied." -Category PermissionDenied -ErrorAction Stop
+    }
+    Assert-Equal "Unknown | Registration unreadable: Access is denied." (Get-SweepScheduleSummary -TaskName "stub")
+    $refused = $null
+    try { Get-SweepScheduleState "stub" | Out-Null } catch { $refused = $_.Exception.Message }
+    Assert-Equal "Access is denied." $refused "state query failure"
+}
+
+# A native stand-in for powershell.exe that records the arguments it receives, one per line.
+$script:FakePowerShell = Join-Path $script:FakeHome "native\powershell.exe"
+[void][System.IO.Directory]::CreateDirectory((Split-Path $script:FakePowerShell))
+Add-Type -OutputType ConsoleApplication -OutputAssembly $script:FakePowerShell -TypeDefinition @'
+using System;
+using System.IO;
+public static class FakePowerShell {
+    public static int Main(string[] args) {
+        File.WriteAllLines(Environment.GetEnvironmentVariable("FIXTURE_NATIVE_LOG"), args);
+        string code = Environment.GetEnvironmentVariable("FIXTURE_PS_EXIT");
+        return string.IsNullOrEmpty(code) ? 0 : int.Parse(code);
+    }
+}
+'@
+
+Invoke-Case "storage preflight from Git Bash reclaims only the building checkout with native arguments" {
+    param($Root)
+    $bash = Join-Path (Split-Path (Split-Path (Get-SweepGitPath))) "bin\bash.exe"
+    if (-not (Test-Path -LiteralPath $bash -PathType Leaf)) { throw "Git Bash not found at $bash" }
+    $f = New-ScopeFixture $Root
+    $stubs = Join-Path $Root "stubs"
+    [void][System.IO.Directory]::CreateDirectory($stubs)
+    Copy-Item -LiteralPath $script:FakePowerShell -Destination (Join-Path $stubs "powershell.exe")
+    # Shell stubs are joined with LF so a CRLF checkout of this file cannot break them.
+    $scripts = @{
+        "uname" = @('echo MINGW64_NT-10.0-26100')
+        "cargo" = @('echo "{}"')
+        "jq" = @('cat > /dev/null', 'printf "%s\n" "$FIXTURE_TARGET"')
+        # No WSL distribution is reported, so the failure path never reaches wsl.exe.
+        "reg.exe" = @('exit 0')
+        "df" = @('state="$(cygpath -u "$FIXTURE")/df-calls"', 'n=$(cat "$state" 2>/dev/null || echo 0)',
+                 'echo $((n + 1)) > "$state"', 'set -- $FIXTURE_FREE; shift "$n" 2>/dev/null || true',
+                 'echo "Filesystem 1024-blocks Used Available Capacity Mounted"', 'echo "C: 100000000 1000 ${1:-0} 1% /c"')
+    }
+    foreach ($name in $scripts.Keys) {
+        Write-Fixture (Join-Path $stubs $name) ((@("#!/bin/bash") + $scripts[$name]) -join "`n")
+    }
+    $native = Join-Path $Root "native.txt"
+    $command = 'PATH="$(cygpath -u "$FIXTURE_STUBS"):$PATH"; exec bash "$(cygpath -u "$FIXTURE_SCRIPT")"'
+    function Invoke-Preflight([string]$Free, [string]$Exit) {
+        Remove-Item -LiteralPath (Join-Path $Root "df-calls"), $native -ErrorAction SilentlyContinue
+        return Invoke-SweepProcess -FilePath $bash -WorkingDirectory (Join-Path $f.Linked "src") `
+            -ArgumentList @("--noprofile", "--norc", "-c", $command) -Environment @{
+                FIXTURE = $Root; FIXTURE_STUBS = $stubs; FIXTURE_SCRIPT = (Join-Path $PSScriptRoot "storage-preflight.sh")
+                FIXTURE_TARGET = (Join-Path $f.Linked "target"); FIXTURE_FREE = $Free; FIXTURE_PS_EXIT = $Exit
+                FIXTURE_NATIVE_LOG = $native; BISCUIT_BUILD_SWEEP_MAX_GB = "25" }
+    }
+
+    $restored = Invoke-Preflight "1024 62914560" ""
+    Assert-Equal 0 $restored.ExitCode $restored.Stderr
+    Assert-Contains $restored.Stderr "Cargo storage preflight restored 60.0 GiB free (required: 50 GiB)."
+    $arguments = @([System.IO.File]::ReadAllLines($native))
+    Assert-Equal @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "-Operation", "run", "-RepoRoot", "-MaxSizeGB", "25") `
+        @($arguments[0..3] + $arguments[5..7] + $arguments[9..10]) "native arguments"
+    Assert-Equal 11 $arguments.Count "native argument count"
+    Assert-Equal ([RustyBiscuit.Sweep.Native]::Identify((Join-Path $PSScriptRoot "windows-cargo-sweep.ps1")).Path) `
+        ([RustyBiscuit.Sweep.Native]::Identify($arguments[4]).Path) "-File"
+    Assert-Equal $f.Linked ([RustyBiscuit.Sweep.Native]::Identify($arguments[8]).Path) "-RepoRoot"
+
+    $failed = Invoke-Preflight "1024 1024" "3"
+    Assert-Equal 1 $failed.ExitCode $failed.Stderr
+    Assert-Contains $failed.Stderr "Automatic Cargo artifact reclaim failed with exit 3."
+    Assert-Contains $failed.Stderr "Cargo storage preflight failed."
 }
 
 Remove-Fixture $script:FakeHome

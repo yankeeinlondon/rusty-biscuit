@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,13 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
+
+if __name__ == "__main__" and os.name == "nt":
+    # These suites drive Bash, systemd, cron, and launchd; native Windows has its own fixture.
+    print("sweep fixtures: native Windows adapter (scripts/test-sweep-windows.ps1)", flush=True)
+    sys.exit(subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                             "-File", str(SCRIPTS / "test-sweep-windows.ps1")]).returncode)
+
 spec = importlib.util.spec_from_file_location("sweep_report", SCRIPTS / "sweep-report.py")
 report = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(report)
@@ -678,22 +686,157 @@ class ScheduleTests(unittest.TestCase):
                 with self.subTest(bad=bad), self.assertRaises(schedule.ScheduleError):
                     render(bad)
 
-    def test_registration_inputs_with_invalid_shapes_are_reported_not_trusted(self):
-        with self.assertRaises(ValueError):
-            schedule.read_plist(b'<?xml version="1.0"?><plist version="1.0"><dict><key>ProgramArguments</key>'
-                                b'<array><string>/a</string></array><key>ProgramArguments</key>'
-                                b'<array><string>/b</string></array></dict></plist>')
+    def bus_reply(self, execstart=None, environment=None):
+        """Replace one busctl property reply; the other keeps FakeScheduler's control reply."""
+        original = self.fake.busctl
+        replies = {"ExecStart": execstart, "Environment": environment}
+
+        def busctl(name):
+            reply = replies[name]
+            if reply is None:
+                return original(name)
+            return 0, reply if isinstance(reply, str) else json.dumps(reply), ""
+        return patch.object(self.fake, "busctl", busctl)
+
+    def test_systemd_replies_with_invalid_shapes_are_reported_not_trusted(self):
+        # The control is the reply busctl gives for the legacy unit; each cell edits one field of it.
         self.legacy_timer(self.root.parent)
-        for reply, problem in (('{"type":"as","data":[],"data":[]}', "duplicate key"),
-                               ('{"type":"as","data":[["/a", "run"]]}', "not an a(sasb")):
-            with self.subTest(reply=reply), patch.object(self.fake, "busctl", lambda name, reply=reply: (0, reply, "")):
+        runner = f"{self.root.parent}/scripts/linux-cargo-sweep.sh"
+        kind, argv = "a(sasbttttuii)", [runner, "run", str(self.root.parent)]
+        entry = [runner, argv, False, 0, 0, 0, 0, 0, 0, 0]
+        with self.bus_reply({"type": kind, "data": [entry]}):
+            [control] = self.inspect()
+        self.assertEqual((control.argv, control.problems, control.environment), (argv, [], {}))
+        self.assertEqual(control.blockers, [f"runner missing: {runner}"])
+
+        cells = [
+            ({"type": kind}, "no data member"),
+            ({"type": kind, "data": None}, "ExecStart.data: not an array"),
+            ({"type": kind, "data": "x"}, "ExecStart.data: not an array"),
+            ({"data": [entry]}, "ExecStart.type"),
+            ({"type": None, "data": [entry]}, "ExecStart.type"),
+            ({"type": "as", "data": [entry]}, "ExecStart.type"),
+            ({"type": kind, "data": [5]}, "ExecStart.data[0]: not an (sasb"),
+            ({"type": kind, "data": [[runner]]}, "ExecStart.data[0]: not an (sasb"),
+            ({"type": kind, "data": [[5, *entry[1:]]]}, "ExecStart.data[0].path"),
+            ({"type": kind, "data": [["", *entry[1:]]]}, "ExecStart.data[0].path"),
+            ({"type": kind, "data": [[runner, None, *entry[2:]]]}, "ExecStart.data[0].argv"),
+            ({"type": kind, "data": [[runner, [runner, 5], *entry[2:]]]}, "ExecStart.data[0].argv"),
+            ({"type": kind, "data": [[runner, [5], *entry[2:]]]}, "ExecStart.data[0].argv"),
+            ({"type": kind, "data": [[runner, [], *entry[2:]]]}, "ExecStart.data[0].argv"),
+            ('{"type":"a(sasb)","data":[],"data":[]}', "duplicate key"),
+            (json.dumps({"type": kind, "data": [entry]}) + "x", "Extra data"),
+            ('{"type":', "Expecting value"),
+        ]
+        for reply, problem in cells:
+            with self.subTest(reply=reply), self.bus_reply(reply):
                 [found] = self.inspect()
-                self.assertIn(problem, "\n".join(found.problems))
+                self.assertEqual((found.provider, found.loaded), ("systemd", True))
+                self.assertEqual(len(found.problems), 1, found.problems)
+                self.assertIn("could not read the loaded command: ", found.problems[0])
+                self.assertIn(problem, found.problems[0])
                 self.assertEqual(found.blockers, ["the registered command could not be read"])
+                [(headline, warn, details)] = schedule.describe([found], {})
+                self.assertTrue(headline.startswith("Systemd timer loaded") and warn)
+                self.assertIn("Runner     unknown", details)
+
+        for reply, problem in ((["SWEEP_TIME_DAYS=3", 5], "Environment.data[1]"),
+                               (["SWEEP_TIME_DAYS"], "Environment.data[0]"),
+                               ({"type": "as", "data": None}, "Environment.data: not an array")):
+            body = reply if isinstance(reply, dict) else {"type": "as", "data": reply}
+            with self.subTest(environment=reply), self.bus_reply(environment=body):
+                [found] = self.inspect()
+                self.assertEqual(found.argv, argv)
+                self.assertIn(problem, "\n".join(found.problems))
+
+        # A unit with no ExecStart is still registered; it simply has nothing to start.
+        with self.bus_reply({"type": kind, "data": []}):
+            [found] = self.inspect()
+        self.assertEqual((found.loaded, found.argv, found.problems, found.blockers),
+                         (True, [], [], ["no command is registered"]))
+        [(_, warn, details)] = schedule.describe([found], {})
+        self.assertTrue(warn)
+        self.assertEqual(details[0], "Cannot start: no command is registered")
+        self.assertIn("Runner     none", details)
+
         self.fake.journal = [*JOURNAL_203[:2], {"JOB_TYPE": "start", "JOB_RESULT": "done"}]
         self.assertEqual(self.inspect()[0].last_result, "success")
         self.fake.exit_timestamp, self.fake.result = "Tue 2026-12-01 04:21:57 UTC", "exit-code"
         self.assertEqual(self.inspect()[0].last_result, "exit-code (exit status 0)")
+
+    def test_launch_agent_files_with_invalid_shapes_are_reported_not_trusted(self):
+        plist = self.home / "Library" / "LaunchAgents" / f"{schedule.LABEL}.plist"
+        plist.parent.mkdir(parents=True)
+        runner = str(self.primary / "scripts" / "macos-cargo-sweep.sh")
+        control = {"Label": schedule.LABEL, "ProgramArguments": ["/bin/bash", runner, "run"],
+                   "WorkingDirectory": str(self.primary), "EnvironmentVariables": {"SWEEP_TIME_DAYS": "7"}}
+
+        def read(document):
+            plist.write_bytes(document if isinstance(document, bytes) else plistlib.dumps(document))
+            [found] = self.inspect("macos")
+            return found
+
+        found = read(control)
+        self.assertEqual((found.loaded, found.argv, found.directory, found.environment, found.problems, found.blockers),
+                         (False, ["/bin/bash", runner, "run"], str(self.primary), {"SWEEP_TIME_DAYS": "7"}, [], []))
+        valid = plistlib.dumps(control)
+        duplicate = valid.replace(b"<key>WorkingDirectory</key>",
+                                  b"<key>ProgramArguments</key><array><string>/b</string></array>"
+                                  b"<key>WorkingDirectory</key>", 1)
+        cells = [
+            ({k: v for k, v in control.items() if k != "ProgramArguments"}, "ProgramArguments is missing"),
+            (dict(control, ProgramArguments=runner), "ProgramArguments is not a string array"),
+            (dict(control, ProgramArguments=["/bin/bash", 5]), "ProgramArguments is not a string array"),
+            (dict(control, ProgramArguments=[5]), "ProgramArguments is not a string array"),
+            (dict(control, WorkingDirectory=5), "WorkingDirectory is not a string"),
+            (dict(control, EnvironmentVariables=["SWEEP_TIME_DAYS=7"]), "EnvironmentVariables is not a dictionary"),
+            (dict(control, EnvironmentVariables={"SWEEP_TIME_DAYS": 7}), "EnvironmentVariables is not a dictionary"),
+            (duplicate, "duplicate key 'ProgramArguments'"),
+            (valid + b"<plist/>", "not well-formed"),
+            (valid[:-20], "not well-formed"),
+        ]
+        for document, problem in cells:
+            with self.subTest(problem=problem, document=str(document)[-60:]):
+                found = read(document)
+                self.assertEqual((found.provider, found.loaded, found.source), ("launchd", False, str(plist)))
+                self.assertEqual(len(found.problems), 1, found.problems)
+                self.assertTrue(found.problems[0].startswith(f"could not read {plist}: "), found.problems[0])
+                self.assertIn(problem, found.problems[0])
+                self.assertEqual(found.blockers, ["the registered command could not be read"])
+                self.assertIn("Settings   unknown (the registration could not be read)",
+                              schedule.describe([found], {})[0][2])
+
+        found = read(dict(control, ProgramArguments=[]))
+        self.assertEqual((found.argv, found.problems, found.blockers), ([], [], ["no command is registered"]))
+        # The same distinction holds for a loaded job, read from `launchctl print`.
+        self.fake.agent = (f"gui/{os.getuid()}", [], str(self.primary), {})
+        [found] = self.inspect("macos")
+        self.assertEqual((found.loaded, found.argv, found.blockers), (True, [], ["no command is registered"]))
+        self.assertEqual(self.schedule("macos", "status")[0], 0)
+
+    def test_status_reads_the_registration_without_changing_it(self):
+        manual = schedule.policy_environment(report.load_settings({"HOME": str(self.home)}))
+        mutating = {"start", "stop", "restart", "enable", "disable", "daemon-reload", "set-property", "bootstrap",
+                    "bootout", "enable", "kickstart", "enable-linger", "-", "-r"}
+
+        def state():
+            files = {path: path.read_bytes() for path in sorted(self.home.rglob("*")) if path.is_file()}
+            return files, self.fake.crontab, self.fake.loaded, self.fake.active, self.fake.agent
+
+        for platform, setting, value in (("linux", "SWEEP_MAX_SIZE", "90GB"), ("macos", "SWEEP_TIME_DAYS", "7")):
+            with self.subTest(platform=platform):
+                self.assertEqual(self.schedule(platform, "install", **{setting: value})[0], 0)
+                self.fake.crontab = "MAILTO=x\n" if platform == "linux" else self.fake.crontab
+                before, self.fake.calls = state(), []
+                code, out, err = self.schedule(platform, "status")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(state(), before)
+                self.assertTrue(self.fake.calls)
+                self.assertEqual([call for call in self.fake.calls if mutating & set(call[1:])], [])
+                # The registered value is what the scheduled job uses; the manual one is named beside it.
+                self.assertIn(f"Settings   {setting}={value} (manual {manual[setting]})", out)
+                same = self.schedule(platform, "status", **{setting: value})[1]
+                self.assertIn("Settings   same as the manual preview", same)
 
 
 class LauncherTests(unittest.TestCase):
@@ -714,6 +857,98 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(invalid.returncode, 2)
             self.assertIn("SWEEP_MIN_FREE_GIB must be a non-negative integer, got: lots", invalid.stderr)
             self.assertFalse(marker.exists())
+
+
+class PreflightTests(unittest.TestCase):
+    """`storage-preflight.sh` as Git Bash runs it on Windows, with stub native tools and real Git."""
+
+    LOW, HIGH = 1024, 60 * 1024 * 1024  # KiB free, against the default 50 GiB floor
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        self.tools = self.root / "bin"
+        self.tools.mkdir()
+        self.primary = self.root / "repo"
+        self.primary.mkdir()
+        git(self.primary, "init", "-q")
+        crate(self.primary, "fixture")
+        git(self.primary, "add", "-A")
+        git(self.primary, "commit", "-q", "-m", "fixture")
+        self.linked = self.root / "linked wt"
+        git(self.primary, "worktree", "add", "-q", "-b", "linked", str(self.linked))
+        stubs = {
+            "uname": 'echo MINGW64_NT-10.0-26100\n',
+            "cargo": 'printf \'{"packages":[],"target_directory":"%s/target"}\\n\' "$PWD"\n',
+            "jq": 'exec python3 -c \'import json, sys; print(json.load(sys.stdin)["target_directory"])\'\n',
+            # -u keeps the POSIX path; -aw spells it the way Windows would.
+            "cygpath": '[ "$1" = -u ] && echo "$2" || echo "W:$2" | tr / \'\\\\\'\n',
+            # Each call answers with the next free-space reading.
+            "df": 'n=$(cat "$FIXTURE/df-calls" 2>/dev/null || echo 0); echo $((n + 1)) > "$FIXTURE/df-calls"\n'
+                  'set -- $FIXTURE_FREE; shift "$n" 2>/dev/null || true\n'
+                  'echo "Filesystem 1024-blocks Used Available Capacity Mounted"\n'
+                  'echo "C: 100000000 1000 ${1:-0} 1% /c"\n',
+            "powershell.exe": 'printf "%s\\n" "$@" > "$FIXTURE/powershell"; exit "${FIXTURE_PS_EXIT:-0}"\n',
+        }
+        for name, body in stubs.items():
+            (self.tools / name).write_text("#!/bin/bash\n" + body)
+            (self.tools / name).chmod(0o755)
+        system = [os.path.dirname(shutil.which(tool)) for tool in ("git", "python3", "awk")]
+        self.env = {"PATH": os.pathsep.join([str(self.tools), *dict.fromkeys(system), "/usr/bin", "/bin"]),
+                    "HOME": str(self.root), "FIXTURE": str(self.root)}
+
+    def preflight(self, cwd, *free, **env):
+        (self.root / "df-calls").unlink(missing_ok=True)
+        (self.root / "powershell").unlink(missing_ok=True)
+        result = subprocess.run(["bash", str(SCRIPTS / "storage-preflight.sh")], cwd=cwd, capture_output=True,
+                                text=True, env=dict(self.env, FIXTURE_FREE=" ".join(map(str, free)), **env))
+        recorded = self.root / "powershell"
+        return result, recorded.read_text().splitlines() if recorded.exists() else None
+
+    def windows(self, path):
+        return "W:" + str(path).replace("/", "\\")
+
+    def test_a_low_volume_reclaims_only_the_building_checkout_with_native_arguments(self):
+        result, native = self.preflight(self.linked / "src", self.LOW, self.HIGH, BISCUIT_BUILD_SWEEP_MAX_GB="25")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(native, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                  self.windows(SCRIPTS / "windows-cargo-sweep.ps1"), "-Operation", "run",
+                                  "-RepoRoot", self.windows(self.linked), "-MaxSizeGB", "25"])
+        self.assertIn("below 50 GiB free; attempting the 25 GB Windows artifact cap", result.stderr)
+        self.assertIn("Cargo storage preflight restored 60.0 GiB free (required: 50 GiB).", result.stderr)
+
+    def test_reclaim_outcomes_are_reported_when_headroom_stays_low(self):
+        for case, free, env, message in (
+            ("completed", (self.LOW, self.LOW), {}, "reclaim completed, but did not restore the required headroom"),
+            ("failed", (self.LOW, self.LOW), {"FIXTURE_PS_EXIT": "3"}, "reclaim failed with exit 3"),
+        ):
+            with self.subTest(case=case):
+                result, native = self.preflight(self.primary, *free, **env)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(native[native.index("-RepoRoot") + 1], self.windows(self.primary))
+                self.assertIn("Cargo storage preflight failed.", result.stderr)
+                self.assertIn(f"Automatic Cargo artifact {message}.", result.stderr)
+
+    def test_no_reclaim_runs_when_it_is_not_needed_allowed_or_anchored(self):
+        outside = self.root / "outside"
+        crate(outside, "outside")
+        for case, cwd, free, env, code, message in (
+            ("roomy", self.linked, (self.HIGH,), {}, 0, None),
+            ("disabled", self.linked, (self.LOW,), {"BISCUIT_BUILD_AUTO_SWEEP": "0"}, 1, "preflight failed"),
+            ("outside Git", outside, (self.LOW, self.LOW), {}, 1,
+             "reclaim was skipped: this build is not inside a Git checkout"),
+            ("invalid cap", self.linked, (self.LOW,), {"BISCUIT_BUILD_SWEEP_MAX_GB": "0"}, 2,
+             "BISCUIT_BUILD_SWEEP_MAX_GB must be an integer from 1 to 1000, got: 0"),
+        ):
+            with self.subTest(case=case):
+                result, native = self.preflight(cwd, *free, **env)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertIsNone(native)
+                if message:
+                    self.assertIn(message, result.stderr)
+                else:
+                    self.assertEqual(result.stderr, "")
 
 
 FIXTURE_GIT = ("-c", "user.name=Sweep Fixture", "-c", "user.email=sweep-fixture@example.invalid",
@@ -821,6 +1056,26 @@ class WorktreeScopeTests(ScopeFixture):
         self.assertEqual([Path(t.path) for t in result.targets][:2], [self.primary / "target", aliased])
         self.assertEqual(result.targets[1].manifest, str(self.primary / "tools" / "helper" / "Cargo.toml"))
 
+    def test_a_worktree_registered_inside_the_primary_and_a_symlinked_launch_keep_one_scope(self):
+        nested = self.primary / "worktrees" / "nested wt"
+        git(self.primary, "worktree", "add", "-q", "-b", "nested", str(nested))
+        alias = self.root / "alias to linked"
+        alias.symlink_to(self.linked, target_is_directory=True)
+        results = []
+        for launch in (self.primary, nested / "src", alias):
+            selection = scope.select_roots(launch_dir=launch)
+            targets = scope.collect_targets(selection)
+            self.assertTrue(targets.complete, targets.issues)
+            results.append(([Path(root.resolved) for root in selection.roots],
+                            [(Path(t.path), Path(t.owner.resolved), [Path(u.resolved) for u in t.users])
+                             for t in targets.targets]))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0], results[2])
+        roots, targets = results[0]
+        self.assertEqual(roots, [self.primary, self.linked, self.locked, nested])
+        # The primary's walk does not claim the nested worktree's project or output.
+        self.assertEqual(targets, [(checkout / "target", checkout, [checkout]) for checkout in roots])
+
     def test_explicit_roots_change_only_the_selected_artifact_scope(self):
         alias = self.root / "alias"
         alias.symlink_to(self.linked, target_is_directory=True)
@@ -855,6 +1110,14 @@ class WorktreeScopeTests(ScopeFixture):
                 self.assertEqual(result.targets, [])
                 self.assertEqual([(Path(s.path), s.reason, s.users) for s in result.skipped],
                                  [(target, reason, (str(self.linked),))])
+        # A configured path that reaches an unselected checkout through a symlink is judged where it lands.
+        alias = self.root / "alias to primary"
+        alias.symlink_to(self.primary, target_is_directory=True)
+        self.configure(self.linked, alias / "out")
+        result = scope.collect_targets(selection)
+        self.assertEqual(result.targets, [])
+        self.assertEqual([(Path(s.path), s.reason) for s in result.skipped],
+                         [(self.primary / "out", "unselected-checkout")])
         external = self.root / "external" / "not yet built"
         self.configure(self.linked, external)
         result = scope.collect_targets(selection)
@@ -1039,6 +1302,50 @@ def candidates(*paths, criterion="--time", excess=None):
     return reply
 
 
+def cargo_output(path):
+    """A directory Cargo would recognize as its own output."""
+    write(path / "CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n"
+                                 "# This file is a cache directory tag created by cargo.\n")
+    write(path / "debug" / "deps" / "artifact", "x" * 4096)
+    return path
+
+
+def tree_state(root):
+    """Every entry under `root` with its type, size, and modification time."""
+    return sorted((directory, name, os.lstat(os.path.join(directory, name)).st_mtime_ns,
+                   os.lstat(os.path.join(directory, name)).st_size)
+                  for directory, names, files in os.walk(root) for name in (*names, *files))
+
+
+class OtherDevice:
+    """`os.stat`/`os.lstat` results for paths under `root`, reported on a second device."""
+
+    def __init__(self, root):
+        self.root = str(root)
+        self.real_stat, self.real_lstat = os.stat, os.lstat
+
+    def wrap(self, real):
+        def stat(path, *args, **kwargs):
+            result = real(path, *args, **kwargs)
+            text = os.fspath(path) if isinstance(path, (str, os.PathLike)) else ""
+            if text == self.root or text.startswith(self.root + os.sep):
+                fields = {name: getattr(result, name) for name in dir(result) if name.startswith("st_")}
+                return SimpleNamespace(**dict(fields, st_dev=result.st_dev + 1))
+            return result
+        return stat
+
+    def __enter__(self):
+        self.patches = [patch.object(os, "stat", self.wrap(self.real_stat)),
+                        patch.object(os, "lstat", self.wrap(self.real_lstat))]
+        for item in self.patches:
+            item.start()
+        return self
+
+    def __exit__(self, *exc):
+        for item in reversed(self.patches):
+            item.stop()
+
+
 class EngineTests(ScopeFixture):
     """Preview and execution over the primary checkout and its linked worktrees."""
 
@@ -1108,6 +1415,140 @@ class EngineTests(ScopeFixture):
         self.assertIn(f"  {shared}  ~0.0 B\n    used by {self.linked}, {self.locked}\n", out)
         self.assertIn(f"Checkouts:\n  {self.primary} (primary)\n  {self.linked} (linked)\n"
                       f"  {self.locked} (linked, locked, detached)\n  Skipped {self.root / 'stale'}: prunable", out)
+
+    def test_the_preview_is_the_same_from_every_launch_directory_and_changes_nothing(self):
+        files = []
+        for checkout in (self.primary, self.linked):
+            files.append(checkout / "target" / "debug" / "old")
+            files[-1].parent.mkdir(parents=True)
+            files[-1].write_bytes(b"x" * 16384)
+        replies = {(str(path.parents[1]), "--time", True): candidates(path) for path in files}
+        before = tree_state(self.root)
+        outputs = []
+        for launch in (self.primary, self.linked, self.locked / "src"):
+            cargo = FakeCargoSweep(replies)
+            code, out, err = self.sweep("--dry-run", cargo=cargo, cwd=launch)
+            self.assertEqual(code, 0, out + err)
+            outputs.append((out, cargo.calls))
+        self.assertEqual(outputs[0], outputs[1])
+        self.assertEqual(outputs[0], outputs[2])
+        self.assertEqual(tree_state(self.root), before)
+        out, calls = outputs[0]
+        self.assertEqual([(cwd, target) for _, cwd, target in calls],
+                         [(str(owner), str(owner / "target")) for owner in (self.primary, self.linked)
+                          for _ in range(3)])
+        each = report.size_cell(files[0].stat().st_blocks * 512, estimated=True).strip()
+        for path in files:
+            self.assertIn(f"  {path.parents[1]}  {each}\n", out)
+
+        # Naming both checkouts directly gives one aggregate for their shared volume.
+        code, out, _ = self.sweep("--dry-run", str(self.primary), str(self.linked), cargo=FakeCargoSweep(replies),
+                                  cwd=self.root)
+        self.assertEqual(code, 0, out)
+        both = report.size_cell(sum(path.stat().st_blocks * 512 for path in files), estimated=True).strip()
+        self.assertEqual(out.count("Estimated reclaim"), 1)
+        self.assertRegex(out, rf"Estimated reclaim +{re.escape(both)}\n")
+        rows = out.split("Disk space:\n")[1].split("\n\n")[0].splitlines()[1:]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(tree_state(self.root), before)
+
+    def test_a_target_on_another_volume_gets_its_own_cap_projection_and_delta(self):
+        other = self.root / "other volume"
+        external = other / "target"
+        (external / "debug").mkdir(parents=True)
+        self.configure(self.linked, external)
+        floor = report.GIB
+
+        def usage(path):
+            return (10 * floor, 5 * floor, 4 * floor if str(path).startswith(str(other)) else floor // 2)
+
+        def mount(path):
+            return "/other" if str(path).startswith(str(other)) else "/main"
+
+        for argv in (["--dry-run"], []):
+            with self.subTest(argv=argv), OtherDevice(other), patch.object(report, "mount_point", mount):
+                cargo = FakeCargoSweep()
+                code, out, err = self.sweep(*argv, cargo=cargo, usage=usage, env={"SWEEP_MIN_FREE_GIB": "1"})
+                self.assertEqual(code, 0, out + err)
+                self.assertEqual([(call[2], call[0][-2]) for call in cargo.calls if "--maxsize" in call[0]],
+                                 [(str(self.primary / "target"), "120GB"), (str(external), "200GB")])
+                if not argv:
+                    self.assertEqual(sorted(line.split(":")[0] for line in out.splitlines()
+                                            if line.startswith("[volume]")), ["[volume] /main", "[volume] /other"])
+                else:
+                    rows = out.split("Disk space:\n")[1].split("\n\n")[0].splitlines()[1:]
+                    self.assertEqual([row.split()[0] for row in rows], ["/main", "/other"])
+
+    def test_a_file_linked_into_two_targets_is_counted_once_and_only_when_both_go(self):
+        first = self.primary / "target" / "debug" / "shared"
+        second = self.linked / "target" / "debug" / "shared"
+        first.parent.mkdir(parents=True)
+        second.parent.mkdir(parents=True)
+        first.write_bytes(b"x" * 16384)
+        os.link(first, second)
+        blocks = report.size_cell(first.stat().st_blocks * 512, estimated=True).strip()
+        replies = {(str(self.primary / "target"), "--time", True): candidates(first),
+                   (str(self.linked / "target"), "--time", True): candidates(second)}
+        code, out, _ = self.sweep("--dry-run", cargo=FakeCargoSweep(replies))
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, rf"Artifacts older than 14 days +{re.escape(blocks)}\n")
+        self.assertRegex(out, rf"Estimated reclaim +{re.escape(blocks)}\n")
+        del replies[(str(self.linked / "target"), "--time", True)]
+        code, out, _ = self.sweep("--dry-run", cargo=FakeCargoSweep(replies))
+        self.assertEqual(code, 0, out)
+        self.assertIn("Expected to reclaim:\n  None\n", out)
+        self.assertIn("  Artifacts older than 14 days\n", out.split("No savings expected:\n")[1])
+
+    def test_a_checkout_removed_after_discovery_is_left_alone_and_reported(self):
+        def remove_linked(arguments):
+            if self.linked.exists():
+                shutil.rmtree(self.linked)
+        cargo = FakeCargoSweep(after=remove_linked)
+        code, out, _ = self.sweep(cargo=cargo, cwd=self.primary)
+        self.assertEqual(code, 1, out)
+        linked = str(self.linked / "target")
+        self.assertEqual([call[2] for call in cargo.calls], [str(self.primary / "target")] * 3)
+        self.assertIn(f"[skip] {linked}: the checkout that uses this target no longer exists; left in place", out)
+        self.assertIn(f"Sweep finished, but these parts were left unassessed:\n  {self.linked}", out)
+
+    def test_stale_targets_respect_the_depth_boundary_overlaps_and_uncertainty(self):
+        write(self.cache / "CACHEDIR.TAG", "# created by cargo\n")     # depth 1: the search location itself
+        two = cargo_output(self.cache / "two")                          # depth 2
+        three = cargo_output(self.cache / "group" / "three")            # depth 3
+        deep = cargo_output(self.cache / "a" / "b" / "deep")            # depth 4
+        wrap = cargo_output(self.cache / "wrap")                        # contains a configured target
+        (wrap / "inner").mkdir()
+        self.configure(self.linked, wrap / "inner")
+        outer = self.cache / "outer"                                    # a configured target holding a candidate
+        inside = cargo_output(outer / "inside")
+        self.configure(self.primary, outer)
+        guarded = cargo_output(self.cache / "guarded")                  # a safety check cannot complete
+        (guarded / "sealed").mkdir()
+        self.age(self.cache)
+        (guarded / "sealed").chmod(0)
+        self.addCleanup((guarded / "sealed").chmod, 0o755)
+
+        code, out, _ = self.sweep("--dry-run")
+        self.assertEqual(code, 1, out)
+        section = out.split(f"{report.ORPHANS}:\n")[1]
+        found = [line.split()[0] for line in section.splitlines() if line.startswith(f"  {self.cache}")]
+        self.assertEqual(found, [str(three), str(two)])
+        self.assertIn(f"Kept {wrap}: overlaps the protected path {wrap / 'inner'}", section)
+        self.assertIn(f"Kept {inside}: overlaps the protected path {outer}", section)
+        self.assertIn(f"Kept {guarded}: cannot confirm it is safe to remove", section)
+        self.assertNotIn(str(deep), out)
+        self.assertIn(f"Estimate incomplete for {guarded} ({report.ORPHANS})", out)
+
+        # Naming one checkout still protects the other checkout's configured target.
+        code, out, _ = self.sweep("--dry-run", str(self.linked), cwd=self.root)
+        self.assertIn(f"Kept {inside}: overlaps the protected path {outer}", out)
+
+        code, out, _ = self.sweep()
+        self.assertEqual(code, 1, out)
+        self.assertEqual((two.exists(), three.exists()), (False, False))
+        self.assertTrue(all(path.exists() for path in (deep, wrap / "inner", inside, guarded / "sealed")))
+        self.assertIn(f"[orphan] {guarded} left in place: cannot confirm it is safe to remove", out)
+        self.assertIn(f"Sweep finished, but these parts were left unassessed:\n  {guarded}", out)
 
     def test_an_earlier_owner_reclaim_raises_a_later_target_to_the_roomy_cap(self):
         stale = self.primary / "target" / "debug" / "old"
@@ -1243,12 +1684,7 @@ class EngineTests(ScopeFixture):
                     self.assertTrue(cache.exists())
 
     def test_stale_external_targets_are_removed_once_and_protected_ones_kept(self):
-        def tagged(path):
-            write(path / "CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n"
-                                         "# This file is a cache directory tag created by cargo.\n")
-            write(path / "debug" / "deps" / "artifact", "x" * 4096)
-            return path
-
+        tagged = cargo_output
         old = tagged(self.cache / "old")
         fresh = tagged(self.cache / "fresh")
         configured = tagged(self.cache / "configured")
@@ -1396,4 +1832,6 @@ REAL_REMOVE = report.remove_paths
 
 
 if __name__ == "__main__":
-    unittest.main()
+    outcome = unittest.main(exit=False).result
+    print(f"sweep fixtures: Unix adapter ({sys.platform}, Python {sys.version.split()[0]})")
+    sys.exit(0 if outcome.wasSuccessful() else 1)
