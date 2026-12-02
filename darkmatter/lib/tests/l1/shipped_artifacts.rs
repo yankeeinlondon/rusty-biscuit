@@ -440,8 +440,11 @@ fn a_custom_shipped_sources_under_darkmatter_s_paths_is_parsed_not_served() {
     assert!(shipped::registry().named_types().is_some(), "the process artifact is accepted");
     let custom = ShippedSources::new("darkmatter:", "darkmatter/schemas/partials", DOCUMENTS).with_prepared(&shipped::NAMED_TYPES);
     let resolved = simplified_schema::resolve::prepare_embedded_schema("host/main.yaml", DOCUMENTS, custom).expect("resolves");
+    // `t` stores its object once; the stored body is the custom text's.
     let member = resolved.json_schema["properties"]["t"].to_string();
-    assert!(member.contains("\"string\"") && !member.contains("\"integer\""), "the custom text typed `t`: {member}");
+    assert!(member.contains("\"#/$defs/timing\""), "`t` references the stored type: {member}");
+    let body = resolved.json_schema["$defs"]["timing"].to_string();
+    assert!(body.contains("\"string\"") && !body.contains("\"integer\""), "the custom text typed `t`: {body}");
 }
 
 // ── Payload record validators ───────────────────────────────────────────────

@@ -298,6 +298,8 @@ fn bundle(validation: &YamlValidation) -> SchemaBundle {
         extension_dependencies: Vec::new(),
         extension_definitions: Vec::new(),
         templated: false,
+        // A whole YAML document's hover reads the ordinary view.
+        presentation: None,
     }
 }
 

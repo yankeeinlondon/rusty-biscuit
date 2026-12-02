@@ -51,3 +51,38 @@ pub(crate) fn git(root: &Path, args: &[&str]) {
         .expect("git must be runnable");
     assert!(status.success(), "git {args:?} failed in {}", root.display());
 }
+
+/// `node` with every local `$ref` into `root` replaced by its target (and the
+/// ref's sibling keywords kept beside it), recursively, so a test can read a
+/// structured named type at its use site although the schema stores it once
+/// in the root `$defs`. A ref back into a target already being opened stays
+/// a ref.
+pub(crate) fn open_refs(root: &serde_json::Value, node: &serde_json::Value) -> serde_json::Value {
+    open_refs_within(root, node, &mut Vec::new())
+}
+
+fn open_refs_within(root: &serde_json::Value, node: &serde_json::Value, opening: &mut Vec<String>) -> serde_json::Value {
+    use serde_json::Value;
+    match node {
+        Value::Object(map) => {
+            if let Some(target) = map.get("$ref").and_then(Value::as_str)
+                && let Some(pointer) = target.strip_prefix('#')
+                && !opening.iter().any(|open| open == target)
+            {
+                let referenced = root.pointer(pointer).unwrap_or_else(|| panic!("dangling $ref {target}"));
+                opening.push(target.to_string());
+                let mut opened = open_refs_within(root, referenced, opening);
+                opening.pop();
+                if let Value::Object(opened_map) = &mut opened {
+                    for (key, value) in map.iter().filter(|(key, _)| key.as_str() != "$ref") {
+                        opened_map.insert(key.clone(), open_refs_within(root, value, opening));
+                    }
+                }
+                return opened;
+            }
+            Value::Object(map.iter().map(|(key, value)| (key.clone(), open_refs_within(root, value, opening))).collect())
+        }
+        Value::Array(items) => Value::Array(items.iter().map(|item| open_refs_within(root, item, opening)).collect()),
+        other => other.clone(),
+    }
+}

@@ -306,18 +306,21 @@ fn unknown_names_and_long_acyclic_chains_keep_their_errors() {
 
 // ── Storage, keys, and namespaces ─────────────────────────────────────────
 
+/// The alias is not cyclic, but it names a structured type, so it is stored
+/// once as a reference to the cyclic `node` it aliases.
 #[test]
-fn an_acyclic_alias_into_a_cycle_inlines_to_a_reference() {
+fn an_acyclic_alias_into_a_cycle_is_stored_as_a_reference() {
     let dir = TempDir::new().expect("tempdir");
     let resolved = resolve_inline(
         dir.path(),
         "node: \"{ kids: node[] }\"\ntree: node -> A tree\nroot: tree(required)\n",
     )
     .expect("alias into a cycle resolves");
-    assert_eq!(resolved.definitions.len(), 1, "the alias is not cyclic");
+    assert_eq!(resolved.definitions.len(), 2, "the cycle and the alias are each stored once");
+    assert_eq!(definition_body(&resolved, "tree"), &json!({"$ref": "#/$defs/node"}));
     assert_eq!(
         resolved.json_schema["properties"]["root"],
-        json!({"$ref": "#/$defs/node", "description": "A tree"})
+        json!({"$ref": "#/$defs/tree", "description": "A tree"})
     );
     assert!(resolved.json_schema["required"].as_array().unwrap().contains(&json!("root")));
 }
@@ -376,10 +379,12 @@ fn root_union_arms_are_separate_namespaces_with_definitions_at_the_union_root() 
     assert!(!validator.is_valid(&json!({"kind": "b", "item": {"b_child": [{"a_child": []}]}})));
 }
 
+/// Only cyclic and structured named types are stored; a scalar one is
+/// copied into each use.
 #[test]
 fn an_acyclic_schema_lowers_with_no_definitions() {
     let dir = TempDir::new().expect("tempdir");
-    let resolved = resolve_inline(dir.path(), "base: \"{ x: string }\"\np: base[]\n").expect("resolves");
+    let resolved = resolve_inline(dir.path(), "base: string(min(1))\np: base[]\n").expect("resolves");
     assert!(resolved.definitions.is_empty());
     assert!(resolved.json_schema.get("$defs").is_none());
 }
@@ -575,13 +580,19 @@ fn a_referenced_definition_takes_every_declaration_shape_from_a_recursive_contro
     assert!(control_validator.is_valid(&json!({"p": {"children": [{"children": []}]}})));
     assert!(!control_validator.is_valid(&json!({"p": {"children": [{"children": [1]}]}})));
 
-    for (cell, text, accepts, rejects) in [
-        ("explicit null is the null type", "kind: schema\ntypes:\n  item: null\n", json!({"p": null}), json!({"p": {}})),
-        ("an empty mapping is an empty object", "kind: schema\ntypes:\n  item: {}\n", json!({"p": {}}), json!({"p": {"x": 1}})),
+    // Neither cell recurses: the null type is copied into its use, and the
+    // empty object, being structured, is stored once without a cycle.
+    for (cell, text, stored, accepts, rejects) in [
+        ("explicit null is the null type", "kind: schema\ntypes:\n  item: null\n", 0, json!({"p": null}), json!({"p": {}})),
+        ("an empty mapping is an empty object", "kind: schema\ntypes:\n  item: {}\n", 1, json!({"p": {}}), json!({"p": {"x": 1}})),
     ] {
         std::fs::write(&types, text).unwrap();
         let resolved = resolve_inline(dir.path(), schema).unwrap_or_else(|error| panic!("{cell}: {error:?}"));
-        assert!(resolved.definitions.is_empty(), "{cell}");
+        assert_eq!(resolved.definitions.len(), stored, "{cell}");
+        assert!(
+            !serde_json::to_string(&resolved.json_schema["$defs"]).unwrap().contains("$ref"),
+            "{cell}: no stored body refers back to a definition"
+        );
         let cell_validator = validator(&resolved);
         assert!(cell_validator.is_valid(&accepts), "{cell}");
         assert!(!cell_validator.is_valid(&rejects), "{cell}");

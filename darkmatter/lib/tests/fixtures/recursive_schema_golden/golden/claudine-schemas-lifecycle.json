@@ -69,34 +69,7 @@
                 "$ref": "#/$defs/bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  },
-                  "then": {
-                    "$ref": "#/$defs/stack-2",
-                    "description": "the actions to run when the condition holds"
-                  },
-                  "else": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/stack-2"
-                      }
-                    ],
-                    "description": "the actions to run when it does not"
-                  }
-                },
-                "required": [
-                  "when",
-                  "then"
-                ]
+                "$ref": "#/$defs/conditional-1"
               },
               {
                 "enum": [
@@ -143,34 +116,7 @@
           "$ref": "#/$defs/bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression",
-              "description": "the condition choosing then or else"
-            },
-            "then": {
-              "$ref": "#/$defs/stack-2",
-              "description": "the actions to run when the condition holds"
-            },
-            "else": {
-              "anyOf": [
-                {
-                  "type": "null"
-                },
-                {
-                  "$ref": "#/$defs/stack-2"
-                }
-              ],
-              "description": "the actions to run when it does not"
-            }
-          },
-          "required": [
-            "when",
-            "then"
-          ]
+          "$ref": "#/$defs/conditional-1"
         },
         {
           "enum": [
@@ -252,34 +198,7 @@
                 "$ref": "#/$defs/bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  },
-                  "then": {
-                    "$ref": "#/$defs/stack-3",
-                    "description": "the actions to run when the condition holds"
-                  },
-                  "else": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/stack-3"
-                      }
-                    ],
-                    "description": "the actions to run when it does not"
-                  }
-                },
-                "required": [
-                  "when",
-                  "then"
-                ]
+                "$ref": "#/$defs/conditional-2"
               },
               {
                 "enum": [
@@ -326,34 +245,7 @@
           "$ref": "#/$defs/bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression",
-              "description": "the condition choosing then or else"
-            },
-            "then": {
-              "$ref": "#/$defs/stack-3",
-              "description": "the actions to run when the condition holds"
-            },
-            "else": {
-              "anyOf": [
-                {
-                  "type": "null"
-                },
-                {
-                  "$ref": "#/$defs/stack-3"
-                }
-              ],
-              "description": "the actions to run when it does not"
-            }
-          },
-          "required": [
-            "when",
-            "then"
-          ]
+          "$ref": "#/$defs/conditional-2"
         },
         {
           "enum": [
@@ -435,34 +327,7 @@
                 "$ref": "#/$defs/bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  },
-                  "then": {
-                    "$ref": "#/$defs/loose-body",
-                    "description": "the actions to run when the condition holds"
-                  },
-                  "else": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/loose-body"
-                      }
-                    ],
-                    "description": "the actions to run when it does not"
-                  }
-                },
-                "required": [
-                  "when",
-                  "then"
-                ]
+                "$ref": "#/$defs/conditional-3"
               },
               {
                 "enum": [
@@ -509,34 +374,7 @@
           "$ref": "#/$defs/bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression",
-              "description": "the condition choosing then or else"
-            },
-            "then": {
-              "$ref": "#/$defs/loose-body",
-              "description": "the actions to run when the condition holds"
-            },
-            "else": {
-              "anyOf": [
-                {
-                  "type": "null"
-                },
-                {
-                  "$ref": "#/$defs/loose-body"
-                }
-              ],
-              "description": "the actions to run when it does not"
-            }
-          },
-          "required": [
-            "when",
-            "then"
-          ]
+          "$ref": "#/$defs/conditional-3"
         },
         {
           "enum": [
@@ -615,34 +453,7 @@
                 "$ref": "#/$defs/initialize-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  },
-                  "then": {
-                    "$ref": "#/$defs/initialize-stack-2",
-                    "description": "the actions to run when the condition holds"
-                  },
-                  "else": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/initialize-stack-2"
-                      }
-                    ],
-                    "description": "the actions to run when it does not"
-                  }
-                },
-                "required": [
-                  "when",
-                  "then"
-                ]
+                "$ref": "#/$defs/initialize-conditional-1"
               },
               {
                 "enum": [
@@ -686,34 +497,7 @@
           "$ref": "#/$defs/initialize-bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression",
-              "description": "the condition choosing then or else"
-            },
-            "then": {
-              "$ref": "#/$defs/initialize-stack-2",
-              "description": "the actions to run when the condition holds"
-            },
-            "else": {
-              "anyOf": [
-                {
-                  "type": "null"
-                },
-                {
-                  "$ref": "#/$defs/initialize-stack-2"
-                }
-              ],
-              "description": "the actions to run when it does not"
-            }
-          },
-          "required": [
-            "when",
-            "then"
-          ]
+          "$ref": "#/$defs/initialize-conditional-1"
         },
         {
           "enum": [
@@ -792,34 +576,7 @@
                 "$ref": "#/$defs/initialize-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  },
-                  "then": {
-                    "$ref": "#/$defs/initialize-stack-3",
-                    "description": "the actions to run when the condition holds"
-                  },
-                  "else": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/initialize-stack-3"
-                      }
-                    ],
-                    "description": "the actions to run when it does not"
-                  }
-                },
-                "required": [
-                  "when",
-                  "then"
-                ]
+                "$ref": "#/$defs/initialize-conditional-2"
               },
               {
                 "enum": [
@@ -863,34 +620,7 @@
           "$ref": "#/$defs/initialize-bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression",
-              "description": "the condition choosing then or else"
-            },
-            "then": {
-              "$ref": "#/$defs/initialize-stack-3",
-              "description": "the actions to run when the condition holds"
-            },
-            "else": {
-              "anyOf": [
-                {
-                  "type": "null"
-                },
-                {
-                  "$ref": "#/$defs/initialize-stack-3"
-                }
-              ],
-              "description": "the actions to run when it does not"
-            }
-          },
-          "required": [
-            "when",
-            "then"
-          ]
+          "$ref": "#/$defs/initialize-conditional-2"
         },
         {
           "enum": [
@@ -969,34 +699,7 @@
                 "$ref": "#/$defs/initialize-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  },
-                  "then": {
-                    "$ref": "#/$defs/loose-body",
-                    "description": "the actions to run when the condition holds"
-                  },
-                  "else": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/loose-body"
-                      }
-                    ],
-                    "description": "the actions to run when it does not"
-                  }
-                },
-                "required": [
-                  "when",
-                  "then"
-                ]
+                "$ref": "#/$defs/initialize-conditional-3"
               },
               {
                 "enum": [
@@ -1040,34 +743,7 @@
           "$ref": "#/$defs/initialize-bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression",
-              "description": "the condition choosing then or else"
-            },
-            "then": {
-              "$ref": "#/$defs/loose-body",
-              "description": "the actions to run when the condition holds"
-            },
-            "else": {
-              "anyOf": [
-                {
-                  "type": "null"
-                },
-                {
-                  "$ref": "#/$defs/loose-body"
-                }
-              ],
-              "description": "the actions to run when it does not"
-            }
-          },
-          "required": [
-            "when",
-            "then"
-          ]
+          "$ref": "#/$defs/initialize-conditional-3"
         },
         {
           "enum": [
@@ -1295,75 +971,7 @@
                   "type": "null"
                 },
                 {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/flow"
-                      },
-                      {
-                        "$ref": "#/$defs/shell"
-                      },
-                      {
-                        "$ref": "#/$defs/expression"
-                      },
-                      {
-                        "$ref": "#/$defs/bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression",
-                            "description": "the condition choosing then or else"
-                          },
-                          "then": {
-                            "$ref": "#/$defs/stack-2",
-                            "description": "the actions to run when the condition holds"
-                          },
-                          "else": {
-                            "anyOf": [
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "$ref": "#/$defs/stack-2"
-                              }
-                            ],
-                            "description": "the actions to run when it does not"
-                          }
-                        },
-                        "required": [
-                          "when",
-                          "then"
-                        ]
-                      },
-                      {
-                        "enum": [
-                          "stop",
-                          "skip",
-                          "error",
-                          "retry",
-                          "break",
-                          "and",
-                          "or",
-                          "branch_exists_on_remote",
-                          "ipv4",
-                          "ipv6",
-                          "remote_vendor"
-                        ],
-                        "description": "a zero-argument verb written as a bare list item"
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/bundle"
+                  "$ref": "#/$defs/stack"
                 }
               ],
               "description": "the lifecycle stack run after each iteration; never beside loose verb keys"
@@ -2067,254 +1675,7 @@
                 "$ref": "#/$defs/cancelled-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression"
-                  }
-                },
-                "patternProperties": {
-                  "^(?!(?:when)$)(?:then|else)$": {
-                    "anyOf": [
-                      {
-                        "type": "array",
-                        "items": {
-                          "anyOf": [
-                            {
-                              "$ref": "#/$defs/communicate"
-                            },
-                            {
-                              "$ref": "#/$defs/cancelled-stop"
-                            },
-                            {
-                              "$ref": "#/$defs/shell"
-                            },
-                            {
-                              "$ref": "#/$defs/expression"
-                            },
-                            {
-                              "$ref": "#/$defs/cancelled-bundle"
-                            },
-                            {
-                              "type": "object",
-                              "additionalProperties": false,
-                              "properties": {
-                                "when": {
-                                  "type": "string",
-                                  "format": "darkmatter-expression"
-                                }
-                              },
-                              "patternProperties": {
-                                "^(?!(?:when)$)(?:then|else)$": {
-                                  "anyOf": [
-                                    {
-                                      "type": "array",
-                                      "items": {
-                                        "anyOf": [
-                                          {
-                                            "$ref": "#/$defs/communicate"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/cancelled-stop"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/shell"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/expression"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/cancelled-bundle"
-                                          },
-                                          {
-                                            "type": "object",
-                                            "additionalProperties": false,
-                                            "properties": {
-                                              "when": {
-                                                "type": "string",
-                                                "format": "darkmatter-expression"
-                                              }
-                                            },
-                                            "patternProperties": {
-                                              "^(?!(?:when)$)(?:then|else)$": {
-                                                "anyOf": [
-                                                  {
-                                                    "type": "array",
-                                                    "items": {
-                                                      "anyOf": [
-                                                        {
-                                                          "$ref": "#/$defs/communicate"
-                                                        },
-                                                        {
-                                                          "$ref": "#/$defs/cancelled-stop"
-                                                        },
-                                                        {
-                                                          "$ref": "#/$defs/shell"
-                                                        },
-                                                        {
-                                                          "$ref": "#/$defs/expression"
-                                                        },
-                                                        {
-                                                          "$ref": "#/$defs/cancelled-bundle"
-                                                        },
-                                                        {
-                                                          "type": "object",
-                                                          "additionalProperties": false,
-                                                          "properties": {
-                                                            "when": {
-                                                              "type": "string",
-                                                              "format": "darkmatter-expression"
-                                                            }
-                                                          },
-                                                          "patternProperties": {
-                                                            "^(?!(?:when)$)(?:then|else)$": {
-                                                              "anyOf": [
-                                                                {
-                                                                  "type": "array",
-                                                                  "items": {
-                                                                    "anyOf": [
-                                                                      {
-                                                                        "$ref": "#/$defs/communicate"
-                                                                      },
-                                                                      {
-                                                                        "$ref": "#/$defs/cancelled-stop"
-                                                                      },
-                                                                      {
-                                                                        "$ref": "#/$defs/shell"
-                                                                      },
-                                                                      {
-                                                                        "$ref": "#/$defs/expression"
-                                                                      },
-                                                                      {
-                                                                        "$ref": "#/$defs/cancelled-bundle"
-                                                                      },
-                                                                      {
-                                                                        "type": "object",
-                                                                        "additionalProperties": false,
-                                                                        "properties": {
-                                                                          "when": {
-                                                                            "type": "string",
-                                                                            "format": "darkmatter-expression"
-                                                                          }
-                                                                        },
-                                                                        "patternProperties": {
-                                                                          "^(?!(?:when)$)(?:then|else)$": {
-                                                                            "anyOf": [
-                                                                              {
-                                                                                "type": "array",
-                                                                                "items": {
-                                                                                  "anyOf": [
-                                                                                    {
-                                                                                      "$ref": "#/$defs/communicate"
-                                                                                    },
-                                                                                    {
-                                                                                      "$ref": "#/$defs/cancelled-stop"
-                                                                                    },
-                                                                                    {
-                                                                                      "$ref": "#/$defs/shell"
-                                                                                    },
-                                                                                    {
-                                                                                      "$ref": "#/$defs/expression"
-                                                                                    },
-                                                                                    {
-                                                                                      "$ref": "#/$defs/cancelled-bundle"
-                                                                                    },
-                                                                                    {
-                                                                                      "enum": [
-                                                                                        "stop"
-                                                                                      ]
-                                                                                    }
-                                                                                  ]
-                                                                                }
-                                                                              },
-                                                                              {
-                                                                                "$ref": "#/$defs/cancelled-bundle"
-                                                                              }
-                                                                            ]
-                                                                          }
-                                                                        },
-                                                                        "required": [
-                                                                          "when"
-                                                                        ],
-                                                                        "minProperties": 2
-                                                                      },
-                                                                      {
-                                                                        "enum": [
-                                                                          "stop"
-                                                                        ]
-                                                                      }
-                                                                    ]
-                                                                  }
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/cancelled-bundle"
-                                                                }
-                                                              ]
-                                                            }
-                                                          },
-                                                          "required": [
-                                                            "when"
-                                                          ],
-                                                          "minProperties": 2
-                                                        },
-                                                        {
-                                                          "enum": [
-                                                            "stop"
-                                                          ]
-                                                        }
-                                                      ]
-                                                    }
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/cancelled-bundle"
-                                                  }
-                                                ]
-                                              }
-                                            },
-                                            "required": [
-                                              "when"
-                                            ],
-                                            "minProperties": 2
-                                          },
-                                          {
-                                            "enum": [
-                                              "stop"
-                                            ]
-                                          }
-                                        ]
-                                      }
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-bundle"
-                                    }
-                                  ]
-                                }
-                              },
-                              "required": [
-                                "when"
-                              ],
-                              "minProperties": 2
-                            },
-                            {
-                              "enum": [
-                                "stop"
-                              ]
-                            }
-                          ]
-                        }
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-bundle"
-                      }
-                    ]
-                  }
-                },
-                "required": [
-                  "when"
-                ],
-                "minProperties": 2
+                "$ref": "#/$defs/cancelled-conditional-1"
               },
               {
                 "enum": [
@@ -2350,254 +1711,7 @@
           "$ref": "#/$defs/cancelled-bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression"
-            }
-          },
-          "patternProperties": {
-            "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-stop"
-                      },
-                      {
-                        "$ref": "#/$defs/shell"
-                      },
-                      {
-                        "$ref": "#/$defs/expression"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression"
-                          }
-                        },
-                        "patternProperties": {
-                          "^(?!(?:when)$)(?:then|else)$": {
-                            "anyOf": [
-                              {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "$ref": "#/$defs/communicate"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-stop"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/shell"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/expression"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-bundle"
-                                    },
-                                    {
-                                      "type": "object",
-                                      "additionalProperties": false,
-                                      "properties": {
-                                        "when": {
-                                          "type": "string",
-                                          "format": "darkmatter-expression"
-                                        }
-                                      },
-                                      "patternProperties": {
-                                        "^(?!(?:when)$)(?:then|else)$": {
-                                          "anyOf": [
-                                            {
-                                              "type": "array",
-                                              "items": {
-                                                "anyOf": [
-                                                  {
-                                                    "$ref": "#/$defs/communicate"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/cancelled-stop"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/shell"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/expression"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/cancelled-bundle"
-                                                  },
-                                                  {
-                                                    "type": "object",
-                                                    "additionalProperties": false,
-                                                    "properties": {
-                                                      "when": {
-                                                        "type": "string",
-                                                        "format": "darkmatter-expression"
-                                                      }
-                                                    },
-                                                    "patternProperties": {
-                                                      "^(?!(?:when)$)(?:then|else)$": {
-                                                        "anyOf": [
-                                                          {
-                                                            "type": "array",
-                                                            "items": {
-                                                              "anyOf": [
-                                                                {
-                                                                  "$ref": "#/$defs/communicate"
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/cancelled-stop"
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/shell"
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/expression"
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/cancelled-bundle"
-                                                                },
-                                                                {
-                                                                  "type": "object",
-                                                                  "additionalProperties": false,
-                                                                  "properties": {
-                                                                    "when": {
-                                                                      "type": "string",
-                                                                      "format": "darkmatter-expression"
-                                                                    }
-                                                                  },
-                                                                  "patternProperties": {
-                                                                    "^(?!(?:when)$)(?:then|else)$": {
-                                                                      "anyOf": [
-                                                                        {
-                                                                          "type": "array",
-                                                                          "items": {
-                                                                            "anyOf": [
-                                                                              {
-                                                                                "$ref": "#/$defs/communicate"
-                                                                              },
-                                                                              {
-                                                                                "$ref": "#/$defs/cancelled-stop"
-                                                                              },
-                                                                              {
-                                                                                "$ref": "#/$defs/shell"
-                                                                              },
-                                                                              {
-                                                                                "$ref": "#/$defs/expression"
-                                                                              },
-                                                                              {
-                                                                                "$ref": "#/$defs/cancelled-bundle"
-                                                                              },
-                                                                              {
-                                                                                "enum": [
-                                                                                  "stop"
-                                                                                ]
-                                                                              }
-                                                                            ]
-                                                                          }
-                                                                        },
-                                                                        {
-                                                                          "$ref": "#/$defs/cancelled-bundle"
-                                                                        }
-                                                                      ]
-                                                                    }
-                                                                  },
-                                                                  "required": [
-                                                                    "when"
-                                                                  ],
-                                                                  "minProperties": 2
-                                                                },
-                                                                {
-                                                                  "enum": [
-                                                                    "stop"
-                                                                  ]
-                                                                }
-                                                              ]
-                                                            }
-                                                          },
-                                                          {
-                                                            "$ref": "#/$defs/cancelled-bundle"
-                                                          }
-                                                        ]
-                                                      }
-                                                    },
-                                                    "required": [
-                                                      "when"
-                                                    ],
-                                                    "minProperties": 2
-                                                  },
-                                                  {
-                                                    "enum": [
-                                                      "stop"
-                                                    ]
-                                                  }
-                                                ]
-                                              }
-                                            },
-                                            {
-                                              "$ref": "#/$defs/cancelled-bundle"
-                                            }
-                                          ]
-                                        }
-                                      },
-                                      "required": [
-                                        "when"
-                                      ],
-                                      "minProperties": 2
-                                    },
-                                    {
-                                      "enum": [
-                                        "stop"
-                                      ]
-                                    }
-                                  ]
-                                }
-                              },
-                              {
-                                "$ref": "#/$defs/cancelled-bundle"
-                              }
-                            ]
-                          }
-                        },
-                        "required": [
-                          "when"
-                        ],
-                        "minProperties": 2
-                      },
-                      {
-                        "enum": [
-                          "stop"
-                        ]
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/cancelled-bundle"
-                }
-              ]
-            }
-          },
-          "required": [
-            "when"
-          ],
-          "minProperties": 2
+          "$ref": "#/$defs/cancelled-conditional-1"
         },
         {
           "enum": [
@@ -2622,238 +1736,7 @@
           },
           "patternProperties": {
             "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-stop"
-                      },
-                      {
-                        "$ref": "#/$defs/shell"
-                      },
-                      {
-                        "$ref": "#/$defs/expression"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression"
-                          }
-                        },
-                        "patternProperties": {
-                          "^(?!(?:when)$)(?:then|else)$": {
-                            "anyOf": [
-                              {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "$ref": "#/$defs/communicate"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-stop"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/shell"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/expression"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-bundle"
-                                    },
-                                    {
-                                      "type": "object",
-                                      "additionalProperties": false,
-                                      "properties": {
-                                        "when": {
-                                          "type": "string",
-                                          "format": "darkmatter-expression"
-                                        }
-                                      },
-                                      "patternProperties": {
-                                        "^(?!(?:when)$)(?:then|else)$": {
-                                          "anyOf": [
-                                            {
-                                              "type": "array",
-                                              "items": {
-                                                "anyOf": [
-                                                  {
-                                                    "$ref": "#/$defs/communicate"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/cancelled-stop"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/shell"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/expression"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/cancelled-bundle"
-                                                  },
-                                                  {
-                                                    "type": "object",
-                                                    "additionalProperties": false,
-                                                    "properties": {
-                                                      "when": {
-                                                        "type": "string",
-                                                        "format": "darkmatter-expression"
-                                                      }
-                                                    },
-                                                    "patternProperties": {
-                                                      "^(?!(?:when)$)(?:then|else)$": {
-                                                        "anyOf": [
-                                                          {
-                                                            "type": "array",
-                                                            "items": {
-                                                              "anyOf": [
-                                                                {
-                                                                  "$ref": "#/$defs/communicate"
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/cancelled-stop"
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/shell"
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/expression"
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/cancelled-bundle"
-                                                                },
-                                                                {
-                                                                  "type": "object",
-                                                                  "additionalProperties": false,
-                                                                  "properties": {
-                                                                    "when": {
-                                                                      "type": "string",
-                                                                      "format": "darkmatter-expression"
-                                                                    }
-                                                                  },
-                                                                  "patternProperties": {
-                                                                    "^(?!(?:when)$)(?:then|else)$": {
-                                                                      "anyOf": [
-                                                                        {
-                                                                          "type": "array",
-                                                                          "items": {
-                                                                            "anyOf": [
-                                                                              {
-                                                                                "$ref": "#/$defs/communicate"
-                                                                              },
-                                                                              {
-                                                                                "$ref": "#/$defs/cancelled-stop"
-                                                                              },
-                                                                              {
-                                                                                "$ref": "#/$defs/shell"
-                                                                              },
-                                                                              {
-                                                                                "$ref": "#/$defs/expression"
-                                                                              },
-                                                                              {
-                                                                                "$ref": "#/$defs/cancelled-bundle"
-                                                                              },
-                                                                              {
-                                                                                "enum": [
-                                                                                  "stop"
-                                                                                ]
-                                                                              }
-                                                                            ]
-                                                                          }
-                                                                        },
-                                                                        {
-                                                                          "$ref": "#/$defs/cancelled-bundle"
-                                                                        }
-                                                                      ]
-                                                                    }
-                                                                  },
-                                                                  "required": [
-                                                                    "when"
-                                                                  ],
-                                                                  "minProperties": 2
-                                                                },
-                                                                {
-                                                                  "enum": [
-                                                                    "stop"
-                                                                  ]
-                                                                }
-                                                              ]
-                                                            }
-                                                          },
-                                                          {
-                                                            "$ref": "#/$defs/cancelled-bundle"
-                                                          }
-                                                        ]
-                                                      }
-                                                    },
-                                                    "required": [
-                                                      "when"
-                                                    ],
-                                                    "minProperties": 2
-                                                  },
-                                                  {
-                                                    "enum": [
-                                                      "stop"
-                                                    ]
-                                                  }
-                                                ]
-                                              }
-                                            },
-                                            {
-                                              "$ref": "#/$defs/cancelled-bundle"
-                                            }
-                                          ]
-                                        }
-                                      },
-                                      "required": [
-                                        "when"
-                                      ],
-                                      "minProperties": 2
-                                    },
-                                    {
-                                      "enum": [
-                                        "stop"
-                                      ]
-                                    }
-                                  ]
-                                }
-                              },
-                              {
-                                "$ref": "#/$defs/cancelled-bundle"
-                              }
-                            ]
-                          }
-                        },
-                        "required": [
-                          "when"
-                        ],
-                        "minProperties": 2
-                      },
-                      {
-                        "enum": [
-                          "stop"
-                        ]
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/cancelled-bundle"
-                }
-              ]
+              "$ref": "#/$defs/cancelled-stack-2"
             }
           },
           "required": [
@@ -2888,204 +1771,7 @@
                 "$ref": "#/$defs/cancelled-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression"
-                  }
-                },
-                "patternProperties": {
-                  "^(?!(?:when)$)(?:then|else)$": {
-                    "anyOf": [
-                      {
-                        "type": "array",
-                        "items": {
-                          "anyOf": [
-                            {
-                              "$ref": "#/$defs/communicate"
-                            },
-                            {
-                              "$ref": "#/$defs/cancelled-stop"
-                            },
-                            {
-                              "$ref": "#/$defs/shell"
-                            },
-                            {
-                              "$ref": "#/$defs/expression"
-                            },
-                            {
-                              "$ref": "#/$defs/cancelled-bundle"
-                            },
-                            {
-                              "type": "object",
-                              "additionalProperties": false,
-                              "properties": {
-                                "when": {
-                                  "type": "string",
-                                  "format": "darkmatter-expression"
-                                }
-                              },
-                              "patternProperties": {
-                                "^(?!(?:when)$)(?:then|else)$": {
-                                  "anyOf": [
-                                    {
-                                      "type": "array",
-                                      "items": {
-                                        "anyOf": [
-                                          {
-                                            "$ref": "#/$defs/communicate"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/cancelled-stop"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/shell"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/expression"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/cancelled-bundle"
-                                          },
-                                          {
-                                            "type": "object",
-                                            "additionalProperties": false,
-                                            "properties": {
-                                              "when": {
-                                                "type": "string",
-                                                "format": "darkmatter-expression"
-                                              }
-                                            },
-                                            "patternProperties": {
-                                              "^(?!(?:when)$)(?:then|else)$": {
-                                                "anyOf": [
-                                                  {
-                                                    "type": "array",
-                                                    "items": {
-                                                      "anyOf": [
-                                                        {
-                                                          "$ref": "#/$defs/communicate"
-                                                        },
-                                                        {
-                                                          "$ref": "#/$defs/cancelled-stop"
-                                                        },
-                                                        {
-                                                          "$ref": "#/$defs/shell"
-                                                        },
-                                                        {
-                                                          "$ref": "#/$defs/expression"
-                                                        },
-                                                        {
-                                                          "$ref": "#/$defs/cancelled-bundle"
-                                                        },
-                                                        {
-                                                          "type": "object",
-                                                          "additionalProperties": false,
-                                                          "properties": {
-                                                            "when": {
-                                                              "type": "string",
-                                                              "format": "darkmatter-expression"
-                                                            }
-                                                          },
-                                                          "patternProperties": {
-                                                            "^(?!(?:when)$)(?:then|else)$": {
-                                                              "anyOf": [
-                                                                {
-                                                                  "type": "array",
-                                                                  "items": {
-                                                                    "anyOf": [
-                                                                      {
-                                                                        "$ref": "#/$defs/communicate"
-                                                                      },
-                                                                      {
-                                                                        "$ref": "#/$defs/cancelled-stop"
-                                                                      },
-                                                                      {
-                                                                        "$ref": "#/$defs/shell"
-                                                                      },
-                                                                      {
-                                                                        "$ref": "#/$defs/expression"
-                                                                      },
-                                                                      {
-                                                                        "$ref": "#/$defs/cancelled-bundle"
-                                                                      },
-                                                                      {
-                                                                        "enum": [
-                                                                          "stop"
-                                                                        ]
-                                                                      }
-                                                                    ]
-                                                                  }
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/cancelled-bundle"
-                                                                }
-                                                              ]
-                                                            }
-                                                          },
-                                                          "required": [
-                                                            "when"
-                                                          ],
-                                                          "minProperties": 2
-                                                        },
-                                                        {
-                                                          "enum": [
-                                                            "stop"
-                                                          ]
-                                                        }
-                                                      ]
-                                                    }
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/cancelled-bundle"
-                                                  }
-                                                ]
-                                              }
-                                            },
-                                            "required": [
-                                              "when"
-                                            ],
-                                            "minProperties": 2
-                                          },
-                                          {
-                                            "enum": [
-                                              "stop"
-                                            ]
-                                          }
-                                        ]
-                                      }
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-bundle"
-                                    }
-                                  ]
-                                }
-                              },
-                              "required": [
-                                "when"
-                              ],
-                              "minProperties": 2
-                            },
-                            {
-                              "enum": [
-                                "stop"
-                              ]
-                            }
-                          ]
-                        }
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-bundle"
-                      }
-                    ]
-                  }
-                },
-                "required": [
-                  "when"
-                ],
-                "minProperties": 2
+                "$ref": "#/$defs/cancelled-conditional-2"
               },
               {
                 "enum": [
@@ -3121,204 +1807,7 @@
           "$ref": "#/$defs/cancelled-bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression"
-            }
-          },
-          "patternProperties": {
-            "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-stop"
-                      },
-                      {
-                        "$ref": "#/$defs/shell"
-                      },
-                      {
-                        "$ref": "#/$defs/expression"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression"
-                          }
-                        },
-                        "patternProperties": {
-                          "^(?!(?:when)$)(?:then|else)$": {
-                            "anyOf": [
-                              {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "$ref": "#/$defs/communicate"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-stop"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/shell"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/expression"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-bundle"
-                                    },
-                                    {
-                                      "type": "object",
-                                      "additionalProperties": false,
-                                      "properties": {
-                                        "when": {
-                                          "type": "string",
-                                          "format": "darkmatter-expression"
-                                        }
-                                      },
-                                      "patternProperties": {
-                                        "^(?!(?:when)$)(?:then|else)$": {
-                                          "anyOf": [
-                                            {
-                                              "type": "array",
-                                              "items": {
-                                                "anyOf": [
-                                                  {
-                                                    "$ref": "#/$defs/communicate"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/cancelled-stop"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/shell"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/expression"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/cancelled-bundle"
-                                                  },
-                                                  {
-                                                    "type": "object",
-                                                    "additionalProperties": false,
-                                                    "properties": {
-                                                      "when": {
-                                                        "type": "string",
-                                                        "format": "darkmatter-expression"
-                                                      }
-                                                    },
-                                                    "patternProperties": {
-                                                      "^(?!(?:when)$)(?:then|else)$": {
-                                                        "anyOf": [
-                                                          {
-                                                            "type": "array",
-                                                            "items": {
-                                                              "anyOf": [
-                                                                {
-                                                                  "$ref": "#/$defs/communicate"
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/cancelled-stop"
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/shell"
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/expression"
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/cancelled-bundle"
-                                                                },
-                                                                {
-                                                                  "enum": [
-                                                                    "stop"
-                                                                  ]
-                                                                }
-                                                              ]
-                                                            }
-                                                          },
-                                                          {
-                                                            "$ref": "#/$defs/cancelled-bundle"
-                                                          }
-                                                        ]
-                                                      }
-                                                    },
-                                                    "required": [
-                                                      "when"
-                                                    ],
-                                                    "minProperties": 2
-                                                  },
-                                                  {
-                                                    "enum": [
-                                                      "stop"
-                                                    ]
-                                                  }
-                                                ]
-                                              }
-                                            },
-                                            {
-                                              "$ref": "#/$defs/cancelled-bundle"
-                                            }
-                                          ]
-                                        }
-                                      },
-                                      "required": [
-                                        "when"
-                                      ],
-                                      "minProperties": 2
-                                    },
-                                    {
-                                      "enum": [
-                                        "stop"
-                                      ]
-                                    }
-                                  ]
-                                }
-                              },
-                              {
-                                "$ref": "#/$defs/cancelled-bundle"
-                              }
-                            ]
-                          }
-                        },
-                        "required": [
-                          "when"
-                        ],
-                        "minProperties": 2
-                      },
-                      {
-                        "enum": [
-                          "stop"
-                        ]
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/cancelled-bundle"
-                }
-              ]
-            }
-          },
-          "required": [
-            "when"
-          ],
-          "minProperties": 2
+          "$ref": "#/$defs/cancelled-conditional-2"
         },
         {
           "enum": [
@@ -3343,188 +1832,7 @@
           },
           "patternProperties": {
             "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-stop"
-                      },
-                      {
-                        "$ref": "#/$defs/shell"
-                      },
-                      {
-                        "$ref": "#/$defs/expression"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression"
-                          }
-                        },
-                        "patternProperties": {
-                          "^(?!(?:when)$)(?:then|else)$": {
-                            "anyOf": [
-                              {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "$ref": "#/$defs/communicate"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-stop"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/shell"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/expression"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-bundle"
-                                    },
-                                    {
-                                      "type": "object",
-                                      "additionalProperties": false,
-                                      "properties": {
-                                        "when": {
-                                          "type": "string",
-                                          "format": "darkmatter-expression"
-                                        }
-                                      },
-                                      "patternProperties": {
-                                        "^(?!(?:when)$)(?:then|else)$": {
-                                          "anyOf": [
-                                            {
-                                              "type": "array",
-                                              "items": {
-                                                "anyOf": [
-                                                  {
-                                                    "$ref": "#/$defs/communicate"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/cancelled-stop"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/shell"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/expression"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/cancelled-bundle"
-                                                  },
-                                                  {
-                                                    "type": "object",
-                                                    "additionalProperties": false,
-                                                    "properties": {
-                                                      "when": {
-                                                        "type": "string",
-                                                        "format": "darkmatter-expression"
-                                                      }
-                                                    },
-                                                    "patternProperties": {
-                                                      "^(?!(?:when)$)(?:then|else)$": {
-                                                        "anyOf": [
-                                                          {
-                                                            "type": "array",
-                                                            "items": {
-                                                              "anyOf": [
-                                                                {
-                                                                  "$ref": "#/$defs/communicate"
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/cancelled-stop"
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/shell"
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/expression"
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/cancelled-bundle"
-                                                                },
-                                                                {
-                                                                  "enum": [
-                                                                    "stop"
-                                                                  ]
-                                                                }
-                                                              ]
-                                                            }
-                                                          },
-                                                          {
-                                                            "$ref": "#/$defs/cancelled-bundle"
-                                                          }
-                                                        ]
-                                                      }
-                                                    },
-                                                    "required": [
-                                                      "when"
-                                                    ],
-                                                    "minProperties": 2
-                                                  },
-                                                  {
-                                                    "enum": [
-                                                      "stop"
-                                                    ]
-                                                  }
-                                                ]
-                                              }
-                                            },
-                                            {
-                                              "$ref": "#/$defs/cancelled-bundle"
-                                            }
-                                          ]
-                                        }
-                                      },
-                                      "required": [
-                                        "when"
-                                      ],
-                                      "minProperties": 2
-                                    },
-                                    {
-                                      "enum": [
-                                        "stop"
-                                      ]
-                                    }
-                                  ]
-                                }
-                              },
-                              {
-                                "$ref": "#/$defs/cancelled-bundle"
-                              }
-                            ]
-                          }
-                        },
-                        "required": [
-                          "when"
-                        ],
-                        "minProperties": 2
-                      },
-                      {
-                        "enum": [
-                          "stop"
-                        ]
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/cancelled-bundle"
-                }
-              ]
+              "$ref": "#/$defs/cancelled-stack-3"
             }
           },
           "required": [
@@ -3559,154 +1867,7 @@
                 "$ref": "#/$defs/cancelled-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression"
-                  }
-                },
-                "patternProperties": {
-                  "^(?!(?:when)$)(?:then|else)$": {
-                    "anyOf": [
-                      {
-                        "type": "array",
-                        "items": {
-                          "anyOf": [
-                            {
-                              "$ref": "#/$defs/communicate"
-                            },
-                            {
-                              "$ref": "#/$defs/cancelled-stop"
-                            },
-                            {
-                              "$ref": "#/$defs/shell"
-                            },
-                            {
-                              "$ref": "#/$defs/expression"
-                            },
-                            {
-                              "$ref": "#/$defs/cancelled-bundle"
-                            },
-                            {
-                              "type": "object",
-                              "additionalProperties": false,
-                              "properties": {
-                                "when": {
-                                  "type": "string",
-                                  "format": "darkmatter-expression"
-                                }
-                              },
-                              "patternProperties": {
-                                "^(?!(?:when)$)(?:then|else)$": {
-                                  "anyOf": [
-                                    {
-                                      "type": "array",
-                                      "items": {
-                                        "anyOf": [
-                                          {
-                                            "$ref": "#/$defs/communicate"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/cancelled-stop"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/shell"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/expression"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/cancelled-bundle"
-                                          },
-                                          {
-                                            "type": "object",
-                                            "additionalProperties": false,
-                                            "properties": {
-                                              "when": {
-                                                "type": "string",
-                                                "format": "darkmatter-expression"
-                                              }
-                                            },
-                                            "patternProperties": {
-                                              "^(?!(?:when)$)(?:then|else)$": {
-                                                "anyOf": [
-                                                  {
-                                                    "type": "array",
-                                                    "items": {
-                                                      "anyOf": [
-                                                        {
-                                                          "$ref": "#/$defs/communicate"
-                                                        },
-                                                        {
-                                                          "$ref": "#/$defs/cancelled-stop"
-                                                        },
-                                                        {
-                                                          "$ref": "#/$defs/shell"
-                                                        },
-                                                        {
-                                                          "$ref": "#/$defs/expression"
-                                                        },
-                                                        {
-                                                          "$ref": "#/$defs/cancelled-bundle"
-                                                        },
-                                                        {
-                                                          "enum": [
-                                                            "stop"
-                                                          ]
-                                                        }
-                                                      ]
-                                                    }
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/cancelled-bundle"
-                                                  }
-                                                ]
-                                              }
-                                            },
-                                            "required": [
-                                              "when"
-                                            ],
-                                            "minProperties": 2
-                                          },
-                                          {
-                                            "enum": [
-                                              "stop"
-                                            ]
-                                          }
-                                        ]
-                                      }
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-bundle"
-                                    }
-                                  ]
-                                }
-                              },
-                              "required": [
-                                "when"
-                              ],
-                              "minProperties": 2
-                            },
-                            {
-                              "enum": [
-                                "stop"
-                              ]
-                            }
-                          ]
-                        }
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-bundle"
-                      }
-                    ]
-                  }
-                },
-                "required": [
-                  "when"
-                ],
-                "minProperties": 2
+                "$ref": "#/$defs/cancelled-conditional-3"
               },
               {
                 "enum": [
@@ -3742,154 +1903,7 @@
           "$ref": "#/$defs/cancelled-bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression"
-            }
-          },
-          "patternProperties": {
-            "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-stop"
-                      },
-                      {
-                        "$ref": "#/$defs/shell"
-                      },
-                      {
-                        "$ref": "#/$defs/expression"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression"
-                          }
-                        },
-                        "patternProperties": {
-                          "^(?!(?:when)$)(?:then|else)$": {
-                            "anyOf": [
-                              {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "$ref": "#/$defs/communicate"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-stop"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/shell"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/expression"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-bundle"
-                                    },
-                                    {
-                                      "type": "object",
-                                      "additionalProperties": false,
-                                      "properties": {
-                                        "when": {
-                                          "type": "string",
-                                          "format": "darkmatter-expression"
-                                        }
-                                      },
-                                      "patternProperties": {
-                                        "^(?!(?:when)$)(?:then|else)$": {
-                                          "anyOf": [
-                                            {
-                                              "type": "array",
-                                              "items": {
-                                                "anyOf": [
-                                                  {
-                                                    "$ref": "#/$defs/communicate"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/cancelled-stop"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/shell"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/expression"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/cancelled-bundle"
-                                                  },
-                                                  {
-                                                    "enum": [
-                                                      "stop"
-                                                    ]
-                                                  }
-                                                ]
-                                              }
-                                            },
-                                            {
-                                              "$ref": "#/$defs/cancelled-bundle"
-                                            }
-                                          ]
-                                        }
-                                      },
-                                      "required": [
-                                        "when"
-                                      ],
-                                      "minProperties": 2
-                                    },
-                                    {
-                                      "enum": [
-                                        "stop"
-                                      ]
-                                    }
-                                  ]
-                                }
-                              },
-                              {
-                                "$ref": "#/$defs/cancelled-bundle"
-                              }
-                            ]
-                          }
-                        },
-                        "required": [
-                          "when"
-                        ],
-                        "minProperties": 2
-                      },
-                      {
-                        "enum": [
-                          "stop"
-                        ]
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/cancelled-bundle"
-                }
-              ]
-            }
-          },
-          "required": [
-            "when"
-          ],
-          "minProperties": 2
+          "$ref": "#/$defs/cancelled-conditional-3"
         },
         {
           "enum": [
@@ -3914,138 +1928,7 @@
           },
           "patternProperties": {
             "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-stop"
-                      },
-                      {
-                        "$ref": "#/$defs/shell"
-                      },
-                      {
-                        "$ref": "#/$defs/expression"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression"
-                          }
-                        },
-                        "patternProperties": {
-                          "^(?!(?:when)$)(?:then|else)$": {
-                            "anyOf": [
-                              {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "$ref": "#/$defs/communicate"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-stop"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/shell"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/expression"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-bundle"
-                                    },
-                                    {
-                                      "type": "object",
-                                      "additionalProperties": false,
-                                      "properties": {
-                                        "when": {
-                                          "type": "string",
-                                          "format": "darkmatter-expression"
-                                        }
-                                      },
-                                      "patternProperties": {
-                                        "^(?!(?:when)$)(?:then|else)$": {
-                                          "anyOf": [
-                                            {
-                                              "type": "array",
-                                              "items": {
-                                                "anyOf": [
-                                                  {
-                                                    "$ref": "#/$defs/communicate"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/cancelled-stop"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/shell"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/expression"
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/cancelled-bundle"
-                                                  },
-                                                  {
-                                                    "enum": [
-                                                      "stop"
-                                                    ]
-                                                  }
-                                                ]
-                                              }
-                                            },
-                                            {
-                                              "$ref": "#/$defs/cancelled-bundle"
-                                            }
-                                          ]
-                                        }
-                                      },
-                                      "required": [
-                                        "when"
-                                      ],
-                                      "minProperties": 2
-                                    },
-                                    {
-                                      "enum": [
-                                        "stop"
-                                      ]
-                                    }
-                                  ]
-                                }
-                              },
-                              {
-                                "$ref": "#/$defs/cancelled-bundle"
-                              }
-                            ]
-                          }
-                        },
-                        "required": [
-                          "when"
-                        ],
-                        "minProperties": 2
-                      },
-                      {
-                        "enum": [
-                          "stop"
-                        ]
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/cancelled-bundle"
-                }
-              ]
+              "$ref": "#/$defs/cancelled-stack-4"
             }
           },
           "required": [
@@ -4080,104 +1963,7 @@
                 "$ref": "#/$defs/cancelled-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression"
-                  }
-                },
-                "patternProperties": {
-                  "^(?!(?:when)$)(?:then|else)$": {
-                    "anyOf": [
-                      {
-                        "type": "array",
-                        "items": {
-                          "anyOf": [
-                            {
-                              "$ref": "#/$defs/communicate"
-                            },
-                            {
-                              "$ref": "#/$defs/cancelled-stop"
-                            },
-                            {
-                              "$ref": "#/$defs/shell"
-                            },
-                            {
-                              "$ref": "#/$defs/expression"
-                            },
-                            {
-                              "$ref": "#/$defs/cancelled-bundle"
-                            },
-                            {
-                              "type": "object",
-                              "additionalProperties": false,
-                              "properties": {
-                                "when": {
-                                  "type": "string",
-                                  "format": "darkmatter-expression"
-                                }
-                              },
-                              "patternProperties": {
-                                "^(?!(?:when)$)(?:then|else)$": {
-                                  "anyOf": [
-                                    {
-                                      "type": "array",
-                                      "items": {
-                                        "anyOf": [
-                                          {
-                                            "$ref": "#/$defs/communicate"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/cancelled-stop"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/shell"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/expression"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/cancelled-bundle"
-                                          },
-                                          {
-                                            "enum": [
-                                              "stop"
-                                            ]
-                                          }
-                                        ]
-                                      }
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-bundle"
-                                    }
-                                  ]
-                                }
-                              },
-                              "required": [
-                                "when"
-                              ],
-                              "minProperties": 2
-                            },
-                            {
-                              "enum": [
-                                "stop"
-                              ]
-                            }
-                          ]
-                        }
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-bundle"
-                      }
-                    ]
-                  }
-                },
-                "required": [
-                  "when"
-                ],
-                "minProperties": 2
+                "$ref": "#/$defs/cancelled-conditional-4"
               },
               {
                 "enum": [
@@ -4213,104 +1999,7 @@
           "$ref": "#/$defs/cancelled-bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression"
-            }
-          },
-          "patternProperties": {
-            "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-stop"
-                      },
-                      {
-                        "$ref": "#/$defs/shell"
-                      },
-                      {
-                        "$ref": "#/$defs/expression"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression"
-                          }
-                        },
-                        "patternProperties": {
-                          "^(?!(?:when)$)(?:then|else)$": {
-                            "anyOf": [
-                              {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "$ref": "#/$defs/communicate"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-stop"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/shell"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/expression"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-bundle"
-                                    },
-                                    {
-                                      "enum": [
-                                        "stop"
-                                      ]
-                                    }
-                                  ]
-                                }
-                              },
-                              {
-                                "$ref": "#/$defs/cancelled-bundle"
-                              }
-                            ]
-                          }
-                        },
-                        "required": [
-                          "when"
-                        ],
-                        "minProperties": 2
-                      },
-                      {
-                        "enum": [
-                          "stop"
-                        ]
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/cancelled-bundle"
-                }
-              ]
-            }
-          },
-          "required": [
-            "when"
-          ],
-          "minProperties": 2
+          "$ref": "#/$defs/cancelled-conditional-4"
         },
         {
           "enum": [
@@ -4335,88 +2024,7 @@
           },
           "patternProperties": {
             "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-stop"
-                      },
-                      {
-                        "$ref": "#/$defs/shell"
-                      },
-                      {
-                        "$ref": "#/$defs/expression"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression"
-                          }
-                        },
-                        "patternProperties": {
-                          "^(?!(?:when)$)(?:then|else)$": {
-                            "anyOf": [
-                              {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "$ref": "#/$defs/communicate"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-stop"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/shell"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/expression"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-bundle"
-                                    },
-                                    {
-                                      "enum": [
-                                        "stop"
-                                      ]
-                                    }
-                                  ]
-                                }
-                              },
-                              {
-                                "$ref": "#/$defs/cancelled-bundle"
-                              }
-                            ]
-                          }
-                        },
-                        "required": [
-                          "when"
-                        ],
-                        "minProperties": 2
-                      },
-                      {
-                        "enum": [
-                          "stop"
-                        ]
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/cancelled-bundle"
-                }
-              ]
+              "$ref": "#/$defs/cancelled-stack-5"
             }
           },
           "required": [
@@ -4451,54 +2059,7 @@
                 "$ref": "#/$defs/cancelled-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression"
-                  }
-                },
-                "patternProperties": {
-                  "^(?!(?:when)$)(?:then|else)$": {
-                    "anyOf": [
-                      {
-                        "type": "array",
-                        "items": {
-                          "anyOf": [
-                            {
-                              "$ref": "#/$defs/communicate"
-                            },
-                            {
-                              "$ref": "#/$defs/cancelled-stop"
-                            },
-                            {
-                              "$ref": "#/$defs/shell"
-                            },
-                            {
-                              "$ref": "#/$defs/expression"
-                            },
-                            {
-                              "$ref": "#/$defs/cancelled-bundle"
-                            },
-                            {
-                              "enum": [
-                                "stop"
-                              ]
-                            }
-                          ]
-                        }
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-bundle"
-                      }
-                    ]
-                  }
-                },
-                "required": [
-                  "when"
-                ],
-                "minProperties": 2
+                "$ref": "#/$defs/cancelled-conditional-5"
               },
               {
                 "enum": [
@@ -4534,54 +2095,7 @@
           "$ref": "#/$defs/cancelled-bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression"
-            }
-          },
-          "patternProperties": {
-            "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-stop"
-                      },
-                      {
-                        "$ref": "#/$defs/shell"
-                      },
-                      {
-                        "$ref": "#/$defs/expression"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-bundle"
-                      },
-                      {
-                        "enum": [
-                          "stop"
-                        ]
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/cancelled-bundle"
-                }
-              ]
-            }
-          },
-          "required": [
-            "when"
-          ],
-          "minProperties": 2
+          "$ref": "#/$defs/cancelled-conditional-5"
         },
         {
           "enum": [
@@ -4606,38 +2120,7 @@
           },
           "patternProperties": {
             "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-stop"
-                      },
-                      {
-                        "$ref": "#/$defs/shell"
-                      },
-                      {
-                        "$ref": "#/$defs/expression"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-bundle"
-                      },
-                      {
-                        "enum": [
-                          "stop"
-                        ]
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/cancelled-bundle"
-                }
-              ]
+              "$ref": "#/$defs/cancelled-stack-6"
             }
           },
           "required": [
@@ -5098,6 +2581,23 @@
         }
       }
     },
+    "skip-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": false
+        }
+      }
+    },
     "flow": {
       "type": "object",
       "additionalProperties": false,
@@ -5130,21 +2630,7 @@
               "description": "skip the provider run (the parser allows skip only in initialize)"
             },
             {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "no_error": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "boolean"
-                    }
-                  ],
-                  "default": false
-                }
-              }
+              "$ref": "#/$defs/skip-long"
             }
           ]
         },
@@ -6708,6 +4194,36 @@
         }
       ]
     },
+    "conditional-3": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression",
+          "description": "the condition choosing then or else"
+        },
+        "then": {
+          "$ref": "#/$defs/loose-body",
+          "description": "the actions to run when the condition holds"
+        },
+        "else": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ],
+          "description": "the actions to run when it does not"
+        }
+      },
+      "required": [
+        "when",
+        "then"
+      ]
+    },
     "stack-3": {
       "anyOf": [
         {
@@ -6730,34 +4246,7 @@
                 "$ref": "#/$defs/bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  },
-                  "then": {
-                    "$ref": "#/$defs/loose-body",
-                    "description": "the actions to run when the condition holds"
-                  },
-                  "else": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/loose-body"
-                      }
-                    ],
-                    "description": "the actions to run when it does not"
-                  }
-                },
-                "required": [
-                  "when",
-                  "then"
-                ]
+                "$ref": "#/$defs/conditional-3"
               },
               {
                 "enum": [
@@ -6783,6 +4272,36 @@
         }
       ]
     },
+    "conditional-2": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression",
+          "description": "the condition choosing then or else"
+        },
+        "then": {
+          "$ref": "#/$defs/stack-3",
+          "description": "the actions to run when the condition holds"
+        },
+        "else": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/stack-3"
+            }
+          ],
+          "description": "the actions to run when it does not"
+        }
+      },
+      "required": [
+        "when",
+        "then"
+      ]
+    },
     "stack-2": {
       "anyOf": [
         {
@@ -6805,34 +4324,7 @@
                 "$ref": "#/$defs/bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  },
-                  "then": {
-                    "$ref": "#/$defs/stack-3",
-                    "description": "the actions to run when the condition holds"
-                  },
-                  "else": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/stack-3"
-                      }
-                    ],
-                    "description": "the actions to run when it does not"
-                  }
-                },
-                "required": [
-                  "when",
-                  "then"
-                ]
+                "$ref": "#/$defs/conditional-2"
               },
               {
                 "enum": [
@@ -6856,6 +4348,36 @@
         {
           "$ref": "#/$defs/bundle"
         }
+      ]
+    },
+    "conditional-1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression",
+          "description": "the condition choosing then or else"
+        },
+        "then": {
+          "$ref": "#/$defs/stack-2",
+          "description": "the actions to run when the condition holds"
+        },
+        "else": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/stack-2"
+            }
+          ],
+          "description": "the actions to run when it does not"
+        }
+      },
+      "required": [
+        "when",
+        "then"
       ]
     },
     "initialize-bundle": {
@@ -7536,6 +5058,36 @@
         }
       }
     },
+    "initialize-conditional-3": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression",
+          "description": "the condition choosing then or else"
+        },
+        "then": {
+          "$ref": "#/$defs/loose-body",
+          "description": "the actions to run when the condition holds"
+        },
+        "else": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ],
+          "description": "the actions to run when it does not"
+        }
+      },
+      "required": [
+        "when",
+        "then"
+      ]
+    },
     "initialize-stack-3": {
       "anyOf": [
         {
@@ -7555,34 +5107,7 @@
                 "$ref": "#/$defs/initialize-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  },
-                  "then": {
-                    "$ref": "#/$defs/loose-body",
-                    "description": "the actions to run when the condition holds"
-                  },
-                  "else": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/loose-body"
-                      }
-                    ],
-                    "description": "the actions to run when it does not"
-                  }
-                },
-                "required": [
-                  "when",
-                  "then"
-                ]
+                "$ref": "#/$defs/initialize-conditional-3"
               },
               {
                 "enum": [
@@ -7608,6 +5133,36 @@
         }
       ]
     },
+    "initialize-conditional-2": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression",
+          "description": "the condition choosing then or else"
+        },
+        "then": {
+          "$ref": "#/$defs/initialize-stack-3",
+          "description": "the actions to run when the condition holds"
+        },
+        "else": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/initialize-stack-3"
+            }
+          ],
+          "description": "the actions to run when it does not"
+        }
+      },
+      "required": [
+        "when",
+        "then"
+      ]
+    },
     "initialize-stack-2": {
       "anyOf": [
         {
@@ -7627,34 +5182,7 @@
                 "$ref": "#/$defs/initialize-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  },
-                  "then": {
-                    "$ref": "#/$defs/initialize-stack-3",
-                    "description": "the actions to run when the condition holds"
-                  },
-                  "else": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/initialize-stack-3"
-                      }
-                    ],
-                    "description": "the actions to run when it does not"
-                  }
-                },
-                "required": [
-                  "when",
-                  "then"
-                ]
+                "$ref": "#/$defs/initialize-conditional-2"
               },
               {
                 "enum": [
@@ -7678,6 +5206,36 @@
         {
           "$ref": "#/$defs/initialize-bundle"
         }
+      ]
+    },
+    "initialize-conditional-1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression",
+          "description": "the condition choosing then or else"
+        },
+        "then": {
+          "$ref": "#/$defs/initialize-stack-2",
+          "description": "the actions to run when the condition holds"
+        },
+        "else": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/initialize-stack-2"
+            }
+          ],
+          "description": "the actions to run when it does not"
+        }
+      },
+      "required": [
+        "when",
+        "then"
       ]
     },
     "loop-action": {
@@ -7703,6 +5261,54 @@
       "required": [
         "op",
         "prop"
+      ]
+    },
+    "stack": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/communicate"
+              },
+              {
+                "$ref": "#/$defs/flow"
+              },
+              {
+                "$ref": "#/$defs/shell"
+              },
+              {
+                "$ref": "#/$defs/expression"
+              },
+              {
+                "$ref": "#/$defs/bundle"
+              },
+              {
+                "$ref": "#/$defs/conditional-1"
+              },
+              {
+                "enum": [
+                  "stop",
+                  "skip",
+                  "error",
+                  "retry",
+                  "break",
+                  "and",
+                  "or",
+                  "branch_exists_on_remote",
+                  "ipv4",
+                  "ipv6",
+                  "remote_vendor"
+                ],
+                "description": "a zero-argument verb written as a bare list item"
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/bundle"
+        }
       ]
     },
     "cancelled-stop": {
@@ -8298,6 +5904,283 @@
           "description": "keep the stack running when one of these actions fails"
         }
       }
+    },
+    "cancelled-stack-6": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/communicate"
+              },
+              {
+                "$ref": "#/$defs/cancelled-stop"
+              },
+              {
+                "$ref": "#/$defs/shell"
+              },
+              {
+                "$ref": "#/$defs/expression"
+              },
+              {
+                "$ref": "#/$defs/cancelled-bundle"
+              },
+              {
+                "enum": [
+                  "stop"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/cancelled-bundle"
+        }
+      ]
+    },
+    "cancelled-conditional-5": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression"
+        }
+      },
+      "patternProperties": {
+        "^(?!(?:when)$)(?:then|else)$": {
+          "$ref": "#/$defs/cancelled-stack-6"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "minProperties": 2
+    },
+    "cancelled-stack-5": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/communicate"
+              },
+              {
+                "$ref": "#/$defs/cancelled-stop"
+              },
+              {
+                "$ref": "#/$defs/shell"
+              },
+              {
+                "$ref": "#/$defs/expression"
+              },
+              {
+                "$ref": "#/$defs/cancelled-bundle"
+              },
+              {
+                "$ref": "#/$defs/cancelled-conditional-5"
+              },
+              {
+                "enum": [
+                  "stop"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/cancelled-bundle"
+        }
+      ]
+    },
+    "cancelled-conditional-4": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression"
+        }
+      },
+      "patternProperties": {
+        "^(?!(?:when)$)(?:then|else)$": {
+          "$ref": "#/$defs/cancelled-stack-5"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "minProperties": 2
+    },
+    "cancelled-stack-4": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/communicate"
+              },
+              {
+                "$ref": "#/$defs/cancelled-stop"
+              },
+              {
+                "$ref": "#/$defs/shell"
+              },
+              {
+                "$ref": "#/$defs/expression"
+              },
+              {
+                "$ref": "#/$defs/cancelled-bundle"
+              },
+              {
+                "$ref": "#/$defs/cancelled-conditional-4"
+              },
+              {
+                "enum": [
+                  "stop"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/cancelled-bundle"
+        }
+      ]
+    },
+    "cancelled-conditional-3": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression"
+        }
+      },
+      "patternProperties": {
+        "^(?!(?:when)$)(?:then|else)$": {
+          "$ref": "#/$defs/cancelled-stack-4"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "minProperties": 2
+    },
+    "cancelled-stack-3": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/communicate"
+              },
+              {
+                "$ref": "#/$defs/cancelled-stop"
+              },
+              {
+                "$ref": "#/$defs/shell"
+              },
+              {
+                "$ref": "#/$defs/expression"
+              },
+              {
+                "$ref": "#/$defs/cancelled-bundle"
+              },
+              {
+                "$ref": "#/$defs/cancelled-conditional-3"
+              },
+              {
+                "enum": [
+                  "stop"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/cancelled-bundle"
+        }
+      ]
+    },
+    "cancelled-conditional-2": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression"
+        }
+      },
+      "patternProperties": {
+        "^(?!(?:when)$)(?:then|else)$": {
+          "$ref": "#/$defs/cancelled-stack-3"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "minProperties": 2
+    },
+    "cancelled-stack-2": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/communicate"
+              },
+              {
+                "$ref": "#/$defs/cancelled-stop"
+              },
+              {
+                "$ref": "#/$defs/shell"
+              },
+              {
+                "$ref": "#/$defs/expression"
+              },
+              {
+                "$ref": "#/$defs/cancelled-bundle"
+              },
+              {
+                "$ref": "#/$defs/cancelled-conditional-2"
+              },
+              {
+                "enum": [
+                  "stop"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/cancelled-bundle"
+        }
+      ]
+    },
+    "cancelled-conditional-1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression"
+        }
+      },
+      "patternProperties": {
+        "^(?!(?:when)$)(?:then|else)$": {
+          "$ref": "#/$defs/cancelled-stack-2"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "minProperties": 2
     }
   }
 }

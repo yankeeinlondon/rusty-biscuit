@@ -150,10 +150,19 @@ fn every_global_has_generated_and_loaded_parity() {
     )
     .expect("the disk catalog loads");
     let embedded = GlobalCatalog::darkmatter();
+    // A stored type's key names the file it was read from (a path on disk,
+    // an embedded path in the artifact), so declarations are compared by
+    // their resolved values, each in its own definition table.
     for requirement in DARKMATTER_GLOBALS {
-        assert_eq!(loaded.global(&requirement.name), embedded.global(&requirement.name), "{}", requirement.name);
+        let (on_disk, generated) = (loaded.global(&requirement.name).unwrap(), embedded.global(&requirement.name).unwrap());
+        assert!(
+            simplified_schema::resolve::same_resolved_value(on_disk.definition(), on_disk.definitions(), generated.definition(), generated.definitions()),
+            "{}",
+            requirement.name
+        );
     }
-    assert_eq!(&loaded, embedded);
+    let names = |catalog: &GlobalCatalog| catalog.globals().map(|global| global.name().to_string()).collect::<Vec<_>>();
+    assert_eq!(names(&loaded), names(embedded));
 }
 
 #[test]

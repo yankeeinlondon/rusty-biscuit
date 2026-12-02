@@ -348,6 +348,26 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   trigger registry enters the key as its install `version`, and the
   registry's envelopes and payload files are left out of the cache's
   re-hashed dependencies (the registry cache tracks them).
+- Hover reads a **presentation view**, everything else the ordinary one.
+  Ordinary preparation stores every value-reachable structured named type
+  (even one used once); hover keeps the pre-change display, where a type
+  used at one authored site shows inline, through
+  `simplified_schema::resolve::presentation::with_legacy_sharing`. Each
+  preparation seam builds the projection beside the ordinary result from
+  the same inputs: `InstalledRegistry::presentation` (a second
+  `scan_with_source` over the filled root contents, only when a payload
+  stores a definition), `InstalledHosts::presentation` (a second
+  `RegisteredHosts::load` of the same snapshot), and
+  `SchemaBundle::presentation` (a second `schema::assemble` with those, in
+  the same open-buffer scope and cache entry, only when the bundle
+  `stores_definitions`). `FrontmatterAnalysis::presentation` is the
+  analysis over it, sharing the scalar typing store and inventory;
+  `DocumentOverlay::presentation` swaps both in, and
+  `ProviderRegistry::hover` hands every provider that overlay. A failed
+  projection leaves hover on the ordinary view; YAML documents have none.
+  The library's trigger-payload memo keys on the mode. Tests:
+  `recursive_schema_editor::a_single_use_type_hovers_inline_while_completion_opens_its_stored_body`,
+  `frontmatter_response_contracts::a3_loop_hovers_are_unchanged`.
 - `$schema` navigation never resolves on its own: `overlay/references.rs`
   (`DocumentOverlay::schema_references`) selects each `$schema` string (the
   scalar, or each string item of a root union; `null`/numbers/aliases/inline

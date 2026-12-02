@@ -157,8 +157,9 @@ fn rewrite_with(
 /// Each arm's validator is taken from the [`ValidatorCache`] at most once per
 /// invocation and origin, and its handle retained, so a list of union items
 /// costs one lookup per distinct arm and origin, not one per item. A
-/// validator is compiled for a complete arm schema carrying its root's
-/// `$defs`, never for a fragment with dangling references, and the cache keys
+/// validator is compiled for a complete arm schema carrying the root `$defs`
+/// it reaches, never for a fragment with dangling references, so editing a
+/// definition only another arm reaches leaves its key alone; the cache keys
 /// it by the document directory, fallback, request context, and caller
 /// origins it judges with. Only compiled validators are shared: no verdict is
 /// retained, so each value and each file's existence is judged on every call.

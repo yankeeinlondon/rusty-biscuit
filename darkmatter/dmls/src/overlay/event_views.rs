@@ -487,6 +487,7 @@ mod tests {
         fixture.root_catalog("work/schemas", "acme");
         let installed = crate::overlay::hosts::InstalledHosts {
             hosts: fixture.hosts(&[&format!("../relay/{}", crate::host_fixtures::MANIFEST_NAME)]),
+            presentation: None,
             version: 1,
             load_error: None,
         };

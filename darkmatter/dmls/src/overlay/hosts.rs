@@ -28,6 +28,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use biscuit_file::{FileReference, FileResolutionContext};
+use simplified_schema::resolve::presentation::with_legacy_sharing;
 use darkmatter::config::load::{CONFIG_MIGRATION_CODE, CONFIG_MISSING_CODE, ConfigRevision};
 use darkmatter::config::migration_receipt::content_hash;
 use darkmatter::config::registration::{
@@ -87,6 +88,10 @@ pub struct InstalledHosts {
     /// The registrations, grouped for selection. Empty when nothing is
     /// registered or the configuration could not be loaded.
     pub hosts: Arc<RegisteredHosts>,
+    /// The same registrations loaded under the editor's compatibility
+    /// projection ([`with_legacy_sharing`]), which hover reads; `None` when
+    /// nothing is registered.
+    pub presentation: Option<Arc<RegisteredHosts>>,
     /// Distinct for every install whose result differs from the one it
     /// replaced; a reload that finds the same profiles and warnings keeps
     /// the version, so no document's schema reassembles.
@@ -262,6 +267,7 @@ pub struct PreparedHosts {
     seq: u64,
     generation: u64,
     hosts: RegisteredHosts,
+    presentation: Option<RegisteredHosts>,
     load_error: Option<Arc<str>>,
     deps: HostDependencies,
     notices: Vec<ConfigNotice>,
@@ -304,7 +310,7 @@ impl HostPreparation {
         if let Some(repository) = self.key.repository.as_deref() {
             deps.record_heads(repository);
         }
-        let (hosts, load_error) = match loaded {
+        let (hosts, presentation, load_error) = match loaded {
             Ok(snapshot) => {
                 // Only an absent user file at a known home is reported as
                 // missing; a repository without a configuration is normal.
@@ -318,11 +324,16 @@ impl HostPreparation {
                     })
                     .map(|notice| ConfigNotice { code: notice.code, file: notice.file.clone(), message: notice.message.clone() })
                     .collect();
-                (RegisteredHosts::load(&snapshot, &self.context), None)
+                let hosts = RegisteredHosts::load(&snapshot, &self.context);
+                // Loaded from the same snapshot, so both views describe one
+                // generation of the configuration.
+                let presentation = (!hosts.is_empty())
+                    .then(|| with_legacy_sharing(|| RegisteredHosts::load(&snapshot, &self.context)));
+                (hosts, presentation, None)
             }
             Err(error) => {
                 tracing::debug!(%error, "configuration not loaded; no host is registered for it");
-                (RegisteredHosts::new(Arc::new(LoadedRegistrations::default())), Some(Arc::from(error.to_string())))
+                (RegisteredHosts::new(Arc::new(LoadedRegistrations::default())), None, Some(Arc::from(error.to_string())))
             }
         };
         for profile in &hosts.loaded().profiles {
@@ -364,6 +375,7 @@ impl HostPreparation {
             seq: self.seq,
             generation: self.generation,
             hosts,
+            presentation,
             load_error,
             deps,
             notices,
@@ -484,7 +496,7 @@ impl HostRegistrations {
             Some(oldest) => self.changes.retain(|(epoch, _)| epoch > oldest),
             None => self.changes.clear(),
         }
-        let PreparedHosts { key, seq, generation, hosts, load_error, deps, notices, .. } = prepared;
+        let PreparedHosts { key, seq, generation, hosts, presentation, load_error, deps, notices, .. } = prepared;
         if let Some(scope) = self.scopes.get(&key)
             && (scope.seq > seq || scope.generation > generation)
         {
@@ -494,7 +506,8 @@ impl HostRegistrations {
             Change::All => true,
             Change::Path(path) => deps.touches(path),
         });
-        let mut installed = InstalledHosts { hosts: Arc::new(hosts), version: 0, load_error };
+        let mut installed =
+            InstalledHosts { hosts: Arc::new(hosts), presentation: presentation.map(Arc::new), version: 0, load_error };
         let previous = self.scopes.get(&key);
         let generation = previous.map_or(generation, |scope| scope.generation);
         if touched {

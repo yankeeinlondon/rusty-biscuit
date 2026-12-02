@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use biscuit_file::FileResolutionContext;
 use darkmatter::markdown::Markdown;
 use darkmatter::markdown::schemas::resolve::{expand_named_types, resolve_yaml_schema};
-use simplified_schema::resolve::ResolvedSchema;
+use simplified_schema::resolve::{ResolvedSchema, substitute_acyclic_definitions};
 use darkmatter::markdown::schemas::DarkmatterSchemas;
 use simplified_schema::{
     Constraint, PropertyAtom, PropertyDef, SchemaConstraintConflictKind, SchemaConstraintParticipant, SchemaError,
-    SchemaPhase, SchemaSourceId, SchemaSourcePath, SchemaRoot, SuggestionLintReason, ValidationProblemCode,
+    SchemaPhase, SchemaSourceId, SchemaSourcePath, SchemaRoot, SuggestionLintReason, TypeExpr, ValidationProblemCode,
     lint_suggestions, parse_standalone_schema_document,
 };
 use serde_json::{Value, json};
@@ -84,6 +84,19 @@ fn atom<'a>(resolved: &'a ResolvedSchema, property: &str) -> &'a PropertyAtom {
         PropertyDef::Single(atom) => atom,
         PropertyDef::Union(_) => panic!("`{property}` resolved to a union"),
     }
+}
+
+/// `node`, or the root `$defs` entry its `$ref` chain ends at: a structured
+/// named type is stored once and each use refers to it.
+fn open_ref<'a>(resolved: &'a ResolvedSchema, node: &'a Value) -> &'a Value {
+    let mut node = node;
+    while let Some(target) = node["$ref"].as_str() {
+        node = resolved
+            .json_schema
+            .pointer(target.trim_start_matches('#'))
+            .unwrap_or_else(|| panic!("dangling $ref {target}"));
+    }
+    node
 }
 
 fn effective_for_document(dir: &Path, schema_block: &str) -> darkmatter::markdown::schemas::EffectiveSchema {
@@ -229,7 +242,7 @@ fn a_required_inner_field_does_not_require_the_enclosing_property() {
     .expect("schema resolves");
     let owner = &properties(&resolved)["owner"];
     assert_eq!(owner["anyOf"][0], json!({"type": "null"}), "`owner` stays optional");
-    assert_eq!(owner["anyOf"][1]["required"], json!(["name"]));
+    assert_eq!(open_ref(&resolved, &owner["anyOf"][1])["required"], json!(["name"]));
     assert!(required(&resolved).is_empty());
 }
 
@@ -243,7 +256,7 @@ fn an_array_of_a_required_type_is_a_required_property() {
     .expect("schema resolves");
     let people = &properties(&resolved)["people"];
     assert_eq!(people["type"], "array", "`people` is required, so not null-wrapped: {people}");
-    assert_eq!(people["items"]["required"], json!(["name"]));
+    assert_eq!(open_ref(&resolved, &people["items"])["required"], json!(["name"]));
     assert_eq!(required(&resolved), ["member", "people"]);
 }
 
@@ -338,8 +351,6 @@ fn item_count_bounds_merge_on_an_already_array_target_and_never_with_item_bounds
 #[test]
 fn key_bounds_from_constraints_blocks_and_postfixes_are_one_scope() {
     let dir = TempDir::new().expect("tempdir");
-    // Each type has one use, so each use inlines and merges into one scope;
-    // a type used twice would be stored once and referenced.
     let resolved = resolve_inline(
         dir.path(),
         "card:\n  $constraints:\n    min-keys: 1\n    max-keys: 5\n  a: string\n  b: string\n  c: string\n\
@@ -348,13 +359,22 @@ fn key_bounds_from_constraints_blocks_and_postfixes_are_one_scope() {
          postfixed: '{ a: string, b: string }(min-keys(1))'\nboth: postfixed(min-keys(2))\n",
     )
     .expect("schema resolves");
-    let props = properties(&resolved);
-    let object_arm = |name: &str| props[name]["anyOf"][1].clone();
-    assert_eq!(object_arm("tight")["minProperties"], 1);
-    assert_eq!(object_arm("tight")["maxProperties"], 2);
-    assert_eq!(object_arm("full")["minProperties"], 3);
-    assert_eq!(object_arm("full")["maxProperties"], 5);
-    assert_eq!(object_arm("both")["minProperties"], 2);
+    // The use's bounds merge with the stored body's, as an inlined use's do.
+    let key_bounds = |name: &str| {
+        let use_site = PropertyDef::Single(atom(&resolved, name).clone());
+        let opened = substitute_acyclic_definitions(&use_site, &resolved.definitions);
+        let PropertyDef::Single(PropertyAtom { ty: TypeExpr::InlineObject(shape), .. }) = opened else {
+            panic!("`{name}` opens to an inline object: {opened:?}");
+        };
+        shape
+            .constraints
+            .into_iter()
+            .filter(|constraint| matches!(constraint, Constraint::MinKeys(_) | Constraint::MaxKeys(_)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(key_bounds("tight"), [Constraint::MinKeys(1), Constraint::MaxKeys(2)]);
+    assert_eq!(key_bounds("full"), [Constraint::MinKeys(3), Constraint::MaxKeys(5)]);
+    assert_eq!(key_bounds("both"), [Constraint::MinKeys(2)]);
 
     let err = resolve_inline(
         dir.path(),
@@ -811,7 +831,7 @@ fn a_bare_name_inside_an_imported_definition_resolves_in_its_defining_file() {
     )
     .expect("schema resolves");
     assert_eq!(
-        properties(&resolved)["addr"]["anyOf"][1]["properties"]["postcode"],
+        open_ref(&resolved, &properties(&resolved)["addr"]["anyOf"][1])["properties"]["postcode"],
         json!({"type": "string", "minLength": 5})
     );
     assert_eq!(resolved.imports, [canonical(&types)], "only the imported file is an edge");

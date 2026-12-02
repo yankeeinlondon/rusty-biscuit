@@ -655,7 +655,7 @@ mod tests {
     fn the_contract_key_follows_the_installed_registrations_version() {
         let fixture = crate::host_fixtures::Fixture::new();
         let hosts = fixture.hosts(&[&format!("../host/{}", crate::host_fixtures::MANIFEST_NAME)]);
-        let installed = |version| InstalledHosts { hosts: Arc::clone(&hosts), version, load_error: None };
+        let installed = |version| InstalledHosts { hosts: Arc::clone(&hosts), presentation: None, version, load_error: None };
         let path = fixture.path("work/team.yaml");
         let context = fixture.context().for_source(&path);
         let mut contracts = YamlContracts::default();

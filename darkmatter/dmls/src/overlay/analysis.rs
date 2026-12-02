@@ -272,13 +272,15 @@ pub struct FrontmatterAnalysis {
     /// Array-item definitions, per array property, each shared with the
     /// overlay state's other snapshots.
     items: SharedStore<NodeId, Arc<Option<PropertyDef>>>,
-    /// The typing of each scalar entry classified so far, by entry index.
-    scalars: SharedStore<usize, ScalarTyping>,
-    /// Every scalar entry's index and slot in `scalars`, in document order,
-    /// once a whole-document request has classified them all.
-    inventory: OnceLock<Box<[(usize, usize)]>>,
+    /// The typing of each scalar entry, shared with the
+    /// [`Self::presentation`] snapshot of the same tree: a typing reads what
+    /// a value means, which both views agree on.
+    scalars: Arc<ScalarStore>,
     /// The overlay state's schema work that outlives this snapshot.
     shared: Arc<CrossSnapshotSchema>,
+    /// The same snapshot over its bundle's compatibility projection, built
+    /// on first use (see [`Self::presentation`]).
+    presentation: OnceLock<Option<Arc<FrontmatterAnalysis>>>,
 }
 
 impl FrontmatterAnalysis {
@@ -297,9 +299,9 @@ impl FrontmatterAnalysis {
             discriminants: SharedStore::default(),
             merged: SharedStore::default(),
             items: SharedStore::default(),
-            scalars: SharedStore::default(),
-            inventory: OnceLock::new(),
+            scalars: Arc::default(),
             shared,
+            presentation: OnceLock::new(),
         }
     }
 
@@ -314,15 +316,32 @@ impl FrontmatterAnalysis {
             discriminants: SharedStore::default(),
             merged: SharedStore::default(),
             items: SharedStore::default(),
-            scalars: SharedStore::default(),
-            inventory: OnceLock::new(),
+            scalars: Arc::default(),
             shared: Arc::default(),
+            presentation: OnceLock::new(),
         }
     }
 
     /// Whether this snapshot was built from exactly `identity`'s inputs.
     pub(crate) fn matches(&self, identity: &AnalysisIdentity) -> bool {
         self.identity.as_ref().is_some_and(|own| own.matches(identity))
+    }
+
+    /// This snapshot over its bundle's compatibility projection
+    /// ([`SchemaBundle::presentation`]): the same tree and inputs, with its
+    /// own node caches, built once and kept as long as this snapshot.
+    /// `None` when the bundle has no projection.
+    pub(crate) fn presentation(&self) -> Option<&Arc<FrontmatterAnalysis>> {
+        let identity = self.identity.as_ref()?;
+        let projected = Arc::clone(identity.bundle.as_ref()?.presentation.as_ref()?);
+        self.presentation
+            .get_or_init(|| {
+                let identity = AnalysisIdentity { bundle: Some(projected), ..identity.clone() };
+                let mut projected = Self::new(identity, self.ast.clone(), Arc::clone(&self.shared));
+                projected.scalars = Arc::clone(&self.scalars);
+                Some(Arc::new(projected))
+            })
+            .as_ref()
     }
 
     /// The cross-snapshot schema work this snapshot shares.
@@ -450,7 +469,7 @@ impl FrontmatterAnalysis {
     /// The typing of the scalar entry `index`, classified by `classify` the
     /// first time any request asks. Never starts the document walk.
     pub(crate) fn scalar(&self, index: usize, classify: impl FnOnce() -> ScalarTyping) -> &ScalarTyping {
-        self.scalars.get_or_insert_with(index, || {
+        self.scalars.typings.get_or_insert_with(index, || {
             work_counters::record_scalar_classification();
             classify()
         })
@@ -466,7 +485,7 @@ impl FrontmatterAnalysis {
         &'s self,
         classify: &mut dyn FnMut(usize) -> ScalarTyping,
     ) -> impl Iterator<Item = (usize, &'s ScalarTyping)> + use<'s> {
-        let slots = self.inventory.get_or_init(|| {
+        let slots = self.scalars.inventory.get_or_init(|| {
             work_counters::record_typing_walk();
             let Some(ast) = &self.ast else {
                 return Box::default();
@@ -476,7 +495,7 @@ impl FrontmatterAnalysis {
                 .enumerate()
                 .filter(|(_, entry)| entry.kind == FmValueKind::Scalar)
                 .map(|(index, _)| {
-                    let slot = self.scalars.slot_or_insert_with(index, || {
+                    let slot = self.scalars.typings.slot_or_insert_with(index, || {
                         work_counters::record_scalar_classification();
                         classify(index)
                     });
@@ -484,8 +503,18 @@ impl FrontmatterAnalysis {
                 })
                 .collect()
         });
-        slots.iter().map(|&(index, slot)| (index, self.scalars.value(slot)))
+        slots.iter().map(|&(index, slot)| (index, self.scalars.typings.value(slot)))
     }
+}
+
+/// The scalar typings of one tree under one schema's inputs.
+#[derive(Default)]
+struct ScalarStore {
+    /// The typing of each scalar entry classified so far, by entry index.
+    typings: SharedStore<usize, ScalarTyping>,
+    /// Every scalar entry's index and slot in `typings`, in document order,
+    /// once a whole-document request has classified them all.
+    inventory: OnceLock<Box<[(usize, usize)]>>,
 }
 
 /// The effective root of a document with no schema bundle: the Darkmatter

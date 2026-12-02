@@ -46,39 +46,7 @@
           "type": "null"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "a"
-            },
-            "a": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "a"
-          ]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "b"
-            },
-            "b": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "b"
-          ]
-        },
-        {
-          "type": "number"
+          "$ref": "#/$defs/direct_tag"
         }
       ]
     },
@@ -143,5 +111,46 @@
     "nested",
     "nested_tag",
     "toggles"
-  ]
+  ],
+  "$defs": {
+    "direct_tag": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "a"
+            },
+            "a": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "a"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "b"
+            },
+            "b": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "b"
+          ]
+        },
+        {
+          "type": "number"
+        }
+      ]
+    }
+  }
 }

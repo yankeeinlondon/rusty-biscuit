@@ -459,6 +459,18 @@ fn sequence_union_arms_accept_nested_mapping_object_shapes() {
     );
 }
 
+/// `node`, or the root `$defs` entry its `$ref` chain ends at: a structured
+/// named type is stored once and each use refers to it.
+fn open_ref<'a>(root: &'a serde_json::Value, node: &'a serde_json::Value) -> &'a serde_json::Value {
+    let mut node = node;
+    while let Some(target) = node["$ref"].as_str() {
+        node = root
+            .pointer(target.trim_start_matches('#'))
+            .unwrap_or_else(|| panic!("dangling $ref {target}"));
+    }
+    node
+}
+
 #[test]
 fn base_schema_ctx_is_darkmatter_owned_generated_context() {
     let report = validate_with_base("title: Context Example\n");
@@ -482,11 +494,15 @@ fn base_schema_ctx_is_darkmatter_owned_generated_context() {
     );
 
     let json = darkmatter_base_json_schema();
-    let ctx = &json["properties"]["ctx"];
+    let ctx = open_ref(&json, &json["properties"]["ctx"]);
     let ctx_object = ctx
         .get("anyOf")
         .and_then(|any_of| any_of.as_array())
-        .and_then(|arms| arms.iter().find(|arm| arm["type"].as_str() == Some("object")))
+        .and_then(|arms| {
+            arms.iter()
+                .map(|arm| open_ref(&json, arm))
+                .find(|arm| arm["type"].as_str() == Some("object"))
+        })
         .unwrap_or(ctx);
     assert_eq!(ctx_object["type"].as_str(), Some("object"));
     assert_eq!(ctx_object["additionalProperties"].as_bool(), Some(false));
@@ -580,17 +596,22 @@ fn base_style_markdown_defaults_match_the_runtime_defaults() {
     }
 
     let schema = darkmatter_base_json_schema();
-    let markdown = &schema["properties"]["style"];
+    let markdown = open_ref(&schema, &schema["properties"]["style"]);
     let markdown = std::iter::successors(Some(markdown), |node| match node {
         serde_json::Value::Object(map) => map
             .get("anyOf")
             .and_then(|arms| arms.as_array())
-            .and_then(|arms| arms.iter().find(|arm| arm.get("properties").is_some())),
+            .and_then(|arms| {
+                arms.iter()
+                    .map(|arm| open_ref(&schema, arm))
+                    .find(|arm| arm.get("properties").is_some())
+            }),
         _ => None,
     })
     .find(|node| node.get("properties").is_some())
     .expect("style object")["properties"]["markdown"]
         .clone();
+    let markdown = open_ref(&schema, &markdown).clone();
     assert!(!markdown.is_null(), "style.markdown must be declared");
 
     let defaults = ResolvedMarkdownRules::defaults();
@@ -638,7 +659,11 @@ fn base_style_markdown_defaults_match_the_runtime_defaults() {
                 std::iter::successors(Some(&markdown), |node| {
                     node.get("anyOf")
                         .and_then(|arms| arms.as_array())
-                        .and_then(|arms| arms.iter().find(|arm| arm.get("properties").is_some()))
+                        .and_then(|arms| {
+                            arms.iter()
+                                .map(|arm| open_ref(&schema, arm))
+                                .find(|arm| arm.get("properties").is_some())
+                        })
                 })
                 .find_map(|node| node.pointer(&format!("/properties/{rule}")))
             })

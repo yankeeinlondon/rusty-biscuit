@@ -68,6 +68,7 @@ use simplified_schema::triggers::{InvalidTriggerFinding, SchemaRootSource, Trigg
 use simplified_schema::yaml_documents::{KindRegistry, RegistryScope};
 use simplified_schema::roots::{SchemaRootKind, SchemaRootState, SchemaRoots};
 use simplified_schema::resolve::buffers::{self, SourceBuffers};
+use simplified_schema::resolve::presentation::with_legacy_sharing;
 use simplified_schema::{SchemaError, StandaloneSchemaEnvelope, parse_standalone_schema_document};
 
 use super::TriggerDiagnosticTransition;
@@ -347,6 +348,10 @@ pub(crate) fn normalized(path: &Path) -> PathBuf {
 pub struct InstalledRegistry {
     /// The registry discovery produced.
     pub registry: TriggerRegistry,
+    /// The same discovery under the editor's compatibility projection
+    /// ([`with_legacy_sharing`]), which hover reads; `None` when no payload
+    /// stores a definition, so the projection would be the same registry.
+    pub presentation: Option<TriggerRegistry>,
     /// Distinct for every installed registry, so a cached effective schema
     /// re-assembles when its registry is replaced.
     pub version: u64,
@@ -514,6 +519,8 @@ pub struct Prepared {
     epoch: u64,
     seq: u64,
     result: Result<TriggerRegistry, SchemaError>,
+    /// [`InstalledRegistry::presentation`] of a registry that loaded.
+    presentation: Option<TriggerRegistry>,
     deps: Dependencies,
     kinds: Option<Arc<KindRegistry>>,
 }
@@ -532,6 +539,14 @@ impl Preparation {
         let _scan = work_counters::record_registry_scan();
         let mut deps = Dependencies::default();
         let result = scan_with_source(&self.context, &[], &mut self.roots);
+        // The projection reads the root contents the scan just filled; a
+        // failed projection leaves hover on the ordinary registry.
+        let presentation = match &result {
+            Ok(registry) if stores_definitions(registry) => {
+                with_legacy_sharing(|| scan_with_source(&self.context, &[], &mut self.roots)).ok()
+            }
+            _ => None,
+        };
         if let Ok(roots) = SchemaRoots::for_document(&self.context) {
             record_roots(&roots, &mut deps);
         }
@@ -606,10 +621,17 @@ impl Preparation {
             epoch: self.epoch,
             seq: self.seq,
             result,
+            presentation,
             deps,
             kinds,
         }
     }
+}
+
+/// Whether any payload of `registry` stores a definition: only then can the
+/// compatibility projection differ from it.
+fn stores_definitions(registry: &TriggerRegistry) -> bool {
+    registry.payloads().iter().any(|payload| !payload.definitions.is_empty())
 }
 
 /// A failure scope: the workspace boundary and the document's folder.
@@ -784,7 +806,7 @@ impl TriggerRegistries {
             Some(oldest) => self.changes.retain(|(epoch, _)| epoch > oldest),
             None => self.changes.clear(),
         }
-        let Prepared { path, boundary, context, roots, seq, result, deps, kinds, .. } = prepared;
+        let Prepared { path, boundary, context, roots, seq, result, presentation, deps, kinds, .. } = prepared;
         if self.scopes.get(&path).is_some_and(|scope| scope.seq > seq) {
             return self.is_fresh(&path, &context);
         }
@@ -800,7 +822,7 @@ impl TriggerRegistries {
         let outcome = match result {
             Ok(registry) => {
                 self.next_version += 1;
-                installed = Some(InstalledRegistry { registry, version: self.next_version });
+                installed = Some(InstalledRegistry { registry, presentation, version: self.next_version });
                 self.record_recovery(&failure_key);
                 Outcome::Ready
             }

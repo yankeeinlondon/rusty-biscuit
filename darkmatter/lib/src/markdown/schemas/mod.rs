@@ -190,8 +190,8 @@ fn darkmatter_base_json_schema_arc() -> &'static Arc<Value> {
 ///
 /// The result carries no definition table: every acyclic named type is
 /// expanded at each of its uses. The catalog declaration and the lowered
-/// baseline ([`darkmatter_base_json_schema`]) store a structured type the
-/// baseline uses at two or more sites once instead; both forms validate
+/// baseline ([`darkmatter_base_json_schema`]) store each structured type the
+/// baseline reaches once instead; both forms validate
 /// alike. It comes from the shipped artifact ([`shipped`]), or is prepared
 /// at first call and cached when that artifact was refused.
 ///
@@ -216,7 +216,7 @@ pub fn darkmatter_base_schema() -> SchemaRoot {
 ///
 /// The result is the baseline as the shipped artifact holds it lowered (or,
 /// when that artifact was refused, lowered once and cached), with each structured
-/// type it uses at two or more sites emitted once under its root `$defs`;
+/// type it reaches emitted once under its root `$defs`;
 /// [`darkmatter_base_schema`] is the same baseline with those types expanded,
 /// and it validates alike. Each call returns an independent owned value;
 /// callers that only need to read the schema can use
@@ -2090,8 +2090,8 @@ pub struct EffectiveSchema {
     /// Every matching trigger payload in layering order, a raw JSON Schema one
     /// as its projection. [`Self::trigger_shapes`] leaves those out.
     declared_trigger_shapes: Vec<Arc<SchemaShape>>,
-    /// The cyclic named types [`Self::simplified`] reaches through
-    /// [`TypeExpr::Ref`]; empty when nothing recurses.
+    /// The stored named types [`Self::simplified`] reaches through
+    /// [`TypeExpr::Ref`]; empty when nothing is stored.
     definitions: Arc<DefinitionTable>,
     /// The object shapes of the matching trigger payloads that have a
     /// SimplifiedSchema projection, in layering order (a later shape wins a
@@ -2249,9 +2249,10 @@ impl EffectiveSchema {
         schema_declares_property(&self.json_schema, &self.json_schema, name, 0)
     }
 
-    /// The cyclic named types [`Self::simplified`] reaches through
-    /// [`TypeExpr::Ref`], each lowered once under the schema's root `$defs`.
-    /// Empty when nothing recurses.
+    /// The stored named types [`Self::simplified`] reaches through
+    /// [`TypeExpr::Ref`] (cyclic ones, and acyclic structured ones a value
+    /// reaches), each lowered once under the schema's root `$defs`. Empty
+    /// when nothing is stored.
     pub fn definitions(&self) -> &Arc<DefinitionTable> {
         &self.definitions
     }

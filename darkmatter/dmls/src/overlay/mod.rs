@@ -53,6 +53,7 @@ use simplified_schema::{
     parse_selected_standalone_schema_document, parse_standalone_schema_document,
 };
 use simplified_schema::resolve::{buffers, observed};
+use simplified_schema::resolve::presentation::with_legacy_sharing;
 use lsp_types::Uri;
 
 use crate::config::DmlsConfig;
@@ -197,6 +198,7 @@ fn selected_standalone_document(
 }
 
 /// The per-request overlay snapshot for one open document.
+#[derive(Clone)]
 pub struct DocumentOverlay {
     /// The frontmatter tree. `None` when the current buffer failed to parse and
     /// no previous good tree exists.
@@ -282,6 +284,21 @@ impl DocumentOverlay {
             SchemaOutcome::Ready(Some(bundle)) => Some(bundle),
             _ => None,
         }
+    }
+
+    /// This overlay as hover presents it: its bundle and analysis replaced
+    /// by their compatibility projections ([`SchemaBundle::presentation`]),
+    /// where a named type used at one authored site shows inline as it is
+    /// written. Everything else is this overlay's. `None` when the bundle
+    /// has no projection, so hover reads this overlay.
+    pub fn presentation(&self) -> Option<DocumentOverlay> {
+        let bundle = self.bundle()?.presentation.as_ref()?;
+        let analysis = self.analysis.presentation()?;
+        Some(DocumentOverlay {
+            schema: SchemaOutcome::Ready(Some(Arc::clone(bundle))),
+            analysis: Arc::clone(analysis),
+            ..self.clone()
+        })
     }
 
     /// This overlay, built by a schema-envelope path, serving the whole YAML
@@ -1520,7 +1537,10 @@ impl OverlayCache {
             }
         };
         let registry_key = registry.as_ref().map_or(0, |installed| installed.version);
-        let registry = registry.map(|installed| installed.registry);
+        let (registry, presentation_registry) = match registry {
+            Some(installed) => (Some(installed.registry), installed.presentation),
+            None => (None, None),
+        };
         // File values, `$schema` references, schema roots, and `$path`
         // verdicts all depend on the context, so the key carries its full
         // identity (repository, `cwd`, tree root and origin, home,
@@ -1582,6 +1602,27 @@ impl OverlayCache {
                 validation_timing::part(|| {
                     schema::assemble(path, text, config, workspace_roots, registry, registered, context, slot_use)
                 })
+            })
+        });
+        // Hover presents the compatibility projection of the same inputs,
+        // assembled with the projected registry and registrations, in the
+        // same cache entry. Its reads are the ordinary assembly's, so it
+        // records no observation of its own.
+        let assembled = assembled.map(|bundle| {
+            bundle.map(|mut bundle| {
+                if bundle.stores_definitions() {
+                    let registry = presentation_registry.or_else(|| job_registry.clone());
+                    let hosts = installed_hosts.as_ref().and_then(|installed| installed.presentation.as_ref()).or(registered);
+                    bundle.presentation = buffers::with(&sources, || {
+                        with_legacy_sharing(|| {
+                            schema::assemble(path, text, config, workspace_roots, registry, hosts, context, slot_use)
+                        })
+                    })
+                    .ok()
+                    .flatten()
+                    .map(Arc::new);
+                }
+                bundle
             })
         });
         let (outcome, pins_missed, template_shape, template) = match assembled {

@@ -13,6 +13,7 @@ use darkmatter::markdown::Markdown;
 use darkmatter::markdown::compose::ComposeSource;
 use darkmatter::markdown::compose::context::context_variable_descriptors;
 use darkmatter::markdown::schemas::resolve::resolve_yaml_schema;
+use simplified_schema::resolve::substitute_acyclic_definitions;
 use simplified_schema::triggers::{MatchExpr, PathSubject, matches};
 use darkmatter::markdown::schemas::{
     DarkmatterSchemas, DetectOptions, EffectiveSchema, darkmatter_base_schema, detect_schema,
@@ -37,17 +38,23 @@ fn temp_root() -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
-/// The resolved shape of an inline `$schema` mapping body read from `dir`.
+/// The resolved shape of an inline `$schema` mapping body read from `dir`,
+/// each property with its acyclic stored types opened in place: the value
+/// it describes, whichever named types resolution stored once.
 fn resolved_shape(dir: &Path, schema: &str) -> SchemaRoot {
-    let value: YamlValue = serde_yaml_ng::from_str(schema).expect("fixture YAML parses");
-    resolve_yaml_schema(&value, dir, &context_at(dir))
-        .expect("fixture schema resolves")
-        .simplified
-        .expect("a SimplifiedSchema")
+    let (schema, definitions) = resolved_with_definitions(dir, schema);
+    let SchemaRoot::Single(mut shape) = schema else {
+        panic!("expected a single-shape schema");
+    };
+    for def in shape.properties.values_mut() {
+        *def = substitute_acyclic_definitions(def, &definitions);
+    }
+    SchemaRoot::Single(shape)
 }
 
-/// [`resolved_shape`] with the definitions its references point into: a
-/// type the schema uses at two places is stored once and referenced.
+/// The resolved shape of an inline `$schema` mapping body read from `dir`,
+/// with the definitions its references point into: each structured named
+/// type a value reaches is stored once and referenced.
 fn resolved_with_definitions(dir: &Path, schema: &str) -> (SchemaRoot, DefinitionTable) {
     let value: YamlValue = serde_yaml_ng::from_str(schema).expect("fixture YAML parses");
     let resolved = resolve_yaml_schema(&value, dir, &context_at(dir)).expect("fixture schema resolves");

@@ -34,8 +34,8 @@
 //! with a non-null, non-empty, resolvable definition of the required kind; an
 //! undeclared name, a duplicate key, or trailing YAML is a [`CatalogError`]
 //! naming the field. A declaration resolves like any document schema: a
-//! recursive named type, and a structured acyclic type the declaration uses
-//! at two or more sites, is stored once in [`GlobalDeclaration::definitions`]
+//! recursive named type, and every structured acyclic type the declaration
+//! reaches (even from one site), is stored once in [`GlobalDeclaration::definitions`]
 //! and named by reference. A global typed by such a type is of the object
 //! kinds when the type's body is an object.
 

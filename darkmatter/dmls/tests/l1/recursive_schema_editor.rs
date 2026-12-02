@@ -5,8 +5,10 @@
 //! validation failure at its node, non-descending cycles as schema
 //! diagnostics on their references, and same-named definitions in two
 //! triggers' inline payloads kept apart. The same surfaces cover an acyclic
-//! type stored once because several uses share it: an imported object at two
-//! properties and, through an alias, a list item, and a shared union.
+//! type stored once: an imported object at two properties and, through an
+//! alias, a list item, a shared union, Claudine's `loop` and `bundle`, and a
+//! type used once, which hover presents inline through the editor's
+//! compatibility projection.
 //!
 //! Every completion and hover assertion below a recursion point offers
 //! nothing if DMLS does not open the `TypeExpr::Ref` it stands on.
@@ -1054,6 +1056,110 @@ fn claudine_loop_and_bundle_keep_their_completion_hover_and_diagnostics() {
         "the editor's output changed; observed:\n{}",
         serde_json::to_string_pretty(&observed).unwrap()
     );
+
+    fixture.shutdown();
+}
+
+/// Ordinary preparation stores Claudine's `loop` and lifecycle `bundle`
+/// bodies, and completion below each reaches them by opening the stored
+/// definition: the pinned editor output above is served over references,
+/// not over inlined copies.
+#[test]
+fn claudine_completion_opens_the_stored_loop_and_bundle_bodies() {
+    let workspace = LspWorkspace::new();
+    install_claudine_lifecycle(&workspace);
+    let context = biscuit_file::FileResolutionContext::new(workspace.path());
+    let document: serde_yaml_ng::Value = serde_yaml_ng::from_str(LIFECYCLE_SCHEMA).unwrap();
+    let resolved =
+        darkmatter::markdown::schemas::resolve::resolve_yaml_schema(&document["$schema"], workspace.path(), &context)
+            .unwrap();
+    let schema = &resolved.json_schema;
+    assert_eq!(refs_below(&schema["properties"]["loop"]), ["#/$defs/loop"], "{schema:#}");
+    // `start` is a `stack`, whose item arms flatten `bundle`.
+    assert_eq!(refs_below(&schema["properties"]["start"]), ["#/$defs/stack"], "{schema:#}");
+    let stack = refs_below(&schema["$defs"]["stack"]);
+    assert!(stack.iter().any(|pointer| pointer == "#/$defs/bundle"), "{stack:?}");
+
+    let mut fixture = session(&workspace);
+    let incomplete = "loop:\n  max: 2\n  \nstart:\n  - info: starting\n    \nother: 1\n";
+    let (document, _) =
+        open_text(&mut fixture, &workspace, "incomplete.md", &markdown(&format!("{LIFECYCLE_SCHEMA}{incomplete}")));
+    fixture.flush_server();
+    for (case, needle, definition, key) in [
+        ("loop keys", "max: 2\n  ", "loop", "gate"),
+        ("bundle keys", "info: starting\n    ", "bundle", "no_error"),
+    ] {
+        dmls::work_counters::record_definition_lookups();
+        let items = completion_at(&mut fixture, &document, offset(&document.text, needle, 0, needle.len()));
+        let opened = dmls::work_counters::definition_lookups();
+        assert!(labels(&items).contains(&key), "{case}: {items:?}");
+        assert!(opened.iter().any(|name| name == definition), "{case} opens `{definition}`: {opened:?}");
+    }
+
+    fixture.shutdown();
+}
+
+/// A named object used at one authored site.
+const SOLO_TYPES: &str = concat!(
+    "kind: schema\n",
+    "types:\n",
+    "  box: \"{ width: number -> The box width, depth: number }\"\n",
+);
+const SOLO_SCHEMA: &str = "$schema:\n  solo: \"box@./types.yaml\"\n";
+
+/// A single-use type is stored by ordinary preparation, which completion
+/// and diagnostics read, while hover presents it inline as written. The
+/// presentation is cached with the document: a repeated hover opens no
+/// schema file, and editing the type file refreshes both views.
+#[test]
+fn a_single_use_type_hovers_inline_while_completion_opens_its_stored_body() {
+    let workspace = LspWorkspace::new();
+    let types = workspace.path().join("types.yaml");
+    let context = biscuit_file::FileResolutionContext::new(workspace.path());
+    write(&workspace, "types.yaml", SOLO_TYPES);
+    let document: serde_yaml_ng::Value = serde_yaml_ng::from_str(SOLO_SCHEMA).unwrap();
+    let resolve = || {
+        darkmatter::markdown::schemas::resolve::resolve_yaml_schema(&document["$schema"], workspace.path(), &context)
+            .unwrap()
+    };
+    assert_eq!(refs_below(&resolve().json_schema["properties"]["solo"]), ["#/$defs/box"]);
+    let projected = simplified_schema::resolve::presentation::with_legacy_sharing(resolve);
+    assert!(refs_below(&projected.json_schema).is_empty(), "{:#}", projected.json_schema);
+
+    let mut fixture = shared_session(&workspace);
+    // `shared_session` writes the sharing fixture's types.
+    write(&workspace, "types.yaml", SOLO_TYPES);
+    let (document, diagnostics) =
+        open_text(&mut fixture, &workspace, "doc.md", &markdown(&format!("{SOLO_SCHEMA}solo:\n  width: 1\n  \n")));
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+
+    let key = offset(&document.text, "\nsolo:", 0, 1);
+    let inline = "**`solo`**\n\nType: **object**";
+    let cold = hover_at(&mut fixture, &document, key);
+    assert_eq!(cold, inline, "the single use is presented as written, not by its stored name");
+    let opens = simplified_schema::work_counters::source_opens(&types);
+    assert_eq!(hover_at(&mut fixture, &document, key), cold);
+    assert_eq!(simplified_schema::work_counters::source_opens(&types), opens, "a cached hover opens no schema file");
+    let width = offset(&document.text, "width:", 0, 0);
+    assert_eq!(hover_at(&mut fixture, &document, width), "**`width`**\n\nType: **number**\n\n\n\nThe box width");
+
+    dmls::work_counters::record_definition_lookups();
+    let items = completion_at(&mut fixture, &document, offset(&document.text, "width: 1\n  ", 0, 11));
+    assert_eq!(labels(&items), ["depth"], "{items:?}");
+    let opened = dmls::work_counters::definition_lookups();
+    assert!(!opened.is_empty() && opened.iter().all(|name| name == "box"), "completion reads the stored body: {opened:?}");
+
+    let types_uri = url::Url::from_file_path(&types).unwrap().to_string();
+    // The edit both tightens a bound, so the document is republished, and
+    // rewords the description hover shows.
+    write(&workspace, "types.yaml", &SOLO_TYPES.replace("number -> The box width", "number(min(5)) -> The inner width"));
+    fixture.notify("workspace/didChangeWatchedFiles", json!({ "changes": [{ "uri": types_uri, "type": 2 }] }));
+    let diagnostics = fixture.wait_for_diagnostics(&document.uri);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert_eq!(diagnostics[0]["data"]["instance_path"], json!("/solo/width"), "{diagnostics:#?}");
+    let reworded = hover_at(&mut fixture, &document, width);
+    assert!(reworded.ends_with("The inner width"), "{reworded}");
+    assert_eq!(hover_at(&mut fixture, &document, key), cold);
 
     fixture.shutdown();
 }
