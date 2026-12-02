@@ -188,20 +188,6 @@ fn failure_diagnostic(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_character_position_is_found_past_multibyte_text() {
-        let text = "- name: Ádá\n  age: 36\n- name: Grace\n  age: \"old\"\n";
-        let offset = char_position_offset(text, 4, 8).unwrap();
-        assert_eq!(&text[offset..offset + 5], "\"old\"");
-        assert_eq!(char_position_offset(text, 1, 1), Some(0));
-        assert_eq!(char_position_offset(text, 9, 1), None);
-    }
-}
-
 /// A sequence finding shares its payload between the authored source and
 /// the reference that makes that source a state list or a dispatch target.
 pub(crate) fn sequence_diagnostic(
@@ -260,4 +246,18 @@ pub(crate) fn sequence_observations(ctx: &DocumentContext) -> Vec<crate::overlay
     };
     let owner = biscuit_file::PathIdentity::new(ctx.path);
     findings.iter().filter(|finding| biscuit_file::PathIdentity::new(&finding.primary.path) != owner).cloned().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_character_position_is_found_past_multibyte_text() {
+        let text = "- name: Ádá\n  age: 36\n- name: Grace\n  age: \"old\"\n";
+        let offset = char_position_offset(text, 4, 8).unwrap();
+        assert_eq!(&text[offset..offset + 5], "\"old\"");
+        assert_eq!(char_position_offset(text, 1, 1), Some(0));
+        assert_eq!(char_position_offset(text, 9, 1), None);
+    }
 }

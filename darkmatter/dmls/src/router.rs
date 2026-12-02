@@ -1230,13 +1230,15 @@ impl ServerState {
                 Vec::new()
             } else {
                 let previous = published.remove(uri).unwrap_or_default();
-                let targets = previous.iter().chain(&findings)
+                let mut targets: Vec<_> = previous.iter().chain(&findings)
                     .filter_map(|finding| crate::workspace::file_path_to_uri(&finding.primary.path))
-                    .collect::<std::collections::BTreeSet<_>>();
+                    .collect();
+                targets.sort_unstable();
+                targets.dedup();
                 if !findings.is_empty() {
                     published.insert(uri.clone(), findings);
                 }
-                targets.into_iter().collect()
+                targets
             }
         };
         let diagnostics = diagnostics.into_iter()

@@ -808,6 +808,14 @@ fn markdown_states_reports_authored_null_action_and_missing_action() {
     assert_eq!(action["data"]["detail"]["name"], "draft");
     let missing = diagnostics.iter().find(|d| d["code"] == "composition.markdown_sequence_without_action").expect("missing action");
     assert_eq!(missing["range"]["start"], json!({"line": 1, "character": 0}));
+    let empty = "---\nprompt: null\nsequence: []\n---\n";
+    let uri = uri_of(&fixture.document("empty.md", empty));
+    open(&session, &uri, empty);
+    let diagnostics = session.wait_for_diagnostics(&uri);
+    let missing = diagnostics.iter().find(|d| d["code"] == "composition.markdown_sequence_without_action").expect("empty list still needs an action");
+    assert_eq!(missing["range"]["start"], json!({"line": 2, "character": 0}));
+    assert_eq!(missing["data"]["detail"]["property"], "sequence");
+    assert!(diagnostics.iter().all(|d| d["code"] != "composition.markdown_row_action"));
     session.shutdown();
 }
 
@@ -968,5 +976,65 @@ fn markdown_states_projects_a_literal_map_action_at_the_operator() {
     assert_eq!(finding["data"]["detail"]["row"], 1);
     assert_eq!(finding["relatedInformation"][0]["location"]["uri"], uri_of(&file));
     assert_eq!(finding["relatedInformation"][0]["location"]["range"]["start"], json!({"line": 2, "character": 4}));
+    session.shutdown();
+}
+
+#[test]
+fn markdown_states_observes_all_authored_actions_without_evaluating_templates() {
+    let workspace = LspWorkspace::new();
+    let fixture = Fixture::with_sequence_states(workspace.path());
+    let rows = include_str!("../../../../claudine/cli/tests/fixtures/sequence-states/forbidden-actions.yaml");
+    let source_path = fixture.document("rows.yaml", rows);
+    let source = uri_of(&source_path);
+    let content = "---\nagent: goose\nsequence: ./rows.yaml\ninitialize: [{append_line: [effects.log, initialized]}]\n---\nReview {{ seq.name }}.\n";
+    let owner_path = fixture.document("run.md", content);
+    let owner = uri_of(&owner_path);
+    let mut session = LspFixture::start_with_slot_options(&workspace, fixture.snapshot(), true, None, None);
+    session.initialize(initialize_params(&fixture.repo()));
+    session.notify("textDocument/didOpen", json!({
+        "textDocument": { "uri": source, "version": 1, "languageId": "yaml", "text": rows }
+    }));
+    open(&session, &owner, content);
+    session.release_slot_job();
+    while !session.wait_for_slot_prepared() {
+        session.release_slot_job();
+    }
+    session.flush_server();
+
+    let primary = session.wait_for_diagnostics(&source);
+    let referred = session.wait_for_diagnostics(&owner);
+    let matching = |records: Vec<Value>| records.into_iter()
+        .filter(|record| record["code"] == "composition.markdown_row_action")
+        .collect::<Vec<_>>();
+    let primary = matching(primary);
+    let referred = matching(referred);
+    assert_eq!(primary.len(), 4, "{primary:#?}");
+    assert_eq!(referred.len(), 4, "{referred:#?}");
+    for (property, line, character, row, name) in [
+        ("shell", 2, 2, Value::Null, Value::Null),
+        ("prompt", 3, 2, Value::Null, Value::Null),
+        ("task", 6, 4, json!(1), json!("draft")),
+        ("group", 7, 4, json!(1), json!("draft")),
+    ] {
+        let action = primary.iter().find(|d| d["data"]["detail"]["property"] == property).unwrap();
+        let reference = referred.iter().find(|d| d["data"]["detail"]["property"] == property).unwrap();
+        assert_eq!(action["data"], reference["data"]);
+        assert_eq!(action["data"]["detail"], json!({
+            "document": owner_path.to_string_lossy().replace('\\', "/"),
+            "source": source_path.to_string_lossy().replace('\\', "/"),
+            "property": property, "row": row, "name": name,
+        }));
+        let primary_start = json!({"line": line, "character": character});
+        let owner_start = json!({"line": 2, "character": 0});
+        assert_eq!(action["range"]["start"], primary_start);
+        assert_eq!(reference["range"]["start"], owner_start);
+        let primary_location = &action["relatedInformation"][0]["location"];
+        assert_eq!(primary_location["uri"], owner);
+        assert_eq!(primary_location["range"]["start"], owner_start);
+        let referred_location = &reference["relatedInformation"][0]["location"];
+        assert_eq!(referred_location["uri"], source);
+        assert_eq!(referred_location["range"]["start"], primary_start);
+    }
+    assert!(!owner_path.with_file_name("effects.log").exists());
     session.shutdown();
 }
