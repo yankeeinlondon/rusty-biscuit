@@ -202,3 +202,29 @@ mod replays {
         assert_eq!(source_opens(&dir.path().join("types.yaml")), 1, "the replay reads the retained text");
     }
 }
+
+/// R3-F1.11: the error-order replay reads the file each reference selected
+/// in the attempt it replays, so a closer recursive match created after the
+/// first selection never decides which error is reported.
+#[cfg(feature = "file")]
+#[test]
+fn the_error_order_replay_keeps_the_recursive_match_the_attempt_selected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(dir.path().join("nested")).expect("nested folder");
+    let nested = dir.path().join("nested").join("types.yaml");
+    std::fs::write(&nested, callable_holder()).expect("write the nested match");
+    let closer = dir.path().join("types.yaml");
+    crate::template_replay::create_at_first_open(
+        &nested,
+        &closer,
+        &format!("kind: schema\ntypes:\n  holder: \"{{ other: {CALLABLE} }}\"\n"),
+    );
+    let schema = format!("a: holder@%types.yaml\nb: \"{CALLABLE}\"\n");
+
+    let error = resolve(dir.path(), &schema).expect_err("a function type cannot type a value");
+
+    assert!(crate::template_replay::created() && closer.is_file(), "the closer match appeared during the attempt");
+    assert_eq!(converted_property(&error), "a.run", "{error}");
+    // A fresh resolution selects afresh and finds the closer match.
+    assert_eq!(converted_property(&resolve(dir.path(), &schema).expect_err("the same failure")), "a.other");
+}

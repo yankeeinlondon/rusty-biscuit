@@ -5,6 +5,7 @@
 
 mod claimed_values;
 mod alias_positions;
+mod arm_reference_scope;
 mod bundle_resolution;
 mod callable_catalog_envelopes;
 mod closed_roots;
@@ -61,6 +62,7 @@ mod slot_spans;
 mod slot_templates;
 mod shipped_corpus;
 mod soft_validation_repair;
+mod template_replay;
 mod template_type_imports;
 mod template_type_lazy_admission;
 mod template_type_refusals;

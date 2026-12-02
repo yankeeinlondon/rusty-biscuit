@@ -1318,8 +1318,7 @@ impl<'a> Fill<'a> {
     /// A structural validator for `schema` as a root of its own, the root's
     /// definitions in scope when it refers to them.
     fn structural(&self, schema: &Value) -> Result<Arc<Validator>, SchemaError> {
-        let root = self.plan.schema.as_ref();
-        let mut standalone = if refers(schema) { scope::with_root_definitions(schema, root) } else { schema.clone() };
+        let mut standalone = scope::with_root_definitions(schema, self.plan.schema.as_ref());
         if let Some(map) = standalone.as_object_mut() {
             map.entry("$schema").or_insert_with(|| Value::String(simplified::DRAFT_2020_12.to_string()));
         }
@@ -1463,15 +1462,6 @@ fn admits_key_here(root: &Value, map: &serde_json::Map<String, Value>, key: &str
             let alternatives = members(keyword);
             alternatives.is_empty() || alternatives.iter().any(|member| admits_key(root, member, key, seen))
         })
-}
-
-/// Whether `schema` holds a `$ref` anywhere.
-fn refers(schema: &Value) -> bool {
-    match schema {
-        Value::Object(map) => map.contains_key("$ref") || map.values().any(refers),
-        Value::Array(items) => items.iter().any(refers),
-        _ => false,
-    }
 }
 
 #[cfg(test)]

@@ -515,6 +515,29 @@ resolves. A file met only during resolution is read once per resolution,
 however many properties use it, and is listed in the result's `imports` and
 `searched`.
 
+A host that presents one resolution a second way without evaluating again
+(an editor's hover view) resolves with `PendingSchema::resolve_recording`
+and later calls `PendingSchema::replay` with the values it returned. Those
+values also record every read the host admitted for a returned definition,
+the file each reference selected, and the exact text each read returned, so
+the replay selects the same files and makes those same reads from memory: a
+later edit of `types.yaml` on disk does not reach it, and no host is asked
+again. The selection is replayed too, not searched for again, so the
+recorded file is still the one used when, by then, a closer match exists
+for `box@%types.yaml`, the matched file was deleted, or `./types.yaml` has
+become a folder:
+
+```text
+recorded:   box@%types.yaml  -> lib/types.yaml   (width: number)
+then:       types.yaml created beside the schema (width: boolean)
+replay:     box@%types.yaml  -> lib/types.yaml   (width: number, the recorded text)
+```
+
+A read the recorded resolution did not make is refused as
+`SchemaError::SlotReadRefused`, including any read of a reference it never
+selected, as is every returned read when the values were not recorded by
+`resolve_recording`. A new resolution (after a save, say) records afresh.
+
 ### Template-type failures
 
 Each is a `SchemaError::SlotResult` at the authored slot whose

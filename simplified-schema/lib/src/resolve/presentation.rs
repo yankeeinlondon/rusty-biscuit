@@ -45,10 +45,10 @@ pub(super) fn note_acyclic_selection() {
 /// error is the one the author meets first. A replay that succeeds means
 /// storage itself broke preparation, so the original failure stays visible.
 ///
-/// The replay reads the source texts `attempt` read (later edits on disk do
-/// not change which error is reported) under the read guards and bundle in
-/// force, and records no observation (`observed`): the attempt already
-/// recorded what the preparation reads. A replay, or a slot-value scope
+/// The replay reads the source texts `attempt` read, from the files it
+/// selected (later edits on disk do not change which error is reported),
+/// under the read guards and bundle in force, and records no observation
+/// (`observed`): the attempt already recorded what the preparation reads. A replay, or a slot-value scope
 /// resolving a pending template, runs `attempt` alone.
 pub(crate) fn in_authored_order<T>(attempt: impl Fn() -> T, failed: impl Fn(&T) -> bool) -> T {
     if legacy_sharing() || crate::slots::active_values().is_some() {
@@ -59,7 +59,7 @@ pub(crate) fn in_authored_order<T>(attempt: impl Fn() -> T, failed: impl Fn(&T) 
     // carries it; a flag adds one store to a successful preparation.
     let selection = Selection::enter();
     let open = buffers::current();
-    let (outcome, sources) = buffers::recording(&attempt);
+    let (outcome, sources, selections) = buffers::recording_with_selections(&attempt);
     if !selection.selected() || !failed(&outcome) {
         return outcome;
     }
@@ -68,6 +68,7 @@ pub(crate) fn in_authored_order<T>(attempt: impl Fn() -> T, failed: impl Fn(&T) 
     for (path, text) in &sources {
         retained.insert(path, Arc::clone(text));
     }
+    retained.insert_selections(&selections);
     let replay = buffers::with(&retained, || super::observed::isolated(|| with_legacy_sharing(&attempt)));
     if failed(&replay) { replay } else { outcome }
 }
@@ -104,8 +105,10 @@ pub fn with_legacy_sharing<T>(run: impl FnOnce() -> T) -> T {
     run()
 }
 
-/// Whether the compatibility selection is in force on this thread.
-pub(crate) fn legacy_sharing() -> bool {
+/// Whether the compatibility selection is in force on this thread: for a
+/// host whose own memo of a preparation must keep the two shapes apart.
+#[must_use]
+pub fn legacy_sharing() -> bool {
     LEGACY_SHARING.with(Cell::get)
 }
 

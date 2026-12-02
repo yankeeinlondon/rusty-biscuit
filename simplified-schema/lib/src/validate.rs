@@ -3680,6 +3680,20 @@ mod tests {
         assert!(without_reader.get("anyOf").is_none(), "{without_reader}");
     }
 
+    /// A wrapper that clones the root for its sibling assertions keeps the
+    /// whole `$defs` table; only the bare-arm projection prunes it.
+    #[test]
+    fn root_union_wrapper_with_sibling_assertions_keeps_every_definition() {
+        let defs = json!({"used": {"type": "string"}, "unused": {"type": "number"}});
+        let arm = json!({"properties": {"name": {"$ref": "#/$defs/used"}}});
+        let wrapped = wrap_arm_as_root_schema(&arm, &json!({"anyOf": [arm], "required": ["name"], "$defs": defs}));
+        assert_eq!(wrapped["$defs"], defs);
+        assert_eq!(wrapped["allOf"], json!([arm]));
+
+        let bare = wrap_arm_as_root_schema(&arm, &json!({"anyOf": [arm], "$defs": defs}));
+        assert_eq!(bare["$defs"], json!({"used": defs["used"]}), "a bare arm still prunes");
+    }
+
     #[cfg(feature = "file")]
     #[test]
     fn root_union_preserves_arm_index_for_file_format_message() {

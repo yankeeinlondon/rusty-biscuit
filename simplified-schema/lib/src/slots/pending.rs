@@ -10,7 +10,7 @@ use std::sync::Arc;
 use biscuit_file::FileResolutionContext;
 
 use super::host::{SlotAdmissionError, SlotHost, SlotRequest, SlotResolutionError, SlotRunRequest};
-use super::reads::with_template_reads;
+use super::reads::{Recording, Replaying, with_template_reads};
 use super::substitute::{SlotValues, with_values};
 use crate::errors::{SchemaError, UnresolvedSlots};
 use crate::resolve::{AuthoredSchemaValue, ResolvedSchema};
@@ -62,8 +62,9 @@ pub(crate) type Replay = Arc<dyn Fn() -> Result<ResolvedSchema, SchemaError> + S
 /// ([`UnresolvedSlots::pending`]).
 ///
 /// [`Self::resolve`] runs the entry point's own resolution again with the
-/// slots' values in force and the schema texts the first pass read served
-/// in place of the files, so the result never mixes two revisions of a file
+/// slots' values in force, each reference selecting the file the first pass
+/// selected, and the schema texts the first pass read served in place of
+/// the files, so the result never mixes two revisions of a file
 /// and is exactly what a concrete schema with those values resolves to.
 /// The pending schema is never changed; each call starts from the template.
 #[derive(Clone)]
@@ -85,8 +86,9 @@ pub struct PendingSchema {
 
 impl PendingSchema {
     /// The template `unresolved` reports, replayed by `replay` under the
-    /// open buffers `buffers` and the texts `sources` the first pass read,
-    /// its inline value written in `authored`.
+    /// open buffers `buffers` (with the file selections the first pass
+    /// made) and the texts `sources` the first pass read, its inline value
+    /// written in `authored`.
     pub(crate) fn new(
         unresolved: &UnresolvedSlots,
         mut buffers: SourceBuffers,
@@ -219,10 +221,22 @@ impl PendingSchema {
     /// recorded schema texts served, and the omitted properties left out.
     /// A file the replay reads that the first pass did not (an import a
     /// template type's returned definition names) is read once, however many
-    /// properties use it.
+    /// properties use it, or served from the texts `values` recorded.
     fn replay_with(&self, values: &SlotValues) -> Result<ResolvedSchema, SchemaError> {
+        let served = values
+            .recorded_reads()
+            .filter(|reads| !reads.texts().is_empty() || !reads.selections().is_empty())
+            .map(|reads| {
+                let mut served = self.buffers.clone();
+                for (path, text) in reads.texts() {
+                    served.insert(path, Arc::clone(text));
+                }
+                served.insert_selections(reads.selections());
+                served
+            });
+        let open = served.as_ref().unwrap_or(&self.buffers);
         let replay = || {
-            buffers::with(&self.buffers, || {
+            buffers::with(open, || {
                 buffers::with_reads_retained(|| {
                     with_values(values, || super::omitting(&self.omitted, || (self.replay)()))
                 })
@@ -290,17 +304,72 @@ impl PendingSchema {
     /// attempted), a value that cannot fill its position
     /// ([`SchemaError::SlotResult`]), or cancellation.
     pub fn resolve(&self, host: &dyn SlotHost, request: &SlotRunRequest) -> Result<ResolvedSchema, SlotResolutionError> {
+        self.resolve_recording(host, request).map(|(resolved, _)| resolved)
+    }
+
+    /// [`Self::resolve`], also returning the values the slots evaluated to,
+    /// so a host can [`replay`](Self::replay) the same resolution later
+    /// without evaluating anything. The values carry every read `host`
+    /// admitted for a template type's returned definition, with the exact
+    /// text each file read returned, and the file each reference selected.
+    ///
+    /// ## Errors
+    ///
+    /// As [`Self::resolve`].
+    pub fn resolve_recording(
+        &self,
+        host: &dyn SlotHost,
+        request: &SlotRunRequest,
+    ) -> Result<(ResolvedSchema, SlotValues), SlotResolutionError> {
         let reads = host.template_reads();
         resolve_with(host, &request.context, self.slots.clone(), |values| {
-            let (replayed, refusal) = with_template_reads(Rc::clone(&reads), || self.replay_with(values));
+            let recording = Rc::new(Recording::new(Rc::clone(&reads)));
+            let gate: Rc<dyn super::TemplateReads> = Rc::clone(&recording) as _;
+            let ((replayed, refusal), _, selections) =
+                buffers::recording_with_selections(|| with_template_reads(gate, || self.replay_with(values)));
             match (replayed, refusal) {
                 // A refusal outranks whatever the expansion made of it.
                 (_, Some(refused)) => Attempt::Refused(vec![refused]),
-                (Ok(resolved), None) => Attempt::Done(resolved),
+                (Ok(resolved), None) => {
+                    let reads = recording.finish().with_selections(selections);
+                    Attempt::Done((resolved, values.clone().with_reads(reads)))
+                }
                 (Err(SchemaError::UnresolvedSlots(unresolved)), None) => Attempt::Unresolved(unresolved.slots),
                 (Err(error), None) => Attempt::Failed(error),
             }
         })
+    }
+
+    /// The resolution [`Self::resolve_recording`] made, run again with the
+    /// `values` it returned and the recorded schema texts: nothing is
+    /// evaluated and no slot is admitted again. For a host presenting the
+    /// same resolution another way, such as the editor's compatibility
+    /// projection ([`crate::resolve::presentation::with_legacy_sharing`]),
+    /// whose mode in force decides the result's shape.
+    ///
+    /// No host judges a read again: a template type's returned definition
+    /// makes exactly the reads its host admitted when `values` were
+    /// recorded, each reference selects the file it selected then (no
+    /// location is probed again, so a closer match created since, or the
+    /// selected file's removal or replacement, changes nothing), and each
+    /// file's text is the one recorded then, served from memory (or the
+    /// verified bundle's bytes, when the template was met in one). Any other
+    /// read is refused, as is every read when `values` were not recorded by
+    /// [`Self::resolve_recording`]: a reference the recorded resolution never
+    /// selected is selected on the disk, and its reads are refused.
+    ///
+    /// ## Errors
+    ///
+    /// [`SchemaError::UnresolvedSlots`] when `values` covers fewer slots
+    /// than this replay meets, [`SchemaError::SlotReadRefused`] for a
+    /// refused read, or the resolution's own failure.
+    pub fn replay(&self, values: &SlotValues) -> Result<ResolvedSchema, SchemaError> {
+        let recorded = values.recorded_reads().cloned().unwrap_or_default();
+        let policy: Rc<dyn super::TemplateReads> = Rc::new(Replaying(recorded));
+        match with_template_reads(policy, || self.replay_with(values)) {
+            (_, Some((slot, refusal))) => Err(SchemaError::SlotReadRefused { slot: Box::new(slot), refusal }),
+            (replayed, None) => replayed,
+        }
     }
 }
 

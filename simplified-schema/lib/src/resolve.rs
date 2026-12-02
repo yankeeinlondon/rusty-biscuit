@@ -573,8 +573,10 @@ fn resolving_entry(
     }
     ENTRY_DEPTH.set(ENTRY_DEPTH.get() + 1);
     let _leave = Leave;
-    let open = buffers::current();
-    let (result, sources) = buffers::recording(|| presentation::in_authored_order(&resolve, is_preparation_failure));
+    let mut open = buffers::current();
+    let (result, sources, selections) =
+        buffers::recording_with_selections(|| presentation::in_authored_order(&resolve, is_preparation_failure));
+    open.insert_selections(&selections);
     match result {
         Err(SchemaError::UnresolvedSlots(mut unresolved)) => {
             unresolved.pending = Some(crate::slots::PendingSchema::new(&unresolved, open, sources, authored, replay()));

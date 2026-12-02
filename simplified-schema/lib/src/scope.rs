@@ -155,19 +155,30 @@ impl<'a> SchemaScope<'a> {
 /// keys live only at the root, so the root's table is the one those
 /// references meant; `sub` is returned unchanged when it reaches none.
 ///
-/// Only the definitions `sub` reaches, directly or through another
-/// definition, are carried (all of them when a `$dynamicRef` is met, whose
-/// target is not a pointer): the result is a validator cache key, so an
-/// edit to a definition this arm never reaches must not change it.
+/// Only the definitions `sub` reaches through `#/$defs/<key>` pointers,
+/// directly or through another definition, are carried: the result is a
+/// validator cache key, so an edit to a definition this arm never reaches
+/// must not change it. The whole table is carried instead when `sub` or a
+/// reached definition holds a reference that pointer traversal cannot
+/// follow (a `$dynamicRef`, an anchor `#name`, a resource `$id` or other
+/// URI, any other pointer), since its target may be any definition; the
+/// root's draft-7 `definitions` table is then carried whole too, for a raw
+/// `#/definitions/…` pointer.
 pub fn with_root_definitions(sub: &Value, root: &Value) -> Value {
     let mut sub = sub.clone();
-    let Some(Value::Object(defs)) = root.get("$defs") else {
-        return sub;
+    let empty = Map::new();
+    let defs = match root.get("$defs") {
+        Some(Value::Object(defs)) => defs,
+        _ if root.get("definitions").is_some_and(Value::is_object) => &empty,
+        _ => return sub,
     };
-    let mut dynamic = false;
+    let mut unfollowed = false;
     let mut scan = |schema: &Value| {
         walk_schemas(schema, &mut String::new(), &mut |object, _| {
-            dynamic |= object.contains_key("$dynamicRef");
+            unfollowed |= object.contains_key("$dynamicRef")
+                || object
+                    .get("$ref")
+                    .is_some_and(|reference| reference.as_str().and_then(split_definition_reference).is_none());
         });
         referenced_definitions(schema)
     };
@@ -182,13 +193,19 @@ pub fn with_root_definitions(sub: &Value, root: &Value) -> Value {
     }
     let carried: Map<String, Value> = defs
         .iter()
-        .filter(|(key, _)| dynamic || reached.contains(key.as_str()))
+        .filter(|(key, _)| unfollowed || reached.contains(key.as_str()))
         .map(|(key, body)| (key.clone(), body.clone()))
         .collect();
-    if let Some(map) = sub.as_object_mut()
-        && !carried.is_empty()
-    {
-        map.insert("$defs".into(), Value::Object(carried));
+    if let Some(map) = sub.as_object_mut() {
+        if !carried.is_empty() {
+            map.insert("$defs".into(), Value::Object(carried));
+        }
+        if unfollowed
+            && let Some(legacy @ Value::Object(_)) = root.get("definitions")
+            && !map.contains_key("definitions")
+        {
+            map.insert("definitions".into(), legacy.clone());
+        }
     }
     sub
 }
@@ -568,6 +585,37 @@ mod tests {
 
         let dynamic = json!({"$dynamicRef": "#node", "$defs": {"node": {"$dynamicAnchor": "node"}}});
         assert_eq!(with_root_definitions(&json!({"$dynamicRef": "#node"}), &dynamic)["$defs"], dynamic["$defs"]);
+    }
+
+    #[test]
+    fn a_reference_pointer_traversal_cannot_follow_carries_the_whole_table() {
+        let defs = json!({
+            "flagged": {"$anchor": "flag", "type": "boolean"},
+            "identified": {"$id": "urn:example:identified", "type": "boolean"},
+            "via-anchor": {"$ref": "#flag"},
+            "unrelated": {"type": "string"},
+        });
+        let root = json!({"$defs": defs});
+        for reference in ["#flag", "urn:example:identified", "#/$defs/via-anchor", "#/properties/other"] {
+            let sub = json!({"properties": {"anchored": {"$ref": reference}}});
+            assert_eq!(with_root_definitions(&sub, &root)["$defs"], defs, "{reference}");
+        }
+        let pointer = with_root_definitions(&json!({"$ref": "#/$defs/flagged"}), &root);
+        assert_eq!(pointer["$defs"], json!({"flagged": defs["flagged"]}), "a generated pointer still prunes");
+    }
+
+    #[test]
+    fn a_legacy_definitions_pointer_carries_the_draft_7_table() {
+        let legacy = json!({"flag": {"type": "boolean"}});
+        let sub = json!({"properties": {"anchored": {"$ref": "#/definitions/flag"}}});
+        for root in [json!({"definitions": legacy}), json!({"definitions": legacy, "$defs": {"word": {"type": "string"}}})] {
+            assert_eq!(with_root_definitions(&sub, &root)["definitions"], legacy, "{root}");
+        }
+        let pointer = with_root_definitions(
+            &json!({"$ref": "#/$defs/word"}),
+            &json!({"definitions": legacy, "$defs": {"word": {"type": "string"}}}),
+        );
+        assert!(pointer.get("definitions").is_none(), "a generated pointer carries no legacy table");
     }
 
     #[test]

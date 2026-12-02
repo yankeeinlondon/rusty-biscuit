@@ -45,8 +45,9 @@ pub(super) struct Layer {
 
 /// A template layer's own construction, run again by
 /// [`super::SimplifiedSchema::resolve_slots`] inside a slot-value scope,
-/// with `buffers` (the open buffers of the first build and every schema text
-/// it read) in force, so the rebuild reads exactly what the first build did.
+/// with `buffers` (the open buffers of the first build, every schema text it
+/// read, and the file each reference selected) in force, so the rebuild
+/// reads exactly what the first build did.
 #[derive(Clone)]
 pub(super) struct Rebuild {
     pub(super) build: Arc<dyn Fn() -> Result<Layer, SimplifiedSchemaError> + Send + Sync>,
@@ -76,12 +77,13 @@ fn rebuildable(
         return build(text, path, binding);
     }
     let mut buffers = buffers::current();
-    let (layer, sources) = buffers::recording(|| build(text, path, binding));
+    let (layer, sources, selections) = buffers::recording_with_selections(|| build(text, path, binding));
     let mut layer = layer?;
     if !layer.pending_slots().is_empty() {
         for (path, text) in sources {
             buffers.insert(&path, text);
         }
+        buffers.insert_selections(&selections);
         let text: Arc<str> = Arc::from(text);
         let path = layer.provenance.path.clone();
         let binding = layer.binding.clone();
