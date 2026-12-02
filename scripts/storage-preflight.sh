@@ -33,6 +33,10 @@ if ! command -v jq >/dev/null 2>&1; then
     exit 2
 fi
 
+# Automatic reclaim stays inside the checkout this build runs from, so capture
+# it here, before anything changes directory.
+build_checkout="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+
 target_dir="$(cargo metadata --no-deps --format-version 1 | jq -r '.target_directory')"
 if command -v cygpath >/dev/null 2>&1; then
     probe_path="$(cygpath -u "$target_dir")"
@@ -143,16 +147,23 @@ if (( free_kib < required_kib && auto_sweep == 1 )); then
     script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     sweep_script="$script_dir/windows-cargo-sweep.ps1"
     if command -v cygpath >/dev/null 2>&1; then
-        sweep_script="$(cygpath -w "$sweep_script")"
+        sweep_script="$(cygpath -aw "$sweep_script")"
     fi
 
-    echo "Cargo target volume is below ${minimum_gib} GiB free; attempting the ${sweep_max_gb} GB Windows artifact cap." >&2
-    if powershell.exe -NoProfile -ExecutionPolicy Bypass \
-        -File "$sweep_script" -Operation run -MaxSizeGB "$sweep_max_gb"; then
-        reclaim_report="Automatic Cargo artifact reclaim completed, but did not restore the required headroom."
+    if [[ -z "$build_checkout" ]]; then
+        reclaim_report="Automatic Cargo artifact reclaim was skipped: this build is not inside a Git checkout."
     else
-        reclaim_exit=$?
-        reclaim_report="Automatic Cargo artifact reclaim failed with exit ${reclaim_exit}."
+        if command -v cygpath >/dev/null 2>&1; then
+            build_checkout="$(cygpath -aw "$build_checkout")"
+        fi
+        echo "Cargo target volume is below ${minimum_gib} GiB free; attempting the ${sweep_max_gb} GB Windows artifact cap." >&2
+        if powershell.exe -NoProfile -ExecutionPolicy Bypass \
+            -File "$sweep_script" -Operation run -RepoRoot "$build_checkout" -MaxSizeGB "$sweep_max_gb"; then
+            reclaim_report="Automatic Cargo artifact reclaim completed, but did not restore the required headroom."
+        else
+            reclaim_exit=$?
+            reclaim_report="Automatic Cargo artifact reclaim failed with exit ${reclaim_exit}."
+        fi
     fi
     measure_space
     if (( free_kib >= required_kib )); then

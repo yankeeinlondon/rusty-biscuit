@@ -7,6 +7,8 @@
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "windows-sweep-scope.ps1")
+. (Join-Path $PSScriptRoot "windows-sweep-policy.ps1")
+. (Join-Path $PSScriptRoot "windows-sweep-schedule.ps1")
 
 $script:Passed = 0
 $script:Skips = New-Object System.Collections.Generic.List[string]
@@ -338,6 +340,427 @@ Invoke-Case "cargo metadata shapes are validated before a target is added" {
         Assert-Equal @("$manifest (cargo metadata)|cargo-metadata-invalid") (Get-Outcome $text) $text.Substring([Math]::Max(0, $text.Length - 40))
     }
 }
+
+# A stand-in for cargo-sweep that records each invocation and answers from
+# marker files in the target it is given: `fake-error` logs an error but exits
+# zero, as cargo-sweep 0.8.0 can; `stale.bin` is removed by a real run.
+$script:FakeHome = Join-Path ([System.IO.Path]::GetTempPath()) ("sweep-fake-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+[void][System.IO.Directory]::CreateDirectory($script:FakeHome)
+$script:FakeSweep = Join-Path $script:FakeHome "cargo-sweep.exe"
+Add-Type -OutputType ConsoleApplication -OutputAssembly $script:FakeSweep -TypeDefinition @'
+using System;
+using System.IO;
+public static class FakeSweep {
+    public static int Main(string[] args) {
+        string target = Environment.GetEnvironmentVariable("CARGO_TARGET_DIR") ?? "";
+        File.AppendAllText(Environment.GetEnvironmentVariable("SWEEP_FAKE_LOG"),
+            string.Join("|", args) + "\t" + Environment.CurrentDirectory + "\t" + target + "\t"
+            + Environment.GetEnvironmentVariable("CARGO") + Environment.NewLine);
+        bool dry = Array.IndexOf(args, "--dry-run") >= 0;
+        string quoted = "\"" + target.Replace("\\", "\\\\") + "\"";
+        if (File.Exists(Path.Combine(target, "fake-error"))) {
+            Console.WriteLine("[ERROR] Failed to clean " + quoted + ": access denied");
+            return 0;
+        }
+        string stale = Path.Combine(target, "stale.bin");
+        bool found = File.Exists(stale);
+        if (!dry && found) {
+            File.Delete(stale);
+        }
+        string amount = found ? "1.50 GiB" : "nothing";
+        Console.WriteLine(dry ? "[INFO] Would clean: " + amount + " from " + quoted
+                              : "[INFO] Cleaned " + amount + " from " + quoted);
+        return 0;
+    }
+}
+'@
+
+function New-PolicyFixture([string]$Root) {
+    $f = New-ScopeFixture $Root
+    foreach ($checkout in @($f.Primary, $f.Linked)) {
+        Write-Fixture (Join-Path $checkout "target\stale.bin") "artifact"
+    }
+    $env:SWEEP_FAKE_LOG = Join-Path $Root "invocations.log"
+    Write-Fixture $env:SWEEP_FAKE_LOG ""
+    return $f
+}
+
+# Each recorded cargo-sweep call as "arguments|working directory|CARGO_TARGET_DIR".
+function Get-FakeCalls {
+    return @([System.IO.File]::ReadAllLines($env:SWEEP_FAKE_LOG) | Where-Object { $_ } | ForEach-Object {
+        $fields = $_ -split "`t"
+        "$($fields[0])>$($fields[1])>$($fields[2])"
+    })
+}
+
+function Clear-FakeCalls {
+    [System.IO.File]::WriteAllText($env:SWEEP_FAKE_LOG, "")
+}
+
+function Assert-Contains([string]$Text, [string]$Needle) {
+    if (-not $Text.Contains($Needle)) {
+        throw "expected output to contain: $Needle`n--- output ---`n$Text"
+    }
+}
+
+Invoke-Case "preview and run share scope, order, and nonrecursive cargo-sweep calls" {
+    param($Root)
+    $f = New-PolicyFixture $Root
+    $primaryTarget = Join-Path $f.Primary "target"
+    $linkedTarget = Join-Path $f.Linked "target"
+    $preview = (Invoke-SweepPreview -Anchor $f.Linked -CargoPath $script:Cargo -CargoSweepPath $script:FakeSweep) -join "`n"
+    Assert-Equal 0 $script:SweepExitCode "preview exit"
+    Assert-Equal @("sweep|--dry-run|--maxsize|80GB|$($f.Primary)>$($f.Primary)>$primaryTarget",
+                   "sweep|--dry-run|--maxsize|80GB|$($f.Linked)>$($f.Linked)>$linkedTarget") (Get-FakeCalls) "preview calls"
+    Assert-Equal 1 @($preview -split "`n" | Where-Object { $_ -match '^  [A-Z]:\\\s' }).Count "one volume row"
+    Assert-Contains $preview "  $($f.Primary) (primary)"
+    Assert-Contains $preview "  $($f.Locked) (linked, locked, detached)"
+    Assert-Contains $preview "      used by $($f.Linked)"
+    Assert-Contains $preview "$(Join-Path $f.Locked 'target') (not built yet), used by $($f.Locked)"
+    Assert-Contains $preview "~3.0 GiB"
+    Assert-Contains $preview "stale: prunable"
+    if ($preview.Contains("Schedule:")) { throw "the manual preview must not include the schedule" }
+    Assert-Equal @($true, $true) @((Test-Path (Join-Path $primaryTarget "stale.bin")), (Test-Path (Join-Path $linkedTarget "stale.bin")))
+
+    Clear-FakeCalls
+    $run = (Invoke-SweepRun -Anchor $f.Linked -CargoPath $script:Cargo -CargoSweepPath $script:FakeSweep) -join "`n"
+    Assert-Equal 0 $script:SweepExitCode "run exit"
+    Assert-Equal @("sweep|--maxsize|80GB|$($f.Primary)>$($f.Primary)>$primaryTarget",
+                   "sweep|--maxsize|80GB|$($f.Linked)>$($f.Linked)>$linkedTarget") (Get-FakeCalls) "run calls"
+    Assert-Equal @($false, $false) @((Test-Path (Join-Path $primaryTarget "stale.bin")), (Test-Path (Join-Path $linkedTarget "stale.bin")))
+    Assert-Equal 1 @($run -split "`n" | Where-Object { $_ -match '\] volume [A-Z]:\\ free_gib=[0-9.]+ freed_gib=-?[0-9.]+$' }).Count "one volume delta"
+    Assert-Contains $run "target absent $(Join-Path $f.Locked 'target')"
+    Assert-Contains $run "sweep finished. Completed passes: Cargo size cap (80 GB) on $primaryTarget; Cargo size cap (80 GB) on $linkedTarget"
+}
+
+Invoke-Case "a shared configured target is swept once for all its users" {
+    param($Root)
+    $f = New-PolicyFixture $Root
+    $shared = Join-Path $Root "shared out"
+    Write-Fixture (Join-Path $shared "stale.bin") "artifact"
+    foreach ($checkout in @($f.Linked, $f.Locked)) {
+        Set-TargetDir $checkout $shared
+    }
+    $run = (Invoke-SweepRun -Anchor $f.Primary -MaxSizeGB 5 -CargoPath $script:Cargo -CargoSweepPath $script:FakeSweep) -join "`n"
+    Assert-Equal 0 $script:SweepExitCode "run exit"
+    Assert-Equal @("sweep|--maxsize|5GB|$($f.Primary)>$($f.Primary)>$(Join-Path $f.Primary 'target')",
+                   "sweep|--maxsize|5GB|$($f.Linked)>$($f.Linked)>$shared") (Get-FakeCalls)
+    Assert-Contains $run "users=$($f.Linked), $($f.Locked) target=$shared"
+    Assert-Equal $false (Test-Path (Join-Path $shared "stale.bin"))
+}
+
+Invoke-Case "a cargo-sweep error after a completed target fails the run as partial" {
+    param($Root)
+    $f = New-PolicyFixture $Root
+    $primaryTarget = Join-Path $f.Primary "target"
+    $linkedTarget = Join-Path $f.Linked "target"
+    Write-Fixture (Join-Path $linkedTarget "fake-error") ""
+    $preview = (Invoke-SweepPreview -Anchor $f.Primary -CargoPath $script:Cargo -CargoSweepPath $script:FakeSweep) -join "`n"
+    Assert-Equal 1 $script:SweepExitCode "preview exit"
+    Assert-Contains $preview "Incomplete"
+    Assert-Contains $preview "Estimate incomplete for $linkedTarget (Cargo size cap (80 GB): [ERROR] Failed to clean"
+    Assert-Contains $preview "~1.5 GiB"
+
+    $run = (Invoke-SweepRun -Anchor $f.Primary -CargoPath $script:Cargo -CargoSweepPath $script:FakeSweep) -join "`n"
+    Assert-Equal 1 $script:SweepExitCode "run exit"
+    Assert-Contains $run "sweep failed: Cargo size cap (80 GB) on $linkedTarget failed and may have removed part of its artifacts"
+    Assert-Contains $run "Completed passes: Cargo size cap (80 GB) on $primaryTarget"
+    Assert-Equal 1 @($run -split "`n" | Where-Object { $_ -match '\] volume [A-Z]:\\ free_gib=' }).Count "volume delta after failure"
+}
+
+Invoke-Case "a build starting between targets defers the run with its completed passes" {
+    param($Root)
+    $f = New-PolicyFixture $Root
+    $script:BuildChecks = 0
+    function Get-SweepActiveBuild {
+        $script:BuildChecks++
+        if ($script:BuildChecks -gt 1) { return "rustc" }
+        return $null
+    }
+    $run = (Invoke-SweepRun -Anchor $f.Primary -CargoPath $script:Cargo -CargoSweepPath $script:FakeSweep) -join "`n"
+    Assert-Equal 0 $script:SweepExitCode "deferral exit"
+    Assert-Contains $run "Sweep deferred because build processes are active: rustc. Completed passes: Cargo size cap (80 GB) on $(Join-Path $f.Primary 'target')"
+    Assert-Equal 1 @(Get-FakeCalls).Count
+    Assert-Equal $true (Test-Path (Join-Path $f.Linked "target\stale.bin"))
+}
+
+Invoke-Case "the public script limits -RepoRoot runs and writes no log for a dry run" {
+    param($Root)
+    $f = New-PolicyFixture $Root
+    $entry = Join-Path $PSScriptRoot "windows-cargo-sweep.ps1"
+    $log = Join-Path $Root "logs\sweep.log"
+    $common = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $entry, "-RepoRoot", $f.Linked,
+                "-CargoPath", $script:Cargo, "-CargoSweepPath", $script:FakeSweep, "-LogPath", $log)
+    $powerShell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $dry = Invoke-SweepProcess -FilePath $powerShell -WorkingDirectory $Root -ArgumentList ($common + @("-DryRun"))
+    Assert-Equal 0 $dry.ExitCode ([System.Text.Encoding]::UTF8.GetString($dry.Stdout) + $dry.Stderr)
+    Assert-Equal $false (Test-Path (Join-Path $Root "logs")) "dry run log directory"
+    Assert-Equal @("sweep|--dry-run|--maxsize|80GB|$($f.Linked)>$($f.Linked)>$(Join-Path $f.Linked 'target')") (Get-FakeCalls)
+
+    Clear-FakeCalls
+    Write-Fixture (Join-Path $f.Linked "target\fake-error") ""
+    $run = Invoke-SweepProcess -FilePath $powerShell -WorkingDirectory $Root -ArgumentList ($common + @("-MaxSizeGB", "7"))
+    Assert-Equal 1 $run.ExitCode "partial failure exit"
+    Assert-Equal @("sweep|--maxsize|7GB|$($f.Linked)>$($f.Linked)>$(Join-Path $f.Linked 'target')") (Get-FakeCalls)
+    $logged = [System.IO.File]::ReadAllText($log)
+    Assert-Contains $logged "sweep start roots=$($f.Linked) max=7GB"
+    Assert-Contains $logged "sweep failed: Cargo size cap (7 GB) on $(Join-Path $f.Linked 'target')"
+    Assert-Equal $true (Test-Path (Join-Path $f.Primary "target\stale.bin")) "primary untouched"
+}
+
+Invoke-Case "the status preview covers every worktree of its anchor and adds the schedule" {
+    param($Root)
+    $f = New-PolicyFixture $Root
+    $powerShell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $result = Invoke-SweepProcess -FilePath $powerShell -WorkingDirectory $Root -ArgumentList @(
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "windows-sweep-preview.ps1"),
+        "-RepositoryAnchor", $f.Linked, "-CargoPath", $script:Cargo, "-CargoSweepPath", $script:FakeSweep, "-Style", "plain")
+    $text = [System.Text.Encoding]::UTF8.GetString($result.Stdout)
+    if ($env:SWEEP_SHOW_PREVIEW) { Write-Host $text }
+    Assert-Equal 0 $result.ExitCode ($text + $result.Stderr)
+    Assert-Equal 2 @(Get-FakeCalls).Count
+    Assert-Contains $text "Schedule:"
+    Assert-Contains $text "    $(Join-Path $f.Linked 'target')"
+    Assert-Equal $true (Test-Path (Join-Path $f.Linked "target\stale.bin"))
+}
+
+$script:ShippedScripts = @("windows-cargo-sweep.ps1", "windows-sweep-preview.ps1", "windows-sweep-scope.ps1",
+                           "windows-sweep-policy.ps1", "windows-sweep-schedule.ps1")
+
+function Copy-SweepScripts([string]$Checkout) {
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $Checkout "scripts"))
+    foreach ($name in $script:ShippedScripts) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $Checkout "scripts\$name")
+    }
+}
+
+Invoke-Case "install from a linked worktree anchors a durable task at the primary" {
+    param($Root)
+    $base = Join-Path $Root "sched root"
+    [void][System.IO.Directory]::CreateDirectory($base)
+    $f = New-PolicyFixture $base
+    Copy-SweepScripts $f.Primary
+    $task = "RustyBiscuit-CargoSweep-Test-" + [guid]::NewGuid().ToString("N").Substring(0, 8)
+    $log = Join-Path $Root "task logs\cargo-sweep.log"
+    try {
+        $installed = (Install-SweepSchedule -Source $f.Linked -MaxSizeGB 7 -CargoPath $script:Cargo `
+            -CargoSweepPath $script:FakeSweep -LogPath $log -TaskName $task) -join "`n"
+        $runner = Join-Path $f.Primary "scripts\windows-cargo-sweep.ps1"
+        Assert-Contains $installed "Runner: $runner"
+        $state = Get-SweepScheduleState $task
+        Assert-Equal @($runner, $f.Primary, $f.Primary, $null, "7", $script:Cargo, $script:FakeSweep, $log, 0) @(
+            $state.Runner, $state.WorkingDirectory, $state.RepositoryAnchor, $state.RepoRoot, $state.MaxSizeGB,
+            $state.CargoPath, $state.CargoSweepPath, $state.LogPath, $state.Blockers.Count) "registered action"
+        Assert-Contains (Get-SweepScheduleSummary $task -MaxSizeGB 80) "Cap 7 GB (manual 80 GB)"
+
+        # The installing worktree goes away and another arrives: the registered
+        # action still starts and covers the new worktree without a reinstall.
+        Invoke-FixtureGit $f.Primary worktree remove --force $f.Linked
+        $added = Join-Path $base "added three"
+        Invoke-FixtureGit $f.Primary worktree add -q -b three $added
+        Write-Fixture (Join-Path $added "target\stale.bin") "artifact"
+        $run = Invoke-SweepProcess -FilePath $state.Execute -ArgumentList $state.Arguments -WorkingDirectory $state.WorkingDirectory
+        Assert-Equal 0 $run.ExitCode ([System.Text.Encoding]::UTF8.GetString($run.Stdout) + $run.Stderr)
+        Assert-Equal @("sweep|--maxsize|7GB|$($f.Primary)>$($f.Primary)>$(Join-Path $f.Primary 'target')",
+                       "sweep|--maxsize|7GB|$added>$added>$(Join-Path $added 'target')") (Get-FakeCalls) "scheduled run"
+        Assert-Equal $false (Test-Path (Join-Path $added "target\stale.bin"))
+        Assert-Contains (Get-SweepScheduleSummary $task -MaxSizeGB 7) "Last logged finished"
+
+        Assert-Equal "Removed scheduled task '$task'." ((Uninstall-SweepSchedule $task) -join "`n")
+        Assert-Equal $null (Get-SweepScheduleState $task)
+        Assert-Contains ((Uninstall-SweepSchedule $task) -join "`n") "is not installed; nothing to remove"
+    } finally {
+        Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+    }
+}
+
+Invoke-Case "install refuses an outdated primary before any scheduler command" {
+    param($Root)
+    $f = New-ScopeFixture $Root
+    Write-Fixture (Join-Path $f.Primary "scripts\windows-cargo-sweep.ps1") "# an older runner`n"
+    $script:SchedulerCalls = New-Object System.Collections.Generic.List[string]
+    function Get-ScheduledTask { $script:SchedulerCalls.Add("Get-ScheduledTask") }
+    function Export-ScheduledTask { $script:SchedulerCalls.Add("Export-ScheduledTask") }
+    function Register-ScheduledTask { $script:SchedulerCalls.Add("Register-ScheduledTask") }
+    $refused = Assert-ScopeError {
+        Install-SweepSchedule -Source $f.Linked -MaxSizeGB 80 -CargoPath "C:\c.exe" -CargoSweepPath "C:\s.exe" `
+            -LogPath "C:\l.log" -TaskName "unused"
+    } ($f.Primary -replace '\\', '/') "primary-outdated"
+    Assert-Contains $refused.Detail "scripts/windows-cargo-sweep.ps1"
+    Assert-Contains $refused.Detail "just install-sweep"
+    Assert-Equal 0 $script:SchedulerCalls.Count "scheduler calls"
+}
+
+Invoke-Case "a failed replacement restores the previous task and names what is registered" {
+    param($Root)
+    $f = New-ScopeFixture $Root
+    Copy-SweepScripts $f.Primary
+    $old = [pscustomobject]@{ State = "Ready"; Actions = @([pscustomobject]@{
+        Execute = "powershell.exe"; WorkingDirectory = "C:\old checkout"
+        Arguments = '-File "C:\old checkout\scripts\windows-cargo-sweep.ps1" -RepoRoot "C:\old checkout"' }) }
+    function Get-ScheduledTask { $script:Calls.Add("get"); return $script:Registered }
+    function Get-ScheduledTaskInfo { return $null }
+    function Export-ScheduledTask { $script:Calls.Add("export"); return "<Task>old</Task>" }
+    function Register-ScheduledTask {
+        param($TaskName, $Action, $Trigger, $Settings, $Principal, $Description, $Xml, [switch]$Force)
+        if ($Xml) {
+            $script:Calls.Add("restore $Xml")
+            $script:Registered = $old
+            return
+        }
+        $script:Calls.Add("register")
+        if ($script:DropOnFailure) { $script:Registered = $null }
+        throw "Access is denied."
+    }
+    foreach ($drop in @($true, $false)) {
+        $script:DropOnFailure = $drop
+        $script:Registered = $old
+        $script:Calls = New-Object System.Collections.Generic.List[string]
+        $message = $null
+        try {
+            Install-SweepSchedule -Source $f.Linked -MaxSizeGB 80 -CargoPath "C:\c.exe" -CargoSweepPath "C:\s.exe" `
+                -LogPath "C:\l.log" -TaskName "stub" | Out-Null
+        } catch {
+            $message = $_.Exception.Message
+        }
+        if (-not $message) { throw "the failed replacement reported success" }
+        Assert-Contains $message "Access is denied."
+        Assert-Contains $message "Now registered: 'stub' runs C:\old checkout\scripts\windows-cargo-sweep.ps1 from C:\old checkout."
+        if ($drop) {
+            Assert-Contains $message "The previous definition was restored."
+            Assert-Equal @("get", "export", "register", "get", "restore <Task>old</Task>", "get") $script:Calls
+        } else {
+            Assert-Equal @("get", "export", "register", "get") $script:Calls
+        }
+    }
+}
+
+Invoke-Case "status reads a legacy -RepoRoot task and names its missing runner" {
+    param($Root)
+    $directory = Join-Path $Root "old checkout"
+    [void][System.IO.Directory]::CreateDirectory($directory)
+    $runner = Join-Path $directory "scripts\windows-cargo-sweep.ps1"
+    $log = Join-Path $Root "sweep log.txt"
+    Write-Fixture $log "[2026-11-30T04:00:00] sweep start roots=x max=50GB`n[2026-11-30T04:00:01] sweep failed: x. Completed passes: none`n"
+    $legacy = "-NoProfile -ExecutionPolicy Bypass -File `"$runner`" -Operation run -RepoRoot `"$directory`" -MaxSizeGB 50 " +
+              "-CargoPath `"C:\c.exe`" -CargoSweepPath `"C:\s.exe`" -LogPath `"$log`""
+    function Get-ScheduledTask {
+        return [pscustomobject]@{ State = "Ready"; Actions = @([pscustomobject]@{
+            Execute = "powershell.exe"; Arguments = $legacy; WorkingDirectory = $directory }) }
+    }
+    function Get-ScheduledTaskInfo {
+        return [pscustomobject]@{ NextRunTime = [datetime]"2026-12-02T04:00:00"; LastRunTime = [datetime]"2026-12-01T04:00:00"
+                                  LastTaskResult = 2147942402 }
+    }
+    $summary = Get-SweepScheduleSummary -TaskName "stub" -MaxSizeGB 80
+    foreach ($part in @("Runner missing: $runner", "Legacy root $directory", "Cap 50 GB (manual 80 GB)",
+                        "Last result 0x80070002", "Last logged failed 2026-11-30T04:00:01")) {
+        Assert-Contains $summary $part
+    }
+    if ($summary.Contains("Directory missing")) { throw "the working directory exists: $summary" }
+    $status = (Write-SweepScheduleStatus -TaskName "stub") -join "`n"
+    Assert-Contains $status "Startup blocked: Runner missing: $runner"
+    Assert-Contains $status "Legacy root:       $directory"
+    Assert-Contains $status "--- last run ---"
+}
+
+# Run a command line with $InputText on stdin, as sshd does for a login shell.
+function Invoke-WithInput([string]$FilePath, [string]$Arguments, [string]$InputText, [hashtable]$Environment) {
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = $FilePath
+    $start.Arguments = $Arguments
+    $start.WorkingDirectory = $env:SystemRoot
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    foreach ($name in $Environment.Keys) {
+        $start.EnvironmentVariables[$name] = [string]$Environment[$name]
+    }
+    $process = [System.Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $process.StandardInput.Write($InputText)
+        $process.StandardInput.Close()
+        $process.WaitForExit()
+        return [pscustomobject]@{ ExitCode = $process.ExitCode; Output = $stdout.Result + $stderr.Result }
+    } finally {
+        $process.Dispose()
+    }
+}
+
+Invoke-Case "the remote loader runs the shipped policy on an older checkout through PowerShell and cmd" {
+    param($Root)
+    $files = @{}
+    foreach ($name in $script:ShippedScripts) {
+        $files[$name] = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes((Join-Path $PSScriptRoot $name)))
+    }
+    function New-Bundle([string]$Operation) {
+        $json = ConvertTo-Json -Compress -Depth 3 -InputObject @{ operation = $Operation; style = "plain"; clone = "x--y/rusty-biscuit"; files = $files }
+        return [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($json))
+    }
+    $loader = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes(
+        [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "windows-sweep-remote.ps1"))))
+    $command = "powershell.exe -NoProfile -NonInteractive -OutputFormat Text -ExecutionPolicy Bypass -EncodedCommand $loader"
+    if ($command.Length -ge 8191) { throw "the loader command is $($command.Length) characters" }
+
+    # The fallback checkout predates the shipped helpers: only its entry file exists.
+    $coding = Join-Path $Root "coding dir"
+    $checkout = Join-Path $coding "rusty-biscuit"
+    [void][System.IO.Directory]::CreateDirectory($checkout)
+    Invoke-FixtureGit $checkout init -q
+    New-Crate $checkout "fallback"
+    $oldEntry = Join-Path $checkout "scripts\windows-cargo-sweep.ps1"
+    Write-Fixture $oldEntry "throw 'the destination copy must not run'`n"
+    Invoke-FixtureGit $checkout add -A
+    Invoke-FixtureGit $checkout commit -q -m fallback
+    Write-Fixture (Join-Path $checkout "target\stale.bin") "artifact"
+    $env:SWEEP_FAKE_LOG = Join-Path $Root "invocations.log"
+    Write-Fixture $env:SWEEP_FAKE_LOG ""
+
+    $fakeProfile = Join-Path $Root "profile"
+    Write-Fixture (Join-Path $fakeProfile ".cargo\bin\placeholder") ""
+    Copy-Item -LiteralPath $script:FakeSweep -Destination (Join-Path $fakeProfile ".cargo\bin\cargo-sweep.exe")
+    $staging = Join-Path $Root "staging"
+    [void][System.IO.Directory]::CreateDirectory($staging)
+    $environment = @{
+        CODING_DIR = $coding; TEMP = $staging; TMP = $staging; USERPROFILE = $fakeProfile
+        LOCALAPPDATA = (Join-Path $Root "appdata")
+        CARGO_HOME = $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" })
+        RUSTUP_HOME = $(if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" })
+    }
+    $powerShell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $cmd = Join-Path $env:SystemRoot "System32\cmd.exe"
+
+    $status = Invoke-WithInput $powerShell "-NoProfile -c $(ConvertTo-SweepArgument $command)" (New-Bundle "status") $environment
+    Assert-Equal 0 $status.ExitCode $status.Output
+    Assert-Contains $status.Output "Sweep preview:"
+    Assert-Contains $status.Output "  $checkout (primary)"
+    Assert-Equal @("sweep|--dry-run|--maxsize|80GB|$checkout>$checkout>$(Join-Path $checkout 'target')") (Get-FakeCalls) "status calls"
+    Assert-Equal $true (Test-Path (Join-Path $checkout "target\stale.bin"))
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath $staging -Force).Count "staging after status"
+
+    Clear-FakeCalls
+    $run = Invoke-WithInput $cmd "/d /c $command" (New-Bundle "run") $environment
+    Assert-Equal 0 $run.ExitCode $run.Output
+    Assert-Contains $run.Output "Sweeping $checkout"
+    Assert-Equal @("sweep|--maxsize|80GB|$checkout>$checkout>$(Join-Path $checkout 'target')") (Get-FakeCalls) "run calls"
+    Assert-Equal $false (Test-Path (Join-Path $checkout "target\stale.bin"))
+    Assert-Equal "throw 'the destination copy must not run'`n" ([System.IO.File]::ReadAllText($oldEntry)) "fallback checkout untouched"
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath $staging -Force).Count "staging after run"
+
+    # A checkout that is not a repository fails discovery; staging still goes.
+    Remove-Fixture (Join-Path $checkout ".git")
+    $failed = Invoke-WithInput $cmd "/d /c $command" (New-Bundle "run") $environment
+    Assert-Equal 1 $failed.ExitCode $failed.Output
+    Assert-Contains $failed.Output "Nothing was cleaned."
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath $staging -Force).Count "staging after failure"
+}
+
+Remove-Fixture $script:FakeHome
+Remove-Item Env:\SWEEP_FAKE_LOG -ErrorAction SilentlyContinue
 
 Write-Output ""
 Write-Output "windows-sweep: $script:Passed passed, $($script:Failures.Count) failed, $($script:Skips.Count) assertion(s) skipped"

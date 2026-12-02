@@ -593,3 +593,10 @@ to resolve a checkout directory to its device before calling `diskutil`. Volumes
 `/` and `/Volumes/coding` on the macOS build host can have different device
 IDs while reporting the same capacity and availability from one APFS
 container. Count that capacity once when projecting post-sweep free space.
+
+Over SSH on `bolt`, one `diskutil info -plist` call took about 27 s
+(2026-12-01). The sweep preview calls it once per newly seen volume, so a
+fixture that reaches `apfs_container` without patching it spends most of its
+time there; patch it everywhere except the test that is about APFS rows. The
+first run of freshly extracted scripts on that host also took 51 s, and the
+same run was fast afterwards, so read staged files once before timing a run.

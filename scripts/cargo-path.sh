@@ -6,6 +6,7 @@
 # On Cygwin / MSYS / Git Bash, $HOME also differs from the Windows profile
 # directory rustup actually installs into, so "$HOME/.cargo" is the wrong
 # place to look there — %USERPROFILE% is authoritative.
+# sweep-schedule-contract: 1
 
 case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*)

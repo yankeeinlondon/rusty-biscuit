@@ -1809,20 +1809,7 @@ kache-status:
 
 # ensure cargo-sweep is available for target/ hygiene (just sweep)
 _ensure-cargo-sweep:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    source scripts/cargo-path.sh
-
-    if cargo sweep --version &> /dev/null; then
-        exit 0
-    fi
-
-    if command -v cargo-binstall &> /dev/null; then
-        RUSTC_WRAPPER="" cargo binstall --no-confirm cargo-sweep \
-            || RUSTC_WRAPPER="" cargo install --locked cargo-sweep
-    else
-        RUSTC_WRAPPER="" cargo install --locked cargo-sweep
-    fi
+    @bash scripts/ensure-cargo-sweep.sh
 
 # Prune Cargo build artifacts locally, on an SSH host, or on all build hosts.
 sweep host="":

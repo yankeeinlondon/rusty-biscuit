@@ -501,6 +501,25 @@ Traps 5.1 sets that 7 does not (found 2026-12-01 writing
   does not match it. Catch the wrapper and inspect `InnerException`.
 - `$error` is an automatic variable; assigning a result to it in a test hides
   the failure history instead of holding your value.
+- `$x = if ($c) { @($a) } else { @() }` assigns `$null`, not an empty
+  array, when the empty branch runs; a `[string[]]` parameter given that
+  value is `$null`, and `.Count` on it throws under `Set-StrictMode`. Branch
+  on the call instead of the value (found in `windows-sweep-policy.ps1`).
+- Key an `OrderedDictionary` with strings. An integer-typed key such as a
+  volume serial (`UInt64`) can bind to the positional `this[int]` indexer.
+- `Export-ScheduledTask … | Out-String` appends a CRLF to the task XML; take
+  it with `[string](Export-ScheduledTask …)` when you will hand it back to
+  `Register-ScheduledTask -Xml` or compare it (found in
+  `windows-sweep-schedule.ps1`).
+- A function defined inside a test scope shadows a ScheduledTasks cmdlet
+  (`Register-ScheduledTask`, `Get-ScheduledTask`, …) for dot-sourced module
+  functions called from that scope, so a fixture can stub the scheduler
+  without touching the real Task Scheduler.
+- Over Windows OpenSSH, `[Console]::In.ReadToEnd()` in a
+  `powershell.exe -EncodedCommand` receives the client's piped stdin whether
+  the login shell is PowerShell or `cmd.exe`; the encoded command itself must
+  stay under `cmd.exe`'s 8,191-character line (`scripts/sweep-host.sh`
+  checks this).
 - An elevated SSH session lists a directory carrying an explicit
   `icacls /deny (RX)` ACE for its own user, so a fixture cannot produce an
   unreadable directory that way on this rig. Probe whether the deny took
