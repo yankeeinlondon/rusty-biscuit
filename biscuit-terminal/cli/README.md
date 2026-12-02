@@ -269,7 +269,9 @@ Options:
 
 ### Directory Tree
 
-Display a filesystem tree with Nerd Font icons and gitignore-aware dimming:
+Display a filesystem tree with Nerd Font or Unicode icons, space between
+icons and names, and gitignore-aware dimming. Use `bt dir --md` for a
+compact nested Markdown list.
 
 ```bash
 bt dir                              # Current directory
