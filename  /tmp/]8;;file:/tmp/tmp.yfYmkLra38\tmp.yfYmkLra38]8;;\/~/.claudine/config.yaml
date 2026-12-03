@@ -1,0 +1,30 @@
+tts: false
+logging: true
+protect: true
+actions:
+    human_in_the_loop:
+        - sound_effect:
+              speed: 1.0
+              effect: doorbell-2
+              volume: 1.0
+matchers: {}
+models: {}
+default_sounds:
+    success: confirmation
+    attention: doorbell
+    error: error-1
+prompt_for_missing: true
+harvest_unmatched: false
+guard_settings:
+    repetition:
+        enabled: true
+        max_repeats: 30
+        max_cycle_length: 16
+    volume:
+        enabled: true
+        max_lines: 50000
+        max_bytes: 33554432
+steering:
+    automatic:
+        enabled: true
+preferred_agent: claude
