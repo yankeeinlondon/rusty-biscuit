@@ -4,7 +4,7 @@ area: claudine
 total-phases: 7
 created: 2026-11-23
 status: planned
-phase: 5
+phase: 7
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -311,6 +311,228 @@ docs_created_during_phase_4: []
 skills_files_updated_during_phase_4:
 - .claude/skills/claudine/SKILL.md
 - claudine/docs/use-skills/use-claudine/sequences.md
+source_files_during_phase_5:
+- claudine/cli/src/commands/compose/mod.rs
+- claudine/cli/src/commands/compose/ownership.rs
+- claudine/cli/src/commands/compose/prep.rs
+- claudine/cli/src/commands/compose/setters.rs
+- claudine/cli/src/commands/document_check/mod.rs
+- claudine/cli/src/commands/document_check/outcome.rs
+- claudine/cli/src/commands/document_check/preview.rs
+- claudine/cli/src/commands/document_check/selection.rs
+- claudine/cli/src/commands/document_check/tasks.rs
+- claudine/cli/src/commands/document_check/tests.rs
+- claudine/cli/src/commands/exec_prep/mod.rs
+- claudine/cli/src/commands/exec_prep/tests.rs
+- claudine/cli/src/commands/prep_target.rs
+- claudine/cli/src/commands/sequence.rs
+- claudine/cli/src/commands/wrap/composition/mod.rs
+- claudine/cli/src/commands/wrap/composition/pipeline.rs
+- claudine/cli/src/commands/wrap/composition/runner.rs
+- claudine/cli/src/commands/wrap/composition/target.rs
+- claudine/cli/src/commands/wrap/flags.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs
+- claudine/cli/src/commands/wrap/harness_orch/mod.rs
+- claudine/cli/src/commands/wrap/launch_plan.rs
+- claudine/cli/src/commands/wrap/launch_plan/tests.rs
+- claudine/cli/src/commands/wrap/mod.rs
+- claudine/cli/src/commands/wrap/profile/mod.rs
+- claudine/cli/src/commands/wrap/profile/opencode.rs
+- claudine/cli/src/commands/wrap/profile/resolve.rs
+- claudine/cli/src/commands/wrap/profile/tests/apply_yolo.rs
+- claudine/cli/src/commands/wrap/sequence/container.rs
+- claudine/cli/src/commands/wrap/sequence/iterate.rs
+- claudine/cli/src/commands/wrap/sequence/jit.rs
+- claudine/cli/src/commands/wrap/sequence/jit/tests.rs
+- claudine/cli/src/commands/wrap/sequence/mod.rs
+- claudine/cli/src/commands/wrap/sequence/phase1c.rs
+- claudine/cli/src/commands/wrap/sequence/providers.rs
+- claudine/cli/src/commands/wrap/sequence/resolve.rs
+- claudine/cli/src/commands/wrap/sequence/review/tests.rs
+- claudine/cli/src/commands/wrap/sequence/task_run.rs
+- claudine/cli/src/commands/wrap/wrapper_stages.rs
+- claudine/cli/src/commands/wrap/wrapper_stages/tests.rs
+- claudine/cli/src/main.rs
+- claudine/cli/src/output/error_report/tests.rs
+- claudine/cli/tests/fixtures/check/codes/config.provider_default_unreadable/control/.claude/settings.json
+- claudine/cli/tests/fixtures/check/codes/config.provider_default_unreadable/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/config.provider_default_unreadable/control/doc.md
+- claudine/cli/tests/fixtures/check/codes/config.provider_default_unreadable/finding/.claude/settings.json
+- claudine/cli/tests/fixtures/check/codes/config.provider_default_unreadable/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/config.provider_default_unreadable/finding/doc.md
+- claudine/cli/tests/l1/context_construction_guard.rs
+- claudine/cli/tests/l1/dry_run_authored_trails.rs
+- claudine/cli/tests/l1/dry_run_body_mode.rs
+- claudine/cli/tests/l1/dry_run_check.rs
+- claudine/cli/tests/l1/dry_run_collection_deferrals.rs
+- claudine/cli/tests/l1/dry_run_dropped_optionals.rs
+- claudine/cli/tests/l1/dry_run_file_choices.rs
+- claudine/cli/tests/l1/dry_run_independent_references.rs
+- claudine/cli/tests/l1/dry_run_inline_prompt_declarations.rs
+- claudine/cli/tests/l1/dry_run_invocation_prerequisites.rs
+- claudine/cli/tests/l1/dry_run_occurrence_matrix.rs
+- claudine/cli/tests/l1/dry_run_one_row_per_cause.rs
+- claudine/cli/tests/l1/dry_run_recovered_warnings.rs
+- claudine/cli/tests/l1/dry_run_schema_key_occurrences.rs
+- claudine/cli/tests/l1/dry_run_shared_observations.rs
+- claudine/cli/tests/l1/launch_trigger_schemas.rs
+- claudine/cli/tests/l1/level1_provider_overlay_home.rs
+- claudine/cli/tests/l1/sequence_initialize_include_preflight.rs
+- claudine/cli/tests/l1/sequence_planned_model.rs
+- claudine/cli/tests/l1/sequence_preflight_baselines.rs
+- claudine/cli/tests/l1/sequence_task_providers.rs
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_conditional_set_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_unverifiable_target_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_config.provider_default_unreadable_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_config.provider_default_unreadable_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_file_choice_pending_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_file_choice_pending_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_interactive_unsupported_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_interactive_unsupported_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_sequence_mismatch_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_sequence_mismatch_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_interactive_timeout_conflict_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_interactive_timeout_conflict_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_invalid_arguments_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_list_not_runnable_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_row_action_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_row_action_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_sequence_without_action_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_missing_properties_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_missing_properties_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_model_required_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_model_required_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_multiple_executables_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_no_executable_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_operation_mismatch_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_optional_dropped_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_optional_dropped_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_not_installed_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_not_installed_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_tail_mismatch_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_tail_mismatch_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unknown_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unknown_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unresolved_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unresolved_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_selection_key_as_data_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_selection_key_as_data_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_shape_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_undefined_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_shell_approval_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_shell_approval_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_option_invalid_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_target_invalid_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run1_reports_every_problem_and_previews_the_composable_task.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run2_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run2_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_exclusive_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_missing_prompt_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_unknown_field_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_yaml_json.snap
+- claudine/cli/tests/l1/task_guards.rs
+- claudine/cli/tests/l1/wrap_compose_exec.rs
+- claudine/docs/providers/dispatch-inventory.json
+- claudine/lib/src/composition/coordinator/invocation.rs
+- claudine/lib/src/composition/hints.rs
+- claudine/lib/src/composition/mod.rs
+- claudine/lib/src/composition/prepare.rs
+- claudine/lib/src/composition/schema/tests.rs
+- claudine/lib/src/composition/select.rs
+- claudine/lib/src/composition/select/tests.rs
+- claudine/lib/src/composition/sequence/caller_values.rs
+- claudine/lib/src/composition/sequence/document.rs
+- claudine/lib/src/composition/sequence/mod.rs
+- claudine/lib/src/composition/sequence/preflight/mod.rs
+- claudine/lib/src/composition/sequence/preflight/providers.rs
+- claudine/lib/src/composition/sequence/task/mod.rs
+- claudine/lib/src/composition/sequence/task/sequence.rs
+- claudine/lib/src/composition/types.rs
+- claudine/lib/src/diagnostics/registry.rs
+- claudine/lib/src/diagnostics/registry/codes.rs
+- darkmatter/lib/src/markdown/compose/context/options.rs
+- darkmatter/lib/src/markdown/compose/context/runtime.rs
+- darkmatter/lib/src/markdown/compose/mod.rs
+- darkmatter/lib/src/markdown/compose/nested.rs
+- darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+docs_updated_during_phase_5:
+- claudine/README.md
+- claudine/docs/cli/sequence.md
+- claudine/docs/topics/composition.md
+- claudine/docs/topics/output.md
+- darkmatter/docs/topics/state-management/context-variables.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+- .claude/skills/claudine/SKILL.md
+- .claude/skills/claudine/module-map.md
+- claudine/docs/use-skills/use-claudine/cli.md
+- claudine/docs/use-skills/use-claudine/composition.md
+- claudine/docs/use-skills/use-claudine/sequences.md
+source_files_during_phase_6:
+- claudine/cli/src/commands/document_check/preview.rs
+- claudine/cli/tests/l1/research_sequence_artifacts.rs
+docs_updated_during_phase_6:
+- claudine/README.md
+- claudine/docs/cli/sequence.md
+- claudine/docs/research/_TEMPLATE.md
+- claudine/docs/research/hooks/_fleet.md
+- claudine/docs/research/local-ai/local_runners/_fleet.md
+- claudine/docs/research/providers/acp/_fleet.md
+- claudine/docs/research/providers/agent-errors/_fleet.md
+- claudine/docs/research/providers/agent-logging/_fleet.md
+- claudine/docs/research/providers/agent-models/_fleet.md
+- claudine/docs/research/providers/agent-permissions/_fleet.md
+- claudine/docs/research/providers/mcp/_fleet.md
+- claudine/docs/research/providers/memory/_fleet.md
+- claudine/docs/research/providers/model-config/_fleet.md
+- claudine/docs/research/providers/non-interactive-sessions/_fleet.md
+- claudine/docs/research/providers/plugins/_fleet.md
+- claudine/docs/research/providers/resume/_fleet.md
+- claudine/docs/research/providers/signals/_fleet.md
+- claudine/docs/research/providers/skills/_fleet.md
+- claudine/docs/research/providers/slash-commands/_fleet.md
+- claudine/docs/research/providers/steering/_fleet.md
+- claudine/docs/research/providers/subagents/_fleet.md
+- claudine/docs/research/providers/system-prompt/_fleet.md
+- claudine/docs/research/providers/usage/_fleet.md
+- claudine/docs/topics/argv-normalization.md
+- claudine/docs/topics/cli-pre-parsing.md
+- claudine/docs/topics/composition.md
+- claudine/docs/topics/execution-flow.md
+- claudine/docs/topics/flow-control/sequences.md
+- claudine/docs/topics/frontmatter-properties.md
+- claudine/docs/topics/non-interactive-sessions.md
+- claudine/docs/topics/pre-flight-checks.md
+- claudine/docs/topics/provider-metadata.md
+- claudine/docs/topics/schemas.md
+- claudine/docs/use-skills/use-claudine/SKILL.md
+- claudine/docs/use-skills/use-claudine/cli.md
+- claudine/docs/use-skills/use-claudine/composition.md
+- claudine/docs/use-skills/use-claudine/config.md
+- claudine/docs/use-skills/use-claudine/sequences.md
+- darkmatter/README.md
+- darkmatter/docs/topics/compose-requests.md
+- darkmatter/docs/topics/schemas/schema-constraints.md
+- darkmatter/docs/topics/schemas/schema-triggers.md
+- darkmatter/docs/transclusion/fm-transclusion.md
+- darkmatter/docs/use-skills/use-darkmatter/authoring.md
+- darkmatter/docs/use-skills/use-dmls/schemas.md
+- simplified-schema/README.md
+- simplified-schema/docs/topics/language/objects-and-named-types.md
+- simplified-schema/docs/topics/language/types.md
+- simplified-schema/docs/topics/language/unions.md
+docs_created_during_phase_6:
+- claudine/docs/topics/default-models.md
+skills_files_updated_during_phase_6:
+- .claude/skills/claudine/SKILL.md
+- .claude/skills/claudine/architecture.md
+- .claude/skills/claudine/module-map.md
+- .claude/skills/darkmatter/frontmatter.md
+- .claude/skills/darkmatter/schema.md
+- .claude/skills/simplified-schema/SKILL.md
 ---
 
 # Ergonomic sequences implementation plan
@@ -865,7 +1087,7 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
 
 ### Phase 5 integration
 
-- [ ] **Normalize Caller Flags**
+- [x] **Normalize Caller Flags**
   - Wire Rule 15 through the three command entry points and their prep
     targets. Test both shorthand and named provider flags against both
     setter forms for both conflicts. Prove positional order independence,
@@ -875,7 +1097,7 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
     identity paths listed in Rule 15. In existing provider review tests,
     replace the global-flag fixture with separate Markdown defined and
     data fallback fixtures. Run direct wrappers and loop target launch tests.
-- [ ] **Resolve Launch Models**
+- [x] **Resolve Launch Models**
   - Apply the Rule 16 six-tier selector in `select.rs`, passing selected
     provider, typed caller provenance, captured environment and explicit
     config context. Carry the typed result into prep, provider prediction,
@@ -888,7 +1110,7 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
     no-`--repo` Codex and Gemini NativeRoot MCP overlay, additive OpenCode
     overlay behavior, non-TTY required-model failure and discovery, and
     child argv/env for all forwarding outcomes.
-- [ ] **Report Dry Runs**
+- [x] **Report Dry Runs**
   - Apply Rule 21. Update shared diagnostics, selection hints, renderers
     and structured fixtures. Reuse the terminal component path for human
     findings and review. Print typed Tier 6 provenance or provider-default
@@ -904,7 +1126,7 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
 
 ### Wave 5
 
-- [ ] **Migrate Research Fleets**
+- [x] **Migrate Research Fleets**
   - Move root `agent` and `model` into `default-values` for
     `claudine/docs/research/{acp,agent-errors,agent-logging,agent-models,agent-permissions,hooks,mcp,memory,model-config,non-interactive-sessions,plugins,resume,signals,skills,slash-commands,steering,subagents,system-prompt,usage,local_runners}/_fleet.md`.
     Do the same in the coordinator fence of `_TEMPLATE.md`. Preserve values,
@@ -917,7 +1139,7 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
     config inputs supplied by the test harness. Assert exit 0, the intended
     model/provider on runnable rows, and preserved lexical row names.
     Reuse `research_sequence_artifacts.rs` for repository-source coverage.
-- [ ] **Document Claudine Behavior**
+- [x] **Document Claudine Behavior**
   - Update Claudine's README overview, the full file list in spec
     “Documentation to update,” and all named Claudine repo and caller skills.
     Give the sequence topic the option and class matrices, CLI flag versus
@@ -927,7 +1149,7 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
     cross-platform config matrix from Rule 17 and link it from the model
     resolution topic. Document intentional tier and provenance behavior
     for `with.model`, CLI model, native overlays, and child `MODEL`.
-- [ ] **Document Schema Inheritance**
+- [x] **Document Schema Inheritance**
   - Update both package README overviews and the Simplified Schema and
     Darkmatter docs named in the spec. Document annotation syntax and
     optional/union behavior, sticky keys, the four inheritance sites,
@@ -938,7 +1160,7 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
 
 ### Phase 6 checkpoint
 
-- [ ] **Publish Caller Skills**
+- [x] **Publish Caller Skills**
   - Run `just publish-skills` in Claudine and Darkmatter. Verify the
     installed composition of `use-claudine`, `use-darkmatter`, and
     `use-dmls`, including examples that need literal expressions.
