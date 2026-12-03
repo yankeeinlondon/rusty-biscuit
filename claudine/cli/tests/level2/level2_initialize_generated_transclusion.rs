@@ -290,11 +290,9 @@ fn level2_direct_initialize_shell_has_no_effect_when_approval_is_unavailable() {
     );
 }
 
-/// OQ1 Option A in a real terminal: a sequence keeps its static preflight, so a
-/// prompt step whose own `initialize` would create an included file fails
-/// before any step starts. The pane shows the note telling the author to create
-/// the file first, then the combined preflight report once, in place of the
-/// typed error block, ending with the line that names the stopping cause.
+/// A YAML sequence preflights prompt documents before their `initialize`
+/// actions can create included files. The terminal shows the author guidance
+/// before the combined report and ends with the stopping cause.
 #[test]
 #[serial(level2_terminal)]
 fn level2_sequence_preflight_note_renders_for_an_include_initialize_would_create() {
@@ -312,11 +310,11 @@ fn level2_sequence_preflight_note_renders_for_an_include_initialize_would_create
          ::file generated/notes.md\n",
     );
     write(
-        &cwd.join("seq.md"),
-        "---\nsequence:\n    - name: one\n      prompt: target.md\n---\nBody.\n",
+        &cwd.join("seq.yaml"),
+        "kind: sequence\nsequence:\n  - name: one\n    prompt: target.md\n",
     );
 
-    let (frame, status) = run_claudine(&staged, "sequence seq.md -y --claude");
+    let (frame, status) = run_claudine(&staged, "sequence seq.yaml -y --claude");
     // The note is one logical line; the pane soft-wraps it mid-word, so compare
     // with all whitespace removed.
     let squash = |text: &str| text.split_whitespace().collect::<String>();

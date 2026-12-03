@@ -2949,9 +2949,11 @@ fn assert_resume_refused(staged: &Staged, pane: &str, expected_facets: &[&str]) 
         flat.contains("resume incompatible after refresh"),
         "the refusal must surface the typed diagnostic header; pane:\n{pane}"
     );
+    let unwrapped = flat.split_whitespace().collect::<String>();
     for facet in expected_facets {
+        let code_span = format!("`{facet}`").split_whitespace().collect::<String>();
         assert!(
-            flat.contains(&format!("`{facet}`")),
+            unwrapped.contains(&code_span),
             "the diagnostic must name the changed facet `{facet}`; pane:\n{pane}"
         );
     }
@@ -6299,21 +6301,13 @@ fn level2_lifecycle_equivalence_stdout_stderr_routing_matches_direct_run() {
 fn level2_lifecycle_proxy_inside_sequence_step_is_contained() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
-    let sequence_doc = "---\n\
-         title: sequence with a proxy step\n\
-         sequence:\n  \
-         - {name: alpha, prompt: '@router.md'}\n  \
-         - {name: beta, prompt: '@router.md'}\n\
-         ---\n\
-         sequence body {{ seq }}\n";
     let target_doc = "---\n\
          title: sequence proxy target\n\
          success:\n  \
          - {append_line: ['events.log', 'target-ran']}\n\
          ---\n\
          sequence proxy target body\n";
-    let staged = stage_proxy_pair(sequence_doc, target_doc, true);
-    fs::write(staged.workspace.path().join("router.md"), SEQUENCE_STEP_ROUTER).unwrap();
+    let staged = stage_sequence_proxy_pair(target_doc);
 
     // Two steps, each proxying to the target once: 2 `target-ran` markers.
     let pane = run_sequence_until_target_runs(&staged, 2);
@@ -6379,26 +6373,18 @@ fn run_sequence_until_target_runs(staged: &Staged, expected_runs: usize) -> Stri
 // path dropped. These two rows close that gap: a looping sequence target and a
 // target-authored `model:`, each compared against a direct invocation.
 
-const SEQUENCE_STEP_ROUTER: &str = "---\ninitialize:\n  - {proxy: '@target.md'}\n---\nStep router\n";
-
-/// Two prompt tasks whose routing documents hand off to the looping target.
-const SEQ_LOOP_SOURCE: &str = "---\n\
-     title: sequence with a looping proxy step\n\
-     sequence:\n  \
-     - {name: alpha, prompt: '@router.md'}\n  \
-     - {name: beta, prompt: '@router.md'}\n\
-     ---\n\
-     sequence body\n";
-
-/// A two-step sequence source whose every step proxies to the pinned-model
-/// target. Mirrors [`SEQ_LOOP_SOURCE`] but reaches [`EQUIV_PINNED_MODEL_TARGET`].
-const SEQ_MODEL_SOURCE: &str = "---\n\
-     title: sequence pinned-model launch facet\n\
-     sequence:\n  \
-     - {name: alpha, prompt: '@router.md'}\n  \
-     - {name: beta, prompt: '@router.md'}\n\
-     ---\n\
-     sequence body\n";
+fn stage_sequence_proxy_pair(target_doc: &str) -> Staged {
+    let sequence = "kind: sequence\nsequence:\n  \
+        - {name: alpha, prompt: '@router.md'}\n  \
+        - {name: beta, prompt: '@router.md'}\n";
+    let router = "---\ninitialize:\n  - {proxy: '@target.md'}\n---\nStep router\n";
+    let mut staged = stage_proxy_pair(sequence, target_doc, true);
+    let sequence_path = staged.workspace.path().join("sequence.yaml");
+    fs::rename(&staged.md_file, &sequence_path).unwrap();
+    staged.md_file = sequence_path;
+    fs::write(staged.workspace.path().join("router.md"), router).unwrap();
+    staged
+}
 
 /// Run `claudine sequence --goose <doc>` in tmux and block until `events.log`
 /// holds `expected_lines` markers, or the run exits (so a run that
@@ -6475,8 +6461,7 @@ fn level2_lifecycle_sequence_step_proxy_to_looping_target_owns_the_loop() {
 
     // Routed: a two-step sequence, each step proxying to the same looping target.
     // Per step: 1 target-init + 3 provider-ran + 3 target-finalize; two steps → 14.
-    let routed = stage_proxy_pair(SEQ_LOOP_SOURCE, EQUIV_LOOP_TARGET, true);
-    fs::write(routed.workspace.path().join("router.md"), SEQUENCE_STEP_ROUTER).unwrap();
+    let routed = stage_sequence_proxy_pair(EQUIV_LOOP_TARGET);
     let routed_pane = run_sequence_until_settled(&routed, 14);
     let routed_lines = event_lines(&routed);
 
@@ -6533,8 +6518,7 @@ fn level2_lifecycle_sequence_step_proxy_rebuilds_target_launch_bundle() {
     // Routed: a two-step sequence, each step proxying to the pinned-model target.
     // Per step: sig=initialize, provider-ran, sig=success, env.MODEL, sig=finalize
     // = 5 markers; two steps → 10.
-    let routed = stage_proxy_pair(SEQ_MODEL_SOURCE, EQUIV_PINNED_MODEL_TARGET, true);
-    fs::write(routed.workspace.path().join("router.md"), SEQUENCE_STEP_ROUTER).unwrap();
+    let routed = stage_sequence_proxy_pair(EQUIV_PINNED_MODEL_TARGET);
     let routed_pane = run_sequence_until_settled(&routed, 10);
     let routed_lines = event_lines(&routed);
 
@@ -8159,9 +8143,11 @@ fn assert_diagnostic_cell(
     }
 }
 
-/// Run one fixture through all three routes and assert both halves of AC28: each
-/// cell is individually sound, and the three rendered diagnostics are identical.
-fn assert_route_equivalent_diagnostic(fixture: &DiagnosticFixture) {
+/// Compare diagnostics across routes, including any route-specific value source.
+fn assert_route_equivalent_diagnostic(
+    fixture: &DiagnosticFixture,
+    value_sources: Option<(&str, &str)>,
+) {
     let cells: Vec<(DiagnosticRoute, RouteDiagnostic)> = DiagnosticRoute::ALL
         .iter()
         .map(|route| (*route, run_diagnostic_route(*route, fixture)))
@@ -8171,12 +8157,7 @@ fn assert_route_equivalent_diagnostic(fixture: &DiagnosticFixture) {
         assert_diagnostic_cell(*route, fixture, diag);
     }
 
-    // The direct arm is the contract; the proxy arms must match it exactly.
-    // Everything route-specific was rendered above the identity header and is
-    // excluded by construction, so what is compared here is the diagnostic and
-    // nothing else.
-    //
-    // Compared with the word wrap undone: a proxied target resolves through the
+    // Compare with the word wrap undone: a proxied target resolves through the
     // launch directory and renders its physical spelling, which normalizes to
     // the same `<WS>` path but can wrap at a different column than the direct
     // route's argv spelling.
@@ -8185,10 +8166,17 @@ fn assert_route_equivalent_diagnostic(fixture: &DiagnosticFixture) {
         (unbordered, diagnostic_body(tail))
     }
     let (_, direct) = &cells[0];
+    let (header, direct_body) = reflowed(&direct.tail);
+    let proxy_body = if let Some((direct_source, proxy_source)) = value_sources {
+        assert!(direct_body.contains(direct_source), "{}", direct.pane);
+        direct_body.replace(direct_source, proxy_source)
+    } else {
+        direct_body
+    };
     for (route, diag) in &cells[1..] {
         assert_eq!(
             reflowed(&diag.tail),
-            reflowed(&direct.tail),
+            (header.clone(), proxy_body.clone()),
             "{route:?}: the same target failing the same way must produce the \
              same typed identity and the same actionable rendering as the direct \
              route (acceptance criterion 28); direct pane:\n{}\n\nrouted pane:\n{}",
@@ -8205,7 +8193,7 @@ fn assert_route_equivalent_diagnostic(fixture: &DiagnosticFixture) {
 fn level2_lifecycle_diagnostic_matrix_schema_failure_is_route_equivalent() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
-    assert_route_equivalent_diagnostic(&DIAG_SCHEMA_FAILURE);
+    assert_route_equivalent_diagnostic(&DIAG_SCHEMA_FAILURE, None);
 }
 
 /// **Acceptance criteria 24 and 28, invalid overlay.** An invalid `proxy.with`
@@ -8217,7 +8205,13 @@ fn level2_lifecycle_diagnostic_matrix_schema_failure_is_route_equivalent() {
 fn level2_lifecycle_diagnostic_matrix_invalid_overlay_is_route_equivalent() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
-    assert_route_equivalent_diagnostic(&DIAG_INVALID_OVERLAY);
+    assert_route_equivalent_diagnostic(
+        &DIAG_INVALID_OVERLAY,
+        Some((
+            "the command-line setter `count=not-a-number`",
+            "the `proxy` action's `with.count`",
+        )),
+    );
 
     // Anti-vacuity for this fixture specifically: the target authors no `count`,
     // so a run that never applied the overlay would fail as *missing* rather
@@ -8241,7 +8235,7 @@ fn level2_lifecycle_diagnostic_matrix_invalid_overlay_is_route_equivalent() {
 fn level2_lifecycle_diagnostic_matrix_preparation_failure_is_route_equivalent() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
-    assert_route_equivalent_diagnostic(&DIAG_PREPARATION_FAILURE);
+    assert_route_equivalent_diagnostic(&DIAG_PREPARATION_FAILURE, None);
 }
 
 // ── Review 7, finding 1: `initialize` precedes the schema verdict ───────────

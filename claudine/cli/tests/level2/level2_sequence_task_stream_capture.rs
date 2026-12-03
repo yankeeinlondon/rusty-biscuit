@@ -79,7 +79,7 @@ use common::{TestWorkspace, augmented_path, clear_no_color, write, write_executa
 /// own task's bar", and two tasks with distinct palette entries is the smallest
 /// fixture that can fail it.
 const PARALLEL_DOC: &str = "\
----
+kind: sequence
 sequence:
   - name: alpha
     group:
@@ -89,9 +89,6 @@ sequence:
           shell: \"printf 'fetched\\n'\"
         - name: render-page
           shell: \"printf 'rendered\\n'\"
----
-
-Body.
 ";
 
 /// Two concurrent shell tasks that alternate *delayed* stdout and stderr.
@@ -107,7 +104,7 @@ Body.
 /// sink entirely — `Stdio::inherit()` put it on the terminal with no bar, no
 /// label, and no coordination with a sibling's writes.
 const INTERLEAVED_DOC: &str = "\
----
+kind: sequence
 sequence:
   - name: alpha
     group:
@@ -117,9 +114,6 @@ sequence:
           shell: \"printf 'alpha-out\\n'; sleep 1.2; printf 'alpha-err\\n' >&2\"
         - name: emit-two
           shell: \"sleep 0.6; printf 'beta-err\\n' >&2; sleep 1.2; printf 'beta-out\\n'\"
----
-
-Body.
 ";
 
 /// A serial shell task followed by a parallel group, each emitting a body line long
@@ -129,7 +123,7 @@ Body.
 /// bar and under a colored one must fold at the same column and keep the same
 /// two-column gutter on every continuation line.
 const MIXED_WIDTH_DOC: &str = "\
----
+kind: sequence
 sequence:
   - name: ser-task
     shell: \"printf 'alpha bravo charlie delta echo foxtrot golf hotel india juliett\\n'\"
@@ -139,18 +133,13 @@ sequence:
       tasks:
         - name: par-task
           shell: \"printf 'alpha bravo charlie delta echo foxtrot golf hotel india juliett\\n'\"
----
-
-Body.
 ";
 
 /// A dynamic source that resolves to nothing — the ratified graceful no-op.
 const ZERO_STEP_DOC: &str = "\
----
+kind: sequence
 items: []
 sequence: \"{{ items }}\"
----
-Work on {{seq}}.
 ";
 
 /// A parallel group of two **prompt** tasks, both driven by the same scripted
@@ -161,7 +150,7 @@ Work on {{seq}}.
 /// protocol, the semantic parser, and the stdout/stderr merge. Those are the
 /// hops that can strip attribution, and only a prompt fixture walks them.
 const PARALLEL_PROMPT_DOC: &str = "\
----
+kind: sequence
 sequence:
   - name: alpha
     group:
@@ -171,9 +160,6 @@ sequence:
           prompt: one.md
         - name: task-two
           prompt: two.md
----
-
-Body.
 ";
 
 /// A parallel group whose prompt documents both hand off through `proxy`.
@@ -183,7 +169,7 @@ Body.
 /// before the sequence continued and that declaration-ordered state merge
 /// remained sequence-owned across both handoffs.
 const PARALLEL_PROXY_FAILURE_DOC: &str = "\
----
+kind: sequence
 shared: initial
 sequence:
   - name: proxy-group
@@ -203,15 +189,12 @@ sequence:
             - { name: route-success, prompt: two.md }
   - name: verify-merge
     prompt: reader.md
----
-
-Body.
 ";
 
 /// A single prompt task whose provider holds a partial Markdown block, then
 /// stays alive well past the idle-flush window.
 const IDLE_FLUSH_DOC: &str = "\
----
+kind: sequence
 sequence:
   - name: alpha
     group:
@@ -219,9 +202,6 @@ sequence:
       tasks:
         - name: slow-task
           prompt: one.md
----
-
-Body.
 ";
 
 /// Scripted `claude` stream-json emitting one assistant block, one reasoning
@@ -317,7 +297,7 @@ struct Staged {
     provider_flag: &'static str,
 }
 
-/// Stage a workspace holding `doc_body` at `seq.md` plus a `goose` stub.
+/// Stage a workspace holding `doc_body` at `seq.yaml` plus a `goose` stub.
 ///
 /// `.claudine/config.yaml` is written because a pane is a real TTY: without an
 /// existing config the first-run onboarding wizard takes the terminal and the
@@ -334,7 +314,7 @@ fn stage(name: &str, doc_body: &str) -> Staged {
     );
 
     write(&root.join(".claudine/config.yaml"), "{}");
-    let doc = root.join("seq.md");
+    let doc = root.join("seq.yaml");
     write(&doc, doc_body);
 
     Staged {
@@ -1409,7 +1389,7 @@ fn level2_zero_step_sequence_renders_a_styled_notice_in_tmux() {
 /// One prompt task, framed by a colored bar, whose provider answers in
 /// Markdown long enough to need folding in a narrow pane.
 const MARKDOWN_PROMPT_DOC: &str = "\
----
+kind: sequence
 sequence:
   - name: alpha
     group:
@@ -1417,9 +1397,6 @@ sequence:
       tasks:
         - name: md-task
           prompt: one.md
----
-
-Body.
 ";
 
 /// A single paragraph of distinct words, several times wider than the pane.

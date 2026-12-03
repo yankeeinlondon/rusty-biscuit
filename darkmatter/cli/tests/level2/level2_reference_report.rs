@@ -385,7 +385,9 @@ fn level2_reason_color_follows_severity_and_a_hint_wraps_between_words() {
 
     let hint = row_with(&rows, "are literal in a file reference");
     assert!(hint.styles_of("are literal").iter().all(|style| style.dim), "{text}");
-    assert_eq!(hint.column_of("`*`"), Some(2), "{text}");
+    assert_eq!(hint.column_of("hint: `*`"), Some(2), "{text}");
+    let continuation = row_with(&rows, "set of files");
+    assert_eq!(continuation.column_of("set of files"), Some(2), "{text}");
     assert!(text.contains("`::file-links`"), "the hint's token is split:\n{text}");
     assert!(row_with(&rows, "1 warning").styles_of("1 warning").iter().all(|style| style.dim), "{text}");
 }
