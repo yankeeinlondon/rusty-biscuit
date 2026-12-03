@@ -116,6 +116,8 @@ packages:
 - claudine
 - claudine-cli
 - darkmatter-lsp
+- darkmatter-cli
+- sniff
 source_files_during_phase_2:
 - claudine/cli/tests/l1/dry_run_independent_references.rs
 - claudine/cli/tests/l1/dry_run_one_row_per_cause.rs
@@ -533,6 +535,85 @@ skills_files_updated_during_phase_6:
 - .claude/skills/darkmatter/frontmatter.md
 - .claude/skills/darkmatter/schema.md
 - .claude/skills/simplified-schema/SKILL.md
+source_files_during_phase_7:
+- claudine/cli/src/commands/compose/setters.rs
+- claudine/cli/src/commands/document_check/mod.rs
+- claudine/cli/tests/common/review_screen.rs
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/control/ask.md
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/control/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/finding/ask.md
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/finding/seq.yaml
+- claudine/cli/tests/l1/context_command.rs
+- claudine/cli/tests/l1/contextual_errors.rs
+- claudine/cli/tests/l1/dry_run_check.rs
+- claudine/cli/tests/l1/dry_run_shared_observations.rs
+- claudine/cli/tests/l1/error_guards.rs
+- claudine/cli/tests/l1/lifecycle_edit_action.rs
+- claudine/cli/tests/l1/research_sequence_artifacts.rs
+- claudine/cli/tests/l1/sequence_dry_run_parity.rs
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_with_reserved_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_with_reserved_json.snap
+- claudine/cli/tests/l1/task_input_precedence.rs
+- claudine/cli/tests/l1/with_file_provenance.rs
+- claudine/cli/tests/level2/level2_sequence_review_screen.rs
+- claudine/lib/generated/globals.lifecycle.json
+- claudine/lib/generated/shipped.json
+- claudine/lib/src/composition/error/mod.rs
+- claudine/lib/src/composition/error/render/mod.rs
+- claudine/lib/src/composition/error/tests.rs
+- claudine/lib/src/composition/sequence/grammar.rs
+- claudine/lib/src/composition/sequence/preflight/mod.rs
+- claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+- claudine/lib/src/composition/sequence/task/mod.rs
+- claudine/lib/src/composition/sequence/task/tests.rs
+- claudine/lib/src/composition/sequence/task/tests/declaration_writes.rs
+- claudine/lib/src/diagnostics/registry.rs
+- claudine/lib/src/diagnostics/registry/codes.rs
+- claudine/lib/src/doctor/permissions_tests.rs
+- claudine/lib/src/doctor/registration_tests.rs
+- claudine/lib/src/provider/default_model/mod.rs
+- claudine/lib/src/provider/default_model/plan.rs
+- claudine/lib/src/provider/default_model/read.rs
+- claudine/lib/src/provider/default_model/tests.rs
+- claudine/lib/tests/l1/diagnostic_detail_conformance.rs
+- claudine/lib/tests/l1/installed_registration.rs
+- claudine/lib/tests/l1/list_sequence_routes.rs
+- claudine/lib/tests/l1/task_grammar.rs
+- darkmatter/cli/tests/l1/finding_identity_matrix.rs
+- darkmatter/dmls/tests/l1/registered_error_codes.rs
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/src/findings/identity.rs
+- darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+- darkmatter/lib/src/markdown/lists/tests.rs
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+- darkmatter/lib/tests/l1/config_init.rs
+- darkmatter/lib/tests/l1/findings_portable_paths.rs
+- darkmatter/lib/tests/l1/inclusion_target_sites.rs
+- darkmatter/lib/tests/l1/reference_missing_target_class.rs
+- darkmatter/schemas/partials/context-variables.yaml
+- simplified-schema/lib/tests/l1/shipped_corpus.rs
+- sniff/lib/src/programs/windows_shells.rs
+docs_updated_during_phase_7:
+- claudine/README.md
+- claudine/docs/providers/dispatch-inventory.json
+- claudine/docs/topics/composition.md
+- claudine/docs/topics/default-models.md
+- claudine/docs/topics/flow-control/sequences.md
+- darkmatter/docs/cli/compose.md
+docs_created_during_phase_7: []
+skills_files_updated_during_phase_7:
+- .claude/skills/claudine/SKILL.md
+- .claude/skills/darkmatter/SKILL.md
+- .claude/skills/os/windows.md
+- claudine/docs/use-skills/use-claudine/sequences.md
 ---
 
 # Ergonomic sequences implementation plan
@@ -1192,7 +1273,7 @@ other field using the same validator.
 | Provider config field extraction | A missing model, empty/whitespace-only string, and optional JSON/YAML null produce no candidate value. Wrong root/model type and wrong intermediate type in `model.name` are unreadable. Test string extraction once, then a control and one bad type through flat, nested, Claude's `env.ANTHROPIC_MODEL` priority, and Pi's two independent fields. Pi's valid provider alone yields no model. A missing optional field can use the lower layer. |
 | Config environment path fields | Unset env leaves its normal candidates. Whitespace-only or relative overrides are invalid and cannot become file probes. Absolute redirects and exclusive scope follow Rules 17–18. The Goose path list follows platform separators, skips empty components, and probes valid absolute members last-first. One invalid member produces a located info result and the valid members remain usable. |
 
-- [ ] **Exercise Public Contracts**
+- [x] **Exercise Public Contracts**
   - Use in-process library preflight, preparation and lookup results for
     matrix coverage. Spawn one CLI control plus one or two representative
     negatives per sequence loader. Assert the rendered location, typed

@@ -112,6 +112,8 @@ packages:
 - claudine
 - claudine-cli
 - darkmatter-lsp
+- darkmatter-cli
+- sniff
 decisions-for-review:
   - |-
     I added an extra error code, `composition.task_target_invalid`. It is
@@ -306,6 +308,15 @@ decisions-for-review:
     prompts would change the shipped lifecycle and leave other documents
     with the same preview failure. To take that route, revert the preview
     change and update the two prompts and their approval tests.
+  - |-
+    I used the Phase 7 requirement that a written default-values declaration
+    be a mapping. The earlier task grammar treated a whole null declaration as
+    absent, and the CLI could replace it with provider flags. Strict validation
+    makes YAML mistakes visible and keeps flags from erasing them. Keeping the
+    earlier interpretation would accept blank declarations in existing files
+    but conflate an authored null with an omitted property. Restoring it would
+    require changing the shared validator, flag handling, tests, and author
+    documentation together.
 source_files_during_phase_2:
 - claudine/cli/tests/l1/dry_run_independent_references.rs
 - claudine/cli/tests/l1/dry_run_one_row_per_cause.rs
@@ -400,16 +411,6 @@ docs_updated_during_phase_3: []
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3:
 - .claude/skills/claudine/module-map.md
-message-to-agent: |-
-  Phase 6 migrated and dry-ran the research coordinators and published the
-  caller skills. Preview now uses the planned prompt reference's late
-  shell inputs, proved by the shipped Agent Errors and Steering fleets.
-  The two excluded rotation fleets use an assigned setter during preview
-  because early discovery does not yet bind seq.index. Use the canonical
-  default-models topic for the provider config matrix. Review the Phase 6
-  gate results before running the Phase 7 contract and OS checks.
-  Include blank path variables in the Phase 7 config matrix: the plan
-  calls them invalid, while the current lookup trims them to unset.
 source_files_during_phase_4:
 - claudine/cli/src/commands/compose/mod.rs
 - claudine/cli/src/commands/compose/prep.rs
@@ -733,6 +734,85 @@ skills_files_updated_during_phase_6:
 - .claude/skills/darkmatter/frontmatter.md
 - .claude/skills/darkmatter/schema.md
 - .claude/skills/simplified-schema/SKILL.md
+source_files_during_phase_7:
+- claudine/cli/src/commands/compose/setters.rs
+- claudine/cli/src/commands/document_check/mod.rs
+- claudine/cli/tests/common/review_screen.rs
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/control/ask.md
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/control/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/finding/ask.md
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/finding/seq.yaml
+- claudine/cli/tests/l1/context_command.rs
+- claudine/cli/tests/l1/contextual_errors.rs
+- claudine/cli/tests/l1/dry_run_check.rs
+- claudine/cli/tests/l1/dry_run_shared_observations.rs
+- claudine/cli/tests/l1/error_guards.rs
+- claudine/cli/tests/l1/lifecycle_edit_action.rs
+- claudine/cli/tests/l1/research_sequence_artifacts.rs
+- claudine/cli/tests/l1/sequence_dry_run_parity.rs
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_with_reserved_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_with_reserved_json.snap
+- claudine/cli/tests/l1/task_input_precedence.rs
+- claudine/cli/tests/l1/with_file_provenance.rs
+- claudine/cli/tests/level2/level2_sequence_review_screen.rs
+- claudine/lib/generated/globals.lifecycle.json
+- claudine/lib/generated/shipped.json
+- claudine/lib/src/composition/error/mod.rs
+- claudine/lib/src/composition/error/render/mod.rs
+- claudine/lib/src/composition/error/tests.rs
+- claudine/lib/src/composition/sequence/grammar.rs
+- claudine/lib/src/composition/sequence/preflight/mod.rs
+- claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+- claudine/lib/src/composition/sequence/task/mod.rs
+- claudine/lib/src/composition/sequence/task/tests.rs
+- claudine/lib/src/composition/sequence/task/tests/declaration_writes.rs
+- claudine/lib/src/diagnostics/registry.rs
+- claudine/lib/src/diagnostics/registry/codes.rs
+- claudine/lib/src/doctor/permissions_tests.rs
+- claudine/lib/src/doctor/registration_tests.rs
+- claudine/lib/src/provider/default_model/mod.rs
+- claudine/lib/src/provider/default_model/plan.rs
+- claudine/lib/src/provider/default_model/read.rs
+- claudine/lib/src/provider/default_model/tests.rs
+- claudine/lib/tests/l1/diagnostic_detail_conformance.rs
+- claudine/lib/tests/l1/installed_registration.rs
+- claudine/lib/tests/l1/list_sequence_routes.rs
+- claudine/lib/tests/l1/task_grammar.rs
+- darkmatter/cli/tests/l1/finding_identity_matrix.rs
+- darkmatter/dmls/tests/l1/registered_error_codes.rs
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/src/findings/identity.rs
+- darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+- darkmatter/lib/src/markdown/lists/tests.rs
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+- darkmatter/lib/tests/l1/config_init.rs
+- darkmatter/lib/tests/l1/findings_portable_paths.rs
+- darkmatter/lib/tests/l1/inclusion_target_sites.rs
+- darkmatter/lib/tests/l1/reference_missing_target_class.rs
+- darkmatter/schemas/partials/context-variables.yaml
+- simplified-schema/lib/tests/l1/shipped_corpus.rs
+- sniff/lib/src/programs/windows_shells.rs
+docs_updated_during_phase_7:
+- claudine/README.md
+- claudine/docs/providers/dispatch-inventory.json
+- claudine/docs/topics/composition.md
+- claudine/docs/topics/default-models.md
+- claudine/docs/topics/flow-control/sequences.md
+- darkmatter/docs/cli/compose.md
+docs_created_during_phase_7: []
+skills_files_updated_during_phase_7:
+- .claude/skills/claudine/SKILL.md
+- .claude/skills/darkmatter/SKILL.md
+- .claude/skills/os/windows.md
+- claudine/docs/use-skills/use-claudine/sequences.md
 ---
 
 # Implementation Log for 2026-11-18-ergonomic-sequences (7 phases)
@@ -1656,3 +1736,95 @@ these names:
 - `claudine-cli::l1` / `system_prompt_perf_bench::bench_resolve_and_prepare_step_by_step`
 - `claudine-cli::l1` / `system_prompt_perf_bench::bench_system_prompt_resolution_cold_and_warm`
 - `claudine-cli::bin/claudine` / `completion::schema_completion::tests::x2_spike::x2_spike_alternative_walks`
+
+## Phase 7
+
+- Reviewed the Phase 6 closing commit. It records 16,283 passing Claudine L1 tests, a clean lint gate, and published caller skills. Checked the research migration separately against the 21 paths in its implementation commit.
+- Reproduced three provider lookup failures through `get_default_model`: a blank `CODEX_HOME` produced no finding, a blank `KIMI_CODE_HOME` selected the legacy file, and an inline JSON value with one byte of excess whitespace still supplied a model. Validate authored overrides and cap raw bytes before trimming. Keep genuinely unset variables and blank Goose path-list components distinct from invalid single paths.
+- Reproduced `default-values: null` passing in a task or formal root, including through the CLI when `--goose` replaced the malformed value. Sequence roots and tasks now share the mapping and reserved-key checks. Absent declarations and empty mappings supply no entries. Null entries in a valid mapping still participate in the established fallback rules.
+- Reproduced a reserved `with:` key passing public graph preflight. Authored keys are now rejected there, before lifecycle or task execution. Programmatically supplied tasks retain the runtime check. The existing reserved-key error now has `composition.task_with_reserved` with the authored property and offending key, published through the generated catalog for DMLS.
+
+### Contract evidence
+
+| Requirement | Public test and boundary |
+| --- | --- |
+| Executable selection, task/leg options, plain targets, class mismatch | Claudine L1 `task_grammar` covers steps, group legs, immutable task references, absent executables, quoted and interpolated delimiters, forbidden suffixes, and the mismatch code. The CLI's `a_malformed_executable_reference_is_located_at_its_value` and `a_compose_task_names_an_inline_compose_document_as_an_error` verify the rendered sites. |
+| Sequence shapes, list normalization, and file loaders | Claudine L1 `check_tree_tests` covers mixed and all-invalid rows, recovered siblings, empty or missing lists, malformed YAML and JSON-family files, blank records, and source offsets. Added `markdown_frontmatter_checks_duplicate_keys_and_trailing_syntax_inside_the_fence` with implicit null and a valid Markdown body as controls. The CLI's `malformed_sources_keep_their_loader_coordinates_in_json` and human-report counterpart cover Markdown, YAML, JSON5, and JSONL in one invocation each. `yaml_json_json5_jsonl_and_ndjson_sources_produce_the_same_plan` verifies equal plans through normal CLI invocations. |
+| Call mappings and nested state | Extended `default_values_must_be_a_mapping_of_unreserved_keys` for missing, empty, native null, implicit null, and a null entry. Added `formal_roots_and_inline_containers_use_the_same_default_values_validator` and `with_is_located_after_shape_validation_and_rejects_reserved_keys_in_preflight`. The existing `sequence_list_parity` and `sequence_frozen_graph` suites exercise downstream selection and output across representations. Added `null_data_defaults_are_refused_even_with_a_provider_flag`, the `codes::task_with_reserved` snapshot and control, and `a_reserved_task_input_blocks_a_live_sequence_before_initialize` for real CLI wiring and absence of effects or source edits. |
+| Authored hints, model fallthrough, provenance, and fatal model requirement | `documents_classify_by_format_and_non_null_markers`, `dry_run_launch_hints`, `sequence_task_providers`, `configured_model_info_is_deduplicated_without_affecting_exit_status`, and `compose_frontmatter_model` cover null versus non-null markers, invalid scalar and list hints, no value versus an informational finding, Tier 6 provenance, and required noninteractive OpenCode models. |
+| Provider decoding and environment overrides | The `provider::default_model::tests` L1 suite exercises all ten control fixtures, the four parsers, invalid field shapes and compound merges, bounds, non-regular files, UTF-8, and cache behavior. Added `a_blank_path_override_is_located_and_keeps_ordinary_fallbacks`, `a_blank_kimi_code_home_does_not_consult_legacy_config`, and `goose_skips_empty_and_relative_config_list_entries_and_reads_last_first`. Extended the inline cap test to the exact raw-byte limit and one padded byte over, before checking the lower-priority model's source. Extended Claude and Pi cases with invalid priority fields, and non-UTF-8 and directory cases with observed fallthrough. |
+| Editor and terminal | DMLS L1 `reserved_task_input_code_and_key_are_available_to_lifecycle_handlers` uses the installed generated catalog to check completion of the code and detail key and flag a typo. Claudine L2 `level2_tmux_review_screen_silent_fails_before_any_work` uses a detached pane and the existing interactive control fixture. |
+
+The in-process loader and provider cases are L1/F1 at the authored-format boundary. CLI snapshots and marker checks use the shipped executable at L1, with F2 coverage for report rendering and launcher wiring and synthetic providers for offline selection. The language server test uses the shipped registration and LSP process at L1/F2. Detached tmux reaches the actual terminal review boundary at L2/F2. No external provider service is needed for passive configuration lookup. No writer was added to a persisted data format.
+
+The validator audit checked for serde defaults, presence-erasing options, string-filtering maps, defaulted parse results, and discarded errors. The changed mappings inspect authored values before projection. The remaining sequence path lookups that discard errors only build advisory hints or fall back to baseline isolation while normal preparation reports the parse failure. The JSONC reader now propagates a failed raw duplicate scan rather than accepting the already-materialized value. Source and context guard tests remain in their normal suite.
+
+The targeted matrix selected 68 tests, all passing. After adding structured detail to the CLI rendering, all four focused catalog and refusal tests passed. Both default lookup and caller-mapping regressions were reproduced before their implementation changes. Markdown, YAML, JSON5, and line-delimited controls and negatives passed in the targeted matrix. The path row passed for absent, blank, relative, redirected, and exclusive overrides, with Goose's empty and mixed-validity list components checked separately. The default-map row passed for absent, empty, null entry, whole null, wrong type, and reserved keys across the task, leg, file, formal root, and inline routes. The read-limit row passed for strict JSON and inline env, JSONC, TOML, YAML, over-limit data, non-regular files, and invalid UTF-8.
+
+The Linux performance sample used a fresh public lookup (no Claudine memo) 101 times per provider over temporary fixtures and warm filesystem caches. It used the Windows path plan to avoid hardware and machine-wide config reads. Medians in milliseconds were Claude 0.008, Codex 0.008, Gemini 0.008, Goose 0.009, Kimi 0.008, OpenCode 0.013, Qwen 0.008, Kilo 0.020, Pi 0.009, and Antigravity 0.007. Kilo four directories below the repository root was 0.056 ms.
+
+### Gate findings
+
+- The first full Claudine gate found a declaration-write test that expected the invalid task to pass preflight and a diagnostic source guard that required a representative of the new code. The declaration test now asserts the typed preflight refusal. A separate runtime test still injects invalid values into a prepared task. Added the reserved-key diagnostic to the source guard corpus. Both exact tests passed.
+- The full Darkmatter gate exposed pre-existing drift between the `ctx.model` schema description and the generated block previously updated in the documentation. Updated the schema description to match explicit host identity precedence and regenerated the Darkmatter and Claudine schema artifacts. The exact documentation guard and the DMLS catalog test passed.
+- The Simplified Schema corpus test did not supply the existing `markdown-sequence-state.yaml` import required by the Claudine trigger. The exact reproduction failed and the test passed with the shipped schema supplied by an `include_str!` in the test.
+- macOS reproduced the launch-refusal snapshot mismatch in isolation. The fixture used live font detection even though it pinned color and width. It now pins the plain glyph alongside those capabilities.
+- The initial detached tmux tests still invoked a Markdown file containing task executables. The fixture now runs a YAML task list with a nested Markdown body sequence so the long row still exercises body-provider selection. The focused free-text model test passed with the actual recorded provider and model. The silent test checks the reported task trail and its exit status, and verifies neither a provider nor the hidden steps ran.
+- Claudine's caller skill was republished with `just publish-skills` and the installed sequences page was checked. Publication emitted its existing warnings about an undeclared `err` in the plugin summary and an empty generated steering summary.
+- The prescribed `claudine providers generate --check` spelling is unavailable in this checkout. The generator's read-only `claudine-gen check --area <absolute Claudine directory>` passed against all ten providers. It reported an existing freshness warning for the Unchained AI models-catalog input. The generated provider outputs matched.
+
+- The six detached tmux review tests passed together on Linux with the terminal backend required. They cover both model editors, the read-only provider, layout and scrolling, Esc and Ctrl+C cancellation, and the noninteractive refusal with the nested trail. The generator selected zero tests under the `review_screen` filter.
+- Simplified Schema's Linux `just test` passed 2,800 default-feature and 2,323 minimal-feature tests. Its lint passed. The recorded default-feature run had zero tests at or above five seconds.
+- The three area `just shipped-schemas --check` commands and root `just check-tier-coverage claudine darkmatter simplified-schema` passed. The recursive schema snapshot run passed all 17 checks after the six fixtures were regenerated. Four text fixtures changed only the `ctx.model` description and two digest fixtures changed the serialized length and digest. The read-only provider generation check passed.
+- The Linux Claudine rerun that encountered a missing binary was interrupted by a concurrent focused build and its timing record was superseded. The exact affected test passed in a serial run. Later Linux gates were serialized.
+- The initial native Windows suite stopped on the outdated diagnostic count. It had 3,151 passes before the failure, 71 at or above five seconds and none at or above ten. Its slowest case, `shell_template_program_approval::prompt_success::short_program`, took 8.497 seconds in that run and 2.342 seconds in isolation with the Git installation path provided. A second Windows attempt uses four nextest workers and the same Git setting. Two Unix-only fixture helpers, two test launch lists, and one timing import were scoped to remove Windows-only compiler warnings.
+- The macOS list-test fixture now uses the canonical temporary directory so the read gate sees the same path as the reader even under the system `/var` alias. The Mac's shared Rust installation denied the WASI target addition. The target installed successfully in a private copy of the pinned toolchain.
+
+The CLI report snapshot for `composition.task_with_reserved` records the rejected literal `seq.index` key in `detail.key` and retains the authored `with` location. The whole-null fallback report has a `default-values` property location and a null `detail.key`, since the error concerns the whole declaration. A provider configuration finding names its file or environment source and allows a lower-priority model to resolve.
+- The full Linux Claudine run detected dispatch inventory drift. The exact test reproduced it against the committed inventory, then passed after regeneration in the same built binary. The 10 additional sites are all in the provider model test module. The production dispatch policy guard passed separately.
+- Verified the 54 changed source, fixture, documentation, and skill files against SHA-256 manifests on the three unattended host copies. Each copy uses the existing Phase 6 commit and the working tree files. No synthetic commit was needed.
+- macOS passed both exact list read-gate tests after the fixture correction. The six detached terminal tests also passed on macOS with zero cases at or above five seconds. Simplified Schema passed the same 2,800 default-feature and 2,323 minimal-feature tests as Linux, and its macOS lint passed.
+- Three existing CLI fixtures used `count` as a `with:` input. Live execution already reserved that name, and preflight now applies the same rule. The exact tests reproduced the new refusal. The fixtures now use `quantity` and continue to test schema memoization, independent task verdicts, and provider checking under a failed owner.
+- Linux Claudine L1 ran 16,293 cases. Its first completed run passed 16,289 assertions, with four reproducible failures and two tests over budget. The four failures were the generated dispatch inventory and the three retired `count` fixtures detailed above. Agent Permissions and Signals preview took 5.245 and 5.832 seconds in the package run (load average 16.84 at one minute, with 16 logical cores). Each now checks the full graph and previews all ten rows in two independent five-row tests. Claudine lint passed.
+- Four macOS Claudine tests reproduced individually because one path used `/var` and the comparison path used `/private/var`. The JSON5 row-observation and shared list-route fixtures now place their inputs under the canonical temporary-directory spelling. This follows the same fixture approach as the Darkmatter `TemplateRead` tests.
+- Linux Darkmatter passed all 19,216 L1 tests with zero at or above five seconds. The tier filter skipped 10 tests. Darkmatter lint and both standalone archive-path guard tests passed.
+- On Linux the original ten-row previews took 4.64 and 4.63 seconds in isolation. The revised Agent Permissions pair took 3.207 and 2.661 seconds, and the Signals pair took 3.140 and 2.592 seconds. All four passed. The regenerated inventory, the three renamed CLI fixtures, the JSON5 row-observation test, and all 23 library list-route tests also passed their Linux slices.
+- An additional macOS CLI report test reproduced the temporary-directory alias in its expected `document` and `source`. Its expectations now use `canonicalize_simplified`, which preserves the typed path assertions on all platforms.
+- The next Linux Claudine run passed all 16,295 assertions with 16 tests outside the tier filter. Steering took 5.370 seconds at a one-minute load average of 14.99 on 16 logical cores. Generalized the paired previews to all ten-row provider rosters. Each fleet still has exactly one full-graph test, and both complementary previews draw from the same fixture and cover every row. The five-row local runner roster remains one preview.
+- macOS found seven earlier caller file-provenance cases where matching physical paths had different spellings. The failure reproduced in an exact macOS CLI test, with a symlinked temporary directory on Linux, and in the new L1/F2 test `a_referenced_task_with_file_survives_an_aliased_repository_path`. Preflight now derives the author's file context from the invocation's repository observation. The regression passed and verified the stub provider received `sub/only-here.md`.
+- macOS also found 12 Darkmatter report tests where reference checking and composition counted one occurrence twice. The new public L1 test `a_symlinked_repository_keeps_one_finding_per_inclusion_occurrence` reproduced that difference on Linux with a symlink and two inclusions of one child. Reference finding keys now normalize absolute document and enclosing paths. The separate slots still distinguish the two authored occurrences. This affects finding matching, while display continues to use each report's source path.
+- The corrected Darkmatter symlink regression passed on Linux in 0.086 seconds, and all 143 tests in the inclusion-site and CLI reporting slices passed. macOS reproduced the application errors independently of the fixture spelling assertions. The fixes were sent to each unattended host copy alongside the expanded fleet cases.
+- The final Linux Darkmatter suite passed all 19,217 L1 tests with zero at or above five seconds, and lint passed. After both symlink fixes, the Linux Claudine file-provenance slice passed all 25 tests with a maximum of 1.777 seconds. The complete research fleet slice passed all 46 cases with a maximum of 4.292 seconds.
+- WSL passed both Simplified Schema feature sets and all three package-area lint recipes. Its first full Darkmatter run passed all 19,216 assertions with two timing flags in existing tests, at 5.986 and 6.856 seconds. Its first full Claudine run had the three previously reproduced stale fixtures and 37 timing flags from 5.020 to 7.525 seconds.
+- The macOS focused rechecks passed 71 assertions, including all 15 Claudine and 12 Darkmatter failures from the earlier package runs. Four Darkmatter report-matrix cases took 5.410–5.563 seconds in isolation. The matrix now runs JSON and reference reports separately from lifecycle and human reports, with each applicable policy and both controls preserved. Reference-only validation runs once because it never receives policy flags. All 22 revised matrix tests passed on macOS, with a maximum of 4.837 seconds in the six-worker slice.
+- All six detached terminal tests passed on WSL. The targeted `review_screen` filter selected zero generator tests, as it did on Linux and macOS. Native Windows validation started once those checks released the shared host.
+- Linux Claudine passed all 16,314 L1 assertions with zero timing flags before the two late fixture-only corrections. Linux lint and six L2 review tests also passed. Darkmatter passed the final 19,228 L1 cases and lint after the report matrix was split. All three schema freshness checks, the provider generation check, tier coverage, both archive guard tests, and `git diff --check` passed.
+- Native Windows reproduced `contextual_errors::compose_transclusion_cycle_renders_file_chain` with the original fixture. It stopped at provider selection because the fixture installed a Unix executable in a Windows command directory. The fixture now uses the same portable shim as the adjoining contextual-error cases. Its cycle and path assertions remain unchanged.
+- `context_command::context_footer_no_availability_claims` and `context_command::context_no_markdown_parsing_artifacts` each spawned all four report modes and were slow in both macOS and Windows package runs. The regular, values, expressions, and side-effects routes each now have one `context_*_report_text` test that checks both stdout and stderr from one normal CLI invocation.
+- Linux downstream coverage passed Biscuit Speaks CLI (105), Messenger's research validation target (31), Messenger CLI (133), and Playa CLI (25). The root Biscuit Icon CLI recipe rejected its single package with features configured, so its area slice was selected for the retry. Claudine's area recipe already covers `claudine-contract` and `claudine-gen`. The larger Biscuit Terminal CLI, Sniff CLI, and Research suites contain no consumers of the changed symbols, so there were no matching downstream tests there.
+- The Biscuit Icon CLI area slice passed all 99 tests with its normal features. The final Linux fixture-only slices passed the cycle report in 0.735 seconds and all four `context_*_report_text` cases in 0.472–0.499 seconds. Claudine lint and the three-area tier gate passed after those fixture edits.
+- macOS Darkmatter passed all 19,232 final L1 tests with zero timing flags. Its lint passed with the private pinned `wasm32-wasip2` installation. The 22-test split report matrix ran before that full gate and also passed without timing flags.
+
+### Report examples
+
+| Input | Observable result |
+| --- | --- |
+| `with: {seq.index: 1}` on the fixture `review` task | JSON error `composition.task_with_reserved` at `seq.yaml:6:28`, `detail.property` of `sequence[0].with.seq.index`, and `detail.key` of `seq.index`. Provider and input checks are reported as unavailable, and live execution leaves the initialization marker absent. |
+| `default-values: null` on a formal root with `--goose` | Exit 2 with `composition.default_values_invalid` at line 2 of `seq.yaml`, `detail.property` of `default-values`, and a null `detail.key`. The authored document is preserved. The control with `default-values: {}` exits 0. |
+| `CODEX_HOME` set to two spaces over a valid default Codex configuration | `config.provider_default_unreadable` for `CODEX_HOME` with `InvalidPath`. The selected model is `fallback`, and its source is the fixture's `home/.codex/config.toml`. The unset control yields the same model with no finding. |
+
+### Final macOS evidence
+
+Darkmatter passed 19,232 L1 tests with zero timing flags and passed lint. Claudine passed 16,313 L1 assertions and lint. The Claudine package run recorded nine timings from 5.011 to 7.382 seconds. Seven retained cases each passed alone in 2.530–3.850 seconds. The two replaced context tests were superseded by four one-invocation cases, all passing in 0.731–0.780 seconds on the final fixture. The portable transclusion cycle fixture passed in 1.025 seconds. Simplified Schema passed both feature sets and lint. All six detached review tests passed.
+
+### Portable task-input fixture
+
+The second native Windows Claudine run completed 15,058 cases. Ten assertions failed and 31 passing cases reached five seconds. Nine failures used the shared `task_input_precedence` fixture and reported `Command not found: 'echo'`; the tenth used the already corrected cycle fixture. `an_initialize_write_is_approved_over_the_setter` reproduced the failure alone after preflight approved the command. The fixture now installs the same compiled `echo` executable as the frozen-graph and referenced-state suites, so the direct spawn exercises the actual precedence assertion. All 22 cases passed in the final Linux slice. The maximum was 3.701 seconds.
+
+The corresponding macOS slice passed all 22 cases. Native Windows lint then identified an existing `collapsible_if` in Sniff's Cygwin registry reader. The equivalent let-chain preserves the hive and registry-view order and retains the same behavior for a missing, empty, or nonempty value. The 25 Linux `programs::windows_shells::tests` cases passed, including the registry-root selection fixture.
+
+### Standalone finding identity
+
+The native Windows `a_unc_base_keeps_its_native_data_spelling_and_shows_relative_slash_paths` fixture took 13.886 seconds. The path correction had moved canonicalization into the key builder for host-supplied findings. That API can receive a synthetic UNC path, and canonicalization tried to contact its server. The new public L1 regression `findings_portable_paths::identifying_a_standalone_reference_keeps_the_supplied_source_spelling` failed on Linux because it observed the target name instead of the supplied alias. Standalone findings now retain the supplied spelling without filesystem access. Alias matching between composition and reference traversal still normalizes local absolute paths and keeps Windows share paths as written.
+
+The Linux report slice passed all 158 cases after the change. It includes the standalone key regression, the earlier symlinked inclusion regression, and the complete affected reporting matrix. Linux lint passed. The two conditional Darkmatter fixture edits together passed 12 tests on Linux and macOS. They retain the Unix unreadable-path test and the alias variant where those fixtures are available.
