@@ -756,7 +756,7 @@ pub(crate) fn run_job(job: SlotJob) -> SlotResult {
     });
     let (bundle, error) = match assembled {
         Ok(bundle) => (bundle, None),
-        Err(error) => (None, Some(Arc::new(error))),
+        Err(error) => (None, Some(error)),
     };
     let (session_out, error, slot_reads) = if resolves {
         (Arc::clone(&session), error, slot_reads(&data, job.context.repository_root()))

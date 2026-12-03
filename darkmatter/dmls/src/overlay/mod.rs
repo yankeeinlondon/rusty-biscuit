@@ -1667,7 +1667,7 @@ impl OverlayCache {
                     let shape = crate::slot_jobs::template_shape(unresolved);
                     let outcome = match &view.error {
                         Some(installed) => SchemaOutcome::Failed(Arc::clone(installed)),
-                        None => SchemaOutcome::Failed(Arc::new(error)),
+                        None => SchemaOutcome::Failed(error),
                     };
                     (outcome, true, shape, template)
                 }
@@ -1686,9 +1686,9 @@ impl OverlayCache {
                         }
                         Ok(_) => (None, None),
                     };
-                    (SchemaOutcome::Failed(Arc::new(error)), false, shape, template)
+                    (SchemaOutcome::Failed(error), false, shape, template)
                 }
-                None => (SchemaOutcome::Failed(Arc::new(error)), false, None, None),
+                None => (SchemaOutcome::Failed(error), false, None, None),
             },
         };
         let templated = pins_missed
@@ -2236,7 +2236,7 @@ pub(crate) fn resolve_slot_templates(
     registered_hosts: Option<&Arc<darkmatter::config::registration::RegisteredHosts>>,
     context: &FileResolutionContext,
     slots: schema::SlotUse<'_>,
-) -> Result<Option<SchemaBundle>, SchemaError> {
+) -> Result<Option<SchemaBundle>, Arc<SchemaError>> {
     schema::assemble(path, text, config, workspace_roots, registry, registered_hosts, context, slots)
         .map_err(|failure| failure.error)
 }

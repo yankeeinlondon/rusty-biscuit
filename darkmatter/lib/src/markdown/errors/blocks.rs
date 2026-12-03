@@ -691,7 +691,7 @@ pub(crate) fn schema_validation_failed_block(
     path: &std::path::Path,
     problems: &[ValidationProblem],
     summary: &str,
-    description: &Option<String>,
+    description: Option<&str>,
     preparation_hint: Option<&'static str>,
     expression_origins: &std::collections::BTreeMap<String, crate::markdown::ExpressionMetadata>,
 ) -> StatusBlock {
@@ -1372,7 +1372,7 @@ mod tests {
     fn schema_validation_failed_block_renders_summary_when_problems_empty() {
         let path = std::path::PathBuf::from("/tmp/test/bad-schema.md");
         let summary = "schema could not be prepared: could not resolve ./missing.yaml";
-        let block = schema_validation_failed_block(&path, &[], summary, &None, None, &Default::default());
+        let block = schema_validation_failed_block(&path, &[], summary, None, None, &Default::default());
         let out = render_block(&block);
         assert!(out.contains("schema could not be prepared"), "missing summary: {out}");
         assert!(out.contains("could not resolve ./missing.yaml"), "missing detail: {out}");
@@ -1384,7 +1384,7 @@ mod tests {
     #[test]
     fn schema_validation_failed_block_handles_empty_summary() {
         let path = std::path::PathBuf::from("/tmp/test/empty.md");
-        let block = schema_validation_failed_block(&path, &[], "", &None, None, &Default::default());
+        let block = schema_validation_failed_block(&path, &[], "", None, None, &Default::default());
         let out = render_block(&block);
         assert!(out.contains("schema could not be prepared"), "missing fallback summary: {out}");
     }
@@ -1418,7 +1418,7 @@ mod tests {
     fn schema_validation_failed_block_renders_problem_description() {
         let path = std::path::PathBuf::from("/tmp/test/post.md");
         let problem = problem_with_description(Some("The headline shown in listing pages"));
-        let block = schema_validation_failed_block(&path, std::slice::from_ref(&problem), "", &None, None, &Default::default());
+        let block = schema_validation_failed_block(&path, std::slice::from_ref(&problem), "", None, None, &Default::default());
         let out = render_block(&block);
         assert!(out.contains("type"), "missing problem bullet: {out}");
         assert!(
@@ -1433,12 +1433,11 @@ mod tests {
     fn schema_validation_failed_block_coexists_doc_and_problem_descriptions() {
         let path = std::path::PathBuf::from("/tmp/test/post.md");
         let problem = problem_with_description(Some("The headline shown in listing pages"));
-        let doc_description = Some("A blog post about anything".to_string());
         let block = schema_validation_failed_block(
             &path,
             std::slice::from_ref(&problem),
             "",
-            &doc_description,
+            Some("A blog post about anything"),
             None, &Default::default(),
         );
         let out = render_block(&block);
@@ -1458,7 +1457,7 @@ mod tests {
     fn schema_validation_failed_block_omits_absent_problem_description() {
         let path = std::path::PathBuf::from("/tmp/test/post.md");
         let problem = problem_with_description(None);
-        let block = schema_validation_failed_block(&path, std::slice::from_ref(&problem), "", &None, None, &Default::default());
+        let block = schema_validation_failed_block(&path, std::slice::from_ref(&problem), "", None, None, &Default::default());
         let out = render_block(&block);
         // The bullet is present, but no extra description text rides beneath it.
         assert!(out.contains("type"), "missing problem bullet: {out}");
@@ -1485,7 +1484,7 @@ mod tests {
             nested("/content_policy/0", ValidationProblemKind::Missing, Some("rule")),
             nested("", ValidationProblemKind::Missing, Some("title")),
         ];
-        let out = render_block(&schema_validation_failed_block(&path, &problems, "", &None, None, &Default::default()));
+        let out = render_block(&schema_validation_failed_block(&path, &problems, "", None, None, &Default::default()));
         assert!(out.contains("invalid content_policy/1/rule: "), "{out}");
         assert!(out.contains("missing content_policy/0/rule: "), "{out}");
         assert!(out.contains("missing title: "), "{out}");

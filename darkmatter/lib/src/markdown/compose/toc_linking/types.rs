@@ -76,7 +76,8 @@ pub enum TocLinkingError {
     InvalidGlob {
         pattern: String,
         line: usize,
-        message: String,
+        /// Boxed to keep the error within the result-size budget on Windows.
+        message: Box<str>,
         document: Option<PathBuf>,
         /// See [`TocLinkingError::authored`].
         authored: Option<AuthoredSpan>,

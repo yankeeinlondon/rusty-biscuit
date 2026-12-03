@@ -500,7 +500,7 @@ pub(crate) fn prepare_schemas(
         .frontmatter()
         .as_map()
         .get("description")
-        .and_then(|value| value.as_str().map(String::from));
+        .and_then(|value| value.as_str().map(Box::from));
     let prepare_error = |summary: String, source| MarkdownError::SchemaValidationFailed {
         path: path.clone(),
         problems: Vec::new(),
@@ -658,7 +658,7 @@ pub(crate) fn run_with_registry(
         .frontmatter()
         .as_map()
         .get("description")
-        .and_then(|v| v.as_str().map(String::from));
+        .and_then(|v| v.as_str().map(Box::from));
 
     // Build the effective schema once; the same instance is reused for the
     // eager-`file` rewrite pass after validation accepts the instance.
@@ -1174,7 +1174,7 @@ pub(crate) fn validate_typed_shell_values(
         .frontmatter()
         .as_map()
         .get("description")
-        .and_then(|v| v.as_str().map(String::from));
+        .and_then(|v| v.as_str().map(Box::from));
     let report = schemas
         .validate_with_authored(markdown, options.schema_phase, &authored_view(markdown, options, filled))
     .map_err(|err| MarkdownError::SchemaValidationFailed {
@@ -1313,7 +1313,7 @@ pub(crate) fn verify_projection_stability(
                     .frontmatter()
                     .as_map()
                     .get("description")
-                    .and_then(|value| value.as_str().map(String::from)),
+                    .and_then(|value| value.as_str().map(Box::from)),
                 source: Some(Box::new(err)),
                 expression_origins: Default::default(),
             });
@@ -1344,7 +1344,7 @@ pub(crate) fn prepare_caller_projection(
                     .frontmatter()
                     .as_map()
                     .get("description")
-                    .and_then(|value| value.as_str().map(String::from)),
+                    .and_then(|value| value.as_str().map(Box::from)),
                 source: Some(Box::new(err)),
                 expression_origins: Default::default(),
             });
@@ -1366,7 +1366,7 @@ pub(crate) fn prepare_caller_projection(
                 .frontmatter()
                 .as_map()
                 .get("description")
-                .and_then(|value| value.as_str().map(String::from)),
+                .and_then(|value| value.as_str().map(Box::from)),
             source: None,
             expression_origins: Default::default(),
         }
@@ -3439,7 +3439,7 @@ mod tests {
                 description: Some(desc),
                 ..
             } => {
-                assert_eq!(desc, "My doc");
+                assert_eq!(&*desc, "My doc");
             }
             other => panic!("expected SchemaValidationFailed with description, got {other:?}"),
         }

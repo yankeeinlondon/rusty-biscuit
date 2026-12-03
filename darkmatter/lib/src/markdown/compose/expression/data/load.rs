@@ -577,9 +577,8 @@ enum Refusal {
     /// No `format` option, and the source's extension names no data format.
     /// The error is built by the caller, which alone knows what to name.
     UnsupportedExtension(Option<String>),
-    /// The options or contract cannot apply to the effective format. Boxed:
-    /// a `DataError` with this enum's tag crosses the workspace's
-    /// `large-error-threshold` on Windows, where `PathBuf` is wider.
+    /// The options or contract cannot apply to the effective format. Boxed to
+    /// keep this wrapper's layout independent of the size of `DataError`.
     Invalid(Box<DataError>),
 }
 
@@ -807,7 +806,7 @@ fn bind_source(
             written: contract.written.clone(),
             failure,
             text: source.text.clone(),
-            table,
+            table: table.map(Box::new),
             wrapped,
             list: None,
         })),

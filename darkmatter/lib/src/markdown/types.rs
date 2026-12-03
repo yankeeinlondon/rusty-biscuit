@@ -329,8 +329,9 @@ pub enum MarkdownError {
         problems: Vec<ValidationProblem>,
         /// Short one-line summary for the top-level message.
         summary: String,
-        /// Document description from frontmatter, when present.
-        description: Option<String>,
+        /// Document description from frontmatter, when present. Boxed to keep
+        /// the variant within the error-size budget on Windows.
+        description: Option<Box<str>>,
         /// Underlying schema-preparation error, when the failure originated
         /// in schema parsing, resolution, conversion, baseline merge, or
         /// validator construction. `None` when the schema was prepared
@@ -961,7 +962,7 @@ impl BlockError for MarkdownError {
                 path,
                 problems,
                 summary,
-                description,
+                description.as_deref(),
                 schema_preparation_hint(source.as_deref()),
                 expression_origins,
             ),

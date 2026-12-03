@@ -931,7 +931,7 @@ fn data_records(record: Diagnostic, error: &DataError) -> Vec<Diagnostic> {
                 file: identity.read_set_entry(),
                 written,
                 text,
-                table: table.as_ref(),
+                table: table.as_deref(),
                 wrapped: *wrapped,
                 list: list.as_deref(),
             };

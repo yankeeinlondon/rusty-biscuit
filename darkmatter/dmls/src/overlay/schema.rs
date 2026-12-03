@@ -1050,7 +1050,8 @@ impl DefinitionLookup for NoDefinitions {
 /// Why [`assemble`] produced no bundle.
 #[derive(Debug)]
 pub(crate) struct AssemblyError {
-    pub(crate) error: SchemaError,
+    /// The cause shares the representation used by the overlay and slot cache.
+    pub(crate) error: Arc<SchemaError>,
     /// The document layer of a schema whose slots are unresolved
     /// ([`SchemaError::UnresolvedSlots`]), which types expression sites
     /// until a snapshot is served; `None` for every other failure and for a
@@ -1060,7 +1061,7 @@ pub(crate) struct AssemblyError {
 
 impl From<SchemaError> for AssemblyError {
     fn from(error: SchemaError) -> Self {
-        Self { error, template: None }
+        Self { error: Arc::new(error), template: None }
     }
 }
 
@@ -1143,7 +1144,7 @@ pub(crate) fn assemble(
         SiteSchema::Effective(effective) => effective,
         SiteSchema::Template { template, unresolved } => {
             return Err(AssemblyError {
-                error: SchemaError::UnresolvedSlots(unresolved),
+                error: Arc::new(SchemaError::UnresolvedSlots(unresolved)),
                 template: template.map(Arc::new),
             });
         }
@@ -1317,6 +1318,11 @@ fn frontmatter_json(md: &Markdown) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assembly_error_fits_the_result_size_budget() {
+        assert!(std::mem::size_of::<AssemblyError>() <= 136);
+    }
 
     fn config_with_extension(globs: &[&str], path: &str) -> DmlsConfig {
         let mut config = DmlsConfig::default();

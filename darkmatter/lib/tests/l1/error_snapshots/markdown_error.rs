@@ -12,6 +12,15 @@ use simplified_schema::{
 
 use super::helpers::{assert_contains_all, render};
 
+#[test]
+fn shared_error_payloads_fit_the_result_size_budget() {
+    use darkmatter::markdown::compose::expression::data::DataError;
+
+    for (error, bytes) in [("MarkdownError", size_of::<MarkdownError>()), ("DataError", size_of::<DataError>())] {
+        assert!(bytes <= 136, "{error} is {bytes} bytes and exceeds the Clippy size limit");
+    }
+}
+
 // NOTE: `MarkdownError::FrontmatterParse` is a struct variant carrying
 // `source: YamlParseError` (alias for `serde_yaml_ng::Error`) plus the
 // original `yaml: String` body so renderers can include the offending line.
@@ -154,7 +163,7 @@ fn schema_validation_missing_required_renders_block() {
             default: None,
         }],
         summary: "frontmatter did not satisfy the schema".to_string(),
-        description: Some("Planner prompt".to_string()),
+        description: Some("Planner prompt".into()),
         source: None,
         expression_origins: Default::default(),
     };
@@ -227,7 +236,7 @@ fn schema_validation_format_failure_renders_block() {
             default: None,
         }],
         summary: "frontmatter did not satisfy the schema".to_string(),
-        description: Some("Design document".to_string()),
+        description: Some("Design document".into()),
         source: None,
         expression_origins: Default::default(),
     };
@@ -266,7 +275,7 @@ fn schema_validation_format_failure_escapes_markup() {
             default: None,
         }],
         summary: "frontmatter did not satisfy the schema".to_string(),
-        description: Some("Design document".to_string()),
+        description: Some("Design document".into()),
         source: None,
         expression_origins: Default::default(),
     };
@@ -306,7 +315,7 @@ fn schema_validation_preparation_failure_with_description_renders_summary() {
         path: PathBuf::from("/tmp/test/unresolved.md"),
         problems: vec![],
         summary: "schema could not be prepared: could not resolve ./missing.yaml".to_string(),
-        description: Some("Planner prompt".to_string()),
+        description: Some("Planner prompt".into()),
         source: None,
         expression_origins: Default::default(),
     };
