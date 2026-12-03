@@ -1044,7 +1044,10 @@ test-slice filter *args="":
 
     [[ -n "${filter// /}" ]] || fail "give a nextest filter expression, e.g. 'test(/^dry_run_check::/)'"
     [[ -d just && -f justfile ]] && fail "run it from a package area (e.g. claudine/), not the repository root"
-    if ! just --show test 2>/dev/null | grep -Eq '_test_local_all|_test_all '; then
+    # Read the whole recipe first: `grep -q` stops at its first match, and
+    # under `pipefail` the writer's broken pipe would fail the check.
+    test_recipe="$(just --show test 2>/dev/null || true)"
+    if ! grep -Eq '_test_local_all|_test_all ' <<<"$test_recipe"; then
         fail "this area's \`just test\` does not run through _test_local_all, so a slice cannot reuse its build"
     fi
     for arg in {{ args }}; do
