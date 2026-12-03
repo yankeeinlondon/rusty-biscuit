@@ -1,4 +1,4 @@
-"""Run each corpus case through every route and write `gallery-after.md`.
+"""Run each corpus case through every route and write `gallery.md`.
 
 Usage:
     python3 -I gallery.py --md PATH --claudine PATH --fake-goose PATH [--out FILE]
@@ -11,8 +11,9 @@ page diffs cleanly between builds.
 Both CLIs write plain stderr 80 columns wide: Claudine through `TERM_WIDTH`,
 `md` through `MD_TEST_STDERR_COLUMNS`, which only a `test-fixtures` build of
 `md` reads (enabled by Darkmatter's `just test`). The
-page goes to `gallery-after.md` by default, so the checked-in `gallery.md`
-stays the record of the output before the shared renderer.
+page records the shared renderer baseline used by the later event migration.
+The thirteenth case adds the inline-compose warning route to the twelve
+original document problems.
 """
 
 import argparse
@@ -39,6 +40,11 @@ SEQ_ROUTES = [
     ("claudine sequence", ["{claudine}", "sequence", "seq.yaml"]),
     ("claudine sequence --dry-run", ["{claudine}", "sequence", "seq.yaml", "--dry-run"]),
     ("claudine sequence --dry-run --json", ["{claudine}", "sequence", "seq.yaml", "--dry-run", "--json"]),
+]
+INLINE_ROUTES = [
+    ("claudine inline-compose", ["{claudine}", "inline-compose", "doc.md"]),
+    ("claudine inline-compose --dry-run", ["{claudine}", "inline-compose", "doc.md", "--dry-run"]),
+    ("claudine inline-compose --dry-run --json", ["{claudine}", "inline-compose", "doc.md", "--dry-run", "--json"]),
 ]
 
 
@@ -87,15 +93,19 @@ def scrub(text: str, case_dir: Path, home: Path) -> str:
     text = ESCAPES.sub("", text)
     for real, label in ((case_dir, "<case>"), (home, "<home>")):
         for form in {str(real), str(real.resolve())}:
-            wrap = r"(?:\n *┃ ?)?"
-            pattern = wrap.join(re.escape(char) for char in form)
-            text = re.sub(pattern, lambda _: label, text)
+            escaped = re.sub(r"([<>{*_\[\]()`\\])", r"\\\1", form)
+            forms = {form, escaped}
+            forms.update(json.dumps(value, ensure_ascii=False)[1:-1] for value in list(forms))
+            for spelling in sorted(forms, key=len, reverse=True):
+                wrap = r"(?:\n *(?:┃ *(?:▐ *)?)?)?"
+                pattern = wrap.join(re.escape(char) for char in spelling)
+                text = re.sub(pattern, lambda _: label, text)
     return "\n".join(line.rstrip() for line in text.split("\n")).rstrip()
 
 
 def run_case(case: Path, tools: dict) -> dict:
     is_sequence = (case / "seq.yaml").exists()
-    routes = SEQ_ROUTES if is_sequence else DOC_ROUTES
+    routes = INLINE_ROUTES if case.name.startswith("13-") else SEQ_ROUTES if is_sequence else DOC_ROUTES
     results = []
     with tempfile.TemporaryDirectory(prefix="corpus-") as tmp:
         tmp = Path(tmp)
@@ -160,7 +170,7 @@ def render(cases, tools) -> str:
         "`color` means escape codes were written although `NO_COLOR=1` was set.",
         "",
     ]
-    route_names = [r for r, _ in DOC_ROUTES] + [r for r, _ in SEQ_ROUTES]
+    route_names = [r for r, _ in DOC_ROUTES + SEQ_ROUTES + INLINE_ROUTES]
     out.append("| case | " + " | ".join(f"`{r}`" for r in route_names) + " |")
     out.append("|---" * (len(route_names) + 1) + "|")
     for case in cases:
@@ -201,7 +211,7 @@ def main() -> int:
     parser.add_argument("--md", required=True)
     parser.add_argument("--claudine", required=True)
     parser.add_argument("--fake-goose", required=True)
-    parser.add_argument("--out", default=str(HERE / "gallery-after.md"))
+    parser.add_argument("--out", default=str(HERE / "gallery.md"))
     args = parser.parse_args()
     tools = {
         "md": str(Path(args.md).resolve()),
@@ -211,6 +221,8 @@ def main() -> int:
     cases = [run_case(case, tools) for case in sorted(p for p in HERE.iterdir() if p.is_dir() and p.name[:2].isdigit())]
     Path(args.out).write_text(render(cases, tools), encoding="utf-8", newline="\n")
     print(f"wrote {args.out} ({len(cases)} cases)")
+    if any(route["exit"] == "timeout" or route["style"] == "not JSON" for case in cases for route in case["routes"]):
+        return 1
     return 0
 
 

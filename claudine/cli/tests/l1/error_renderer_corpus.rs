@@ -361,6 +361,39 @@ fn corpus_02_expression_parse_error() {
 }
 
 #[test]
+fn inline_warning_keeps_the_entry_launch_and_preview_contract() {
+    let source = include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/13-inline-undeclared-property/doc.md");
+    let fixture = fixture(&[("doc.md", source)]);
+    let live = invoke(&fixture, "inline-compose", "doc.md", &[]);
+    let stderr = text(&live.stderr);
+    assert_eq!(live.status.code(), Some(1), "the fake provider leaves the body unchanged: {stderr}");
+    assert_eq!(launches(&fixture), 1, "the warning permits dispatch");
+    assert_eq!(stderr.matches("■ Warning (dm.expression.undeclared_property)").count(), 1, "{stderr}");
+    assert!(compact(&stderr).contains("doc.md:4"), "{stderr}");
+    assert_eq!(fs::read_to_string(fixture.cwd().join("doc.md")).unwrap(), source);
+
+    let human = invoke(&fixture, "inline-compose", "doc.md", &["--dry-run"]);
+    let machine = invoke(&fixture, "inline-compose", "doc.md", &["--dry-run", "--json"]);
+    assert_eq!(human.status.code(), Some(1), "{}", text(&human.stderr));
+    assert_eq!(machine.status.code(), Some(1), "{}", text(&machine.stderr));
+    assert!(machine.stderr.is_empty(), "{}", text(&machine.stderr));
+    let envelope: Value = serde_json::from_slice(&machine.stdout).unwrap();
+    let records = envelope["diagnostics"].as_array().unwrap();
+    let [warning] = records.as_slice() else { panic!("{envelope:#}") };
+    assert_eq!(warning["code"], "dm.expression.undeclared_property");
+    assert_eq!(warning["severity"], "warning");
+    assert_eq!(warning["source"]["line"], 4);
+    parity(records, &text(&human.stderr));
+    let preview = text(&human.stdout);
+    let sent = fs::read_to_string(fixture.cwd().join("launches/launch-1.txt")).unwrap();
+    assert!(!preview.trim().is_empty());
+    assert!(sent.contains(preview.trim()), "{sent}");
+    assert_eq!(launches(&fixture), 1, "passive routes never dispatch");
+    assert_eq!(fs::read_to_string(fixture.cwd().join("doc.md")).unwrap(), source);
+    assert!(!fixture.audio_spool().exists());
+}
+
+#[test]
 fn corpus_03_missing_file_transclusion() {
     assert_case("03-missing-file-transclusion", &[
         ("doc.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/03-missing-file-transclusion/doc.md")),
