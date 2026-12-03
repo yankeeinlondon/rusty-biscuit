@@ -3,215 +3,215 @@ kind: plan
 total-phases: 2
 created: 2026-12-03
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
-    - biscuit-file/lib/src/source_position.rs
-    - biscuit-file/lib/tests/l1/data_locations.rs
-    - biscuit-terminal/lib/src/components/status_block.rs
-    - claudine/cli/tests/l1/dry_run_body_mode.rs
-    - claudine/cli/tests/l1/dry_run_check.rs
-    - claudine/cli/tests/l1/dry_run_file_choices.rs
-    - claudine/cli/tests/l1/dry_run_missing_inputs.rs
-    - claudine/cli/tests/l1/dry_run_portable_paths.rs
-    - claudine/cli/tests/l1/sequence_preflight_baselines.rs
-    - claudine/cli/tests/l1/sequence_referenced_state.rs
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_conditional_set_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_unverifiable_target_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_config.provider_default_unreadable_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_file_choice_pending_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_interactive_unsupported_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_sequence_mismatch_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_interactive_timeout_conflict_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_invalid_arguments_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_list_not_runnable_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_row_action_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_sequence_without_action_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_missing_properties_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_model_required_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_multiple_executables_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_no_executable_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_operation_mismatch_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_optional_dropped_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_not_installed_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_tail_mismatch_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unknown_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unresolved_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_selection_key_as_data_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_shape_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_undefined_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_shell_approval_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_option_invalid_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_target_invalid_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_with_reserved_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run1_reports_every_problem_and_previews_the_composable_task.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run2_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_exclusive_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_missing_prompt_human.snap
-    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_unknown_field_human.snap
-    - darkmatter/cli/src/args/cli.rs
-    - darkmatter/cli/src/commands/clean.rs
-    - darkmatter/cli/src/commands/compose.rs
-    - darkmatter/cli/src/commands/compose/lifecycle.rs
-    - darkmatter/cli/src/commands/frontmatter.rs
-    - darkmatter/cli/src/commands/graph.rs
-    - darkmatter/cli/src/commands/mod.rs
-    - darkmatter/cli/src/commands/render.rs
-    - darkmatter/cli/src/commands/schema/detect.rs
-    - darkmatter/cli/src/commands/schema/triggers.rs
-    - darkmatter/cli/src/commands/schema/validate.rs
-    - darkmatter/cli/src/commands/trigger_findings.rs
-    - darkmatter/cli/src/io/mod.rs
-    - darkmatter/cli/src/main.rs
-    - darkmatter/cli/src/output/command.rs
-    - darkmatter/cli/src/output/mod.rs
-    - darkmatter/cli/src/output/report.rs
-    - darkmatter/cli/src/render_style.rs
-    - darkmatter/cli/tests/common/protected_env.rs
-    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-01-undeclared-property.stderr.txt
-    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-02-expression-parse-error.stderr.txt
-    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-03-missing-file-transclusion.stderr.txt
-    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-04-missing-prologue.stderr.txt
-    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-05-frontmatter-yaml-syntax.stderr.txt
-    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-06-unterminated-block.stderr.txt
-    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-07-invalid-block-condition.stderr.txt
-    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-08-required-input-missing.stderr.txt
-    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-09-schema-type-mismatch.stderr.txt
-    - darkmatter/cli/tests/fixtures/findings/notes_plain.txt
-    - darkmatter/cli/tests/fixtures/reference_baselines/graph_validate_broken_plain.txt
-    - darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_broken_plain.txt
-    - darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_listing_plain.txt
-    - darkmatter/cli/tests/l1/clean_fidelity.rs
-    - darkmatter/cli/tests/l1/clean_frontmatter.rs
-    - darkmatter/cli/tests/l1/collection_blocks.rs
-    - darkmatter/cli/tests/l1/compose_call_warnings.rs
-    - darkmatter/cli/tests/l1/compose_combined_report.rs
-    - darkmatter/cli/tests/l1/compose_data_output.rs
-    - darkmatter/cli/tests/l1/compose_diagnostic_identity.rs
-    - darkmatter/cli/tests/l1/compose_expression_failures.rs
-    - darkmatter/cli/tests/l1/compose_file_interpolate.rs
-    - darkmatter/cli/tests/l1/compose_inclusion_failure_findings.rs
-    - darkmatter/cli/tests/l1/compose_interpolation.rs
-    - darkmatter/cli/tests/l1/compose_lifecycle_refusals.rs
-    - darkmatter/cli/tests/l1/compose_loader_wiring.rs
-    - darkmatter/cli/tests/l1/compose_member_warnings.rs
-    - darkmatter/cli/tests/l1/compose_portable_paths.rs
-    - darkmatter/cli/tests/l1/compose_refs_and_missing.rs
-    - darkmatter/cli/tests/l1/compose_report_diagnostics.rs
-    - darkmatter/cli/tests/l1/compose_schema.rs
-    - darkmatter/cli/tests/l1/compose_schema_enhancements.rs
-    - darkmatter/cli/tests/l1/compose_shared_observations.rs
-    - darkmatter/cli/tests/l1/compose_state_set.rs
-    - darkmatter/cli/tests/l1/compose_unknown_identifiers.rs
-    - darkmatter/cli/tests/l1/compose_value_provenance.rs
-    - darkmatter/cli/tests/l1/context_construction_guard.rs
-    - darkmatter/cli/tests/l1/diagnostic_positions.rs
-    - darkmatter/cli/tests/l1/dynamic_schema_slots.rs
-    - darkmatter/cli/tests/l1/error_renderer_corpus.rs
-    - darkmatter/cli/tests/l1/finding_identity_matrix.rs
-    - darkmatter/cli/tests/l1/get_set_rm.rs
-    - darkmatter/cli/tests/l1/hash_kind_save_diff.rs
-    - darkmatter/cli/tests/l1/invalid_trigger_warnings.rs
-    - darkmatter/cli/tests/l1/link_titles.rs
-    - darkmatter/cli/tests/l1/list_data.rs
-    - darkmatter/cli/tests/l1/load_data.rs
-    - darkmatter/cli/tests/l1/main.rs
-    - darkmatter/cli/tests/l1/output_envelope.rs
-    - darkmatter/cli/tests/l1/policy_verbs.rs
-    - darkmatter/cli/tests/l1/reference_report.rs
-    - darkmatter/cli/tests/l1/render_basic.rs
-    - darkmatter/cli/tests/l1/render_style_carried_warnings.rs
-    - darkmatter/cli/tests/l1/schema_key_hints.rs
-    - darkmatter/cli/tests/l1/schema_recursive.rs
-    - darkmatter/cli/tests/l1/schema_triggers.rs
-    - darkmatter/cli/tests/l1/schema_validate_baseline_selection.rs
-    - darkmatter/cli/tests/l1/standalone_baseline.rs
-    - darkmatter/cli/tests/l1/supplied_section_recovery.rs
-    - darkmatter/cli/tests/l1/validate_refs.rs
-    - darkmatter/cli/tests/level2/level2_reference_report.rs
-    - darkmatter/dmls/tests/l1/expression_call_diagnostics.rs
-    - darkmatter/lib/src/findings/mod.rs
-    - darkmatter/lib/src/findings/presentation/entry.rs
-    - darkmatter/lib/src/findings/presentation/generic.rs
-    - darkmatter/lib/src/findings/presentation/mod.rs
-    - darkmatter/lib/src/findings/presentation/reference.rs
-    - darkmatter/lib/src/findings/report.rs
-    - darkmatter/lib/src/findings/sink.rs
-    - darkmatter/lib/src/markdown/compose/collection_blocks/analysis.rs
-    - darkmatter/lib/src/markdown/compose/context/report.rs
-    - darkmatter/lib/src/markdown/compose/expression/diagnostics.rs
-    - darkmatter/lib/src/markdown/compose/expression/mod.rs
-    - darkmatter/lib/src/markdown/compose/report_diagnostics.rs
-    - darkmatter/lib/src/markdown/compose/schema_validation.rs
-    - darkmatter/lib/src/markdown/compose/transclusion/section_site.rs
-    - darkmatter/lib/src/markdown/compose/transclusion/types.rs
-    - darkmatter/lib/src/markdown/compose/unknown_identifiers.rs
-    - darkmatter/lib/src/markdown/mod.rs
-    - darkmatter/lib/src/markdown/reference/graph.rs
-    - darkmatter/lib/src/markdown/reference/report.rs
-    - darkmatter/lib/src/markdown/reference/types.rs
-    - darkmatter/lib/src/markdown/reference/validate.rs
-    - darkmatter/lib/src/markdown/types.rs
-    - darkmatter/lib/tests/l1/diagnostic_entry.rs
-    - darkmatter/lib/tests/l1/diagnostic_excerpts.rs
-    - darkmatter/lib/tests/l1/diagnostic_projection.rs
-    - darkmatter/lib/tests/l1/findings.rs
-    - darkmatter/lib/tests/l1/findings_portable_paths.rs
-    - darkmatter/lib/tests/l1/main.rs
-    - darkmatter/lib/tests/l1/reference_report.rs
-    - darkmatter/lib/tests/l1/report_diagnostics.rs
-    - darkmatter/lib/tests/l1/shared_diagnostics.rs
-    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_compose_empty_body_plain.snap
-    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_compose_warning_plain.snap
-    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_reference_missing_document_plain.snap
-    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_near_miss_key_plain.snap
-    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_removed_key_plain.snap
-    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_slot_network_denied_plain.snap
-    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_unknown_key_plain.snap
-    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_failure_plain.snap
-    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_pending_section_target_plain.snap
-    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_remote_needs_approval_plain.snap
-    - just/devops.just
+- biscuit-file/lib/src/source_position.rs
+- biscuit-file/lib/tests/l1/data_locations.rs
+- biscuit-terminal/lib/src/components/status_block.rs
+- claudine/cli/tests/l1/dry_run_body_mode.rs
+- claudine/cli/tests/l1/dry_run_check.rs
+- claudine/cli/tests/l1/dry_run_file_choices.rs
+- claudine/cli/tests/l1/dry_run_missing_inputs.rs
+- claudine/cli/tests/l1/dry_run_portable_paths.rs
+- claudine/cli/tests/l1/sequence_preflight_baselines.rs
+- claudine/cli/tests/l1/sequence_referenced_state.rs
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_conditional_set_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_unverifiable_target_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_config.provider_default_unreadable_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_file_choice_pending_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_interactive_unsupported_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_sequence_mismatch_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_interactive_timeout_conflict_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_invalid_arguments_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_list_not_runnable_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_row_action_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_sequence_without_action_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_missing_properties_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_model_required_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_multiple_executables_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_no_executable_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_operation_mismatch_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_optional_dropped_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_not_installed_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_tail_mismatch_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unknown_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unresolved_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_selection_key_as_data_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_shape_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_undefined_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_shell_approval_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_option_invalid_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_target_invalid_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_with_reserved_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run1_reports_every_problem_and_previews_the_composable_task.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run2_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_exclusive_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_missing_prompt_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_unknown_field_human.snap
+- darkmatter/cli/src/args/cli.rs
+- darkmatter/cli/src/commands/clean.rs
+- darkmatter/cli/src/commands/compose.rs
+- darkmatter/cli/src/commands/compose/lifecycle.rs
+- darkmatter/cli/src/commands/frontmatter.rs
+- darkmatter/cli/src/commands/graph.rs
+- darkmatter/cli/src/commands/mod.rs
+- darkmatter/cli/src/commands/render.rs
+- darkmatter/cli/src/commands/schema/detect.rs
+- darkmatter/cli/src/commands/schema/triggers.rs
+- darkmatter/cli/src/commands/schema/validate.rs
+- darkmatter/cli/src/commands/trigger_findings.rs
+- darkmatter/cli/src/io/mod.rs
+- darkmatter/cli/src/main.rs
+- darkmatter/cli/src/output/command.rs
+- darkmatter/cli/src/output/mod.rs
+- darkmatter/cli/src/output/report.rs
+- darkmatter/cli/src/render_style.rs
+- darkmatter/cli/tests/common/protected_env.rs
+- darkmatter/cli/tests/fixtures/error_renderer/md-compose-01-undeclared-property.stderr.txt
+- darkmatter/cli/tests/fixtures/error_renderer/md-compose-02-expression-parse-error.stderr.txt
+- darkmatter/cli/tests/fixtures/error_renderer/md-compose-03-missing-file-transclusion.stderr.txt
+- darkmatter/cli/tests/fixtures/error_renderer/md-compose-04-missing-prologue.stderr.txt
+- darkmatter/cli/tests/fixtures/error_renderer/md-compose-05-frontmatter-yaml-syntax.stderr.txt
+- darkmatter/cli/tests/fixtures/error_renderer/md-compose-06-unterminated-block.stderr.txt
+- darkmatter/cli/tests/fixtures/error_renderer/md-compose-07-invalid-block-condition.stderr.txt
+- darkmatter/cli/tests/fixtures/error_renderer/md-compose-08-required-input-missing.stderr.txt
+- darkmatter/cli/tests/fixtures/error_renderer/md-compose-09-schema-type-mismatch.stderr.txt
+- darkmatter/cli/tests/fixtures/findings/notes_plain.txt
+- darkmatter/cli/tests/fixtures/reference_baselines/graph_validate_broken_plain.txt
+- darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_broken_plain.txt
+- darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_listing_plain.txt
+- darkmatter/cli/tests/l1/clean_fidelity.rs
+- darkmatter/cli/tests/l1/clean_frontmatter.rs
+- darkmatter/cli/tests/l1/collection_blocks.rs
+- darkmatter/cli/tests/l1/compose_call_warnings.rs
+- darkmatter/cli/tests/l1/compose_combined_report.rs
+- darkmatter/cli/tests/l1/compose_data_output.rs
+- darkmatter/cli/tests/l1/compose_diagnostic_identity.rs
+- darkmatter/cli/tests/l1/compose_expression_failures.rs
+- darkmatter/cli/tests/l1/compose_file_interpolate.rs
+- darkmatter/cli/tests/l1/compose_inclusion_failure_findings.rs
+- darkmatter/cli/tests/l1/compose_interpolation.rs
+- darkmatter/cli/tests/l1/compose_lifecycle_refusals.rs
+- darkmatter/cli/tests/l1/compose_loader_wiring.rs
+- darkmatter/cli/tests/l1/compose_member_warnings.rs
+- darkmatter/cli/tests/l1/compose_portable_paths.rs
+- darkmatter/cli/tests/l1/compose_refs_and_missing.rs
+- darkmatter/cli/tests/l1/compose_report_diagnostics.rs
+- darkmatter/cli/tests/l1/compose_schema.rs
+- darkmatter/cli/tests/l1/compose_schema_enhancements.rs
+- darkmatter/cli/tests/l1/compose_shared_observations.rs
+- darkmatter/cli/tests/l1/compose_state_set.rs
+- darkmatter/cli/tests/l1/compose_unknown_identifiers.rs
+- darkmatter/cli/tests/l1/compose_value_provenance.rs
+- darkmatter/cli/tests/l1/context_construction_guard.rs
+- darkmatter/cli/tests/l1/diagnostic_positions.rs
+- darkmatter/cli/tests/l1/dynamic_schema_slots.rs
+- darkmatter/cli/tests/l1/error_renderer_corpus.rs
+- darkmatter/cli/tests/l1/finding_identity_matrix.rs
+- darkmatter/cli/tests/l1/get_set_rm.rs
+- darkmatter/cli/tests/l1/hash_kind_save_diff.rs
+- darkmatter/cli/tests/l1/invalid_trigger_warnings.rs
+- darkmatter/cli/tests/l1/link_titles.rs
+- darkmatter/cli/tests/l1/list_data.rs
+- darkmatter/cli/tests/l1/load_data.rs
+- darkmatter/cli/tests/l1/main.rs
+- darkmatter/cli/tests/l1/output_envelope.rs
+- darkmatter/cli/tests/l1/policy_verbs.rs
+- darkmatter/cli/tests/l1/reference_report.rs
+- darkmatter/cli/tests/l1/render_basic.rs
+- darkmatter/cli/tests/l1/render_style_carried_warnings.rs
+- darkmatter/cli/tests/l1/schema_key_hints.rs
+- darkmatter/cli/tests/l1/schema_recursive.rs
+- darkmatter/cli/tests/l1/schema_triggers.rs
+- darkmatter/cli/tests/l1/schema_validate_baseline_selection.rs
+- darkmatter/cli/tests/l1/standalone_baseline.rs
+- darkmatter/cli/tests/l1/supplied_section_recovery.rs
+- darkmatter/cli/tests/l1/validate_refs.rs
+- darkmatter/cli/tests/level2/level2_reference_report.rs
+- darkmatter/dmls/tests/l1/expression_call_diagnostics.rs
+- darkmatter/lib/src/findings/mod.rs
+- darkmatter/lib/src/findings/presentation/entry.rs
+- darkmatter/lib/src/findings/presentation/generic.rs
+- darkmatter/lib/src/findings/presentation/mod.rs
+- darkmatter/lib/src/findings/presentation/reference.rs
+- darkmatter/lib/src/findings/report.rs
+- darkmatter/lib/src/findings/sink.rs
+- darkmatter/lib/src/markdown/compose/collection_blocks/analysis.rs
+- darkmatter/lib/src/markdown/compose/context/report.rs
+- darkmatter/lib/src/markdown/compose/expression/diagnostics.rs
+- darkmatter/lib/src/markdown/compose/expression/mod.rs
+- darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+- darkmatter/lib/src/markdown/compose/schema_validation.rs
+- darkmatter/lib/src/markdown/compose/transclusion/section_site.rs
+- darkmatter/lib/src/markdown/compose/transclusion/types.rs
+- darkmatter/lib/src/markdown/compose/unknown_identifiers.rs
+- darkmatter/lib/src/markdown/mod.rs
+- darkmatter/lib/src/markdown/reference/graph.rs
+- darkmatter/lib/src/markdown/reference/report.rs
+- darkmatter/lib/src/markdown/reference/types.rs
+- darkmatter/lib/src/markdown/reference/validate.rs
+- darkmatter/lib/src/markdown/types.rs
+- darkmatter/lib/tests/l1/diagnostic_entry.rs
+- darkmatter/lib/tests/l1/diagnostic_excerpts.rs
+- darkmatter/lib/tests/l1/diagnostic_projection.rs
+- darkmatter/lib/tests/l1/findings.rs
+- darkmatter/lib/tests/l1/findings_portable_paths.rs
+- darkmatter/lib/tests/l1/main.rs
+- darkmatter/lib/tests/l1/reference_report.rs
+- darkmatter/lib/tests/l1/report_diagnostics.rs
+- darkmatter/lib/tests/l1/shared_diagnostics.rs
+- darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_compose_empty_body_plain.snap
+- darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_compose_warning_plain.snap
+- darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_reference_missing_document_plain.snap
+- darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_near_miss_key_plain.snap
+- darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_removed_key_plain.snap
+- darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_slot_network_denied_plain.snap
+- darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_unknown_key_plain.snap
+- darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_failure_plain.snap
+- darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_pending_section_target_plain.snap
+- darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_remote_needs_approval_plain.snap
+- just/devops.just
 docs_updated_during_phase_1:
-    - biscuit-terminal/docs/components/status.md
-    - claudine/docs/cli/sequence.md
-    - claudine/docs/topics/composition.md
-    - claudine/docs/topics/configuration.md
-    - claudine/docs/topics/error-architecture.md
-    - claudine/docs/topics/flow-control/sequences.md
-    - claudine/docs/topics/pre-flight-checks.md
-    - darkmatter/docs/cli/clean.md
-    - darkmatter/docs/cli/compose.md
-    - darkmatter/docs/cli/graph.md
-    - darkmatter/docs/cli/index.md
-    - darkmatter/docs/cli/render.md
-    - darkmatter/docs/cli/schema.md
-    - darkmatter/docs/cli/validate.md
-    - darkmatter/docs/errors/README.md
-    - darkmatter/docs/errors/composition-problems.md
-    - darkmatter/docs/errors/file-reference-failures.md
-    - darkmatter/docs/errors/message-standard.md
-    - darkmatter/docs/inline/call-check.md
-    - darkmatter/docs/topics/schemas/schema-triggers.md
+- biscuit-terminal/docs/components/status.md
+- claudine/docs/cli/sequence.md
+- claudine/docs/topics/composition.md
+- claudine/docs/topics/configuration.md
+- claudine/docs/topics/error-architecture.md
+- claudine/docs/topics/flow-control/sequences.md
+- claudine/docs/topics/pre-flight-checks.md
+- darkmatter/docs/cli/clean.md
+- darkmatter/docs/cli/compose.md
+- darkmatter/docs/cli/graph.md
+- darkmatter/docs/cli/index.md
+- darkmatter/docs/cli/render.md
+- darkmatter/docs/cli/schema.md
+- darkmatter/docs/cli/validate.md
+- darkmatter/docs/errors/README.md
+- darkmatter/docs/errors/composition-problems.md
+- darkmatter/docs/errors/file-reference-failures.md
+- darkmatter/docs/errors/message-standard.md
+- darkmatter/docs/inline/call-check.md
+- darkmatter/docs/topics/schemas/schema-triggers.md
 docs_created_during_phase_1: []
 skills_files_updated_during_phase_1:
-    - .claude/skills/biscuit-terminal/components.md
-    - .claude/skills/claudine/SKILL.md
-    - .claude/skills/darkmatter/SKILL.md
-    - .claude/skills/darkmatter/errors.md
-    - claudine/docs/use-skills/use-claudine/composition.md
-    - claudine/docs/use-skills/use-claudine/sequences.md
-    - darkmatter/docs/use-skills/use-darkmatter/cli.md
-    - darkmatter/docs/use-skills/use-darkmatter/library.md
+- .claude/skills/biscuit-terminal/components.md
+- .claude/skills/claudine/SKILL.md
+- .claude/skills/darkmatter/SKILL.md
+- .claude/skills/darkmatter/errors.md
+- claudine/docs/use-skills/use-claudine/composition.md
+- claudine/docs/use-skills/use-claudine/sequences.md
+- darkmatter/docs/use-skills/use-darkmatter/cli.md
+- darkmatter/docs/use-skills/use-darkmatter/library.md
 packages:
-    - biscuit-terminal
-    - biscuit-file
-    - darkmatter
-    - darkmatter-cli
-    - darkmatter-lsp
-    - claudine-cli
+- biscuit-terminal
+- biscuit-file
+- darkmatter
+- darkmatter-cli
+- darkmatter-lsp
+- claudine-cli
 ---
 
 # One error renderer implementation plan
@@ -310,7 +310,7 @@ Give Darkmatter and Claudine one terminal entry per reported document finding. P
   - Update `darkmatter/docs/errors/{README,message-standard,composition-problems,file-reference-failures}.md` and the command examples in `darkmatter/docs/cli/{compose,render,validate,graph,schema,clean}.md` that describe these paths. Include one diagnostic with an honest excerpt, one with only a location, and one grouped report. Keep the documented data contract. Update the Darkmatter README overview and repo skill `errors.md`, its finding-presentation section in `SKILL.md`, and biscuit-terminal's skill component guidance.
   - Update the terminal example in `darkmatter/docs/use-skills/use-darkmatter/cli.md`. Update the Claudine dry-run and preflight examples affected by the Phase 1 frame. Run the Darkmatter and Claudine `just publish-skills` recipes and verify the produced passages.
 
-- [ ] Verify Darkmatter
+- [x] Verify Darkmatter
   - Refresh the Claudine shared-report expectations affected by the Phase 1 `render_human` change, including `dry_run_check`, `dry_run_occurrence_matrix`, `sequence_preflight_baselines`, and the report snapshots the full suite exercises. The standalone real-run block remains the Phase 1 expectation.
   - Run `just test` and `just lint` in biscuit-terminal, biscuit-file, and Darkmatter. Run Darkmatter's `just test-l2 level2_reference_report::` and Claudine's `just test` for the shared-report effects. Use `just test-slice '<filterset>'` for interim L1 iterations. Record exact commands and results in `./implementation-log.md`.
 
