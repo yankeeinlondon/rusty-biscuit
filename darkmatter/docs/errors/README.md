@@ -169,8 +169,8 @@ Checked doc.md: 2 errors, 0 warnings, 1 check not run
 
 | Command | Entries |
 | --- | --- |
-| every command | a failure of the document itself, such as frontmatter that does not parse or a file argument that resolves to nothing, on stderr |
-| `md compose` | on stderr: warnings after a successful run, the reference report, the combined report, and a failure a lifecycle `failure` handler caught (printed once, before that handler's output); the composed document stays on stdout |
+| every command | a failure reading or parsing a document file or stdin, or a file argument that resolves to nothing, on stderr |
+| `md compose` | on stderr: unreadable or malformed baseline schemas, warnings after a successful run, the reference report, the combined report, and a failure a lifecycle `failure` handler caught (printed once, before that handler's output); the composed document stays on stdout |
 | `md render` | style and other warnings on stderr |
 | `md validate refs`, `md graph --validate` | each problem in the [reference report](../cli/validate.md#the-reference-report), on stdout |
 | `md schema validate` | a baseline that cannot be loaded, on stderr; a file's schema slot problems, under its row |

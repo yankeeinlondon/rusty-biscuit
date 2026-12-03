@@ -132,6 +132,8 @@ Name a file that looks like a setter with `./` in front. On native Windows, wher
 
 The schema composition selected decides how a setter's value is read and whether it is allowed: the baseline from `--baseline-schema` or `--disable baseline-schema`, matching triggers, and the document's `$schema`. With `--baseline-schema base.yaml` declaring `version: string`, `version=1.10` stays the text `1.10`, and a key declared `unknown` keeps its text too: `x=1.10` is `"1.10"` under `x: unknown`. The frontmatter root is open by default, so an undeclared top-level key is fine. A declared nested object is closed by default, so `author.mistake=1` fails with `dm.schema.unknown_key`, unless the schema opens it with a pattern key such as `"<string>": unknown`.
 
+If `base.yaml` cannot be read or contains invalid YAML, composition stops with exit status `1` and reports the failure as an entry on stderr. A data output includes the failure in `diagnostics`.
+
 **Overlapping setters** resolve by how specific they are, not by their order on the line. The same path given twice takes the last value.
 
 ```bash

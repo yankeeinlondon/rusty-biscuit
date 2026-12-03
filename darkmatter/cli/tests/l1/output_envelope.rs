@@ -27,6 +27,27 @@ const DISCLOSURE: &str = "::disclosure Summary\n::details\nBody\n::end-disclosur
 const FRACTIONAL_WIDTH: &str = "dm.output.fractional_width";
 const OPEN_FAILED: &str = "dm.output.open_failed";
 
+#[test]
+fn undeclared_property_message_preserves_the_published_escapes_in_each_format() {
+    let fixture = CliProcessFixture::named("undeclared-message");
+    fixture.write_file("cwd/doc_under.md", "---\nname_key: \"{{ nmae }}\"\n---\nOkay.\n");
+
+    for format in ["json", "json5", "yaml", "toml"] {
+        let output = run(&fixture, &["compose", "doc_under.md", "--output", format]);
+        assert_eq!(output.status.code(), Some(0), "{format}: {}", stderr_of(&output));
+        assert!(output.stderr.is_empty(), "{format}: {}", stderr_of(&output));
+        let envelope = parse_data(format, &stdout_of(&output));
+        let diagnostics = envelope["diagnostics"].as_array().unwrap();
+        let [warning] = diagnostics.as_slice() else { panic!("{format}: {envelope:#}") };
+        assert_eq!(warning["code"], "dm.expression.undeclared_property", "{format}: {warning:#}");
+        let message = warning["message"].as_str().unwrap();
+        assert!(
+            message.ends_with(r"doc\_under.md:2 (frontmatter key 'name\_key') is an undeclared document property (unknown type; `null` unless supplied at runtime)"),
+            "{format}: {message}",
+        );
+    }
+}
+
 fn stderr_of(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }

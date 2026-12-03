@@ -1,7 +1,8 @@
 //! The `md compose` half of the one-error-renderer acceptance corpus: the
 //! nine document mistakes under the feature's `corpus/`, each composed in
 //! its own fixture as `doc.md`, once for the terminal (plain, stderr pinned
-//! to 80 columns) and once with `--output json`.
+//! to 80 columns) and once with `--output json`. Additional checks cover
+//! input failures before the command can compose or render the document.
 //!
 //! The human route's stderr is compared with a snapshot under
 //! `tests/fixtures/error_renderer/`, named `md-compose-<case>.stderr.txt`.
@@ -99,7 +100,12 @@ fn aliases(fixture: &CliProcessFixture) -> Vec<(String, &'static str)> {
         (root.to_path_buf(), "[ROOT]"),
     ] {
         for spelling in spellings(&path) {
-            pairs.push((spelling.display().to_string(), placeholder));
+            let spelling = spelling.display().to_string();
+            let escaped = biscuit_terminal::components::prose::Prose::escape_text(&spelling);
+            if escaped != spelling {
+                pairs.push((escaped, placeholder));
+            }
+            pairs.push((spelling, placeholder));
         }
     }
     pairs
@@ -221,9 +227,7 @@ fn normalize(stderr: &str, fixture: &CliProcessFixture) -> String {
 
 /// A JSON string field with the fixture's temporary paths as placeholders.
 fn normalize_field(text: &str, fixture: &CliProcessFixture) -> String {
-    let replaced = replace_aliases(text, &aliases(fixture));
-    // Only a path after a placeholder can hold a Windows separator.
-    replaced.replace('\\', "/")
+    replace_aliases(text, &aliases(fixture))
 }
 
 /// The snapshots rely on this: a temporary path is found wherever a longer
@@ -268,6 +272,192 @@ fn one_value(stdout: &str) -> Value {
     let value = stream.next().expect("a value").unwrap_or_else(|error| panic!("{error}: {stdout}"));
     assert!(stream.next().is_none(), "one value only: {stdout}");
     value
+}
+
+/// An input failure reaches stderr once and keeps the published diagnostic
+/// in a data output. The input has no proven line or column.
+#[track_caller]
+fn assert_input_failure(
+    fixture: &CliProcessFixture,
+    args: &[&str],
+    input: &[u8],
+    code: &str,
+    message: &str,
+    source: Value,
+) -> String {
+    let run = |output_args: &[&str]| {
+        fixture.command_builder().plain_terminal(80, 40).build()
+            .args(args).args(output_args).write_stdin(input).output().expect("md runs")
+    };
+    let human = run(&["--output", "markdown"]);
+    let stderr = text_of(&human.stderr);
+    assert_eq!(human.status.code(), Some(1), "{stderr}");
+    assert!(human.stdout.is_empty(), "{human:?}");
+    assert_plain(&human);
+    assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
+    assert!(stderr.contains(&format!("■ Error ({code})\n")), "{stderr}");
+    assert!(!stderr.lines().any(|line| line.starts_with("Error:")), "{stderr}");
+    assert!(squashed(&stderr).contains(&squashed(message)), "{stderr}");
+
+    let data = run(&["--output", "json"]);
+    assert_eq!(data.status.code(), Some(1), "{data:?}");
+    assert!(data.stderr.is_empty(), "{data:?}");
+    let envelope = one_value(&text_of(&data.stdout));
+    assert_eq!(envelope["outcome"], "failure", "{envelope:#}");
+    let records = envelope["diagnostics"].as_array().expect("diagnostics");
+    assert_eq!(records.len(), 1, "{envelope:#}");
+    assert_eq!(records[0], serde_json::json!({
+        "code": code,
+        "severity": "error",
+        "message": message,
+        "source": source,
+        "expected_type": null,
+        "actual_type": null,
+        "span": null,
+        "iteration_path": [],
+    }));
+    stderr
+}
+
+fn assert_compose_baseline_failure(baseline: &[u8], code: &str, message: &str) -> String {
+    let fixture = fixture_with("ercbaseline", "---\nname: World\n---\nHello {{ nmae }}.\n");
+    let path = fixture.cwd().join("baseline.yaml");
+    std::fs::write(&path, baseline).unwrap();
+    let path = biscuit_file::canonicalize_simplified(&path).unwrap();
+    let document = biscuit_file::canonicalize_simplified(&fixture.cwd().join("doc.md")).unwrap();
+    assert_input_failure(
+        &fixture,
+        &["compose", "doc.md", "--baseline-schema", "baseline.yaml"],
+        b"",
+        code,
+        &format!("{message}: {}", path.display()),
+        serde_json::json!({
+            "file": biscuit_file::to_forward_slash_string(&document),
+            "line": null,
+            "column": null,
+            "inserted": false,
+        }),
+    )
+}
+
+#[test]
+fn malformed_compose_baseline_is_a_document_failure() {
+    let stderr = assert_compose_baseline_failure(
+        b"$schema:\n  name: [\n",
+        "dm.compose.failure",
+        "Failed to parse baseline schema YAML",
+    );
+    assert!(stderr.contains("line 3 column 1"), "{stderr}");
+}
+
+#[test]
+fn unreadable_compose_baseline_is_a_document_failure() {
+    assert_compose_baseline_failure(b"\xff", "dm.input.read_failure", "Failed to read baseline schema");
+}
+
+#[test]
+fn unreadable_clean_file_is_a_document_failure() {
+    let fixture = CliProcessFixture::named("ercclean");
+    let path = fixture.cwd().join("doc.md");
+    std::fs::write(&path, b"\xff").unwrap();
+    let path = biscuit_file::canonicalize_simplified(&path).unwrap();
+    assert_input_failure(
+        &fixture,
+        &["clean", "doc.md"],
+        b"",
+        "dm.input.read_failure",
+        &format!("Failed to read file: {path:?}"),
+        Value::Null,
+    );
+}
+
+#[test]
+fn unreadable_hash_save_file_is_a_document_failure() {
+    let fixture = CliProcessFixture::named("erchash");
+    let path = fixture.cwd().join("doc.md");
+    std::fs::write(&path, b"\xff").unwrap();
+    let path = biscuit_file::canonicalize_simplified(&path).unwrap();
+    assert_input_failure(
+        &fixture,
+        &["hash", "doc.md", "--save"],
+        b"",
+        "dm.input.read_failure",
+        &format!("Failed to read file: {path:?}"),
+        Value::Null,
+    );
+}
+
+fn assert_unreadable_stdin(args: &[&str]) {
+    let fixture = CliProcessFixture::named("ercstdin");
+    assert_input_failure(
+        &fixture,
+        args,
+        b"\xff",
+        "dm.input.read_failure",
+        "Failed to read from stdin",
+        Value::Null,
+    );
+}
+
+#[test]
+fn unreadable_compose_stdin_is_a_document_failure() {
+    assert_unreadable_stdin(&["compose", "-"]);
+}
+
+#[test]
+fn unreadable_render_stdin_is_a_document_failure() {
+    assert_unreadable_stdin(&["render", "-"]);
+}
+
+#[test]
+fn unreadable_clean_stdin_is_a_document_failure() {
+    assert_unreadable_stdin(&["clean", "-"]);
+}
+
+#[test]
+fn unreadable_toc_stdin_is_a_document_failure() {
+    assert_unreadable_stdin(&["toc", "-"]);
+}
+
+#[test]
+fn unreadable_hash_stdin_is_a_document_failure() {
+    assert_unreadable_stdin(&["hash", "-"]);
+}
+
+#[test]
+fn unreadable_get_stdin_is_a_document_failure() {
+    assert_unreadable_stdin(&["get", "-", "name"]);
+}
+
+#[test]
+fn unreadable_set_stdin_is_a_document_failure() {
+    assert_unreadable_stdin(&["set", "-", "name", "world"]);
+}
+
+#[test]
+fn unreadable_delta_stdin_retains_its_outer_message() {
+    let fixture = fixture_with("ercdelta", "# Updated\n");
+    assert_input_failure(
+        &fixture,
+        &["delta", "-", "doc.md"],
+        b"\xff",
+        "dm.input.read_failure",
+        "Failed to read base file: \"-\"",
+        Value::Null,
+    );
+}
+
+#[test]
+fn unreadable_delta_updated_stdin_retains_its_outer_message() {
+    let fixture = fixture_with("ercdelta", "# Base\n");
+    assert_input_failure(
+        &fixture,
+        &["delta", "doc.md", "-"],
+        b"\xff",
+        "dm.input.read_failure",
+        "Failed to read updated file: \"-\"",
+        Value::Null,
+    );
 }
 
 /// `text` without whitespace or the entry's bar, so a wrapped phrase

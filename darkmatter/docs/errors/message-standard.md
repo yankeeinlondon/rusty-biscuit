@@ -180,9 +180,10 @@ typed error blocks built from `StatusBlock`) is in
 [Error Rendering Conventions](./README.md). An excerpt's line number counts
 lines of the file as written.
 
-A message is plain text. Write a path or value as it is, with no Markdown
-escapes: every report prints the message literally, so `prompts/_add.md`
-written as `prompts/\_add.md` would show its backslash.
+Write new messages in plain text. Reports print each message literally, so
+the backslash in `prompts/\_add.md` appears on screen. The existing
+`dm.expression.undeclared_property` message keeps the path and key escapes
+that data consumers already receive.
 
 ## How the standard is enforced
 

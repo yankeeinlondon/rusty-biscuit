@@ -117,8 +117,10 @@ leading `---` alone is a document marker. A root-`$schema` file with no
 
 A custom baseline path (`schema validate --schema`, `BASELINE_SCHEMA`, and
 `compose --baseline-schema`) is a launch-context file argument too, resolved
-with `resolve_file_path`; it never falls back when it fails. Baseline
-selection order is in [schema.md](schema.md#runtime-baseline).
+with `resolve_file_path`; it never falls back when it fails. The compose
+loader tags its file read and YAML parse failures with `io::DocumentInputFailure`
+so terminal delivery admits them and the original chain still supplies the
+data records. Baseline selection order is in [schema.md](schema.md#runtime-baseline).
 
 Presentation is style, never a flag: the old root presentation flags and
 `md render --max-width` are removed (clap's unknown-argument error, never a

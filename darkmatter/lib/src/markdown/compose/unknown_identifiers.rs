@@ -24,6 +24,7 @@ use super::shell_expansion::types::authored_key_line;
 use super::util::abbreviate_path;
 use super::{ComposeReport, ComposeSource, ComposeWarning, EffectiveState};
 use crate::markdown::Markdown;
+use biscuit_terminal::components::prose::Prose;
 
 /// Reconciles `report`'s candidates for `markdown` into warnings.
 ///
@@ -170,17 +171,17 @@ pub(crate) fn unique_authored_line(loaded: &str, text: &str) -> Option<usize> {
     }
 }
 
-/// The advisory text. The CLI renders only a warning's message, so the
-/// location is part of it. Messages are plain text that every report prints
-/// literally, so a path such as `prompts/_add/_workflow.md` is written as is.
+/// The published advisory includes its location. Paths and keys retain the
+/// escaping from the original Prose report as part of the message contract.
 fn message(root: &str, document: Option<&str>, line: Option<usize>, key: Option<&str>) -> String {
-    let mut location = match (document, line) {
+    let document = document.map(Prose::escape_text);
+    let mut location = match (document.as_deref(), line) {
         (Some(document), Some(line)) => format!(" at {document}:{line}"),
         (Some(document), None) => format!(" in {document}"),
         (None, Some(line)) => format!(" at line {line}"),
         (None, None) => String::new(),
     };
-    if let Some(key) = key {
+    if let Some(key) = key.map(Prose::escape_text) {
         location.push_str(&format!(" (frontmatter key '{key}')"));
     }
     format!(
@@ -218,11 +219,11 @@ mod tests {
     }
 
     #[test]
-    fn message_keeps_author_text_verbatim() {
+    fn message_preserves_the_published_path_and_key_escaping() {
         let text = message("a_b", Some("prompts/_add/_workflow.md"), Some(2), Some("k_y"));
-        assert!(text.starts_with("`a_b` at prompts/_add/_workflow.md:2"), "{text}");
-        assert!(text.contains("(frontmatter key 'k_y')"), "{text}");
+        assert!(text.starts_with(r"`a_b` at prompts/\_add/\_workflow.md:2"), "{text}");
+        assert!(text.contains(r"(frontmatter key 'k\_y')"), "{text}");
         let windows = message("x", Some(r"C:\Temp\doc.md"), Some(5), None);
-        assert!(windows.starts_with(r"`x` at C:\Temp\doc.md:5"), "{windows}");
+        assert!(windows.starts_with(r"`x` at C:\\Temp\\doc.md:5"), "{windows}");
     }
 }

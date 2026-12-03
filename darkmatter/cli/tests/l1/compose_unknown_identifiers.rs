@@ -100,8 +100,7 @@ fn compose_json_output_carries_the_warning_as_one_diagnostic() {
     assert!(run.stderr.is_empty(), "{}", run.stderr);
 }
 
-/// The message is rendered as Prose; the underscores of a partial's path are
-/// literal, not emphasis.
+/// The entry displays the published escaped message and the authored location.
 #[test]
 fn compose_renders_an_underscored_path_literally() {
     let run = compose(
@@ -113,7 +112,8 @@ fn compose_renders_an_underscored_path_literally() {
 
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
     assert!(run.stderr.contains("`some_root` at"), "{}", run.stderr);
-    assert!(run.stderr.contains("_part.md:1"), "{}", run.stderr);
+    assert!(common::unwrapped(&run.stderr).contains(r"\_part.md:1 is an undeclared document property"), "{}", run.stderr);
+    assert!(run.stderr.lines().any(|line| line.ends_with("_part.md:1") && !line.contains(r"\_part.md:1")), "{}", run.stderr);
 }
 
 /// A direct argument to a `string | null` parameter handles its absence

@@ -5,7 +5,7 @@
 use crate::args::policy::ResolvedPolicy;
 use crate::args::Cli;
 use crate::artifact::{OutputArtifact, open_output_artifact};
-use crate::io::{load_markdown, open_argument, resolve_file_path};
+use crate::io::{DocumentInputFailure, load_markdown, open_argument, resolve_file_path};
 use crate::request::MdRequest;
 use color_eyre::eyre::{Context, Result, eyre};
 use darkmatter::markdown::Markdown;
@@ -1480,13 +1480,15 @@ fn compose_baseline(baseline_schema: Option<&PathBuf>, no_baseline_schema: bool,
         // Read as the schema resolver reads a source, so a completion's read-once
         // accounting sees it.
         let raw = simplified_schema::resolve::buffers::read_to_string(&resolved)
-            .wrap_err_with(|| format!("Failed to read baseline schema: {}", resolved.display()))?;
+            .wrap_err_with(|| format!("Failed to read baseline schema: {}", resolved.display()))
+            .map_err(DocumentInputFailure::wrap)?;
         let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(&raw).wrap_err_with(|| {
             format!(
                 "Failed to parse baseline schema YAML: {}",
                 resolved.display()
             )
-        })?;
+        })
+        .map_err(DocumentInputFailure::wrap)?;
         let schema_value = yaml.get("$schema").unwrap_or(&yaml);
         let schema = simplified_schema::parse_yaml_schema(schema_value)
             .wrap_err_with(|| format!("Invalid baseline schema: {}", resolved.display()))?;

@@ -30,7 +30,10 @@ fn aliases(fixture: &CliProcessFixture) -> Vec<(String, &'static str)> {
     ] {
         for spelling in spellings(&path) {
             let spelling = spelling.display().to_string();
-            if spelling.contains('\\') { pairs.push((spelling.replace('\\', "\\\\"), placeholder)); }
+            let escaped = biscuit_terminal::components::prose::Prose::escape_text(&spelling);
+            if escaped != spelling {
+                pairs.push((escaped, placeholder));
+            }
             pairs.push((spelling, placeholder));
         }
     }
@@ -155,9 +158,9 @@ fn normalize(stderr: &str, fixture: &CliProcessFixture) -> String {
 
 /// A JSON string field with the fixture's temporary paths as placeholders.
 fn normalize_field(text: &str, fixture: &CliProcessFixture) -> String {
-    let replaced = replace_aliases(text, &aliases(fixture));
-    // Only a path after a placeholder can hold a Windows separator.
-    replaced.replace("\\\\", "/").replace('\\', "/")
+    replace_aliases(text, &aliases(fixture))
+        .replace("[ROOT]/cwd\\\\", "[ROOT]/cwd/")
+        .replace("[ROOT]/cwd\\", "[ROOT]/cwd/")
 }
 
 
@@ -330,6 +333,24 @@ fn corpus_01_undeclared_property() {
     assert_case("01-undeclared-property", &[
         ("doc.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/01-undeclared-property/doc.md")),
     ], "dm.expression.undeclared_property", true);
+}
+
+#[test]
+fn undeclared_property_dry_run_json_preserves_the_published_escapes() {
+    let fixture = fixture(&[("doc_under.md", "---\nagent: goose\nname_key: \"{{ nmae }}\"\n---\nOkay.\n")]);
+    let machine = invoke(&fixture, "compose", "doc_under.md", &["--dry-run", "--json"]);
+    assert_eq!(machine.status.code(), Some(1), "{}", text(&machine.stderr));
+    assert!(machine.stderr.is_empty(), "{}", text(&machine.stderr));
+    assert_eq!(launches(&fixture), 0);
+    let envelope: Value = serde_json::from_slice(&machine.stdout).unwrap();
+    let diagnostics = envelope["diagnostics"].as_array().unwrap();
+    let [warning] = diagnostics.as_slice() else { panic!("{envelope:#}") };
+    assert_eq!(warning["code"], "dm.expression.undeclared_property", "{warning:#}");
+    let message = warning["message"].as_str().unwrap();
+    assert!(
+        message.ends_with(r"doc\_under.md:3 (frontmatter key 'name\_key') is an undeclared document property (unknown type; `null` unless supplied at runtime)"),
+        "{message}",
+    );
 }
 
 #[test]

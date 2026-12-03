@@ -27,7 +27,7 @@
 use crate::args::Cli;
 use crate::commands::render::document_value;
 use crate::commands::trigger_findings::emit_warnings;
-use crate::io::{OpenedArgument, open_argument};
+use crate::io::{DocumentInputFailure, OpenedArgument, open_argument, read_stdin_text};
 use crate::output::command::{CommandRun, Completed, DataShape};
 use crate::output::report::{ClassifiedFailure, document_failure_records, failure_diagnostics};
 use crate::output::{ResolvedOutput, stderr_terminal};
@@ -53,7 +53,7 @@ use darkmatter::markdown::delta::DeltaReport;
 use darkmatter::markdown::extract_frontmatter_block;
 use darkmatter::markdown::schemas::CleanSchemaConfig;
 use simplified_schema::triggers::InvalidTriggerFinding;
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use tracing::instrument;
 
@@ -540,16 +540,13 @@ fn open_input(input: Option<&PathBuf>, request: &MdRequest) -> Result<Option<Ope
 fn read_source(path: Option<&PathBuf>) -> Result<String> {
     match path {
         Some(path) => std::fs::read_to_string(path)
-            .wrap_err_with(|| format!("Failed to read file: {:?}", path)),
+            .wrap_err_with(|| format!("Failed to read file: {:?}", path))
+            .map_err(DocumentInputFailure::wrap),
         None => {
             if io::stdin().is_terminal() {
                 return Err(eyre!("No input file provided. Use `md --help` for usage."));
             }
-            let mut buffer = String::new();
-            io::stdin()
-                .read_to_string(&mut buffer)
-                .wrap_err("Failed to read from stdin")?;
-            Ok(buffer)
+            read_stdin_text()
         }
     }
 }

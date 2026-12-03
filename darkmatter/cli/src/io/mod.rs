@@ -6,7 +6,7 @@ use biscuit_terminal::components::prose::Prose;
 use biscuit_terminal::components::status::StatusState;
 use biscuit_terminal::components::status_block::StatusBlock;
 use biscuit_terminal::errors::{BlockError, ErrorHeader, StatusBlockExt};
-use color_eyre::eyre::{Context, Result, eyre};
+use color_eyre::eyre::{Context, Report, Result, eyre};
 use darkmatter::markdown::Markdown;
 use darkmatter::markdown::compose::expression::{Diagnostic, ReferenceDetails, Severity};
 use darkmatter::markdown::compose::report_diagnostics::INPUT_READ_CODE;
@@ -68,10 +68,35 @@ pub fn load_opened_document(
 /// returned [`Markdown`] is parsed from the same text returned to the caller.
 pub fn read_markdown_text(resolved: &Path) -> Result<(String, Markdown)> {
     let source = std::fs::read_to_string(resolved)
-        .wrap_err_with(|| format!("Failed to read file: {:?}", resolved))?;
+        .wrap_err_with(|| format!("Failed to read file: {:?}", resolved))
+        .map_err(DocumentInputFailure::wrap)?;
     let markdown = Markdown::try_from_content(source.clone())
         .wrap_err_with(|| format!("Failed to read file: {:?}", resolved))?;
     Ok((source, markdown))
+}
+
+/// A read or parse failure from an authored input. The wrapper admits it to
+/// terminal finding delivery while preserving the error chain and the
+/// message the data output projects, including any later caller context.
+#[derive(Debug)]
+pub(crate) struct DocumentInputFailure(Report);
+
+impl DocumentInputFailure {
+    pub(crate) fn wrap(error: Report) -> Report {
+        Self(error).into()
+    }
+}
+
+impl std::fmt::Display for DocumentInputFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for DocumentInputFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
 }
 
 /// A source-file argument opened through the reference grammar: the
@@ -334,11 +359,16 @@ pub fn as_block_error<'a>(
         })
 }
 
-/// Reads markdown content from stdin.
-fn read_from_stdin() -> Result<Markdown> {
+/// Reads an invocation's document text from its accepted stdin input.
+pub(crate) fn read_stdin_text() -> Result<String> {
     let mut buffer = String::new();
     io::stdin()
         .read_to_string(&mut buffer)
-        .wrap_err("Failed to read from stdin")?;
-    Markdown::try_from_content(buffer).map_err(Into::into)
+        .wrap_err("Failed to read from stdin")
+        .map_err(DocumentInputFailure::wrap)?;
+    Ok(buffer)
+}
+
+fn read_from_stdin() -> Result<Markdown> {
+    Markdown::try_from_content(read_stdin_text()?).map_err(Into::into)
 }

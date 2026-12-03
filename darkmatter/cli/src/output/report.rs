@@ -460,7 +460,7 @@ pub(crate) fn failure_records(error: &Report) -> (Vec<Diagnostic>, bool) {
 ///
 /// Admits the failures [`failure_records`] classifies (a document
 /// [`ClassifiedFailure`], a [`CollectionFailure`], a [`DocumentArgumentError`])
-/// and the library's typed composition, reference, schema, and style errors.
+/// and the typed document failures, including a CLI input read or parse.
 /// A classified failure with no records is report context (an already printed
 /// reference report's sentinel), so it is `None` too. A record that names no
 /// file takes `document`, unless its classification says its sources are
@@ -500,24 +500,33 @@ pub fn document_failure_records(error: &Report, document: Option<&std::path::Pat
     if !located {
         with_document_fallback(&mut records, document);
     }
-    // The operating system's reason for a failed read, which the legacy
-    // report printed from the error chain and the record does not say.
+    // Reasons the legacy report printed from the error chain and the record
+    // does not say stay visible without changing the published message.
     if let ([record], Some(io)) = (records.as_mut_slice(), error.chain().find_map(|cause| cause.downcast_ref::<std::io::Error>())) {
         let reason = io.to_string();
         if !record.message.contains(&reason) {
             *record = record.clone().with_display_note(format!("io error: {reason}"));
         }
     }
+    if let [record] = records.as_mut_slice()
+        && let Some(yaml) = error.chain().find_map(|cause| cause.downcast_ref::<serde_yaml_ng::Error>())
+    {
+        let reason = yaml.to_string();
+        if !record.message.contains(&reason) {
+            *record = record.clone().with_display_note(reason);
+        }
+    }
     Some(records)
 }
 
-/// Whether `cause` is one of the library's typed document failures.
+/// Whether `cause` is a typed document failure projected by the library.
 fn is_typed_document_error(cause: &(dyn std::error::Error + 'static)) -> bool {
     use darkmatter::markdown::MarkdownError;
     cause.downcast_ref::<MarkdownError>().is_some()
         || cause.downcast_ref::<Box<MarkdownError>>().is_some()
         || cause.downcast_ref::<darkmatter::markdown::reference::ReferenceError>().is_some()
         || cause.downcast_ref::<simplified_schema::SchemaError>().is_some()
+        || cause.downcast_ref::<crate::io::DocumentInputFailure>().is_some()
 }
 
 #[cfg(test)]
@@ -585,6 +594,10 @@ mod tests {
     #[test]
     fn non_document_and_reported_failures_keep_their_own_rendering() {
         assert!(document_failure_records(&eyre!("provider broke"), None).is_none());
+        let io: Report = std::io::Error::other("cannot write output").into();
+        assert!(document_failure_records(&io, None).is_none());
+        let yaml: Report = serde_yaml_ng::from_str::<serde_yaml_ng::Value>("[").unwrap_err().into();
+        assert!(document_failure_records(&yaml, None).is_none());
         assert!(document_failure_records(&ReportedExit(1).into(), None).is_none());
         use clap::CommandFactory as _;
         let usage: Report = crate::args::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "bad").into();

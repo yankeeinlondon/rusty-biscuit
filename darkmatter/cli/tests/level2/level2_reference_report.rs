@@ -58,8 +58,8 @@ impl Foreground {
     fn is_red(self) -> bool {
         match self {
             Foreground::Basic(code) => code == 31 || code == 91,
-            Foreground::Indexed(index) => matches!(index, 1 | 9 | 160 | 196 | 197 | 202 | 203 | 204 | 209 | 210),
-            Foreground::Rgb(red, green, blue) => red > 150 && red > green * 2 && red > blue * 2,
+            Foreground::Indexed(index) => matches!(index, 1 | 9 | 160 | 196 | 197 | 203 | 204 | 209 | 210),
+            Foreground::Rgb(red, green, blue) => red > 150 && green < 100 && red > green * 2 && red > blue * 2,
         }
     }
 
@@ -71,11 +71,12 @@ impl Foreground {
         }
     }
 
-    fn is_yellow(self) -> bool {
+    /// Orange-500 degrades to yellow on a terminal with only basic colors.
+    fn is_orange(self) -> bool {
         match self {
             Foreground::Basic(code) => code == 33 || code == 93,
-            Foreground::Indexed(index) => matches!(index, 3 | 11 | 178 | 184 | 214 | 220 | 221 | 226),
-            Foreground::Rgb(red, green, blue) => red > 150 && green > 100 && blue * 2 < green,
+            Foreground::Indexed(index) => matches!(index, 3 | 11 | 202 | 208 | 214),
+            Foreground::Rgb(red, green, blue) => (red, green, blue) == (255, 105, 0),
         }
     }
 }
@@ -270,10 +271,17 @@ fn entry_around<'rows>(rows: &'rows [ScreenRow], needle: &str) -> (&'rows Screen
 /// in one color, which `matches` accepts.
 fn assert_entry_color(rows: &[ScreenRow], location: &str, matches: fn(Foreground) -> bool) {
     let (header, body) = entry_around(rows, location);
-    let glyphs = header.styles_of("■").into_iter().chain(body.iter().flat_map(|row| row.styles_of("┃")));
-    for style in glyphs {
-        let foreground = style.foreground.unwrap_or_else(|| panic!("an uncolored marker in the entry at {location}:\n{}", shown(rows)));
-        assert!(matches(foreground), "the entry at {location} is {foreground:?}:\n{}", shown(rows));
+    let marker = header.styles_of("■")[0]
+        .foreground
+        .unwrap_or_else(|| panic!("an uncolored marker in the entry at {location}:\n{}", shown(rows)));
+    assert!(matches(marker), "the entry at {location} is {marker:?}:\n{}", shown(rows));
+    for row in body {
+        assert_eq!(
+            row.styles_of("┃")[0].foreground,
+            Some(marker),
+            "the body bar differs from the marker at {location}:\n{}",
+            shown(rows)
+        );
     }
 }
 
@@ -386,6 +394,23 @@ fn level2_narrow_pane_fits_every_entry_row_and_keeps_each_location_whole() {
 #[test]
 fn level2_entry_color_follows_severity_and_a_hint_wraps_between_words() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
+    for (foreground, expected) in [
+        (Foreground::Basic(31), (true, false, false)),
+        (Foreground::Basic(33), (false, true, false)),
+        (Foreground::Basic(34), (false, false, true)),
+        (Foreground::Indexed(203), (true, false, false)),
+        (Foreground::Indexed(202), (false, true, false)),
+        (Foreground::Indexed(208), (false, true, false)),
+        (Foreground::Indexed(69), (false, false, true)),
+        (Foreground::Indexed(226), (false, false, false)),
+        (Foreground::Rgb(251, 44, 54), (true, false, false)),
+        (Foreground::Rgb(255, 105, 0), (false, true, false)),
+        (Foreground::Rgb(43, 127, 255), (false, false, true)),
+        (Foreground::Rgb(255, 255, 0), (false, false, false)),
+    ] {
+        assert_eq!((foreground.is_red(), foreground.is_orange(), foreground.is_blue()), expected, "{foreground:?}");
+    }
+
     const COLUMNS: u32 = 72;
     let mut pane = ReportPane::new(COLUMNS);
     fs::write(
@@ -400,7 +425,7 @@ fn level2_entry_color_follows_severity_and_a_hint_wraps_between_words() {
     assert!(entry_around(&rows, "severities.md:4:5").0.text().contains("Warning ("), "{text}");
     assert!(entry_around(&rows, "severities.md:6:1").0.text().contains("Info ("), "{text}");
     assert!(entry_around(&rows, "severities.md:8:1").0.text().contains("Error ("), "{text}");
-    assert_entry_color(&rows, "severities.md:4:5", Foreground::is_yellow);
+    assert_entry_color(&rows, "severities.md:4:5", Foreground::is_orange);
     assert_entry_color(&rows, "severities.md:6:1", Foreground::is_blue);
     assert_entry_color(&rows, "severities.md:8:1", Foreground::is_red);
     assert_entries_aligned(&rows);
