@@ -293,3 +293,28 @@ fn a_location_change_drops_a_stale_excerpt() {
     moved.set_location(Some(DiagnosticSource::at(Some(PathBuf::from("/work/doc.md")), 4, 1)));
     assert!(moved.excerpt().is_none() && moved.display.excerpt.is_none());
 }
+
+#[test]
+fn a_host_fills_only_missing_report_excerpts_without_changing_report_data() {
+    let path = PathBuf::from("doc.md");
+    let mut sink = FindingSink::new();
+    let subject = sink.register_subject(Subject::document("document", Some(path.clone())));
+    let first = Diagnostic::actionable("dm.expression.parse_failure", Severity::Error, "first", "fix it")
+        .with_source(DiagnosticSource::at(Some(path.clone()), 2, 1));
+    let second = Diagnostic::actionable("dm.expression.parse_failure", Severity::Error, "second", "fix it")
+        .with_source(DiagnosticSource::at(Some(path.clone()), 3, 1))
+        .with_excerpt(Some(DiagnosticExcerpt::of_line(Some(path.clone()), "original", 3, Some(1), Some(0))));
+    sink.push(subject, first);
+    sink.push(subject, second);
+    let before = sink.finish();
+    let data = serde_json::to_value(before.diagnostics()).unwrap();
+    let after = before.clone().filling_excerpts(|record| {
+        Some(DiagnosticExcerpt::of_line(Some(path.clone()), "retained", record.source.as_ref()?.line?, Some(1), Some(0)))
+    });
+    assert_eq!(before, after);
+    assert_eq!(data, serde_json::to_value(after.diagnostics()).unwrap());
+    assert_eq!(after.diagnostics()[0].excerpt().unwrap().text(), "retained");
+    assert_eq!(after.diagnostics()[1].excerpt().unwrap().text(), "original");
+    let stale = before.filling_excerpts(|_| Some(DiagnosticExcerpt::of_line(Some(path.clone()), "wrong line", 99, Some(1), Some(0))));
+    assert!(stale.diagnostics()[0].excerpt().is_none());
+}

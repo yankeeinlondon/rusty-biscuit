@@ -840,9 +840,10 @@ fn a_chain_past_the_hop_limit_is_refused_without_recording_the_refused_target() 
     assert_eq!(events(&fixture), adopted, "{}", run.output);
     let compact = collapsed(&run).replace(' ', "");
     assert_eq!(compact.matches("formsacycle").count(), 1, "{}", run.output);
-    assert!(compact.contains(&format!("hoplimitof{MAX_PROXY_HOPS}")), "{}", run.output);
-    let last_adopted = format!("hop{}.md`", MAX_PROXY_HOPS - 1);
-    assert!(compact.contains(&last_adopted), "the chain ends at {last_adopted}: {}", run.output);
+    assert!(compact.contains(&format!("hoplimit({MAX_PROXY_HOPS})")), "{}", run.output);
+    let last_adopted = format!("hop{}.md", MAX_PROXY_HOPS - 1);
+    let chain = compact.split_once("activechain:").expect("the active chain").1;
+    assert!(chain.rsplit("->").next().unwrap().contains(&last_adopted), "the chain ends at {last_adopted}: {}", run.output);
     assert_eq!(
         compact.matches(&format!("hop{MAX_PROXY_HOPS}.md")).count(),
         1,

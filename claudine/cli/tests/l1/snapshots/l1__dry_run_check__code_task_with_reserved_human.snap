@@ -12,6 +12,8 @@ task review (sequence[0])
   ┃ here
   ┃
   ┃ seq.yaml:6:28
+  ┃ 6 │     with: { agent: claude, 'seq.index': parsing }
+  ┃   │                            ^
   ┃
   ┃ hint: Rename `with.seq.index`; that key is the executor's.
 

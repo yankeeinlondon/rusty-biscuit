@@ -372,6 +372,15 @@ child step, its key is under `incoming` in the data file.
 Task, group, and group catalog references use the same key rules in YAML and
 Markdown frontmatter. A sequence report includes the catalog entry it selects.
 
+Real sequence preflight failures keep the dry run's task headings, coded
+entries, grouped `not checked` lines, and a stopping footer when no entry
+already states the failure that stopped the run. The handler still receives
+the original typed `err.*`, including its cause. A document problem during a
+task uses the same entry renderer; provider failures retain their own output.
+For example, a missing required input is a
+`■ Error (composition.missing_properties)` entry under its task, while
+`--dry-run --json` keeps that record in the `diagnostics` array.
+
 ## Removed spellings
 
 | Removed | Use instead |

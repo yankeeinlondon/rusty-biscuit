@@ -24,6 +24,13 @@ const COMMAND_REPOSITORY: &str =
 
 const ALLOWLIST: &[Allowance] = &[
     Allowance {
+        gate: Gate::Construction,
+        path: "output/error_walker.rs",
+        identifier: "FileResolutionContext::from_snapshot",
+        count: 1,
+        reason: "terminal-only sibling suggestions use the failed reference's captured authoring directory, with no ambient discovery",
+    },
+    Allowance {
         gate: Gate::AmbientState,
         path: "commands/wrap/exec/completion_fixture.rs",
         identifier: "std::env::var_os",
@@ -175,7 +182,7 @@ const ALLOWLIST: &[Allowance] = &[
     ),
     ambient("commands/wrap/runaway_guard.rs", "std::env::var_os", 1, "the automatic-steering switch"),
     ambient("commands/wrap/session_report.rs", "std::env::var", 1, "the session-report switch"),
-    ambient("log.rs", "std::env::var", 2, "`TERM_WIDTH` and terminal sizing (rendering)"),
+    ambient("log.rs", "std::env::var", 3, "`TERM_WIDTH` and terminal sizing (rendering)"),
     ambient("log.rs", "std::env::var_os", 2, "`NO_COLOR` and color forcing (rendering)"),
     ambient(
         "main.rs",

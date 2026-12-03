@@ -362,13 +362,13 @@ fn missing_topic(fixture: &CliProcessFixture, trail: &[&str], live_message: &str
 #[test]
 fn selected_nested_body_requires_ordinary_inputs() {
     let fixture = input_fixture("required-selected", SELECTED, ROWS, "string(required)");
-    missing_topic(&fixture, &["outer", "inner"], "Schema validation failed");
+    missing_topic(&fixture, &["outer", "inner"], "■ Error (dm.schema.missing_required)");
 }
 
 #[test]
 fn selected_nested_body_requires_eager_inputs() {
     let fixture = input_fixture("eager-selected", SELECTED, ROWS, "string(required;eager)");
-    missing_topic(&fixture, &["outer", "inner"], "Schema validation failed");
+    missing_topic(&fixture, &["outer", "inner"], "■ Error (dm.schema.missing_required)");
 }
 
 #[test]
@@ -1085,7 +1085,7 @@ fn inline_sequence_state_rejects_only_the_invalid_rows_registration() {
 fn inline_lifecycle_shape_is_refused_before_the_graph() {
     let registering = REGISTER_GROUP.replace("max_parallel: 0", "start: 5");
     let fixture = competing_writers("early-lifecycle-collision", &format!("{PARALLEL}{registering}{SECOND_PARALLEL}"), true, &[]);
-    assert_live_refusal(&fixture, "invalid lifecycle item");
+    assert_live_refusal(&fixture, "invalid lifecycle stack item");
     assert!(!fixture.cwd().join("cause.log").exists());
     assert_registration_report(&fixture, "start", false);
 }
@@ -1142,7 +1142,7 @@ registration_admission_cases! {
 fn inline_sequences_with_invalid_lifecycle_shapes_cannot_register() {
     let registering = "  - {name: registering, start: 5, sequence: [{name: writer, prompt: ./child.md}]}\n";
     let fixture = competing_writers("early-sequence-lifecycle-collision", &format!("{PARALLEL}{registering}{SECOND_PARALLEL}"), true, &[]);
-    assert_live_refusal(&fixture, "invalid lifecycle item");
+    assert_live_refusal(&fixture, "invalid lifecycle stack item");
     assert!(!fixture.cwd().join("cause.log").exists());
     assert_registration_report(&fixture, "start", false);
 }

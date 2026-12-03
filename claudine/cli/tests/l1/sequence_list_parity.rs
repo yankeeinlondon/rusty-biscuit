@@ -217,7 +217,8 @@ fn markdown_row_action_precedes_initialize_and_provider_launch() {
     );
     let (success, stderr, prompts) = run(&workspace, &root, &[]);
     assert!(!success, "{stderr}");
-    assert!(stderr.contains("action in a Markdown state row"), "{stderr}");
+    assert!(stderr.contains("■ Error (composition.markdown_row_action)"), "{stderr}");
+    assert!(stderr.contains("`shell` action on row 1"), "{stderr}");
     assert!(prompts.is_empty());
     assert!(!workspace.cwd().join("trace.log").exists());
 }

@@ -13,6 +13,8 @@ task find (sequence[0])
   ┃ failure: no-match
   ┃
   ┃ seq.yaml:5:13
+  ┃ 5 │     prompt: ./missing.md
+  ┃   │             ^
   ┃
   ┃ hint: create missing.md before a real run, or correct the `prompt:`
   ┃ reference

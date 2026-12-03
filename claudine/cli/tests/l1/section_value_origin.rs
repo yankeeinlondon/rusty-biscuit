@@ -48,7 +48,7 @@ fn dry_error(fixture: &CliProcessFixture, args: &[&str]) -> Value {
 /// naming each of `expected`.
 fn assert_live_refusal(fixture: &CliProcessFixture, args: &[&str], expected: &[&str]) {
     let output = run(fixture, args);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = crate::common::report_words(&String::from_utf8_lossy(&output.stderr));
     assert_ne!(output.status.code(), Some(0), "{stderr}");
     for text in expected {
         assert!(stderr.contains(text), "`{text}` in {stderr}");
@@ -103,7 +103,7 @@ fn an_inline_prompt_blank_section_keeps_its_code_and_line() {
     assert!(row["source"]["file"].as_str().is_some_and(|path| path.ends_with("inl.md")), "{row:#?}");
     assert_eq!(row["source"]["line"], 3, "{row:#?}");
     assert!(row["hint"].as_str().is_some_and(|hint| hint.contains("`prologue: []`") && !hint.contains("::file")), "{row:#?}");
-    assert_live_refusal(&fixture, &["inline-compose", "inl.md"], &["invalid section value", "prologue:"]);
+    assert_live_refusal(&fixture, &["inline-compose", "inl.md"], &["■ Error (dm.directive.parse_failure)", "3 │ prologue:"]);
 }
 
 /// The prompt of a direct or inline composition writing `key: ./old.md`.
@@ -130,7 +130,7 @@ fn a_setter_over_a_section(key: &str, inline: bool, ignore_invalid: bool) {
     assert!(!fixture.cwd().join("launches").exists());
 
     let output = run(&fixture, &args);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = crate::common::report_words(&String::from_utf8_lossy(&output.stderr));
     assert!(stderr.contains(&supplier) && stderr.contains("./clip.md"), "{stderr}");
     assert!(!stderr.contains("./old.md"), "the displaced value: {stderr}");
     // A tolerated miss launches the agent; a refusal never does.
@@ -244,7 +244,7 @@ fn an_initialize_assigned_section_is_cited_as_the_set() {
     let root = "kind: sequence\nagent: goose\ninitialize:\n  - set: {prologue: ./clip.md}\nsequence:\n  - name: one\n    prompt: ./p.md\n";
     let fixture = stage("section-origin-initialize", &[("p.md", PROMPT), ("seq.yaml", root)]);
     let output = run(&fixture, &["sequence", "seq.yaml"]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = crate::common::report_words(&String::from_utf8_lossy(&output.stderr));
     assert_ne!(output.status.code(), Some(0), "{stderr}");
     let words = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(words.contains("(the value came from a lifecycle `set` earlier in the run)"), "{stderr}");

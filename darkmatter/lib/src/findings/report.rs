@@ -122,6 +122,23 @@ impl FindingReport {
         Self::new(subjects, entries)
     }
 
+    /// This report with the authored line `excerpt` gives for each finding
+    /// that shows none: a host that located its own findings in source text
+    /// it retained adds the line it proved. Display-only, like every excerpt;
+    /// a line that does not match a finding's location is never shown
+    /// ([`Diagnostic::excerpt`]).
+    #[must_use]
+    pub fn filling_excerpts(mut self, mut excerpt: impl FnMut(&Diagnostic) -> Option<super::DiagnosticExcerpt>) -> Self {
+        for entry in &mut self.entries {
+            if entry.diagnostic.excerpt().is_none()
+                && let Some(line) = excerpt(&entry.diagnostic)
+            {
+                entry.diagnostic.display.excerpt = Some(line);
+            }
+        }
+        self
+    }
+
     /// Whether any finding is an error or a warning.
     pub fn has_problems(&self) -> bool {
         let counts = self.counts();

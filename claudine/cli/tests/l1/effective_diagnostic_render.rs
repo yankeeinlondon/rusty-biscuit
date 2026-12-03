@@ -76,13 +76,12 @@ fn compose_stderr(doc_body: &str, extra_args: &[&str]) -> String {
     strip_ansi(&String::from_utf8_lossy(&output.stderr))
 }
 
-/// A rendered `StatusBlock`, detected structurally: an error glyph line
-/// followed by a `┃` body line. The glyph alone is not enough — the wrapper
-/// prints ordinary status lines with it too.
+/// A report frame: a document entry or a standalone error header followed
+/// by its body gutter. Ordinary provider status lines have no body gutter.
 fn has_status_block(stderr: &str) -> bool {
     let lines: Vec<&str> = stderr.lines().collect();
     lines.windows(2).any(|pair| {
-        pair[0].trim_start().starts_with('\u{292B}') && pair[1].trim_start().starts_with('\u{2503}')
+        (pair[0].trim_start().starts_with("■ Error (") || pair[0].trim_start().starts_with('\u{292B}')) && pair[1].trim_start().starts_with('\u{2503}')
     })
 }
 
@@ -314,4 +313,58 @@ fn typed_argument_error_renders_a_block_not_the_generic_line() {
         stderr.contains("not-a-duration"),
         "the rejected value must be named; stderr:\n{stderr}"
     );
+}
+
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn inline_document_failure_uses_entries_but_provider_runtime_failure_keeps_its_output() {
+    let fixture = CliProcessFixture::named("claudine-inline-document-entry");
+    fixture.install_fake_provider("goose");
+    let doc = fixture.cwd().join("inline.md");
+    write(&doc, "---\nprompt: \"Hello {{ toupper( }}.\"\n---\nBody\n");
+    let marker = fixture.workspace_path().join("launched");
+    let output = fixture.command()
+        .args(["inline-compose", "--goose", "--no-interactive", doc.to_str().unwrap()])
+        .env("PROVIDER_MARKER", &marker).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr.matches("■ Error (dm.expression.parse_failure)").count(), 1, "{stderr}");
+    assert!(stderr.contains("`toupper(`"), "{stderr}");
+    assert!(stderr.contains("2 │ prompt: \"Hello {{ toupper( }}.\""), "retained prompt source proves its authored line: {stderr}");
+    assert!(!stderr.lines().any(|line| line.trim_end().ends_with('^')), "the field location proves no column: {stderr}");
+    assert!(!marker.exists(), "document failure must stop before launch");
+    assert!(!stderr.split("■ Error (dm.expression.parse_failure)").nth(1).unwrap().contains('\x1b'), "piped entry must be plain: {stderr}");
+
+    write(&doc, "---\nprompt: Do it\n---\nBody\n");
+    let output = fixture.command()
+        .args(["inline-compose", "--goose", "--no-interactive", doc.to_str().unwrap()])
+        .env("FAKE_DIR", fixture.workspace_path().join("provider-runtime"))
+        .env("FAKE_PLAN", "fail").output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(fixture.workspace_path().join("provider-runtime/launch-1.txt").exists(), "provider control must launch: {stderr}");
+    assert!(!stderr.contains("■ Error"), "runtime failures keep their output: {stderr}");
+    assert!(!output.status.success(), "provider failure fails the command: {stderr}");
+}
+
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn an_early_document_entry_precedes_failure_and_finalize_once() {
+    let fixture = CliProcessFixture::named("claudine-early-document-entry");
+    fixture.install_fake_provider("goose");
+    let doc = fixture.cwd().join("early.md");
+    write(&doc, "---\ninitialize:\n  - when: \"missing_root() == true\"\n    then: {stderr: unreachable}\nfailure:\n  stderr: FAILURE_MARKER\nfinalize:\n  stderr: FINALIZE_MARKER\n---\nBody\n");
+    let marker = fixture.workspace_path().join("launched");
+    let output = fixture.command()
+        .args(["compose", "--goose", doc.to_str().unwrap()])
+        .env("PROVIDER_MARKER", &marker).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let header = "■ Error (dm.expression.unknown_function)";
+    assert_eq!(stderr.matches(header).count(), 1, "{stderr}");
+    let error = stderr.find(header).unwrap();
+    let failure = stderr.find("FAILURE_MARKER").expect("failure runs");
+    let finalize = stderr.find("FINALIZE_MARKER").expect("finalize runs");
+    assert!(error < failure && failure < finalize, "{stderr}");
+    assert!(!marker.exists(), "initialize fails before launch");
+    assert!(output.stdout.is_empty(), "no preview on a failed live run");
 }

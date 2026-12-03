@@ -240,7 +240,8 @@ fn loop_cap_constraint(problem: &ValidationProblem) -> bool {
 }
 
 /// A missing required input.
-pub(crate) const MISSING_INPUT: &str = "composition.missing_properties";
+#[cfg(test)]
+pub(crate) use claudine::composition::report_diagnostics::MISSING_INPUT;
 
 /// The severity of every missing input of a run: a warning when the real
 /// run asks for them (it may collect, and every one has a shape it can ask
@@ -1125,12 +1126,9 @@ impl Check {
         self.subject_trails.insert(subject, trail.clone());
         if let Some(advisory) = task.agent_advisory
         {
-            let mut finding = Diagnostic::actionable(advisory.code(), Severity::Warning, advisory.message(),
-                "Supply an agent in the caller or target document.").with_trail(trail.clone());
-            finding.detail = Some(serde_json::json!({
-                "source_path": biscuit_file::to_forward_slash_string(authored_file),
-                "property": authored_property,
-            }));
+            let finding = claudine::composition::report_diagnostics::agent_advisory_diagnostic(
+                advisory, authored_file, authored_property,
+            ).with_trail(trail.clone());
             self.sink.push(subject, finding);
         }
         // A verdict on an object this task's file authors names its key in

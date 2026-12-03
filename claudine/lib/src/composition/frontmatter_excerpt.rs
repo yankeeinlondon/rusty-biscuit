@@ -17,9 +17,10 @@
 //!
 //! The excerpt is attached to an error at the render boundary (see
 //! `CompositionError::enrich_frontmatter`) and appended after the primary
-//! diagnostic by the CLI's error walker. Rendering is withheld in non-TTY
-//! output to avoid exposing frontmatter into pipes, logs, and CI — the same
-//! privacy posture the inline-compose / sequence mismatch diagnostic uses.
+//! diagnostic by legacy block renderers. Their appendix is withheld in
+//! non-TTY output. Shared document entries instead use a single retained
+//! authored line through `report_diagnostics`, under that renderer's stream
+//! policy; they never open the source again.
 
 use std::path::PathBuf;
 
@@ -44,6 +45,9 @@ pub struct FrontmatterExcerpt {
     /// Whether stderr was a TTY when the excerpt was captured. Gates rendering:
     /// non-TTY output omits the excerpt entirely.
     stderr_is_tty: bool,
+    /// The file that owns the lines, when capture held a resolved source.
+    document: Option<PathBuf>,
+    primary_lines: std::collections::BTreeMap<String, usize>,
 }
 
 /// One contiguous run of frontmatter source lines.
@@ -116,7 +120,18 @@ impl FrontmatterExcerpt {
                     .map(|(_, line)| *line)
             })
             .collect();
-        Self::focus(&block, lines, stderr_is_tty)
+        let mut excerpt = Self::focus(&block, lines, stderr_is_tty)?;
+        for property in properties {
+            let property = property.as_ref();
+            let authored = located.iter().find(|(path, _)| path == property).map(|(_, line)| *line);
+            let mut declarations = located.iter().filter(|(path, _)| declares(path, property)).map(|(_, line)| *line);
+            let first = declarations.next();
+            let sole_declaration = declarations.next().is_none().then_some(first).flatten();
+            if let Some(line) = authored.or(sole_declaration) {
+                excerpt.primary_lines.insert(property.to_string(), line);
+            }
+        }
+        Some(excerpt)
     }
 
     /// Capture an excerpt for a schema-body parse failure, mapping a byte span
@@ -195,7 +210,38 @@ impl FrontmatterExcerpt {
         Some(Self {
             regions,
             stderr_is_tty,
+            document: None,
+            primary_lines: Default::default(),
         })
+    }
+
+    pub(crate) fn in_document(mut self, path: &std::path::Path) -> Self {
+        if self.document.is_none() { self.document = Some(path.to_path_buf()); }
+        self
+    }
+
+    pub(crate) fn document(&self) -> Option<&std::path::Path> {
+        self.document.as_deref()
+    }
+
+    pub(crate) fn property_line(&self, pointer: &str) -> Option<usize> {
+        self.primary_lines.get(&super::error::pointer_to_dotted(pointer)).copied()
+    }
+
+    /// The retained authored line at `line`, independent of the legacy
+    /// appendix's TTY policy. No source is opened while projecting a report.
+    pub(crate) fn retained_line(&self, line: usize) -> Option<&str> {
+        self.regions.iter().find_map(|region| {
+            line.checked_sub(region.start_line).and_then(|offset| region.text.lines().nth(offset))
+        })
+    }
+
+    /// The focus when capture proved exactly one line. A multi-property
+    /// excerpt does not establish which line is a finding's primary site.
+    pub(crate) fn single_focus(&self) -> Option<usize> {
+        let mut lines = self.regions.iter().flat_map(|region| region.highlighted.iter().copied());
+        let line = lines.next()?;
+        lines.next().is_none().then_some(line)
     }
 
     /// Render the excerpt as a trailing appendix for an error report.

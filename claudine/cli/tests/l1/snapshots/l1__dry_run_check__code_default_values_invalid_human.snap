@@ -9,6 +9,8 @@ task review (sequence[0])
   ┃ invalid `default-values`: `default-values` must be a mapping, got number
   ┃
   ┃ seq.yaml:6:21
+  ┃ 6 │     default-values: 5
+  ┃   │                     ^
   ┃
   ┃ hint: Write `default-values` as a mapping of property names to values.
 

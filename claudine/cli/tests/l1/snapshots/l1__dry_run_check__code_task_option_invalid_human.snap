@@ -10,6 +10,8 @@ task review (sequence[0])
   ┃ read it; move it to a task whose executable does
   ┃
   ┃ seq.yaml:6:14
+  ┃ 6 │     timeout: 5s
+  ┃   │              ^
   ┃
   ┃ hint: Remove `timeout`; a `compose:` task takes `name`, `with`, `default-
   ┃ values`, `operation`, `flow`, `when`.

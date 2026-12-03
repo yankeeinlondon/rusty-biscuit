@@ -5,7 +5,7 @@ use claudine::composition::{MissingProperty, SequenceCheck};
 use darkmatter::markdown::compose::passive::DeferralReason;
 
 use super::*;
-use super::tasks::{MISSING_INPUT, missing_input_severity, site_trail};
+use super::tasks::{missing_input_severity, site_trail};
 
 /// One missing input, graded once the whole cohort is known.
 pub(super) struct MissingRow {
@@ -84,7 +84,7 @@ impl Check {
                         let location = prompt_inputs_location(task.referenced_prompt, self.launch_dir.as_deref());
                         format!("add `{}` to {location}, or pass `{}=<value>` after the file", property.name, property.name)
                     } else {
-                        format!("pass `{}=<value>` after the file, or give it a default", property.name)
+                        claudine::composition::report_diagnostics::missing_input_hint(&property.name)
                     };
                     rows.push(MissingRow {
                         subject: task.subject,
@@ -220,7 +220,7 @@ impl Check {
                 rows.push(MissingRow {
                     subject,
                     trail: trail.clone(),
-                    hint: format!("pass `{}=<value>` after the file, or give it a default", property.name),
+                    hint: claudine::composition::report_diagnostics::missing_input_hint(&property.name),
                     property: property.clone(),
                     declared_in: entry.source_path.clone(),
                 });
@@ -238,21 +238,10 @@ impl Check {
         let every_shape = rows.iter().all(|row| row.property.interactive_shape.is_some());
         let severity = missing_input_severity(interactive.allowed(), every_shape);
         for row in rows {
-            let note = match (row.property.type_label.as_deref(), row.property.description.as_deref()) {
-                (Some(label), Some(description)) => format!(" ({label} — {description})"),
-                (Some(note), None) | (None, Some(note)) => format!(" ({note})"),
-                (None, None) => String::new(),
-            };
-            let message = match severity {
-                Severity::Warning => format!("`{}`{note} has no value; an interactive run asks for it", row.property.name),
-                _ => format!("`{}`{note} is required and has no value; a non-interactive run fails here", row.property.name),
-            };
-            self.sink.push(
-                row.subject,
-                Diagnostic::actionable(MISSING_INPUT, severity, message, row.hint)
-                    .with_source(DiagnosticSource::file_only(Some(row.declared_in)))
-                    .with_trail(row.trail),
+            let record = claudine::composition::report_diagnostics::missing_property_diagnostic(
+                &row.property, severity, &row.declared_in, row.hint,
             );
+            self.sink.push(row.subject, record.with_trail(row.trail));
         }
     }
 }

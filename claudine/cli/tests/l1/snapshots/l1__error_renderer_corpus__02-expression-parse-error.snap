@@ -1,0 +1,76 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+real entries:
+■ Error (dm.expression.parse_failure)
+┃ interpolation of `upper(name` failed: parse error: Expected ')', found
+┃ '<EOF>' at position 10
+┃
+┃ doc.md:5:7
+┃ 5 │ Hello {{ upper(name }}.
+┃   │       ^
+┃
+┃ hint: review the expression and the values it references
+
+dry report:
+Dry run of doc.md (no commands run)
+
+doc.md
+  ■ Error (dm.expression.parse_failure)
+  ┃ interpolation of `upper(name` failed: parse error: Expected ')', found
+  ┃ '<EOF>' at position 10
+  ┃
+  ┃ doc.md:5:7
+  ┃ 5 │ Hello {{ upper(name }}.
+  ┃   │       ^
+  ┃
+  ┃ hint: review the expression and the values it references
+
+doc.md uses Goose model default (provider default)
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 0 of 1 task.
+
+
+dry preview:
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "dm.expression.parse_failure",
+      "severity": "error",
+      "message": "interpolation of `upper(name` failed: parse error: Expected ')', found '<EOF>' at position 10",
+      "source": {
+        "file": "[ROOT]/cwd/doc.md",
+        "line": 5,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": {
+        "start": 39,
+        "end": 55
+      },
+      "iteration_path": [],
+      "hint": "review the expression and the values it references"
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "goose",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

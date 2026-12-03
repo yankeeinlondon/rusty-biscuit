@@ -10,6 +10,8 @@ task review (sequence[0])
   ┃ >` offset; only `sequence:` selects from a file
   ┃
   ┃ seq.yaml:4:13
+  ┃ 4 │     prompt: ./ask.md -> rows
+  ┃   │             ^
   ┃
   ┃ hint: Write `prompt:` as a plain file reference; select rows with
   ┃ `sequence:` and its `-> offset` or `::operator`.

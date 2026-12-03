@@ -157,15 +157,13 @@ Plan for {{topic}}.
 
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
-    // Strong assertion: error must be Claudine's typed CompositionError
-    // surface, not Darkmatter's raw MarkdownError. Catches regressions
-    // where the preflight compose pass runs before schema validation.
+    // Missing-input findings preserve the Claudine code across both routes.
     assert!(
-        plain.contains("CompositionError"),
+        plain.contains("■ Error ("),
         "expected typed CompositionError surface (not raw MarkdownError); stderr:\n{plain}"
     );
     assert!(
-        plain.to_lowercase().contains("missing properties"),
+        plain.contains("composition.missing_properties"),
         "expected a missing-properties report; stderr:\n{plain}"
     );
     assert!(
@@ -228,7 +226,7 @@ finalize:
             .failure();
 
         let plain = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stderr));
-        assert!(plain.to_lowercase().contains("missing properties"), "{case}: {plain}");
+        assert!(plain.contains("composition.missing_properties"), "{case}: {plain}");
         assert!(!plain.contains("undefined variable") && !plain.contains("unknown root"), "{case}: {plain}");
         assert!(!count_path.exists(), "{case}: no provider session may launch");
         let log = fs::read_to_string(fixture.cwd().join("events.log")).unwrap_or_default();
@@ -282,7 +280,7 @@ fn compose_conditional_required_property_fails_before_launch_when_interaction_is
     let assert = run(&[]).failure();
     let plain = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stderr));
     assert!(
-        plain.to_lowercase().contains("missing properties"),
+        plain.contains("composition.missing_properties"),
         "a null-resolving required property is a missing-property gap, not a type \
          failure; stderr:\n{plain}"
     );
@@ -339,11 +337,11 @@ Plan for {{topic}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("CompositionError"),
+        plain.contains("■ Error ("),
         "expected typed CompositionError surface (not raw MarkdownError); stderr:\n{plain}"
     );
     assert!(
-        plain.to_lowercase().contains("missing properties"),
+        plain.contains("composition.missing_properties"),
         "expected a missing-properties report; stderr:\n{plain}"
     );
     assert!(
@@ -426,14 +424,13 @@ Plan for {{count}}.
 
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
-    // Strong assertion: error must be Claudine's typed CompositionError
-    // surface, not Darkmatter's raw MarkdownError.
+    // The report names the schema failure that stopped the run.
     assert!(
-        plain.contains("CompositionError"),
+        plain.contains("■ Error ("),
         "expected typed CompositionError surface (not raw MarkdownError); stderr:\n{plain}"
     );
     assert!(
-        plain.to_lowercase().contains("schema validation"),
+        (plain.contains("■ Error (dm.schema.") || plain.contains("■ Error (composition.schema_validation)")),
         "expected a schema validation error; stderr:\n{plain}"
     );
     assert!(
@@ -483,7 +480,7 @@ fn compose_schema_grammar_error_reports_invalid_schema_without_launching_provide
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("invalid schema"),
+        plain.contains("■ Error (composition.schema_parse)"),
         "expected the `invalid schema` (SchemaParse) header; stderr:\n{plain}"
     );
     assert!(
@@ -502,11 +499,9 @@ fn compose_schema_grammar_error_reports_invalid_schema_without_launching_provide
 
 #[cfg(unix)]
 #[test]
-fn compose_schema_grammar_error_force_color_highlights_line_and_links_file() {
-    // With color forced on (optimistic terminal), the SchemaParse report must
-    // append the frontmatter excerpt with the offending `$schema.spec` line
-    // highlighted and an OSC8 link to the prompt file. The excerpt is TTY-gated
-    // but `FORCE_COLOR=1` lifts the gate even under a piped stderr.
+fn compose_schema_grammar_error_keeps_its_authored_line_plain_on_a_pipe() {
+    // Piped entries keep their proven authored line and location, even when
+    // unrelated CLI output has color forced on.
     let fixture = CliProcessFixture::named("compose-schema-cli");
 
     let md_file = fixture.cwd().join("plan.md");
@@ -536,10 +531,10 @@ fn compose_schema_grammar_error_force_color_highlights_line_and_links_file() {
         plain.contains("spec: file(required, match(**/*spec*.md))"),
         "expected the appended frontmatter excerpt with the offending line; stderr:\n{plain}"
     );
-    // OSC8 hyperlink wrapping the prompt path survives under FORCE_COLOR.
+    // Destination stream detection keeps a pipe free of terminal controls.
     assert!(
-        stderr.contains("\u{1b}]8;;"),
-        "expected an OSC8 link to the prompt file under FORCE_COLOR; raw stderr:\n{stderr}"
+        !stderr.contains("\u{1b}"),
+        "expected a plain document entry on piped stderr; raw stderr:\n{stderr}"
     );
     assert!(
         stderr.contains("plan.md"),
@@ -680,11 +675,11 @@ Plan for {{topic}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("CompositionError"),
+        plain.contains("■ Error ("),
         "expected typed CompositionError surface for loop docs; stderr:\n{plain}"
     );
     assert!(
-        plain.to_lowercase().contains("missing properties"),
+        plain.contains("composition.missing_properties"),
         "expected typed MissingProperties report inside loop; stderr:\n{plain}"
     );
     assert!(
@@ -802,11 +797,11 @@ ignored body
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("CompositionError"),
+        plain.contains("■ Error ("),
         "expected typed CompositionError surface; stderr:\n{plain}"
     );
     assert!(
-        plain.to_lowercase().contains("missing properties"),
+        plain.contains("composition.missing_properties"),
         "expected MissingProperties report; stderr:\n{plain}"
     );
     assert!(
@@ -910,7 +905,7 @@ Plan for tier {{tier}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.to_lowercase().contains("schema validation"),
+        (plain.contains("■ Error (dm.schema.") || plain.contains("■ Error (composition.schema_validation)")),
         "expected post-shell SchemaValidation error; stderr:\n{plain}"
     );
     assert!(
@@ -959,7 +954,7 @@ ignored body
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.to_lowercase().contains("schema validation"),
+        (plain.contains("■ Error (dm.schema.") || plain.contains("■ Error (composition.schema_validation)")),
         "expected post-shell SchemaValidation for inline-compose; stderr:\n{plain}"
     );
     assert!(
@@ -1009,7 +1004,7 @@ Plan for {{topic}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("warning:"),
+        plain.contains("■ Warning (composition.optional_dropped)"),
         "expected user-visible `warning:` line on stderr; stderr:\n{plain}"
     );
     assert!(
@@ -1061,7 +1056,7 @@ Plan for {{topic}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("warning:"),
+        plain.contains("■ Warning (composition.optional_dropped)"),
         "expected user-visible `warning:` line on stderr; stderr:\n{plain}"
     );
     assert!(
@@ -1164,11 +1159,11 @@ Implement {{plan}} from {{review}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("CompositionError"),
+        plain.contains("■ Error ("),
         "expected typed CompositionError surface; stderr:\n{plain}"
     );
     assert!(
-        plain.to_lowercase().contains("schema validation"),
+        (plain.contains("■ Error (dm.schema.") || plain.contains("■ Error (composition.schema_validation)")),
         "missing eager `review` must surface a schema validation error; stderr:\n{plain}"
     );
     assert!(
@@ -2223,12 +2218,14 @@ mod compose_late_caller_file_verdict_names_the_launch_directory {
         let (fixture, count_path, events) = staged();
         let (ok, plain) = run(&fixture, "fix");
         assert!(!ok, "`fix` names no file; stderr:\n{plain}");
-        let launch_dir = fixture.cwd().canonicalize().unwrap();
+        let launch_dir = biscuit_file::canonicalize_simplified(fixture.cwd()).unwrap();
+        let body: String = plain.replace('┃', "").split_whitespace().collect();
+        let expected: String = format!(
+            "no existing file matched reference `fix` while resolving from `{}`",
+            launch_dir.display()
+        ).split_whitespace().collect();
         assert!(
-            plain.contains(&format!(
-                "/spec: no existing file matched reference `fix` while resolving from `{}`",
-                launch_dir.display()
-            )),
+            plain.contains("dm.schema.invalid_file_reference") && body.contains(&expected),
             "the verdict should name the launch directory; stderr:\n{plain}"
         );
         assert!(
@@ -2298,11 +2295,13 @@ mod compose_unresolved_caller_file_fails_before_initialize_when_non_interactive 
             .unwrap();
         let plain = strip_ansi(&String::from_utf8_lossy(&output.stderr));
         assert!(!output.status.success(), "{label}: stderr:\n{plain}");
+        let body: String = plain.replace('┃', "").split_whitespace().collect();
+        let expected: String = format!(
+            "/spec: no existing file matched reference `no-such-spec` while resolving from `{}`",
+            biscuit_file::canonicalize_simplified(fixture.cwd()).unwrap().display()
+        ).split_whitespace().collect();
         assert!(
-            plain.contains(&format!(
-                "/spec: no existing file matched reference `no-such-spec` while resolving from `{}`",
-                fixture.cwd().canonicalize().unwrap().display()
-            )),
+            body.contains(&expected),
             "{label}: expected the caller-origin failure; stderr:\n{plain}"
         );
         assert!(!events.exists(), "{label}: initialize must not run; stderr:\n{plain}");

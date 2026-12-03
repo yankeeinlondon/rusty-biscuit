@@ -1,0 +1,91 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+real entries:
+■ Error (dm.reference.missing_transclusion)
+┃ file not found in `::file`
+┃
+┃ ::file ./missing.md
+┃ resolved to missing.md
+┃ failure: no-match
+┃
+┃ doc.md:6:1
+┃ 6 │ ::file ./missing.md
+┃   │ ^
+┃
+┃ hint: create missing.md, or correct the `::file` reference
+
+dry report:
+Dry run of doc.md (no commands run)
+
+doc.md
+  ■ Error (dm.reference.missing_transclusion)
+  ┃ file not found in `::file`
+  ┃
+  ┃ ::file ./missing.md
+  ┃ resolved to missing.md
+  ┃ failure: no-match
+  ┃
+  ┃ doc.md:6:1
+  ┃ 6 │ ::file ./missing.md
+  ┃   │ ^
+  ┃
+  ┃ hint: create missing.md, or correct the `::file` reference
+
+doc.md uses Goose model default (provider default)
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 1 of 1 task.
+
+
+dry preview:
+Summarize the notes below.
+
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "dm.reference.missing_transclusion",
+      "severity": "error",
+      "message": "file not found in `::file`",
+      "source": {
+        "file": "[ROOT]/cwd/doc.md",
+        "line": 6,
+        "column": 1,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": {
+        "start": 49,
+        "end": 68
+      },
+      "iteration_path": [],
+      "reason": "file not found",
+      "construct": "::file",
+      "reference": "./missing.md",
+      "failure": "no-match",
+      "included_via": [],
+      "base": "[ROOT]/cwd",
+      "resolved": "[ROOT]/cwd/missing.md",
+      "hint": "create missing.md, or correct the `::file` reference"
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "goose",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

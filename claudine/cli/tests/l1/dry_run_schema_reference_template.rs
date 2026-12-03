@@ -100,7 +100,7 @@ fn assert_paired(name: &str, which: &str, front: &str, refusal: Option<&str>) {
             assert_eq!(output.status.code(), Some(1), "{stderr}");
             assert_eq!(launches(&fixture), 0, "{stderr}");
             if code == "composition.schema_load" {
-                assert!(stderr.contains("could not resolve $schema reference `./{{ kind }}.yaml`"), "{stderr}");
+                assert!(crate::common::report_words(&stderr).contains("could not resolve $schema reference `./{{ kind }}.yaml`"), "{stderr}");
             }
         }
         None => {

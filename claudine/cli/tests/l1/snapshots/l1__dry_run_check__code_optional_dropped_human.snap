@@ -10,6 +10,8 @@ doc.md
   ┃ validation): "python" is not one of "rust" or "go"
   ┃
   ┃ doc.md:5:8
+  ┃ 5 │ topic: python
+  ┃   │        ^
   ┃
   ┃ hint: give `topic` a value its schema accepts, or remove it
 

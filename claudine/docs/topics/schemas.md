@@ -1670,7 +1670,12 @@ CLI skips that one trigger, applies the valid ones as usual, and prints one
 warning for it before the provider starts:
 
 ```text
-warning: [schema_validation] ignoring invalid schema trigger /home/me/schemas/memory.yaml: invalid schema-trigger: found unknown keys: title, notes
+■ Warning (dm.schema.invalid_trigger)
+┃ ignoring invalid schema trigger /home/me/schemas/memory.yaml: invalid schema-trigger: found unknown keys: title, notes
+┃
+┃ /home/me/schemas/memory.yaml
+┃
+┃ hint: fix or remove the trigger file; a real run skips it with this warning
 ```
 
 - **One warning per trigger per invocation.** Claudine loads a document's

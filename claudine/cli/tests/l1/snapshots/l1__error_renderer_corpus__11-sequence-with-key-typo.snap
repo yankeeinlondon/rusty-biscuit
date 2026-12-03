@@ -1,0 +1,70 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+dry report:
+Dry run of seq.yaml (no commands run)
+
+task write (sequence[0])
+  ■ Error (composition.missing_properties)
+  ┃ `topic` (string) is required and has no value; a non-interactive run fails
+  ┃ here
+  ┃
+  ┃ write.md
+  ┃
+  ┃ hint: add `topic` to the task's `with:`, or pass `topic=<value>` after the
+  ┃ file
+
+write uses Goose model default (provider default)
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 1 of 1 task.
+
+
+dry preview:
+Write about {{ topic }} [missing input].
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/seq.yaml",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "composition.missing_properties",
+      "severity": "error",
+      "message": "`topic` (string) is required and has no value; a non-interactive run fails here",
+      "source": {
+        "file": "[ROOT]/cwd/write.md",
+        "line": null,
+        "column": null,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `topic` to the task's `with:`, or pass `topic=<value>` after the file",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "write",
+          "property": "sequence[0]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "write",
+      "provider": "goose",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

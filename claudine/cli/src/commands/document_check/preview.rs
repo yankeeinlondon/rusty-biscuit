@@ -22,7 +22,7 @@ use std::borrow::Cow;
 
 use claudine::composition::{CallerInputLayers, InlinePromptInput};
 use darkmatter::markdown::compose::passive::{Deferral, DeferralReason, DeferredConstruct, PassiveSession};
-use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, reference_issue_row, warning_diagnostics};
+use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, reference_issue_row};
 
 use super::*;
 
@@ -281,7 +281,7 @@ impl Check {
     /// refusal, which stops a real run before composition could warn.
     fn warning_rows(&mut self, task: &PromptTask<'_>, prepared: &composition::PreparedComposition, walked: &WalkedReferences) {
         let warnings: Vec<_> = prepared.warnings.iter().filter(|warning| warning.invalid_trigger_source().is_none()).collect();
-        let records = warning_diagnostics(warnings.iter().copied());
+        let records = claudine::composition::report_diagnostics::composition_warning_diagnostics(&prepared.warnings);
         for (warning, diagnostic) in warnings.into_iter().zip(records) {
             // The repository's guardrails file is one subject for every
             // inline prompt that reads it: one row under the root, at it.
@@ -876,18 +876,9 @@ impl Check {
 /// The warning row of `drop` in `document`, at the value the document wrote,
 /// or naming the document alone for a caller's or a composed value.
 pub(super) fn dropped_row(check: &Check, document: &Path, drop: &composition::DroppedOptional) -> Diagnostic {
-    let source = if drop.source == composition::DroppedOptionalSource::Frontmatter {
-        check.locate_in(document, "", Some(&drop.property), true)
-    } else {
-        DiagnosticSource::file_only(Some(document.to_path_buf()))
-    };
-    Diagnostic::actionable(
-        OPTIONAL_DROPPED,
-        Severity::Warning,
-        drop.message(),
-        format!("give `{}` a value its schema accepts, or remove it", drop.property),
-    )
-    .with_source(source)
+    let authored = (drop.source == composition::DroppedOptionalSource::Frontmatter)
+        .then(|| (check.locate_in(document, "", Some(&drop.property), true), None));
+    claudine::composition::report_diagnostics::dropped_optional_diagnostic(document, drop, authored)
 }
 
 /// `session` declaring `task`'s absent values and `missing`, and each value

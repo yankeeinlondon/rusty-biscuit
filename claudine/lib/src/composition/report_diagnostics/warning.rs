@@ -1,0 +1,122 @@
+//! Report records for the warnings of a composition that goes on.
+
+use std::path::Path;
+
+use darkmatter::findings::{Diagnostic, DiagnosticExcerpt, DiagnosticSource, Severity};
+use darkmatter::markdown::compose::ComposeWarning;
+use darkmatter::markdown::compose::report_diagnostics::warning_diagnostics;
+use darkmatter::markdown::schemas::SCHEMA_INVALID_TRIGGER_CODE;
+
+use biscuit_file::SourcePositions;
+use biscuit_file::yaml::{YamlLocations, YamlPathSegment};
+
+use crate::composition::{DroppedOptional, DroppedOptionalSource, ResolvedCompositionSource, TriggerWarning, is_yaml_source};
+
+/// The code of an optional value the schema refused and the run discarded.
+pub const OPTIONAL_DROPPED: &str = "composition.optional_dropped";
+/// The hint of a skipped schema trigger.
+pub const TRIGGER_WARNING_HINT: &str = "fix or remove the trigger file; a real run skips it with this warning";
+
+/// The warning of `drop` in `document`. A value the document wrote is
+/// located at `authored` when the caller proved where (with the authored
+/// line when it holds it); a caller's or a composed value names the
+/// document alone.
+#[must_use]
+pub fn dropped_optional_diagnostic(
+    document: &Path,
+    drop: &DroppedOptional,
+    authored: Option<(DiagnosticSource, Option<DiagnosticExcerpt>)>,
+) -> Diagnostic {
+    let (source, excerpt) = match authored {
+        Some(located) if drop.source == DroppedOptionalSource::Frontmatter => located,
+        _ => (DiagnosticSource::file_only(Some(document.to_path_buf())), None),
+    };
+    Diagnostic::actionable(
+        OPTIONAL_DROPPED,
+        Severity::Warning,
+        drop.message(),
+        format!("give `{}` a value its schema accepts, or remove it", drop.property),
+    )
+    .with_source(source)
+    .with_excerpt(excerpt)
+}
+
+/// Where `document`'s own frontmatter (a YAML document's root) wrote the
+/// value of top-level `property`, with its authored line, read from the text
+/// the run already loaded; `None` when the value is not written there.
+#[must_use]
+pub fn authored_value_site(
+    document: &ResolvedCompositionSource,
+    property: &str,
+) -> Option<(DiagnosticSource, Option<DiagnosticExcerpt>)> {
+    authored_value_sites(document, [property]).remove(property)
+}
+
+/// The authored value sites of one document, sharing its lexical and line
+/// indexes across every requested property. Properties not written in the
+/// source are absent from the result.
+#[must_use]
+pub fn authored_value_sites<'a>(
+    document: &ResolvedCompositionSource,
+    properties: impl IntoIterator<Item = &'a str>,
+) -> std::collections::BTreeMap<String, (DiagnosticSource, Option<DiagnosticExcerpt>)> {
+    let text = document.original_text.as_str();
+    let span = if is_yaml_source(&document.resolved_path) {
+        0..text.len()
+    } else {
+        let Ok(Some(block)) = biscuit_file::frontmatter::extract_frontmatter_block(text) else { return Default::default() };
+        block.yaml_span
+    };
+    let index = YamlLocations::new(&text[span.clone()]);
+    let positions = SourcePositions::new(text);
+    properties.into_iter().filter_map(|property| {
+        let offset = span.start + index.value_offset(&[YamlPathSegment::Key(property.to_string())])?;
+        let (line, column) = positions.position(offset)?;
+        let file = Some(document.resolved_path.clone());
+        let excerpt = DiagnosticExcerpt::at_offset(file.clone(), text, offset, line, column);
+        Some((property.to_string(), (DiagnosticSource::at(file, line, column), excerpt)))
+    }).collect()
+}
+
+/// The warning of a schema trigger discovery skipped as invalid, at the
+/// trigger's file when it has one.
+#[must_use]
+pub fn trigger_warning_diagnostic(warning: &TriggerWarning) -> Diagnostic {
+    let record = Diagnostic::actionable(
+        SCHEMA_INVALID_TRIGGER_CODE,
+        Severity::Warning,
+        warning.message.clone(),
+        TRIGGER_WARNING_HINT,
+    );
+    match warning.source.path() {
+        Some(path) => record.with_source(DiagnosticSource::file_only(Some(path.to_path_buf()))),
+        None => record,
+    }
+}
+
+/// Darkmatter's records for a composition's `warnings`, except a skipped
+/// trigger, which the invocation reports once through its trigger record
+/// ([`trigger_warning_diagnostic`]).
+#[must_use]
+pub fn composition_warning_diagnostics(warnings: &[ComposeWarning]) -> Vec<Diagnostic> {
+    warning_diagnostics(warnings.iter().filter(|warning| warning.invalid_trigger_source().is_none()))
+}
+
+/// A task whose provider must be supplied at execution time. The caller
+/// keeps the task heading or trail; `property` is its authored address.
+#[must_use]
+pub fn agent_advisory_diagnostic(
+    advisory: crate::composition::sequence::preflight::providers::AgentAdvisory,
+    document: &Path,
+    property: &str,
+) -> Diagnostic {
+    let mut record = Diagnostic::actionable(
+        advisory.code(), Severity::Warning, advisory.message(),
+        "Supply an agent in the caller or target document.",
+    );
+    record.detail = Some(serde_json::json!({
+        "source_path": biscuit_file::to_forward_slash_string(document),
+        "property": property,
+    }));
+    record
+}

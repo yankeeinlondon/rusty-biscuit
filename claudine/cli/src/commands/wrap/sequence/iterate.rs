@@ -148,6 +148,9 @@ pub(super) enum StepOutcome {
         /// The rendered block of the launch refusal that failed the step,
         /// shown under its status line; `None` for any other failure.
         launch_block: Option<String>,
+        /// The step's document failure as log entries, shown in place of the
+        /// status line's message; `None` for any other failure.
+        document_entries: Option<String>,
     },
     Interrupted {
         agent_perf: Option<crate::perf::AgentExecutionPerf>,
@@ -217,6 +220,7 @@ pub(super) fn run_sequence_steps(
 
         let mut secondary = Vec::new();
         let mut launch_block = None;
+        let mut document_entries = None;
         let (success, error, error_snapshot, providers, agent_perf, compose_perf, tasks) =
             match outcome {
             StepOutcome::Succeeded {
@@ -233,9 +237,11 @@ pub(super) fn run_sequence_steps(
                 tasks,
                 secondary: also,
                 launch_block: block,
+                document_entries: entries,
             } => {
                 secondary = also;
                 launch_block = block;
+                document_entries = entries;
                 (
                     false,
                     Some(message),
@@ -298,9 +304,15 @@ pub(super) fn run_sequence_steps(
         if !run.silent && skipped {
             emit_step_skipped(step_index, total_steps);
         } else if !run.silent {
-            emit_step_status(step_index, total_steps, success, &error, &providers);
+            // A document failure's entries state the failure; the status line
+            // names the step alone.
+            let status_error = if document_entries.is_some() { None } else { error.clone() };
+            emit_step_status(step_index, total_steps, success, &status_error, &providers);
             if let Some(block) = &launch_block {
                 log::message(block);
+            }
+            if let Some(entries) = &document_entries {
+                log::message(entries);
             }
             let subject = format!("step {}/{}", step_index + 1, total_steps);
             for info in &secondary {
@@ -581,8 +593,10 @@ fn run_one_step(
             tasks: Vec::new(),
             secondary: Vec::new(),
             launch_block: None,
+            document_entries: None,
         },
         Err(error) => StepOutcome::Failed {
+            document_entries: crate::output::error_walker::document_failure_entries(error.as_ref()),
             // The step composes and launches the document's own body: the
             // step is the task.
             launch_block: launch_refusal_block(&error, claudine::composition::LaunchTask {
@@ -786,6 +800,7 @@ impl StepOutcome {
             tasks: Vec::new(),
             secondary: Vec::new(),
             launch_block: None,
+            document_entries: None,
         }
     }
 }
@@ -857,12 +872,14 @@ fn emit_step_status(
             step_index + 1,
             total_steps,
         ),
-        (false, _) => format!(
-            "step <b><yellow>{}/{}</yellow></b> failed: {}",
-            step_index + 1,
-            total_steps,
-            error.as_deref().unwrap_or("unknown error")
-        ),
+        (false, _) => match error {
+            Some(error) => format!(
+                "step <b><yellow>{}/{}</yellow></b> failed: {error}",
+                step_index + 1,
+                total_steps,
+            ),
+            None => format!("step <b><yellow>{}/{}</yellow></b> failed", step_index + 1, total_steps),
+        },
     };
     let state = if success {
         StatusState::Success

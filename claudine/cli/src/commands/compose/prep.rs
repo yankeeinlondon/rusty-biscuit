@@ -74,7 +74,7 @@ fn enrich_report(
     stderr_is_tty: bool,
 ) -> color_eyre::Report {
     match err.downcast::<CompositionError>() {
-        Ok(typed) => typed.enrich_supplied_frontmatter(&source.original_text, supplied, stderr_is_tty).into(),
+        Ok(typed) => typed.enrich_supplied_frontmatter_from_source(source, supplied, stderr_is_tty).into(),
         Err(other) => other,
     }
 }
@@ -315,7 +315,7 @@ pub(crate) fn run_composition_inner(
         &file_resolution_context,
         interactive_opts,
     )
-    .map_err(|e| e.enrich_supplied_frontmatter(&source.original_text, &layered_keys(set_overrides.as_ref(), None), stderr_is_tty))?;
+    .map_err(|e| e.enrich_supplied_frontmatter_from_source(&source, &layered_keys(set_overrides.as_ref(), None), stderr_is_tty))?;
     // The pre-launch check resolves a `$schema` template through the session
     // the document's first composition then takes, so both read the same
     // snapshot under the same `permissions`.
@@ -325,7 +325,7 @@ pub(crate) fn run_composition_inner(
     } else {
         let term = crate::log::terminal();
         let session = crate::commands::wrap::launch_slot_session(&invocation, &file_resolution_context)
-            .map_err(|e| e.enrich_supplied_frontmatter(&source.original_text, &layered_keys(set_overrides.as_ref(), None), stderr_is_tty))?;
+            .map_err(|e| e.enrich_supplied_frontmatter_from_source(&source, &layered_keys(set_overrides.as_ref(), None), stderr_is_tty))?;
         let pre = pre_validate_with_interactive_collection(
             &source,
             set_overrides.as_ref(),
@@ -338,9 +338,9 @@ pub(crate) fn run_composition_inner(
             invocation.trigger_findings(),
             Some(&session),
         )
-        .map_err(|e| e.enrich_supplied_frontmatter(&source.original_text, &layered_keys(set_overrides.as_ref(), None), stderr_is_tty))?;
+        .map_err(|e| e.enrich_supplied_frontmatter_from_source(&source, &layered_keys(set_overrides.as_ref(), None), stderr_is_tty))?;
         launch_slot_session = Some(session);
-        emit_dropped_optional_warnings(&pre.dropped_optionals);
+        emit_dropped_optional_warnings(&pre.dropped_optionals, &source.resolved_path, Some(&source));
         // Pre-validation may have supplied a missing value or dropped an
         // invalid optional; the caller records must carry the same values,
         // each still anchored where it was authored (a `prep` overlay value
@@ -580,7 +580,7 @@ pub(crate) fn prepare_and_run_active_document(
             &file_resolution_context,
             interactive,
         )
-        .map_err(|e| e.enrich_supplied_frontmatter(&source.original_text, &layered_keys(set_overrides.as_ref(), Some(current_overlay)), stderr_is_tty))?;
+        .map_err(|e| e.enrich_supplied_frontmatter_from_source(&source, &layered_keys(set_overrides.as_ref(), Some(current_overlay)), stderr_is_tty))?;
     }
     let set_overrides = set_overrides.clone();
     let caller_input_records = caller_input_records.clone();
@@ -1807,7 +1807,7 @@ fn execute_loop_or_single(
                 loop_prepare_options.clone(),
                 &approval_options,
             )
-            .map_err(|e| e.enrich_supplied_frontmatter(&source.original_text, &supplied_keys, stderr_is_tty))?;
+            .map_err(|e| e.enrich_supplied_frontmatter_from_source(&source, &supplied_keys, stderr_is_tty))?;
             Some(StagedBoot {
                 bootstrap,
                 approved,
@@ -1868,7 +1868,7 @@ fn execute_loop_or_single(
                 error,
                 &wrap_terminal(),
             );
-            return Err(error.enrich_supplied_frontmatter(&source.original_text, &supplied_keys, stderr_is_tty).into());
+            return Err(error.enrich_supplied_frontmatter_from_source(&source, &supplied_keys, stderr_is_tty).into());
         }
         // The engine's surfaced handoff is consumed here, never dropped
         // (R1). A loop document whose `initialize`, an iteration's terminal
@@ -1937,9 +1937,9 @@ fn execute_loop_or_single(
         run_check(claudine_preflight(), LAUNCH_SCHEMA, CheckStage::BeforeRun, EntryReason::Initial, || {
             prepare_collecting_missing(kind, &source, options, entry, schema_stage, shared, &prep_context)
         })
-            .map_err(|e| e.enrich_supplied_frontmatter(&source.original_text, &supplied_keys, stderr_is_tty))?
+            .map_err(|e| e.enrich_supplied_frontmatter_from_source(&source, &supplied_keys, stderr_is_tty))?
     };
-    emit_dropped_optional_warnings(&prepared.dropped_optionals);
+    emit_dropped_optional_warnings(&prepared.dropped_optionals, &source.resolved_path, Some(&source));
     emit_compose_warnings(&prepared.warnings, prep_context.invocation.trigger_findings(), shared.silent);
 
     let request = build_execution_request(
@@ -2237,7 +2237,8 @@ fn run_staged_single(
             let supplied = layered_keys(None, Some(proxy_overlay));
             staged_boot::route_stabilized_failure(&mut guard, &document, error, &supplied)
         })?;
-    emit_dropped_optional_warnings(&prepared.dropped_optionals);
+    // The document an `initialize` may have rewritten names the file alone.
+    emit_dropped_optional_warnings(&prepared.dropped_optionals, &bootstrap.resolved_path, None);
     emit_compose_warnings(&prepared.warnings, prep_context.invocation.trigger_findings(), shared.silent);
     staged_boot::install_prepared_lifecycle(
         &mut guard,

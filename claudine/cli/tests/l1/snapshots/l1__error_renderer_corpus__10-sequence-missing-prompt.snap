@@ -1,0 +1,142 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+dry report:
+Dry run of seq.yaml (no commands run)
+
+task build (sequence[1])
+  ■ Error (dm.reference.missing_document)
+  ┃ the prompt file does not exist
+  ┃
+  ┃ prompt: ./missing-step.md
+  ┃ resolved to missing-step.md (relative to seq.yaml)
+  ┃ failure: no-match
+  ┃
+  ┃ seq.yaml:6:13
+  ┃ 6 │     prompt: ./missing-step.md
+  ┃   │             ^
+  ┃
+  ┃ hint: create missing-step.md before a real run, or correct the `prompt:`
+  ┃ reference
+
+  ℹ not checked: provider, inputs (the prompt file could not be read)
+
+plan uses Goose model default (provider default)
+
+Dry run found 1 error and 0 warnings; 2 checks not run. Previewed 1 of 2 tasks.
+
+
+dry preview:
+Write a plan.
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/seq.yaml",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "dm.reference.missing_document",
+      "severity": "error",
+      "message": "the prompt file does not exist",
+      "source": {
+        "file": "[ROOT]/cwd/seq.yaml",
+        "line": 6,
+        "column": 13,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "reason": "file not found",
+      "construct": "prompt:",
+      "reference": "./missing-step.md",
+      "failure": "no-match",
+      "included_via": [],
+      "base": "[ROOT]/cwd/seq.yaml",
+      "resolved": "[ROOT]/cwd/missing-step.md",
+      "hint": "create missing-step.md before a real run, or correct the `prompt:` reference",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "build",
+          "property": "sequence[1].prompt"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (the prompt file could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "the prompt file does not exist",
+          "source": {
+            "file": "[ROOT]/cwd/seq.yaml",
+            "line": 6,
+            "column": 13,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "build",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (the prompt file could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "the prompt file does not exist",
+          "source": {
+            "file": "[ROOT]/cwd/seq.yaml",
+            "line": 6,
+            "column": 13,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "build",
+          "property": "sequence[1]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 2
+  },
+  "models": [
+    {
+      "task": "plan",
+      "provider": "goose",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

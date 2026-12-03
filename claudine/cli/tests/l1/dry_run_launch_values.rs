@@ -999,7 +999,12 @@ mod raw_hints {
         let run = command(&real, &[]).args(args).env("CLAUDINE_TEST_DIAGNOSTIC_SNAPSHOT", &snapshot).output().unwrap();
         let stderr = flat(&String::from_utf8_lossy(&run.stderr));
         assert_eq!((run.status.code(), launches(&real)), (Some(1), 0), "{stderr}");
-        assert!(stderr.contains(says), "`{says}`:\n{stderr}");
+        if let Some((property, message)) = says.strip_prefix('/').and_then(|says| says.split_once(": ")) {
+            assert!(stderr.contains(&format!("property: /{property}")), "`{property}`:\n{stderr}");
+            assert!(stderr.contains(message), "`{message}`:\n{stderr}");
+        } else {
+            assert!(stderr.contains(says), "`{says}`:\n{stderr}");
+        }
         if let Some(live) = live {
             let selected: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
             assert_eq!(selected["code"], live, "{stderr}");

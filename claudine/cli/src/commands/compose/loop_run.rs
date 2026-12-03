@@ -6,6 +6,7 @@
 //! warning helpers are shared by both compose entrypoints.
 
 use claudine::composition::TriggerFindings;
+use claudine::composition::report_diagnostics::{composition_warning_diagnostics, trigger_warning_diagnostic};
 use darkmatter::markdown::compose::ComposeWarning;
 
 use super::interrupt::USER_INTERRUPT_EXIT_CODE;
@@ -27,12 +28,12 @@ pub(crate) fn record_prep_substage(
     }
 }
 
-/// Emits non-fatal Darkmatter compose warnings to stderr, unless `--silent` is set.
+/// Emits non-fatal Darkmatter compose warnings to stderr as log entries,
+/// unless `--silent` is set.
 ///
-/// A warning backed by a finding or a tolerated failure is shown as `md`
-/// shows it ([`ComposeWarning::terminal_markup`]), with its authored position
-/// and hint. A tolerated file-reference failure keeps its stable
-/// `failure: <class>` row. Skipped schema triggers are shown through the
+/// Each warning is the record `md` and a dry run report for it
+/// ([`composition_warning_diagnostics`]), with its authored position, source
+/// line, and hint. Skipped schema triggers are shown through the
 /// invocation's `trigger_findings` record instead ([`emit_trigger_warnings`]),
 /// so a loop iteration, retry, or proxy target that discovers the same
 /// trigger again never repeats its warning.
@@ -46,32 +47,17 @@ pub(crate) fn emit_compose_warnings(
     if silent {
         return;
     }
-    for warning in warnings.iter().filter(|warning| warning.invalid_trigger_source().is_none()) {
-        let markup = warning.terminal_markup(Some(crate::request::snapshot().request_dir()), false);
-        // `line_number` counts the body a stage was rewriting, so a warning
-        // that carries its own authored position does not show it.
-        let mut message = match warning.line_number {
-            Some(line) if markup == warning.message => format!("[{}] line {line}: {markup}", warning.stage),
-            _ => format!("[{}] {markup}", warning.stage),
-        };
-        if let Some(failure) = warning.resolution_failure {
-            message = format!(
-                "{message}\nfailure: {}",
-                darkmatter::markdown::errors::resolution_failure_name(failure)
-            );
-        }
-        crate::log::warn(&message);
-    }
+    crate::output::error_walker::emit_document_entries(&composition_warning_diagnostics(warnings));
 }
 
 /// Emits the skipped schema triggers this invocation has not shown yet, each
-/// as one warning naming the trigger and why it was skipped; unless
+/// as one warning entry naming the trigger and why it was skipped; unless
 /// `--silent` is set, which still marks them shown.
 pub(crate) fn emit_trigger_warnings(trigger_findings: &TriggerFindings, silent: bool) {
-    for warning in trigger_findings.take_undelivered() {
-        if !silent {
-            crate::log::warn(&format!("[schema_validation] {}", warning.message));
-        }
+    let undelivered = trigger_findings.take_undelivered();
+    if !silent {
+        let records: Vec<_> = undelivered.iter().map(trigger_warning_diagnostic).collect();
+        crate::output::error_walker::emit_document_entries(&records);
     }
 }
 

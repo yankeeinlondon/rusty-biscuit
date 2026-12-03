@@ -244,8 +244,10 @@ fn level1_review_router_partial_decline_and_cancel_stop_before_initialize() {
         };
         session.write_all(if multiple { b"\x1b" } else { b"n" }).unwrap();
         session.flush().unwrap();
-        let error = wait_for_marker(&mut session, "no existing file matched reference", Duration::from_secs(10));
+        let error = read_for(&mut session, Duration::from_secs(10));
         let plain = common::strip_ansi(&(transcript + &error));
+        assert!(plain.contains("■ Error (composition.schema_validation)"), "{plain}");
+        assert!(common::report_words(&plain).contains("no existing file matched reference"), "{plain}");
         assert!(!plain.contains("lifecycle evaluation error"), "{plain}");
         assert!(!fixture.home().join("provider-prompt").exists(), "{plain}");
     }

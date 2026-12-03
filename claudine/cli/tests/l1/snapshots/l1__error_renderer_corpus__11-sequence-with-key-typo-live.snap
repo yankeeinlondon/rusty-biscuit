@@ -1,0 +1,22 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: "normalize(&stderr, &fixture)"
+---
+ℹ Sequence: 1 step(s)
+ℹ Starting pre-flight checks
+ℹ Preflight: shell commands approved for all 1 step(s) in the sequence
+ℹ [1/1] starting write
+⤫ step 1/1 failed
+■ Error (dm.schema.missing_required)
+┃ "topic" is a required property
+┃
+┃ property: topic
+┃
+┃ write.md:2:1
+┃ 2 │ agent: goose
+┃   │ ^
+┃
+┃ hint: correct the frontmatter so it satisfies the declared `$schema` (or
+┃ baseline schema)
+
+⤫ Sequence finished: 0 succeeded, 1 failed

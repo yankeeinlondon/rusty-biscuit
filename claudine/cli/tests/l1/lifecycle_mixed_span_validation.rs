@@ -83,7 +83,7 @@ fn assert_rejected(run: &Run, path: &str) {
         path.trim_end_matches(".text").replace('[', ".").replace(']', "").replace('.', "/")
     );
     let by_parser = collapsed.contains("invalid lifecycle action") && collapsed.contains(&format!("`{path}`"));
-    let by_schema = collapsed.contains("malformed template") && collapsed.contains(&format!("`{pointer}`"));
+    let by_schema = collapsed.contains("malformed template") && collapsed.contains(&format!("property: {pointer}"));
     assert!(by_parser || by_schema, "neither `{path}` nor `{pointer}` was rejected: {collapsed}");
 }
 

@@ -104,7 +104,7 @@ impl RouteOutcome {
         let blocks = lines
             .windows(2)
             .filter(|pair| {
-                pair[0].trim_start().starts_with('\u{292B}')
+                (pair[0].trim_start().starts_with("■ Error (") || pair[0].trim_start().starts_with('\u{292B}'))
                     && pair[1].trim_start().starts_with('\u{2503}')
             })
             .count();
@@ -376,13 +376,13 @@ Body
     assert!(
         outcome
             .stderr_plain
-            .contains("CompositionError: Unresolvable file reference")
+            .contains("■ Error (composition.invalid_file_reference)")
             && outcome
                 .stderr_plain
-                .contains("Cannot resolve `no/such/target.md`")
+                .contains("cannot resolve `no/such/target.md`")
             && outcome
                 .stderr_plain
-                .contains("path resolution failed for \"no/such/target.md\"")
+                .contains("path resolution failed")
             && outcome.stderr_plain.contains("target does not exist"),
         "the terminal-proxy route must retain the shared typed diagnostic \
          code, original reference, and resolution cause; stderr:\n{}",

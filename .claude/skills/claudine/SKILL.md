@@ -1130,6 +1130,40 @@ its refusal. The `test-fixtures` seam `CLAUDINE_TEST_DRY_RUN_TERMINAL`
 `lib/src/composition/sequence/preflight/tests/check_tree.rs`, fixtures
 `cli/tests/fixtures/check/`.
 
+**Document report projection and delivery.** `composition::report_diagnostics`
+(`failure.rs`, `warning.rs`) builds the same Darkmatter finding records for
+real document commands and dry-run collection. `ReportContext` carries facts
+the caller already proved: document, task trail, authored source/excerpt,
+related declaration, and supplied prompt source. Mapping follows presentation
+wrappers and prefers a typed Darkmatter cause's specific records; it does not
+change `select_effective_diagnostic`, handler `err.*`, check ordering, filters,
+or data envelopes. Missing inputs and prompt failures stay Claudine-owned;
+optional drops use `composition.optional_dropped`. `authored_value_site`
+uses a preparation's already-loaded source, never a render-time read.
+
+`cli/src/output/error_walker.rs::emit_document_failure` owns real
+`compose`/`inline-compose`/`sequence` document delivery. It draws
+`DiagnosticEntry` through `emit_document_entries` using
+`log::stderr_terminal`; an already-emitted context preserves the typed cause
+and suppresses the outer duplicate. Early lifecycle evaluation failures use
+the same entries before `failure`/`finalize`, and their existing emitted
+wrapper survives. Warnings from `composition_warning_diagnostics`,
+`trigger_warning_diagnostic`, and `dropped_optional_diagnostic` use the same
+helper, respecting existing `--silent`, ordering, and trigger-once behavior.
+Provider/runtime, model-required and interactive-session controls,
+configuration, usage, approval, and standalone-wrapper failures keep their
+own blocks. Source-aware enrichment uses
+`CompositionError::enrich_supplied_frontmatter_from_source` (or
+`enrich_frontmatter`): `FrontmatterExcerpt` retains the document identity and
+per-property primary lines established during capture. Raw-text capture alone
+cannot prove the document of a prompt-property error. Existing wrappers keep
+their original source when another document enriches the error. The mapper
+never attaches a wrapper's retained line to a different typed source file.
+Entries show one retained authored source
+line with a caret only for a proven column, not the former frontmatter
+appendix. Supplied/inserted/transformed positions borrow no document excerpt;
+`display` metadata remains outside serialization and finding identity.
+
 **Real-run preflight report.** A real `claudine sequence` that fails before
 `start` (`root.started` false in `wrap/sequence/mod.rs::execute_sequence`)
 keeps its typed error and wraps it, at that one point, as
@@ -1139,7 +1173,7 @@ over the caller's values plus every runtime write; errors and warnings only)
 finds anything. The wrapper is `Semantic` and every facet, `Display`, severity,
 `variant`, and `diagnostic_source` come from `render::checked_diagnostic(cause)`
 (the cause's own selection), so `err.*`, snapshots, and `finalize` see exactly
-the old failure; `error_walker::try_render_block_report` prints the report once
+the old failure; `error_walker::emit_document_failure` prints the report once
 in place of the block (`render_preflight_report`, last line "The run stopped
 at: …", left out when an entry's message already is the cause's or its suffix
 after `…: `; the same `render_human` entries as the dry run). Entries must say

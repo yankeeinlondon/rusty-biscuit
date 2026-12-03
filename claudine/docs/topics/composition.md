@@ -841,12 +841,9 @@ frontmatter keys are available to inspect.
 
 The diagnostic identifies the resolved document (OSC8-linked when supported),
 names both `prompt` and `sequence`, points to `claudine sequence`, and notes the
-upcoming `sections` feature. Like every frontmatter-rooted composition error, it
-appends a focused, syntax-highlighted excerpt of the frontmatter, here around
-the `prompt` and `sequence` keys (see
-[Frontmatter YAML blocks in errors](#frontmatter-yaml-blocks-in-errors)).
-When stderr is not a TTY the excerpt is withheld to avoid exposing frontmatter,
-and there is no flag to reveal it.
+upcoming `sections` feature. It uses the shared document entry and shows an
+authored source line only when its location is proved; see
+[Document diagnostics](#document-diagnostics-and-source-excerpts).
 
 ### Where a sequence's rows come from
 
@@ -918,116 +915,68 @@ handles leg failures and does not relax interpolation validation. The enforcemen
 [Frontmatter Interpolation](../../../darkmatter/docs/inline/fm-interpolation.md)
 and [Frontmatter Shell Expansion](../../../darkmatter/docs/inline/fm-shell-expansion.md).
 
-## Frontmatter YAML blocks in errors
+## Document diagnostics and source excerpts
 
-A composition error rooted in a prompt file's YAML frontmatter appends a
-**focused excerpt** of that frontmatter: only the lines the error involves,
-each with 3 lines of context above and below, plus the header lines that
-enclose it (a `$schema:` parent, or the `- …` line that opens a union arm).
-The selected lines share one YAML panel. Its gutter shows the original source
-numbers and uses a `⋮` row for each gap. The involved lines are highlighted.
-
-For example, `claudine compose prompts/clarify.md spec=fix` fails on the
-caller input `/spec`. `spec` is not a frontmatter key; it is declared in the
-first `$schema` union arm, so the excerpt focuses that declaration:
+`compose`, `inline-compose`, and `sequence` show document failures and
+warnings as entries on stderr. The same finding uses the same entry in a
+real run and a dry run, while the dry run keeps its document or task headings,
+grouped `not checked` lines, and summary. For example, an unclosed expression
+in a prompt produces:
 
 ```text
- 2 │ description: |-
- 3 │     Runs an interactive session to clarify the passed in spec or design file.
- 4 │ $schema:
- 5 │     - spec: file(required; match(**/*spec*.md); eager) -> pass in a …   ← highlighted
- 6 │       doc: file
- 7 │     - design: file(required; match(**/*design*.md)) -> pass in a …
- 8 │       doc: file
+■ Error (dm.expression.parse_failure)
+┃ interpolation of `upper(name` failed: parse error: Expected ')', found
+┃ '<EOF>' at position 10
+┃
+┃ doc.md:5:7
+┃ 5 │ Hello {{ upper(name }}.
+┃   │       ^
+┃
+┃ hint: review the expression and the values it references
 ```
 
-What each error focuses on:
+An entry shows its recorded severity and code, message, evidence, location,
+and hint. A known authored location can include one numbered source line and
+a caret at a proven column. A known line without a column shows the line
+alone. The line comes from source already retained by the run; rendering
+never reopens the file. Paths and source text are literal text, and a proven
+location is linked when stderr supports hyperlinks. Colors and width follow
+stderr; a pipe, `--plain`, or `NO_COLOR` uses the same layout without styling.
 
-| Error | Focus |
-|---|---|
-| Lifecycle guards, `proxy.with`/`set` shape errors, `InvalidFileReference`, the prompt/agent/model/interactive/hash type errors, `SchemaLoad` | the named property path (authored lifecycle paths such as `initialize[0].then[1].set` resolve; a sequence task's `tasks[0].…` path matches its unique authored suffix) |
-| `SchemaValidation`, `MissingProperties`, `UnresolvedFileReference`, `UnsupportedInteractiveSchema` | every named property, both where the frontmatter sets it and where `$schema` declares it: under an inline `$schema` mapping, or in **every** arm of a `$schema` union |
-| `SchemaParse` | the offending `$schema.<property>` line (a grammar span advances into a multi-line value), else the `$schema:` line |
-| `FrontmatterParse` | the line the YAML parser reported; for a near-miss `----` fence, the fence line |
-| Inline-compose / sequence mismatch | the `prompt` and `sequence` keys |
-| Whole-value interpolation failure | its receiving key |
-| `ShellExpansionFailed` | the frontmatter key a `$(…)` came from; a body or shell-block command gets no excerpt |
+A caller's setter, a task's `with:`, an inserted construct, or a position known
+only in transformed text gets no excerpt of the document line it replaced.
+An unavailable source line does not hide the location. These entries replace
+the wider frontmatter appendix on document-command failures; legacy library
+`BlockError` rendering remains available to callers.
 
-**Nothing locatable, no excerpt.** When nothing the error names can be found in
-the frontmatter (a missing `prompt`, an `agent` that came from the command line,
-a body-rooted compose failure, a YAML error with no location), the excerpt is
-omitted. The diagnostic text already names the path, and a whole-block dump
-adds noise. The whole block renders only when the focused regions already
-cover every line between its delimiters. A block that uses YAML anchors,
-aliases, or merge keys (`&`, `*`, `<<`) is never sliced, because a partial
-slice can hide what an alias expands to: it is shown whole when the regions
-cover it, and omitted otherwise.
+The report code is separate from the typed failure a lifecycle handler
+receives. For example, a wrapped expression failure can show
+`dm.expression.parse_failure` while `err.code` keeps its existing Claudine
+code. Match the typed code in `when:`, never the terminal message. See
+[Error architecture](error-architecture.md#findings-one-record-for-a-report)
+for the mapping and an example selector.
 
-```mermaid
-flowchart TD
-    E[frontmatter-rooted error] --> F{focus: property, schema property, or line}
-    F -->|none for this error| X[no excerpt]
-    F --> L{located in the frontmatter?}
-    L -->|no| X
-    L -->|yes| W[±3 lines + enclosing headers, merged into regions]
-    W --> U{anchors / aliases and regions miss a line?}
-    U -->|yes| X
-    U -->|no| R[one YAML panel with a ⋮ row for each gap]
-    R --> T{stderr is a TTY?}
-    T -->|no| H[withheld]
-    T -->|yes| A[appended after the diagnostic]
-```
-
-The excerpt is **TTY-gated**: it is rendered only when stderr is a TTY, and
-withheld in piped / `NO_COLOR` / CI output so frontmatter is never exposed into
-logs — unless `FORCE_COLOR=1` overrides the gate. At `ColorDepth::None`,
-`report_block_error` strips escapes for every variant, and `CodeBlock` draws
-one plain fence containing the selected lines and gap markers. Capture happens at the render boundary —
-after all control-flow handling — so the wrapper never interferes with
-upstream decisions; the CLI error walker (`output::error_walker`) renders the
-deepest typed diagnostic and appends the excerpt after it
-(`excerpt.render_appendix`).
-
-**Mechanism.** `composition::FrontmatterExcerpt` (module `frontmatter_excerpt`)
-resolves the error's property paths to source lines, and `biscuit-terminal`'s
-`SourceContext::focused_line_regions` selects the windows and enclosing headers
-(the width is the constant `EXCERPT_CONTEXT_LINES`, with no configuration
-surface). Darkmatter's `CodeBlock::render_terminal_excerpt` renders the
-selected regions together.
-`CompositionError::enrich_frontmatter(source, stderr_is_tty)` wraps a
-frontmatter-rooted error in the transparent
-`CompositionError::WithFrontmatter { inner, excerpt }` variant at the render
-boundary, so upstream variant matching is unaffected, and leaves the error
-unwrapped when nothing is locatable.
+Usage errors, application configuration failures, provider runtime failures,
+provider model requirements, interactive-session restrictions, approval
+prompts, progress, and lifecycle-authored messages keep their own output. A provider failure that names a prompt is still a provider failure.
 
 ## Prepare-time warnings
 
 Unknown expression functions and unknown `ctx.*` references detected during
-prepare emit non-fatal did-you-mean warnings to stderr, suppressed by `--silent`.
-String literals and code fences do not trigger the `ctx.*` diagnostic because it
-is parsed from the interpolation AST, not a raw text scan.
+prepare emit non-fatal did-you-mean warning entries to stderr, suppressed by
+`--silent`. String literals and code fences do not trigger the `ctx.*`
+diagnostic because it is parsed from the interpolation AST, not a raw text
+scan.
 
 A failure the document tolerates, such as a missing `::file` target under
-`ignore_invalid: true`, is a warning from `compose` and `inline-compose` that
-says where the failure is and how to fix it:
+`ignore_invalid: true`, is a warning entry that retains the reference,
+resolution evidence, and remedy. The real run can continue and launch the
+provider; a dry run retains its warning verdict and starts nothing.
 
-```text
-warning: [transclusion] file not found in `::file`
-::file ./clip.md
-resolved to clip.md
-at doc.md:6:1
-hint: create clip.md, or correct the `::file` reference
-failure: no-match
-```
-
-`--dry-run` reports the same finding for `compose`, `inline-compose`, and
-`sequence`.
-
-A schema trigger skipped as invalid is reported the same way: one
-`warning: [schema_validation] ignoring invalid schema trigger <path>: <reason>`
-row per trigger, once per invocation even though loops, retries, and repeated
-schema checks discover it again, and also suppressed by `--silent`. See
-[When a trigger is invalid](schemas.md#when-a-trigger-is-invalid).
+A schema trigger skipped as invalid is one `dm.schema.invalid_trigger`
+warning entry per trigger, once per invocation even though loops, retries,
+and repeated schema checks discover it again. It is also suppressed by
+`--silent`. See [When a trigger is invalid](schemas.md#when-a-trigger-is-invalid).
 
 ## Provider Selection
 
@@ -1432,7 +1381,7 @@ each kind of task.
 
 ### Output and exit status
 
-- **stderr**: the report, one block per document or task, ending with a
+- **stderr**: the report, with finding entries grouped by document or task, ending with a
   summary such as `Dry run found 1 error and 0 warnings; 1 check not run.
   Previewed 1 of 1 task.`
 - **stdout**: each composed preview, the prompt the provider would receive.
@@ -1544,8 +1493,8 @@ The rules:
   contributes nothing to the effective schema; the valid triggers still
   apply. Claudine records it before the authored `$schema` resolves, so every
   preliminary check and the launch carry it, and prints one
-  `warning: [schema_validation] ignoring invalid schema trigger …` row per
-  trigger per invocation, before an unrelated error if the launch then fails.
+  `dm.schema.invalid_trigger` warning entry per trigger per invocation,
+  before an unrelated error if the launch then fails.
   It is never a composition error. A `$schema` naming a trigger file still
   fails (see
   [When a trigger is invalid](schemas.md#when-a-trigger-is-invalid)).
@@ -1694,7 +1643,7 @@ A setter (`count=abc`), a sequence task's `with:`, a `proxy.with:` or
 `retry.with:`, or a lifecycle `set` replaces the value the document writes. A failure about that
 value names who supplied it, never the line it replaced: a dry-run row gives
 the file alone (or the task's `with:` value where it is written), and the
-live error block shows no excerpt of the document's line.
+live entry shows no excerpt of the document's line.
 
 ```text
 $ claudine compose review.md count=abc --dry-run --json
@@ -1723,11 +1672,17 @@ For each property declared in `$schema`, claudine routes the validation outcome 
 | Present but invalid    | hard `SchemaValidation` abort (no prompt, no recovery)              | the value is dropped from the prompt context with a warning, and composition retries once |
 
 The drop-and-retry for invalid optionals is automatic, and each drop prints a
-warning naming the value and why it failed:
+warning entry naming the value and why it failed:
 
 ```text
-warning: dropped optional schema property `topic` (from frontmatter, at pre-validation): "missing" is not one of "a"
+■ Warning (composition.optional_dropped)
+┃ dropped optional schema property `topic` (from frontmatter, at pre-validation): "missing" is not one of "a"
+┃
+┃ hint: give `topic` a value its schema accepts, or remove it
 ```
+
+When the run has an authored location, it also shows that location and its
+retained source line.
 
 When a setter or a task's `with:` supplied the invalid value, only that value
 is reported (`from override`), without a document line; the value the document

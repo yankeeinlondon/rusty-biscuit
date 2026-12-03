@@ -314,7 +314,7 @@ fn a_file_still_missing_after_initialize_blocks_once_without_launching() {
 
     assert!(!success, "a missing include after initialize must fail:\n{output}");
     assert_eq!(
-        output.matches("File not found").count(),
+        output.matches("■ Error (dm.reference.missing_transclusion)").count(),
         1,
         "the typed missing-file diagnostic renders exactly once:\n{output}"
     );
@@ -342,7 +342,7 @@ fn a_document_without_initialize_still_fails_eagerly_on_a_missing_include() {
 
     assert!(!success, "{output}");
     assert!(
-        output.contains("TransclusionError") && output.contains(&format!("File not found: {GENERATED}")),
+        output.contains("■ Error (dm.reference.missing_transclusion)") && output.contains(GENERATED),
         "the eager boundary keeps its typed diagnostic:\n{output}"
     );
     assert!(
@@ -521,7 +521,7 @@ mod early_catch_shells_cannot_run_or_enable_another_catch_shell {
             if yolo { args.push("-y"); }
             let (success, output) = staged.run(&args);
             assert!(!success, "{trigger}, yolo={yolo}: {output}");
-            assert!(output.contains("shell commands are forbidden"), "{trigger}: {output}");
+            assert!(common::report_words(&output).contains("shell commands are forbidden"), "{trigger}: {output}");
             for event in ["blocked", "failure", "finalize"] {
                 assert!(!staged.fixture.workspace_path().join(format!("{event}-shell")).exists(), "{trigger}: {output}");
                 assert!(staged.events().iter().filter(|value| *value == event).count() <= 1, "catch repeated: {output}");
@@ -569,7 +569,7 @@ fn the_reviewed_early_catch_shell_trigger_is_refused_on_every_entry_path() {
 
             let case = format!("{entry}, looping={looping}, yolo={yolo}");
             assert!(!success, "{case}: {output}");
-            assert_eq!(output.matches("shell commands are forbidden").count(), 2, "{case}: {output}");
+            assert_eq!(common::report_words(&output).matches("shell commands are forbidden").count(), 2, "{case}: {output}");
             assert!(!blocked.exists() && !finalize.exists(), "{case}: a catch shell ran:\n{output}");
             assert_eq!(staged.events(), ["blocked", "finalize"], "{case}: {output}");
             assert!(!staged.prompt.exists(), "{case}: provider launched:\n{output}");

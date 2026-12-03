@@ -30,7 +30,7 @@ fn run(fixture: &CliProcessFixture, flags: &[&str]) -> Run {
 }
 
 fn prose(text: &str) -> String {
-    text.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ")
+    crate::common::without_excerpts(text).replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A scratch repository with one untracked file and a sequence that stages

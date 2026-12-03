@@ -1074,6 +1074,15 @@ to any error path must satisfy, and the guards that check them (`just test`,
    `code → disposition` stays 1:1; if two failures need different dispositions
    they are different codes.
 
+Document-command terminal reports use
+`composition::report_diagnostics::{failure_diagnostics, composition_warning_diagnostics}`
+and Darkmatter's `DiagnosticEntry`, separately from the typed identity the
+rules above preserve. Reuse that mapping for real and dry paths rather than
+building another message or renderer. The CLI's `emit_document_failure`
+keeps an already-emitted marker around the original error; early evaluation
+failures must still precede failure/finalize output. Retain the loaded source
+for single-line display excerpts, and never reopen a file to render one.
+
 **Adding an exception.** Both allowlists (`cli/tests/l1/error_guards/*.toml`) key on
 an enclosing **symbol** and require a `tag` and a substantive `reason`.
 `retained` is permanent; any other tag is burn-down debt a follow-up spec closes.

@@ -234,7 +234,7 @@ impl Capture {
     fn has_status_block(&self) -> bool {
         let lines: Vec<&str> = self.frame.plain.lines().collect();
         lines.windows(2).any(|pair| {
-            pair[0].trim_start().starts_with(ERROR_GLYPH)
+            (pair[0].trim_start().starts_with("■ Error (") || pair[0].trim_start().starts_with(ERROR_GLYPH))
                 && pair[1].trim_start().starts_with(BODY_GUTTER)
         })
     }
@@ -260,7 +260,7 @@ impl Capture {
         let blocks = lines
             .windows(2)
             .filter(|pair| {
-                pair[0].trim_start().starts_with(ERROR_GLYPH)
+                (pair[0].trim_start().starts_with("■ Error (") || pair[0].trim_start().starts_with(ERROR_GLYPH))
                     && pair[1].trim_start().starts_with(BODY_GUTTER)
             })
             .count();
@@ -826,7 +826,7 @@ fn level2_proxy_routes_share_identity_across_routes_in_tmux() {
         // reaches the adopted-document read — its old `failed to load Markdown`
         // stage is gone.
         assert!(
-            capture.frame.plain.contains("Unresolvable file reference"),
+            capture.frame.plain.contains("■ Error (composition.invalid_file_reference)"),
             "proxy route `{name}` must fail AT resolution with the shared \
              `Unresolvable file reference` headline.\nplain:\n{}",
             capture.frame.plain
@@ -878,13 +878,13 @@ fn level2_proxy_routes_share_identity_across_routes_in_tmux() {
     let init_plain = normalize_wrapped_block(&init.frame.plain);
     let term_plain = normalize_wrapped_block(&term.frame.plain);
     assert!(
-        init_plain.contains("initialize event of"),
+        init_plain.contains("initialize[*].proxy"),
         "the initialize route must render its structured event label separately \
          from the property path.\nplain:\n{}",
         init.frame.plain
     );
     assert!(
-        term_plain.contains("failure event of"),
+        term_plain.contains("failure[*].proxy"),
         "the terminal route must render its structured event label separately \
          from the property path.\nplain:\n{}",
         term.frame.plain
@@ -921,7 +921,7 @@ fn level2_composition_source_lookup_renders_status_block_in_tmux() {
         capture.frame.plain
     );
     capture.assert_contains(
-        "CompositionError: Unresolvable file reference",
+        "■ Error (composition.invalid_file_reference)",
         "the block must identify the typed resolution failure",
     );
     capture.assert_contains(
@@ -929,12 +929,12 @@ fn level2_composition_source_lookup_renders_status_block_in_tmux() {
         "the block must name the document that could not be found",
     );
     capture.assert_contains(
-        "Tried:",
-        "the block must preserve the attempted-candidate evidence",
+        "failure: no-match",
+        "the entry states the resolution failure class",
     );
     capture.assert_contains(
-        "absolute:",
-        "the block must identify the absolute candidate strategy",
+        "no-such-document.md",
+        "the entry names the unresolved input",
     );
     assert!(
         !capture.frame.plain.contains("No files matched"),

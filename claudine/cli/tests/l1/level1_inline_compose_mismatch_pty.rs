@@ -1,24 +1,9 @@
-//! L1 PTY / real-terminal capture tests for the inline-compose / sequence
-//! mismatch diagnostic.
+//! L1 PTY capture of inline-compose's sequence-mismatch entry.
 //!
-//! These prove the real `claudine` binary, with stderr attached to a PTY,
-//! (a) takes the TTY branch and emits the authored YAML as a CodeBlock, and
-//! (b) renders the styled diagnostic and the OSC 8 document link.
-//!
-//! Each test spawns the real `claudine` binary with stderr attached to a PTY so
-//! `std::io::stderr().is_terminal()` is true (TTY branch) and forces an
-//! optimistic color terminal (`FORCE_COLOR=1`) so the SGR + OSC 8 pipeline runs
-//! at full fidelity. `#![cfg(unix)]` is the only exclusion, because `expectrl`'s
-//! `OsSession` is Unix-only; on a selected platform
-//! `expect_level!(Level::L1, pty_available(), …)` **fails** when the PTY is
-//! missing rather than skipping, since Level 1 is the mandatory suite where a
-//! skip is indistinguishable from a pass.
-//!
-//! Exact YAML line-ending fidelity (LF vs CRLF, delimiter exclusion) is proved
-//! precisely by the unit capture/render tests in
-//! `claudine/lib/src/composition/error.rs` and `…/composition/mismatch.rs`; a
-//! PTY rewrites `\n` to `\r\n` on output, so these tests assert per-line
-//! verbatim fragments rather than the exact multi-line payload.
+//! The real binary draws a styled entry and an OSC 8 document link on stderr.
+//! This conflict involves multiple properties and proves no primary line, so
+//! it shows the file without an authored excerpt or a full YAML appendix.
+//! Unix-only `expectrl` supplies the PTY; `expect_level!` fails if it is absent.
 
 use expectrl::Session;
 use expectrl::session::OsSession;
@@ -91,14 +76,12 @@ fn run_mismatch_under_pty() -> (String, std::path::PathBuf) {
     let transcript = read_all_available(&mut session, Duration::from_secs(5));
     let _ = session.flush();
 
-    // `canonicalize` mirrors `render_file_link`, which canonicalizes the path
-    // before building the OSC 8 target.
     let canonical = md_file.canonicalize().unwrap_or(md_file);
     (transcript, canonical)
 }
 
 #[test]
-fn level1_pty_mismatch_takes_tty_branch_with_yaml_block() {
+fn level1_pty_mismatch_draws_an_entry_without_an_unproven_yaml_excerpt() {
     expect_level!(Level::L1, pty_available(), "PTY (/dev/ptmx)");
     let (transcript, _doc) = run_mismatch_under_pty();
 
@@ -107,36 +90,14 @@ fn level1_pty_mismatch_takes_tty_branch_with_yaml_block() {
         "inline-compose on a mismatch must produce a non-empty transcript",
     );
 
-    // CodeBlock highlighting wraps YAML tokens in SGR escapes; assert content on
-    // the ANSI-stripped transcript. The raw SGR/OSC 8 pipeline is proved by the
-    // companion test. A PTY also rewrites `\n` to `\r\n`, so normalize that too.
     let plain = strip_ansi(&transcript).replace('\r', "");
-
-    assert!(
-        plain.contains("claudine sequence"),
-        "diagnostic must direct the user to `claudine sequence`; transcript: {transcript:?}",
-    );
-    assert!(
-        !plain.contains("withheld"),
-        "TTY output must NOT claim the YAML was withheld; transcript: {transcript:?}",
-    );
-
-    // The TTY branch renders the authored frontmatter as a YAML CodeBlock. Per
-    // the WezTerm/PTY SGR caveat, assert per-line content fragments (anchors,
-    // ordering, block scalar) on the stripped transcript rather than the exact
-    // multi-line payload.
-    for fragment in [
-        "leading comment",
-        "sequence:",
-        "name: Hello",
-        "name: Goodbye",
-        "prompt:",
-        "alias:",
-    ] {
-        assert!(
-            plain.contains(fragment),
-            "YAML block fragment `{fragment}` missing; transcript: {transcript:?}",
-        );
+    assert_eq!(plain.matches("■ Error (composition.inline_sequence_mismatch)").count(), 1, "{transcript:?}");
+    assert!(plain.contains("doc.md"), "the proven document: {transcript:?}");
+    assert!(plain.contains("both `prompt` and `sequence`"), "{transcript:?}");
+    assert!(plain.contains("claudine sequence"), "{transcript:?}");
+    assert!(!plain.contains('│'), "multiple focused properties prove no primary excerpt: {transcript:?}");
+    for fragment in ["leading comment", "name: Hello", "name: Goodbye", "alias:"] {
+        assert!(!plain.contains(fragment), "the full YAML appendix is gone: {transcript:?}");
     }
 }
 
@@ -145,9 +106,6 @@ fn level1_pty_mismatch_emits_sgr_and_osc8_link() {
     expect_level!(Level::L1, pty_available(), "PTY (/dev/ptmx)");
     let (transcript, doc) = run_mismatch_under_pty();
 
-    // Styling fired: the status block border and inline `<cyan>` tags emit SGR
-    // escapes. A bare CSI introducer proves the styled pipeline ran rather than
-    // degrading to plain text.
     assert!(
         transcript.contains("\x1b["),
         "transcript must contain at least one SGR/CSI escape; transcript: {transcript:?}",

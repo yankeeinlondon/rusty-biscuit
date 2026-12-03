@@ -152,7 +152,7 @@ fn assert_prompt_failure_names_the_prompt(name: &str, prompt: &str) {
     // The run's header names `prompt` too; the failure itself must name it
     // (`unwrapped` removed the spaces).
     assert!(
-        flat.contains("doc.md(frontmatter`prompt`)") || flat.contains("Origin:frontmatter.prompt"),
+        flat.contains("doc.md(frontmatter`prompt`)") || flat.contains("Origin:frontmatter.prompt") || flat.contains("atfrontmatter.prompt"),
         "the failure names the prompt property:\n{stderr}"
     );
     assert!(!stderr.contains("unknown"), "no unknown source:\n{stderr}");

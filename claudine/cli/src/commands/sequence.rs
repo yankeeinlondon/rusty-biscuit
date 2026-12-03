@@ -385,7 +385,7 @@ fn run_sequence_inner(
     if refused_prompt.is_some() {
         dropped_optionals.retain(|drop| drop.property != "prompt");
     }
-    emit_dropped_optional_warnings(&dropped_optionals);
+    emit_dropped_optional_warnings(&dropped_optionals, &authored_source.resolved_path, Some(&authored_source));
     // Composition reads the document without its `$state`/`template:` and its
     // inline containers' declarations; the plan is filled from the document
     // as authored. Every later re-read sheds them too

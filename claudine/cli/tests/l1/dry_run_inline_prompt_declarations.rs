@@ -291,7 +291,7 @@ fn direct_inline_sequence_mismatch_takes_priority_over_prompt_type() {
     assert!(rows[0]["message"].as_str().unwrap().contains("configured as a sequence"), "{report:#}");
     assert!(rows[0]["hint"].as_str().is_some_and(|hint| hint.contains("claudine sequence")), "{report:#}");
     located(rows[0], "doc.md", Some(4), Some(11));
-    live_refused(&fixture, "inline-compose", "doc.md", "inline-compose on a sequence");
+    live_refused(&fixture, "inline-compose", "doc.md", "■ Error (composition.inline_sequence_mismatch)");
 }
 
 #[test]

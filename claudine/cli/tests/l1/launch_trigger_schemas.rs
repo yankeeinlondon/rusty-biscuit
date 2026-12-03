@@ -129,7 +129,7 @@ fn goose_prompt(argv: &[String]) -> &str {
 
 fn assert_schema_rejection(run: &Run, needles: &[&str], what: &str) {
     assert_eq!(run.code, Some(1), "{what} exits 1:\n{}", run.stderr);
-    assert!(run.stderr.contains("schema validation"), "{what} renders the schema verdict:\n{}", run.stderr);
+    assert!((run.stderr.contains("■ Error (dm.schema.") || run.stderr.contains("■ Error (composition.schema_validation)")), "{what} renders the schema verdict:\n{}", run.stderr);
     for needle in needles {
         assert!(run.stderr.contains(needle), "{what} names `{needle}`:\n{}", run.stderr);
     }
@@ -300,10 +300,10 @@ fn authored_property_case(supplied: bool) {
     let result = run(&fixture, "compose", &doc, setters);
     if supplied {
         assert_schema_rejection(&result, &["/timeout"], "the supplied run");
-        assert!(!result.stderr.contains("missing properties"), "{}", result.stderr);
+        assert!(!result.stderr.contains("composition.missing_properties"), "{}", result.stderr);
     } else {
         assert_eq!(result.code, Some(1), "{}", result.stderr);
-        assert!(result.stderr.contains("missing properties"), "{}", result.stderr);
+        assert!(result.stderr.contains("composition.missing_properties"), "{}", result.stderr);
         assert!(result.stderr.contains("`topic`"), "{}", result.stderr);
     }
     assert!(!marker.exists(), "the rejected run launches no provider");
@@ -338,7 +338,7 @@ fn inline_compose_deferral_does_not_suspend_the_payload() {
     let result = run(&fixture, "inline-compose", &doc, &[]);
 
     assert_schema_rejection(&result, &["/model"], "inline-compose");
-    assert!(!result.stderr.contains("missing properties"), "{}", result.stderr);
+    assert!(!result.stderr.contains("composition.missing_properties"), "{}", result.stderr);
     assert!(!marker.exists(), "{}", result.stderr);
 }
 
@@ -354,7 +354,7 @@ fn inline_compose_rejects_a_missing_required_eager_property() {
     let result = run(&fixture, "inline-compose", &doc, &[]);
 
     assert_eq!(result.code, Some(1), "{}", result.stderr);
-    assert!(result.stderr.contains("missing properties"), "{}", result.stderr);
+    assert!(result.stderr.contains("composition.missing_properties"), "{}", result.stderr);
     assert!(result.stderr.contains("`topic`"), "{}", result.stderr);
     assert!(!marker.exists(), "{}", result.stderr);
 }
@@ -593,7 +593,7 @@ fn sequence_trigger_case(valid: bool) {
         assert_eq!(launch_recorder::launches(&launches).len(), 1, "{}", result.stderr);
     } else {
         assert_eq!(result.code, Some(1), "{}", result.stderr);
-        assert!(result.stderr.contains("/sequence"), "{}", result.stderr);
+        assert!(result.stderr.contains("composition.sequence_shape") && result.stderr.contains("`sequence:`"), "{}", result.stderr);
         assert!(launch_recorder::launches(&launches).is_empty(), "the malformed sequence launches nothing:\n{}", result.stderr);
     }
 }
@@ -869,13 +869,12 @@ fn cwd_entries(fixture: &CliProcessFixture) -> Vec<String> {
 /// other raising `start` expression (exit 1, nothing launched).
 fn assert_binding_failure(run: &Run, site: &str, needles: &[&str], what: &str) {
     assert_eq!(run.code, Some(1), "{what} exits 1:\n{}", run.stderr);
-    assert!(run.stderr.contains("lifecycle evaluation error"), "{what}:\n{}", run.stderr);
+    assert!(run.stderr.contains("■ Error (dm.expression."), "{what}:\n{}", run.stderr);
     assert!(run.stderr.contains(&format!("in `{site}`")), "{what} names `{site}`:\n{}", run.stderr);
-    assert!(run.stderr.contains("crashed expression"), "{what}:\n{}", run.stderr);
     for needle in needles {
         assert!(run.stderr.contains(needle), "{what} names `{needle}`:\n{}", run.stderr);
     }
-    assert!(!run.stderr.contains("schema validation"), "{what} passed the launch verdict:\n{}", run.stderr);
+    assert!(!(run.stderr.contains("■ Error (dm.schema.") || run.stderr.contains("■ Error (composition.schema_validation)")), "{what} passed the launch verdict:\n{}", run.stderr);
 }
 
 const DEFERRED_SCALAR: &str = "start:\n    - ensure_file: \"{{ target }}\"\n";

@@ -9,6 +9,8 @@ task ask (sequence[0])
   ┃ `agent: claude` is step data (read as `seq.agent`), not the task's provider
   ┃
   ┃ seq.yaml:3:5
+  ┃ 3 │     agent: claude
+  ┃   │     ^
   ┃
   ┃ hint: to choose the provider, set `agent:` in the task's `with:` or provide
   ┃ a fallback in `default-values:`

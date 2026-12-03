@@ -9,6 +9,8 @@ task review (sequence[0])
   ┃ `compose:` cannot run `./notes.md`: it is an inline-compose document
   ┃
   ┃ seq.yaml:4:14
+  ┃ 4 │     compose: ./notes.md
+  ┃   │              ^
   ┃
   ┃ hint: Run it with `inline-compose:`, or `prompt:` to dispatch by class.
 

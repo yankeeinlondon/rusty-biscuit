@@ -481,3 +481,6 @@ mod sequence_deep_cancelled;
 
 mod research_sequence_artifacts;
 mod yaml_serializer_guard;
+
+#[cfg(feature = "test-fixtures")]
+mod error_renderer_corpus;

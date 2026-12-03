@@ -78,7 +78,7 @@ fn compose_failure(fixture: &CliProcessFixture, launch: &Path, reference: &str) 
         .ambient_context(launch)
         .build()
         // A wide terminal keeps each search root on one line.
-        .env("COLUMNS", "500")
+        .env("TERM_WIDTH", "500")
         .args(["compose", reference])
         .write_stdin("")
         .assert()
@@ -360,9 +360,9 @@ fn magic_miss_lists_ordered_search_roots_instead_of_joined_candidates() {
         stderr.contains("`prompts/missing.md` was not found under any directory an `@` reference searches:"),
         "{stderr}"
     );
-    // Every joined candidate would repeat the payload, so a single occurrence
-    // also proves none (such as `…/prompts/prompts/missing.md`) is listed.
-    assert_eq!(stderr.matches("prompts/missing.md").count(), 1, "{stderr}");
+    // The message names the authored reference and the note names its payload;
+    // the searched roots never join another copy onto their paths.
+    assert_eq!(stderr.matches("prompts/missing.md").count(), 2, "{stderr}");
     for label in ["Tried:", "magic:", "repository:", "home:", "Cannot resolve"] {
         assert!(!stderr.contains(label), "`{label}` leaked into the `@` miss: {stderr}");
     }
@@ -444,9 +444,8 @@ fn absolute_and_bare_misses_keep_their_existing_reports() {
     let (fixture, launch) = stage("prompt-tiers-other-miss", true);
     let absolute = fixture.home().join("missing.md");
     let stderr = compose_failure(&fixture, &launch, absolute.to_str().unwrap());
-    assert!(stderr.contains("Cannot resolve `"), "{stderr}");
-    assert!(stderr.contains("Tried:"), "{stderr}");
-    assert!(stderr.contains("- absolute: `"), "{stderr}");
+    assert!(stderr.contains("■ Error (composition.invalid_file_reference)"), "{stderr}");
+    assert!(stderr.contains("tried: absolute: `"), "{stderr}");
     assert!(!stderr.contains("an `@` reference searches"), "{stderr}");
 
     // A bare miss still reaches the non-interactive autocomplete gate.

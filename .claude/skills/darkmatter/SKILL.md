@@ -549,9 +549,11 @@ top-level region was excluded and no other authored body text remains.
 `ComposeWarning::from_finding` delegates terminal details to the same finding
 the data report uses. `md compose` and `md render` show warnings as log
 entries (`DiagnosticEntry`, see `errors.md`) built from
-`report_diagnostics::warning_diagnostics`; `terminal_markup` (location via
-`finding_details`, plus the hint) remains for Claudine's real-run warnings.
-Text-only and legacy warnings keep their prepared terminal message.
+`report_diagnostics::warning_diagnostics`; Claudine's real and dry document
+commands reuse those records through `composition::report_diagnostics`.
+`terminal_markup` (location via `finding_details`, plus the hint) remains a
+legacy caller API. Text-only and legacy warnings keep their prepared terminal
+message.
 `EmptyBodyCause::classify_composed` uses that document-local proof and the
 section evidence from `ComposeReport`. Prospective checks distinguish unread
 transclusions from known exclusions. A generic rendered-empty hint suggests
@@ -638,7 +640,9 @@ render tree and its layout helpers (`LinkStyle`, `rows_table`, `PathDisplay`,
 glyph-row tree, still used for Markdown/HTML); on a terminal every finding is
 a `findings::DiagnosticEntry` log entry. `FindingReport::render_human` draws
 entries under bold subject headings and keeps the grouped not-checked rows and
-tally; `ReferencePresentation::render_terminal` draws entries under the
+tally; Claudine's `composition::report_diagnostics` maps its real and dry
+document-command findings to these same entries without changing typed
+lifecycle selection. `ReferencePresentation::render_terminal` draws entries under the
 inclusion group headings, with `ReferenceRecords::Standalone` (default) or
 `Compose` choosing the record (`ValidationReportView::with_records`).
 Excerpts, display notes, and CLI routing (`document_failure_records`,

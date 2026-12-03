@@ -1,0 +1,454 @@
+use std::path::{Path, PathBuf};
+
+use darkmatter::findings::{DiagnosticExcerpt, DiagnosticSource, Severity, Trail};
+use darkmatter::markdown::MarkdownError;
+use darkmatter::markdown::compose::expression::ExpressionError;
+use simplified_schema::{ValidationProblem, ValidationProblemCode};
+use simplified_schema::yaml_documents::locating_problem;
+
+use super::*;
+use crate::composition::{
+    CompositionError, DroppedOptional, DroppedOptionalSource, DroppedOptionalStage, FrontmatterExcerpt,
+    MissingProperty, SequenceMissingPropertiesEntry, SequenceMissingSubject, SequenceSite,
+};
+
+fn document() -> PathBuf {
+    PathBuf::from("/work/doc.md")
+}
+
+fn parse_failure() -> MarkdownError {
+    MarkdownError::Interpolation {
+        key: None,
+        expression: "upper(name".to_string(),
+        source: Box::new(darkmatter::markdown::SourceRef::Effective {
+            rendered: "upper(name".to_string(),
+            origin_key: None,
+        }),
+        cause: Box::new(ExpressionError::Parse("Expected ')'".to_string())),
+    }
+}
+
+fn missing(name: &str, label: Option<&str>) -> MissingProperty {
+    MissingProperty {
+        name: name.to_string(),
+        type_label: label.map(str::to_string),
+        description: None,
+        interactive_shape: None,
+    }
+}
+
+#[test]
+fn a_transparent_wrapper_reports_the_failure_it_presents() {
+    let inner = CompositionError::PromptPropertyWrongType("number".into());
+    let wrapped = CompositionError::WithFrontmatter {
+        inner: Box::new(CompositionError::PromptPropertyWrongType("number".into())),
+        excerpt: FrontmatterExcerpt::capture_line("---\nprompt: 3\n---\n", 2, false).expect("an excerpt of line 2"),
+    };
+    let path = document();
+    let context = ReportContext::for_document(Some(&path));
+    let direct = failure_diagnostics(&inner, &context);
+    let presented = failure_diagnostics(&wrapped, &context);
+
+    assert_eq!(presented[0].code, direct[0].code);
+    assert_eq!(presented[0].message, direct[0].message);
+    assert_eq!(presented[0].hint, direct[0].hint);
+    let [record] = presented.as_slice() else { panic!("one record: {presented:?}") };
+    assert_eq!(record.code, ValidationProblemCode::TypeMismatch.diagnostic_code());
+    assert_eq!(record.actual_type.as_deref(), Some("number"));
+    assert_eq!(record.source, Some(DiagnosticSource { line: Some(2), ..DiagnosticSource::file_only(Some(path.clone())) }));
+    assert_eq!(record.excerpt().map(DiagnosticExcerpt::text), Some("prompt: 3"));
+    assert_eq!(record.hint.as_deref(), Some("write a string such as `prompt: Review this draft.`"));
+}
+
+#[test]
+fn a_typed_wrapper_of_a_darkmatter_failure_reports_darkmatters_record() {
+    let error = CompositionError::ComposeFailed(parse_failure());
+    let path = document();
+    let trail = Trail::host("task", "write", "sequence[0]");
+    let records = failure_diagnostics(&error, &ReportContext::for_document(Some(&path)).with_trail(trail.clone()));
+
+    let [record] = records.as_slice() else { panic!("one record: {records:?}") };
+    assert_eq!(record.code, "dm.expression.parse_failure", "Darkmatter's specific code, not Claudine's");
+    assert_eq!(record.severity, Severity::Error);
+    assert!(record.message.contains("upper(name"), "{}", record.message);
+    assert_eq!(record.trail, trail, "the caller's task context is kept");
+    assert_eq!(record.source.as_ref().and_then(|source| source.file.as_deref()), Some(path.as_path()));
+}
+
+#[test]
+fn a_multi_problem_schema_failure_is_one_record_per_problem_in_order() {
+    let problem = |path: &str, code: ValidationProblemCode, message: &str| ValidationProblem {
+        code,
+        hint: Some(format!("fix {path}")),
+        message: message.to_string(),
+        ..locating_problem(&[path.trim_start_matches('/').to_string()])
+    };
+    let error = CompositionError::SchemaValidation {
+        source_path: document(),
+        message: "frontmatter did not satisfy the schema".into(),
+        problems: vec!["/count".into(), "/topic".into()],
+        violations: vec![
+            problem("/count", ValidationProblemCode::TypeMismatch, "\"abc\" is not of type \"number\""),
+            problem("/topic", ValidationProblemCode::MissingRequired, "`topic` is required"),
+        ],
+        failures: Vec::new(),
+    };
+    let records = failure_diagnostics(&error, &ReportContext::default());
+
+    let summary: Vec<_> = records.iter().map(|record| (record.code.as_str(), record.message.as_str(), record.hint.as_deref())).collect();
+    assert_eq!(
+        summary,
+        [
+            ("dm.schema.type_mismatch", "\"abc\" is not of type \"number\"", Some("fix /count")),
+            ("dm.schema.missing_required", "`topic` is required", Some("fix /topic")),
+        ]
+    );
+    assert_eq!(records[0].display.notes, ["property: /count"]);
+    assert_eq!(records[1].display.notes, ["property: /topic"]);
+    for record in &records {
+        assert_eq!(record.source, Some(DiagnosticSource::file_only(Some(document()))), "the validator's positions count the frontmatter, not the document");
+    }
+}
+
+#[test]
+fn a_raw_schema_missing_input_is_named_by_its_pointer_without_type() {
+    let error = CompositionError::MissingProperties {
+        source_path: document(),
+        missing: Vec::new(),
+        frontmatter_description: None,
+        pointer_paths: vec!["/topic".into(), "/owner/name".into()],
+    };
+    let records = failure_diagnostics(&error, &ReportContext::default());
+
+    let messages: Vec<_> = records.iter().map(|record| record.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "`topic` is required and has no value; a non-interactive run fails here",
+            "`owner.name` is required and has no value; a non-interactive run fails here",
+        ]
+    );
+    assert!(records.iter().all(|record| record.code == MISSING_INPUT && record.severity == Severity::Error));
+    assert_eq!(records[0].hint.as_deref(), Some("pass `topic=<value>` after the file, or give it a default"));
+}
+
+#[test]
+fn a_typed_missing_input_matches_the_dry_runs_record_for_the_same_facts() {
+    let property = missing("topic", Some("string"));
+    let live = failure_diagnostics(
+        &CompositionError::MissingProperties {
+            source_path: document(),
+            missing: vec![property.clone()],
+            frontmatter_description: None,
+            pointer_paths: Vec::new(),
+        },
+        &ReportContext::default(),
+    );
+    let dry = missing_property_diagnostic(&property, Severity::Error, &document(), missing_input_hint("topic"));
+    assert_eq!(live, [dry]);
+    assert_eq!(live[0].message, "`topic` (string) is required and has no value; a non-interactive run fails here");
+}
+
+#[test]
+fn a_sequence_missing_input_keeps_owner_order() {
+    let error = CompositionError::SequenceMissingProperties {
+        failures: vec![
+            SequenceMissingPropertiesEntry {
+                subject: SequenceMissingSubject::Step { number: 1, name: "write".into() },
+                source_path: PathBuf::from("/work/write.md"),
+                missing: vec![missing("topic", Some("string"))],
+                frontmatter_description: None,
+                pointer_paths: Vec::new(),
+            },
+            SequenceMissingPropertiesEntry {
+                subject: SequenceMissingSubject::Document { property: String::new() },
+                source_path: PathBuf::from("/work/seq.yaml"),
+                missing: vec![missing("owner", None)],
+                frontmatter_description: None,
+                pointer_paths: Vec::new(),
+            },
+        ],
+        failure_count: 2,
+        site: Box::new(SequenceSite::unlocated()),
+    };
+    let records = failure_diagnostics(&error, &ReportContext::default());
+    let files: Vec<_> = records.iter().filter_map(|record| record.source.as_ref()?.file.clone()).collect();
+    assert_eq!(files, [PathBuf::from("/work/write.md"), PathBuf::from("/work/seq.yaml")]);
+}
+
+#[test]
+fn a_supplied_prompt_value_names_its_supplier_and_shows_no_excerpt_of_the_document() {
+    let path = document();
+    let supplier = DiagnosticSource::file_only(Some(PathBuf::from("/work/seq.yaml")));
+    let authored = DiagnosticSource::at(Some(path.clone()), 2, 9);
+    let context = ReportContext {
+        supplied: Some(supplier.clone()),
+        ..ReportContext::for_document(Some(&path)).with_source(
+            Some(authored.clone()),
+            Some(DiagnosticExcerpt::of_line(Some(path.clone()), "prompt: 3", 2, Some(9), Some(8))),
+        )
+    };
+    let records = failure_diagnostics(&CompositionError::PromptPropertyWrongType("number".into()), &context);
+    let [record] = records.as_slice() else { panic!("one record: {records:?}") };
+    assert_eq!(record.source, Some(supplier));
+    assert!(record.excerpt().is_none(), "the document's line holds the displaced value");
+
+    // The document's own value is located at its token, with its line.
+    let context = ReportContext { supplied: None, ..context };
+    let records = failure_diagnostics(&CompositionError::PromptPropertyWrongType("number".into()), &context);
+    assert_eq!(records[0].source, Some(authored));
+    assert_eq!(records[0].excerpt().map(DiagnosticExcerpt::text), Some("prompt: 3"));
+}
+
+#[test]
+fn an_untyped_failure_is_a_defect_and_a_typed_one_keeps_its_claudine_code() {
+    #[derive(Debug)]
+    struct Untyped;
+    impl std::fmt::Display for Untyped {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("boom")
+        }
+    }
+    impl std::error::Error for Untyped {}
+    let untyped = Untyped;
+    let records = failure_diagnostics(&untyped, &ReportContext::default());
+    assert_eq!(records[0].code, INTERNAL_BUG);
+    assert_eq!(records[0].hint.as_deref(), Some(BUG_HINT));
+
+    let typed = CompositionError::FileNotFound("missing.md".into());
+    let records = failure_diagnostics(&typed, &ReportContext::default());
+    assert_eq!(records[0].code, "composition.invalid_file_reference");
+}
+
+#[test]
+fn a_dropped_value_is_located_only_when_the_document_wrote_it() {
+    let path = document();
+    let mut drop = DroppedOptional {
+        property: "count".into(),
+        source: DroppedOptionalSource::Frontmatter,
+        stage: DroppedOptionalStage::PreValidation,
+        reason: "\"abc\" is not of type \"number\"".into(),
+    };
+    let authored = DiagnosticSource::at(Some(path.clone()), 5, 8);
+    let excerpt = DiagnosticExcerpt::of_line(Some(path.clone()), "count: abc", 5, Some(8), Some(7));
+    let record = dropped_optional_diagnostic(&path, &drop, Some((authored.clone(), Some(excerpt.clone()))));
+    assert_eq!(record.code, OPTIONAL_DROPPED);
+    assert_eq!(record.severity, Severity::Warning);
+    assert_eq!(record.source, Some(authored.clone()));
+    assert_eq!(record.excerpt().map(DiagnosticExcerpt::text), Some("count: abc"));
+    assert_eq!(record.hint.as_deref(), Some("give `count` a value its schema accepts, or remove it"));
+
+    drop.source = DroppedOptionalSource::Override;
+    let record = dropped_optional_diagnostic(&path, &drop, Some((authored, Some(excerpt))));
+    assert_eq!(record.source, Some(DiagnosticSource::file_only(Some(path.clone()))));
+    assert!(record.excerpt().is_none());
+    assert_eq!(Path::new("/work/doc.md"), path);
+}
+
+#[test]
+fn a_retained_schema_parse_line_is_shown_without_inventing_a_column() {
+    let path = document();
+    let source = "---\n$schema:\n    spec: file(required, match(**/*spec*.md))\nspec: x\n---\nPlan.\n";
+    let error = CompositionError::SchemaParse {
+        source_path: path.clone(),
+        property: Some("spec".into()),
+        message: "expected a semicolon".into(),
+        span: Some(13..14),
+    }.enrich_frontmatter_text(source, false);
+    let records = failure_diagnostics(&error, &ReportContext::default());
+    assert_eq!(records[0].source, Some(DiagnosticSource { line: Some(3), ..DiagnosticSource::file_only(Some(path)) }));
+    assert_eq!(records[0].excerpt().map(DiagnosticExcerpt::text), Some("    spec: file(required, match(**/*spec*.md))"));
+}
+
+#[test]
+fn the_shared_warning_projection_keeps_the_message_hint_and_empty_control() {
+    use darkmatter::findings::Diagnostic;
+    use darkmatter::markdown::compose::ComposeWarning;
+    use simplified_schema::triggers::TriggerSource;
+    let trigger_path = PathBuf::from("/work/trigger.yaml");
+    let trigger = crate::composition::TriggerWarning {
+        source: TriggerSource::File(trigger_path.clone()),
+        message: "trigger schema is malformed".into(),
+    };
+    let finding = trigger_warning_diagnostic(&trigger);
+    assert_eq!(finding.code, darkmatter::markdown::schemas::SCHEMA_INVALID_TRIGGER_CODE);
+    assert_eq!(finding.severity, Severity::Warning);
+    assert_eq!(finding.source, Some(DiagnosticSource::file_only(Some(trigger_path))));
+    assert_eq!(finding.hint.as_deref(), Some(TRIGGER_WARNING_HINT));
+
+    let warning = Diagnostic::actionable("dm.expression.undeclared_property", Severity::Warning, "`nmae` is undeclared", "use `name`");
+    let warnings = [ComposeWarning::from_finding("expression", warning.clone())];
+    let records = composition_warning_diagnostics(&warnings);
+    assert_eq!(records, [warning]);
+    assert!(composition_warning_diagnostics(&[]).is_empty());
+}
+
+#[test]
+fn a_provider_advisory_keeps_its_code_and_authored_task_address() {
+    use crate::composition::sequence::preflight::providers::AgentAdvisory;
+    let path = document();
+    for advisory in [AgentAdvisory::ConditionalSet, AgentAdvisory::UnverifiableTarget] {
+        let record = agent_advisory_diagnostic(advisory, &path, "sequence[0]");
+        assert_eq!(record.code, advisory.code());
+        assert_eq!(record.severity, Severity::Warning);
+        assert_eq!(record.message, advisory.message());
+        assert_eq!(record.hint.as_deref(), Some("Supply an agent in the caller or target document."));
+        assert_eq!(record.detail.unwrap()["property"], "sequence[0]");
+        assert!(record.source.is_none(), "the preflight task address does not prove a source position");
+    }
+}
+
+#[test]
+fn report_mapping_uses_the_retained_authored_line_after_the_file_is_removed() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("doc.md");
+    let source = "---\nprompt: 3\n---\nBody.\n";
+    std::fs::write(&path, source).unwrap();
+    let error = CompositionError::PromptPropertyWrongType("number".into())
+        .enrich_frontmatter_text(source, false);
+    std::fs::remove_file(&path).unwrap();
+    let records = failure_diagnostics(&error, &ReportContext::for_document(Some(&path)));
+    assert_eq!(records[0].source.as_ref().and_then(|source| source.line), Some(2));
+    assert_eq!(records[0].excerpt().map(DiagnosticExcerpt::text), Some("prompt: 3"));
+}
+
+#[test]
+fn a_drop_locates_native_and_quoted_authored_values_without_opening_a_file() {
+    for (name, source, line, column, text) in [
+        ("doc.md", "---\ncount: abc\n---\nBody.\n", 2, 8, "count: abc"),
+        ("doc.md", "---\ncount: \"abc\"\n---\nBody.\n", 2, 8, "count: \"abc\""),
+        ("doc.yaml", "count: abc\n", 1, 8, "count: abc"),
+        ("doc.yaml", "count: \"abc\"\n", 1, 8, "count: \"abc\""),
+    ] {
+        let path = PathBuf::from("/unopened").join(name);
+        let document = crate::composition::ResolvedCompositionSource {
+            original_ref: name.into(), resolved_path: path.clone(),
+            original_text: source.into(), markdown: source.to_string().into(),
+        };
+        let (location, excerpt) = authored_value_site(&document, "count").unwrap();
+        assert_eq!(location, DiagnosticSource::at(Some(path), line, column));
+        assert_eq!(excerpt.as_ref().map(DiagnosticExcerpt::text), Some(text));
+        assert!(authored_value_site(&document, "missing").is_none());
+    }
+}
+
+#[test]
+fn document_classification_keeps_provider_and_execution_controls_on_their_own_output() {
+    use crate::composition::SessionInteractivitySource;
+    let path = document();
+    for error in [
+        CompositionError::ModelRequired { provider: "Codex".into(), env_vars: Vec::new(), provider_origin: None },
+        CompositionError::InteractiveTimeoutConflict {
+            source_kind: SessionInteractivitySource::InteractiveFlag, flag: "--timeout",
+            interactive_origin: None, timeout_origin: None,
+        },
+        CompositionError::InlineInteractiveUnsupported {
+            provider: "Codex".into(), source_kind: SessionInteractivitySource::InteractiveFlag, origin: None,
+        },
+        CompositionError::InlineGuardMissing { source_path: path },
+    ] {
+        assert!(!is_document_failure(&error), "{error:?}");
+    }
+    assert!(is_document_failure(&CompositionError::PromptPropertyWrongType("number".into())));
+    assert!(is_document_failure(&CompositionError::SequenceStepNameMissing {
+        index: 0, site: Box::new(SequenceSite::unlocated()),
+    }));
+}
+
+#[test]
+fn a_live_reference_failure_keeps_its_typed_document_remedy_and_resolution_evidence() {
+    use crate::composition::FileReferenceContext;
+    use crate::harness::{HarnessError, PathResolutionFailure};
+    let path = document();
+    let error = CompositionError::InvalidFileReference {
+        context: Box::new(FileReferenceContext {
+            source_path: path.clone(), event: Some("initialize".into()),
+            property: "initialize[0].proxy".into(), reference: "./nope.md".into(),
+            hint: "A `proxy` target must name an existing Markdown document.".into(),
+        }),
+        source: HarnessError::PathResolutionFailed {
+            raw: "./nope.md".into(), failure: PathResolutionFailure::TargetMissing,
+            source_path: Some(path.clone()), resolved: Some(path.with_file_name("nope.md")), resolution: None,
+        },
+    }.enrich_frontmatter_text("---\ninitialize:\n  - proxy: ./nope.md\n---\nBody.\n", false);
+    let records = failure_diagnostics(&error, &ReportContext::default());
+    let [record] = records.as_slice() else { panic!("one reference failure: {records:?}") };
+    assert_eq!(record.code, "composition.invalid_file_reference");
+    assert_eq!(record.source.as_ref().and_then(|source| source.file.as_deref()), Some(path.as_path()));
+    assert_eq!(record.source.as_ref().and_then(|source| source.line), Some(3));
+    assert_eq!(record.excerpt().map(DiagnosticExcerpt::text), Some("  - proxy: ./nope.md"));
+    assert_eq!(record.hint.as_deref(), Some("A `proxy` target must name an existing Markdown document."));
+    assert!(record.display.notes.iter().any(|note| note.contains("initialize[0].proxy") && note.contains("initialize")));
+    assert!(record.display.notes.iter().any(|note| note == "failure: no-match"));
+
+    let dry = typed_failure_diagnostic(&error, &ReportContext::default());
+    assert!(dry.source.is_none(), "the passive caller still supplies its own located source");
+    assert!(dry.hint.is_none(), "a terminal fallback must not change the published passive record");
+}
+
+#[test]
+fn an_unreadable_prompt_keeps_its_file_location_without_an_excerpt() {
+    let path = document();
+    let records = failure_diagnostics(&CompositionError::FileNotFound(path.display().to_string()), &ReportContext::default());
+    assert_eq!(records[0].code, "composition.invalid_file_reference");
+    assert_eq!(records[0].source, Some(DiagnosticSource::file_only(Some(path))));
+    assert!(records[0].excerpt().is_none());
+}
+
+#[test]
+fn a_prompt_failure_uses_its_retained_source_identity_without_a_caller_context() {
+    let source = crate::composition::ResolvedCompositionSource {
+        original_ref: "doc.md".into(), resolved_path: document(),
+        original_text: "---\nprompt: [1, 2]\n---\nBody\n".into(),
+        markdown: "---\nprompt: [1, 2]\n---\nBody\n".to_string().into(),
+    };
+    let error = CompositionError::PromptPropertyWrongType("array".into()).enrich_frontmatter(&source, false);
+    let records = failure_diagnostics(&error, &ReportContext::default());
+    assert_eq!(records[0].source.as_ref().and_then(|source| source.file.as_ref()), Some(&document()));
+    assert_eq!(records[0].excerpt().map(DiagnosticExcerpt::text), Some("prompt: [1, 2]"));
+    let mut parent = source.clone();
+    parent.resolved_path = PathBuf::from("/work/parent.md");
+    let error = error.enrich_frontmatter(&parent, false);
+    let records = failure_diagnostics(&error, &ReportContext::default());
+    assert_eq!(records[0].source.as_ref().and_then(|source| source.file.as_ref()), Some(&document()), "parent enrichment cannot claim a child's retained line");
+}
+
+#[test]
+fn an_inline_sequence_mismatch_keeps_the_conflicting_properties_and_sections_guidance() {
+    let path = document();
+    let context = ReportContext::for_document(Some(&path));
+    let error = CompositionError::InlineComposeSequenceMismatch { source_path: path.clone() };
+    let records = failure_diagnostics(&error, &context);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].code, "composition.inline_sequence_mismatch");
+    assert!(records[0].display.notes[0].contains("both `prompt` and `sequence`"));
+    assert!(records[0].display.notes[1].contains("`sections`"));
+    let published = darkmatter::findings::Diagnostic::actionable(
+        "composition.inline_sequence_mismatch", Severity::Error,
+        "`inline-compose` cannot run a document configured as a sequence",
+        "run the document with `claudine sequence <file>`",
+    ).with_source(DiagnosticSource::file_only(Some(path)));
+    assert_eq!(serde_json::to_value(&records[0]).unwrap(), serde_json::to_value(published).unwrap());
+}
+
+#[test]
+fn a_childs_schema_failure_never_borrows_a_parent_documents_retained_line() {
+    let child = document();
+    let parent = crate::composition::ResolvedCompositionSource {
+        original_ref: "parent.md".into(), resolved_path: child.with_file_name("parent.md"),
+        original_text: "---\ntopic: parent\n---\nParent body\n".into(),
+        markdown: "---\ntopic: parent\n---\nParent body\n".to_string().into(),
+    };
+    let error = CompositionError::SchemaValidation {
+        source_path: child.clone(), message: "child is invalid".into(),
+        problems: vec!["/topic".into()],
+        violations: vec![ValidationProblem {
+            code: ValidationProblemCode::TypeMismatch, message: "topic must be a number".into(),
+            ..locating_problem(&["topic".to_string()])
+        }], failures: Vec::new(),
+    }.enrich_frontmatter(&parent, false);
+    let records = failure_diagnostics(&error, &ReportContext::default());
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].source, Some(DiagnosticSource::file_only(Some(child))));
+    assert!(records[0].excerpt().is_none(), "the parent authored different text: {:?}", records[0]);
+}

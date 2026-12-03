@@ -124,7 +124,7 @@ fn names_root(flat: &str, root: &str) -> bool {
 
 /// `text` without whitespace, so a phrase split across lines still matches.
 fn prose(text: &str) -> String {
-    text.split_whitespace().collect()
+    crate::common::without_excerpts(text).split_whitespace().collect()
 }
 
 /// A path as a single-quoted YAML scalar, so Windows backslashes are not
@@ -320,7 +320,7 @@ fn a_document_blocked_refusal_warns_beside_the_error_that_selected_it() {
 
     assert_eq!(output.status.code(), Some(1), "output was:\n{text}");
     assert!(prose(&text).contains("`blocked`actionfailed:"), "output was:\n{text}");
-    assert!(text.contains("Unresolvable file reference"), "the selecting error is still the run's; output was:\n{text}");
+    assert!(text.contains("■ Error (composition.invalid_file_reference)"), "the selecting error is still the run's; output was:\n{text}");
     staged.assert_refusal_reported(&text, &target);
 }
 

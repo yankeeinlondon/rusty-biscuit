@@ -1,0 +1,74 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+real entries:
+■ Warning (composition.optional_dropped)
+┃ dropped optional schema property `count` (from frontmatter, at pre-
+┃ validation): "abc" is not of type "number"
+┃
+┃ doc.md:5:8
+┃ 5 │ count: abc
+┃   │        ^
+┃
+┃ hint: give `count` a value its schema accepts, or remove it
+
+dry report:
+Dry run of doc.md (no commands run)
+
+doc.md
+  ■ Warning (composition.optional_dropped)
+  ┃ dropped optional schema property `count` (from frontmatter, at pre-
+  ┃ validation): "abc" is not of type "number"
+  ┃
+  ┃ doc.md:5:8
+  ┃ 5 │ count: abc
+  ┃   │        ^
+  ┃
+  ┃ hint: give `count` a value its schema accepts, or remove it
+
+doc.md uses Goose model default (provider default)
+
+Dry run found 0 errors and 1 warning; 0 checks not run. Previewed 1 of 1 task.
+
+
+dry preview:
+Write  paragraphs.
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "composition.optional_dropped",
+      "severity": "warning",
+      "message": "dropped optional schema property `count` (from frontmatter, at pre-validation): \"abc\" is not of type \"number\"",
+      "source": {
+        "file": "[ROOT]/cwd/doc.md",
+        "line": 5,
+        "column": 8,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "give `count` a value its schema accepts, or remove it"
+    }
+  ],
+  "summary": {
+    "errors": 0,
+    "warnings": 1,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "goose",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

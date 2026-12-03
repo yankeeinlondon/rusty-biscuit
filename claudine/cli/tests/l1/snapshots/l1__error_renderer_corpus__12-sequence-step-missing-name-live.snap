@@ -1,0 +1,16 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: "normalize(&stderr, &fixture)"
+---
+
+Sequence preflight found 1 error and 0 warnings; no task ran
+
+task step-1 (sequence[0])
+  ■ Error (composition.failed)
+  ┃ step 1 is missing its required `name` property
+  ┃
+  ┃ seq.yaml:3:5
+  ┃ 3 │   - prompt: ./plan.md
+  ┃   │     ^
+  ┃
+  ┃ hint: Add a `name:` to the step.

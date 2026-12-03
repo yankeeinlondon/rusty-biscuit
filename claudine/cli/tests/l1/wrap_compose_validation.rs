@@ -352,13 +352,13 @@ fn compose_initialize_when_evaluation_error_exits_non_zero() {
     );
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("evaluation error") && stderr.contains("initialize"),
+        stderr.contains("■ Error (dm.expression.unknown_function)") && stderr.contains("initialize"),
         "stderr must name the lifecycle evaluation error and the event; stderr was:\n{stderr}"
     );
     // Distinguishes a crashed guard from a clean `false` — the user must not
     // confuse a swallowed raise with a deliberately-skipped branch.
     assert!(
-        stderr.contains("crashed expression"),
+        stderr.contains("missing_root"),
         "stderr must distinguish a crashed guard from a clean false; stderr was:\n{stderr}"
     );
     // The provider was never launched: the composed body never reached stdout.
@@ -409,7 +409,7 @@ fn compose_initialize_error_with_failure_raise_surfaces_failure_evaluation_error
     );
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("evaluation error"),
+        stderr.contains("■ Error (dm.expression.unknown_function)"),
         "stderr must mention the lifecycle evaluation error; stderr was:\n{stderr}"
     );
     assert!(
@@ -419,7 +419,7 @@ fn compose_initialize_error_with_failure_raise_surfaces_failure_evaluation_error
     // The original `error(...)` reason alone must NOT be the only thing on
     // stderr — the catch-event raise replaces it as the surfaced error.
     assert!(
-        stderr.contains("crashed expression"),
+        stderr.contains("missing_root"),
         "stderr must distinguish the crashed guard from a clean false; stderr was:\n{stderr}"
     );
     // The provider was never launched: the composed body never reached stdout.
@@ -476,7 +476,7 @@ fn compose_success_when_evaluation_error_surfaces_before_finalize_marker() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
 
     // The styled evaluation-error block names the event and the surface.
-    let eval_offset = stderr.find("evaluation error").unwrap_or_else(|| {
+    let eval_offset = stderr.find("■ Error (dm.expression.unknown_function)").unwrap_or_else(|| {
         panic!("stderr must carry the lifecycle evaluation error; stderr was:\n{stderr}")
     });
     let marker_offset = stderr.find("FINALIZE_MARKER_ZZZ").unwrap_or_else(|| {
@@ -493,7 +493,7 @@ fn compose_success_when_evaluation_error_surfaces_before_finalize_marker() {
 
     // Exactly one styled emission — the early emit suppresses the outer
     // renderer's duplicate.
-    let header_count = stderr.matches("lifecycle evaluation error").count();
+    let header_count = stderr.matches("■ Error (dm.expression.unknown_function)").count();
     assert_eq!(
         header_count, 1,
         "the lifecycle evaluation error must be emitted exactly once; got {header_count}; \

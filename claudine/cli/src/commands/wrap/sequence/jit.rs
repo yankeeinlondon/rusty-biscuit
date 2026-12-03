@@ -242,7 +242,7 @@ pub(super) fn compose_step_selecting(
         ctx.invocation.trigger_findings(),
         Some(&slot_session),
     )?;
-    emit_dropped_optional_warnings(&pre.dropped_optionals);
+    emit_dropped_optional_warnings(&pre.dropped_optionals, &source.resolved_path, Some(source));
     crate::commands::compose::emit_trigger_warnings(ctx.invocation.trigger_findings(), ctx.shared.silent);
     let step_source = pre.source;
     // Pre-validation may drop invalid optional keys; the rest keep their origin.
@@ -307,7 +307,7 @@ pub(super) fn compose_step_selecting(
     } else {
         composition::prepare_direct_with_schema(&step_source, prepare_options)?
     };
-    emit_dropped_optional_warnings(&prepared.dropped_optionals);
+    emit_dropped_optional_warnings(&prepared.dropped_optionals, &step_source.resolved_path, Some(&step_source));
 
     // Lifecycle preparation has its own mode settlement; share the invocation
     // cache while keeping document approvals fixed by the validation probe.

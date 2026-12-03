@@ -10,6 +10,8 @@ task find (sequence[0])
   ┃ provider
   ┃
   ┃ renderers/_fleet.yaml:5:7
+  ┃ 5 │       agent: opencode
+  ┃   │       ^
   ┃
   ┃ hint: to choose the provider, set `agent:` in the task's `with:` or provide
   ┃ a fallback in `default-values:`
@@ -19,6 +21,8 @@ task find (sequence[0])
   ┃ model
   ┃
   ┃ renderers/_fleet.yaml:6:7
+  ┃ 6 │       model: gemini/neon
+  ┃   │       ^
   ┃
   ┃ hint: to choose the model, set `model:` in the task's `with:` or provide a
   ┃ fallback in `default-values:`
@@ -46,6 +50,8 @@ task metadata (sequence[1])
   ┃ failure: no-match
   ┃
   ┃ renderers/_fleet.yaml:12:15
+  ┃ 12 │       prompt: ./_frontmatter.md
+  ┃    │               ^
   ┃
   ┃ hint: create renderers/_frontmatter.md before a real run, or correct the
   ┃ `prompt:` reference

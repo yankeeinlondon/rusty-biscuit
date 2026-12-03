@@ -298,7 +298,9 @@ the located copy, whichever came first.
   heading. The authored line comes from `Diagnostic::excerpt()`, display
   data that is never serialized and is dropped when the record's location
   changes (`set_location`); attach one with `with_excerpt` only from text
-  that proved the location.
+  that proved the location. A host holding that source can fill missing
+  report excerpts with `FindingReport::filling_excerpts`, whose callback
+  returns a `DiagnosticExcerpt`; this does not change serialized data.
 - To diagnose an empty body, pass the authored body, rendered body, and
   its `ComposeReport` to `EmptyBodyCause::classify_composed`. The report
   proves whether false conditions account for the entire result. For a

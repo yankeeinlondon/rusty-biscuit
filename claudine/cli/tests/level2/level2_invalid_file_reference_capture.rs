@@ -276,34 +276,11 @@ fn level2_invalid_file_reference_renders_headline_excerpt_and_osc8_link_in_tmux(
         frame.plain
     );
 
-    // Focused excerpt: assert the FOCUSED nature, not merely that the bare words
-    // appear. The YAML excerpt renders each involved key as a `key:` line, so
-    // `spec:` and `iteration:` (with the trailing colon) prove the focused
-    // excerpt LINES are present — distinct from the bare-key scope sentence,
-    // which has no colon. `spec:` is the referenced sibling; `iteration:` is the
-    // receiving key.
-    for needle in ["spec:", "iteration:"] {
-        assert!(
-            frame.plain.contains(needle),
-            "invalid-file-reference report missing focused excerpt line {needle:?}.\nplain:\n{}",
-            frame.plain
-        );
-    }
-
-    // The unrelated `agent` key MUST be excluded from the focused excerpt. The
-    // fixture has `agent: "codex"`, but the focused slice surfaces only the
-    // involved keys (`spec`/`iteration`). Assert on the literal `agent:` YAML
-    // line (the `key:` shape the gutter excerpt renders) rather than the bare
-    // word "agent", which can legitimately appear elsewhere (e.g. provider
-    // naming). The only way `agent:` reaches this report is the whole-block
-    // fallback excerpt — the report's scope sentence and body never emit a
-    // colon-suffixed `agent`, so asserting its absence over the captured frame
-    // is a precise, non-flaky check that the slice stayed focused.
-    assert!(
-        !frame.plain.contains("agent:"),
-        "focused excerpt leaked the unrelated `agent:` YAML line.\nplain:\n{}",
-        frame.plain
-    );
+    assert!(frame.plain.contains("■ Error (dm.expression.evaluation_failure)"), "{}", frame.plain);
+    assert!(frame.plain.contains("4 │ iteration:"), "the proven receiving line: {}", frame.plain);
+    assert!(frame.plain.contains("│             ^"), "the proven expression column: {}", frame.plain);
+    assert!(!frame.plain.contains("3 │ spec:"), "one authored line: {}", frame.plain);
+    assert!(!frame.plain.contains("agent:"), "unrelated source stays hidden: {}", frame.plain);
 
     // OSC8 hyperlink to the prompt file. macOS aliases `/var` to `/private/var`;
     // the binary embeds whichever spelling reaches it, so accept either form.
@@ -325,7 +302,7 @@ fn level2_invalid_file_reference_renders_headline_excerpt_and_osc8_link_in_tmux(
 
     assert_row_is_styled(
         &frame.raw,
-        "invalid file path",
+        "■ Error",
         "invalid-file-reference report",
     );
     assert!(
@@ -365,7 +342,7 @@ fn level2_invalid_file_reference_renders_did_you_mean_suggestion_in_tmux() {
 
     // The "Did you mean?" section header survives to the rendered pane.
     assert!(
-        frame.plain.contains("Did you mean?"),
+        frame.plain.contains("did you mean"),
         "expected the 'Did you mean?' suggestions section.\nplain:\n{}",
         frame.plain
     );
@@ -377,7 +354,7 @@ fn level2_invalid_file_reference_renders_did_you_mean_suggestion_in_tmux() {
         frame.plain
     );
 
-    assert_row_is_styled(&frame.raw, "invalid file path", "suggestion report");
+    assert_row_is_styled(&frame.raw, "■ Error", "suggestion report");
     assert!(
         !staged.launch_count.exists(),
         "invalid file reference should fail before provider launch"
@@ -418,7 +395,7 @@ fn level2_stale_directory_reference_renders_did_you_mean_in_tmux() {
 
     // The "Did you mean?" section header survives to the rendered pane.
     assert!(
-        frame.plain.contains("Did you mean?"),
+        frame.plain.contains("did you mean"),
         "expected the 'Did you mean?' suggestions section.\nplain:\n{}",
         frame.plain
     );
@@ -431,15 +408,15 @@ fn level2_stale_directory_reference_renders_did_you_mean_in_tmux() {
         frame.plain
     );
 
-    assert_row_is_styled(&frame.raw, "invalid file path", "suggestion report");
+    assert_row_is_styled(&frame.raw, "■ Error", "suggestion report");
     assert!(
         !staged.launch_count.exists(),
         "invalid file reference should fail before provider launch"
     );
 }
 
-/// Level 2 capture proving the focused excerpt surfaces the `$schema` structural
-/// parent when the document declares one (real-errors spec, lines 54/172): drives
+/// Level 2 capture proving the entry keeps the one proven receiving line
+/// when the document also declares a schema: drives
 /// `claudine compose` against a fixture whose top-level `iteration` interpolation
 /// fails (file reference) AND whose `$schema:` block types `spec`/`iteration`.
 /// Frontmatter interpolation runs before schema validation, so the file-reference
@@ -447,7 +424,7 @@ fn level2_stale_directory_reference_renders_did_you_mean_in_tmux() {
 /// the involved keys' `$schema`-nested paths and shows the `$schema:` parent.
 #[test]
 #[serial(level2_terminal)]
-fn level2_invalid_file_reference_excerpt_includes_schema_parent_in_tmux() {
+fn level2_invalid_file_reference_excerpt_keeps_only_proven_line_in_tmux() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
     let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");
@@ -467,19 +444,11 @@ fn level2_invalid_file_reference_excerpt_includes_schema_parent_in_tmux() {
         frame.plain
     );
 
-    // The focused excerpt surfaces the `$schema` structural parent plus the
-    // involved keys. `$schema:` proves the parent block is shown; `spec:` and
-    // `iteration:` are the involved keys (present both top-level and under the
-    // `$schema` parent — the excerpt unions whichever paths resolve).
-    for needle in ["$schema:", "spec:", "iteration:"] {
-        assert!(
-            frame.plain.contains(needle),
-            "focused excerpt missing {needle:?}.\nplain:\n{}",
-            frame.plain
-        );
-    }
+    assert!(frame.plain.contains("7 │ iteration:"), "{}", frame.plain);
+    assert!(frame.plain.contains("│             ^"), "{}", frame.plain);
+    assert!(!frame.plain.contains("$schema:"), "no multiline appendix: {}", frame.plain);
 
-    assert_row_is_styled(&frame.raw, "invalid file path", "schema-parent report");
+    assert_row_is_styled(&frame.raw, "■ Error", "schema-parent report");
     assert!(
         !staged.launch_count.exists(),
         "invalid file reference should fail before provider launch"

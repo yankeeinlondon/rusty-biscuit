@@ -26,7 +26,7 @@ A coded finding (`findings::Diagnostic`) that `md` shows on a terminal or
 in plain text is drawn as one log entry by `findings::DiagnosticEntry` (see
 "Log Entries" below). Typed errors that are not drawn from a record (library
 `Display`/`report_block_error`, `md schema validate`'s per-file rows that
-could not be checked, Claudine's real-run error boxes) are rendered through
+could not be checked, Claudine's standalone provider/runtime blocks) are rendered through
 the `BlockError` trait from `biscuit-terminal`. Every variant follows the
 structural rules below so that rendered errors are consistently rich,
 actionable, and visually reviewable. The author-facing layout is
@@ -190,9 +190,9 @@ not from `BlockError`s:
     `::code` only for a UTF-8 target, and the missing-target builder never
     asks to create a directory.
   - `md compose` and `md render` show these warnings as log entries from
-    `report_diagnostics::warning_diagnostics`; Claudine's real run still uses
-    `ComposeWarning::terminal_markup` (`emit_compose_warnings`). Never show
-    `warning.message` alone.
+    `report_diagnostics::warning_diagnostics`; Claudine's real and dry document
+    runs use its shared `composition::report_diagnostics` mapping and the same
+    `DiagnosticEntry`. Never show `warning.message` alone.
   - Guard: `lib/tests/l1/remedy_guard.rs`.
 - **Reference identity.** `findings::reference::missing_document` returns an
   `UnidentifiedReference`. It reaches a sink only through
@@ -257,6 +257,10 @@ never Prose markup. The entry has no outer margins; the report indents it.
   show as escapes (`\e`, `\x07`), the caret aligns to shown cells, and a
   line wider than the entry shows one slice holding the caret with `…` at
   clipped edges.
+- **Retained host source.** `FindingReport::filling_excerpts` accepts a callback
+  returning a `DiagnosticExcerpt` from the text that proved the location. It
+  fills only missing excerpts, performs no file reads, and leaves serialized
+  records and equality unchanged.
 - **Reports.** `FindingReport::render_human` (Claudine's dry-run and
   preflight reports, `md compose`'s combined report) draws each finding as
   an entry under its bold subject heading, two cells in, one blank line

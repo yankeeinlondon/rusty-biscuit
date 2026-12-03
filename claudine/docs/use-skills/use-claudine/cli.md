@@ -124,6 +124,16 @@ They take every wrapper switch above, plus:
     `~/.claudine`.
   - So `claudine compose @commit.md` picks the closest `prompts/commit.md`.
 
+Document errors and warnings from these three commands use coded entries on
+stderr in real and dry runs: `■ Error (<code>)` or `■ Warning (<code>)`,
+followed by the message, evidence, location, and hint. A retained authored
+source line appears when its location is known. `--plain` and `NO_COLOR`
+keep the layout without styling. Provider runtime failures, usage errors,
+and approval prompts keep their own presentation. `--dry-run --json` keeps
+its one JSON report on stdout and empty stderr; excerpts are terminal display
+metadata. Lifecycle `when:` selectors use typed `err.code`, which can differ
+from a terminal report's code; see [composition.md](composition.md#document-diagnostics).
+
 ## Steering and the dashboard
 
 - `claudine steer "msg" [--session ID] [--list] [--json]` sends one message

@@ -1,4 +1,4 @@
-"""Run each corpus case through every route and write `gallery.md`.
+"""Run each corpus case through every route and write `gallery-after.md`.
 
 Usage:
     python3 -I gallery.py --md PATH --claudine PATH --fake-goose PATH [--out FILE]
@@ -7,6 +7,12 @@ Each case runs in a fresh temporary copy with an isolated HOME and a PATH
 whose only provider is the fake `goose`, so a real Claudine run never reaches
 a real agent. Temporary paths are replaced with `<case>` and `<home>` so the
 page diffs cleanly between builds.
+
+Both CLIs write plain stderr 80 columns wide: Claudine through `TERM_WIDTH`,
+`md` through `MD_TEST_STDERR_COLUMNS`, which only a `test-fixtures` build of
+`md` reads (enabled by Darkmatter's `just test`). The
+page goes to `gallery-after.md` by default, so the checked-in `gallery.md`
+stays the record of the output before the shared renderer.
 """
 
 import argparse
@@ -30,9 +36,9 @@ DOC_ROUTES = [
     ("claudine compose --dry-run --json", ["{claudine}", "compose", "doc.md", "--dry-run", "--json"]),
 ]
 SEQ_ROUTES = [
-    ("claudine sequence", ["{claudine}", "sequence", "seq.md"]),
-    ("claudine sequence --dry-run", ["{claudine}", "sequence", "seq.md", "--dry-run"]),
-    ("claudine sequence --dry-run --json", ["{claudine}", "sequence", "seq.md", "--dry-run", "--json"]),
+    ("claudine sequence", ["{claudine}", "sequence", "seq.yaml"]),
+    ("claudine sequence --dry-run", ["{claudine}", "sequence", "seq.yaml", "--dry-run"]),
+    ("claudine sequence --dry-run --json", ["{claudine}", "sequence", "seq.yaml", "--dry-run", "--json"]),
 ]
 
 
@@ -50,6 +56,8 @@ def style(stdout: str, stderr: str, json_route: bool) -> str:
         return "json: " + (", ".join(codes) if codes else "no records")
     text = stderr + stdout
     labels = []
+    if re.search(r"^\s*■ (Error|Warning|Info) \(", text, re.M):
+        labels.append("entry")
     if "⤫" in text:
         labels.append("box")
     if re.search(r"^\s{2,}[✗⚠ℹ] ", text, re.M):
@@ -65,25 +73,28 @@ def style(stdout: str, stderr: str, json_route: bool) -> str:
 
 def run_route(argv, case_dir: Path, env) -> dict:
     try:
-        done = subprocess.run(argv, cwd=case_dir, env=env, capture_output=True, text=True, timeout=TIMEOUT)
-        return {"exit": done.returncode, "stdout": done.stdout, "stderr": done.stderr}
+        done = subprocess.run(argv, cwd=case_dir, env=env, capture_output=True, timeout=TIMEOUT)
+        decode = lambda raw: raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+        return {"exit": done.returncode, "stdout": decode(done.stdout), "stderr": decode(done.stderr)}
     except subprocess.TimeoutExpired:
         return {"exit": "timeout", "stdout": "", "stderr": f"timed out after {TIMEOUT}s"}
 
 
-ESCAPES = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\]8;;[^\x1b\x07]*(?:\x1b\\|\x07)")
+ESCAPES = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\]8;[^\x1b\x07]*(?:\x1b\\|\x07)")
 
 
 def scrub(text: str, case_dir: Path, home: Path) -> str:
     text = ESCAPES.sub("", text)
     for real, label in ((case_dir, "<case>"), (home, "<home>")):
         for form in {str(real), str(real.resolve())}:
-            text = text.replace(form, label)
+            wrap = r"(?:\n *┃ ?)?"
+            pattern = wrap.join(re.escape(char) for char in form)
+            text = re.sub(pattern, lambda _: label, text)
     return text.rstrip()
 
 
 def run_case(case: Path, tools: dict) -> dict:
-    is_sequence = (case / "seq.md").exists()
+    is_sequence = (case / "seq.yaml").exists()
     routes = SEQ_ROUTES if is_sequence else DOC_ROUTES
     results = []
     with tempfile.TemporaryDirectory(prefix="corpus-") as tmp:
@@ -93,14 +104,24 @@ def run_case(case: Path, tools: dict) -> dict:
         (home / ".claudine" / "config.yaml").write_text("{}")
         (home / ".darkmatter.yaml").write_text("{}\n")
         bin_dir.mkdir()
-        shutil.copy2(tools["fake_goose"], bin_dir / "goose")
+        suffix = ".exe" if os.name == "nt" else ""
+        shutil.copy2(tools["fake_goose"], bin_dir / f"goose{suffix}")
+        system_path = [os.environ.get("SystemRoot", r"C:\Windows") + r"\System32"] if os.name == "nt" else ["/usr/bin", "/bin"]
         env = {
             "HOME": str(home),
-            "PATH": os.pathsep.join([str(bin_dir), "/usr/bin", "/bin"]),
+            "USERPROFILE": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "PATH": os.pathsep.join([str(bin_dir), *system_path]),
             "NO_COLOR": "1",
             "TERM": "dumb",
+            "TERM_WIDTH": "80",
+            "MD_TEST_STDERR_COLUMNS": "80",
             "FAKE_DIR": str(tmp / "launches"),
         }
+        # A Windows process needs these to start at all.
+        for name in ("SystemRoot", "SYSTEMDRIVE", "TEMP", "TMP", "PATHEXT", "COMSPEC"):
+            if name in os.environ and os.name == "nt":
+                env[name] = os.environ[name]
         for label, template in routes:
             case_dir = tmp / f"run-{len(results)}" / case.name
             shutil.copytree(case, case_dir)
@@ -131,7 +152,8 @@ def render(cases, tools) -> str:
         "# Error corpus gallery",
         "",
         "Generated by `gallery.py`; do not edit by hand. Each cell is the style an",
-        "author sees on that route and the exit status. `box` is a `⤫` status",
+        "author sees on that route and the exit status. `entry` is a `■` log",
+        "entry, `box` is a `⤫` status",
         "block, `rows` is the finding-row report, `one-line` is a single `⚠`/`✗`",
         "line, `warning-line` is a `warning:` line, `reference-report` is `md`'s",
         "broken-reference table, `launched` means a provider was started, and",
@@ -159,7 +181,8 @@ def render(cases, tools) -> str:
     for case in cases:
         out += ["", f"## {case['name']}", ""]
         for path in sorted((HERE / case["name"]).iterdir()):
-            out += [f"`{path.name}`", "", fence(path.read_text().rstrip(), "markdown"), ""]
+            lang = "yaml" if path.suffix == ".yaml" else "markdown"
+            out += [f"`{path.name}`", "", fence(path.read_text(encoding="utf-8").rstrip(), lang), ""]
         for r in case["routes"]:
             launched = ", provider launched" if r["launched"] else ""
             out += [f"### `{r['route']}` — exit {r['exit']}{launched}", ""]
@@ -178,7 +201,7 @@ def main() -> int:
     parser.add_argument("--md", required=True)
     parser.add_argument("--claudine", required=True)
     parser.add_argument("--fake-goose", required=True)
-    parser.add_argument("--out", default=str(HERE / "gallery.md"))
+    parser.add_argument("--out", default=str(HERE / "gallery-after.md"))
     args = parser.parse_args()
     tools = {
         "md": str(Path(args.md).resolve()),
@@ -186,7 +209,7 @@ def main() -> int:
         "fake_goose": str(Path(args.fake_goose).resolve()),
     }
     cases = [run_case(case, tools) for case in sorted(p for p in HERE.iterdir() if p.is_dir() and p.name[:2].isdigit())]
-    Path(args.out).write_text(render(cases, tools))
+    Path(args.out).write_text(render(cases, tools), encoding="utf-8", newline="\n")
     print(f"wrote {args.out} ({len(cases)} cases)")
     return 0
 

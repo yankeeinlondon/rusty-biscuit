@@ -9,8 +9,9 @@ Darkmatter shows a problem with a document in one of two forms:
 - **A typed error block**, built by the `BlockError` trait in
   `biscuit-terminal`, for output that does not come from a coded record: a
   library caller printing a typed error, the per-file rows of
-  `md schema validate` that could not be checked, and Claudine's real-run
-  errors. Its rules start at [Body Contract](#body-contract-vecprose).
+  `md schema validate` that could not be checked, and Claudine's provider,
+  runtime, and usage errors. Claudine draws document failures and warnings
+  as log entries in live runs, previews, and preflight reports. Its rules start at [Body Contract](#body-contract-vecprose).
 
 ## Log entries
 
@@ -74,6 +75,11 @@ construct, so it never points at the wrong line:
 | line only | the location (`u.md:4`) and the numbered line, with no caret |
 | the file, but no proven position | the path alone |
 | a value supplied from outside the document (`--set`, a setter, a host such as Claudine), an inserted construct, or a position proven only in rewritten text | the location, with no excerpt |
+
+Library hosts that retain the source used to prove a finding's location can
+attach its line with `FindingReport::filling_excerpts`. The callback returns
+a `DiagnosticExcerpt` from that retained text; it does not reopen files.
+Excerpts remain display-only and do not change report data or equality.
 
 A line-only location, here an undeclared property:
 

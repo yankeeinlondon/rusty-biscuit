@@ -180,7 +180,7 @@ macro_rules! dropped_optionals {
             assert_eq!(real.status.code(), Some($real), "{stderr}");
             assert_eq!(launches(&fixture), $launched, "{stderr}");
             if matches!($dry, Dry::Dropped(_) | Dry::Refused(_, [_, ..])) {
-                assert!(stderr.contains("warning: dropped optional schema property"), "{stderr}");
+                assert!(stderr.contains("■ Warning (composition.optional_dropped)") && stderr.contains("dropped optional schema property"), "{stderr}");
             }
         }
     )*};

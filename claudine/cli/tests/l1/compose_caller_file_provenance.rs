@@ -68,6 +68,7 @@ fn run_compose_failure(
     let assertion = command.assert().failure();
     assert!(!audio_spool.exists(), "provenance tests must not publish audio");
     let stderr = strip_ansi(&String::from_utf8_lossy(&assertion.get_output().stderr));
+    let stderr = crate::common::report_words(&stderr);
     let diagnostic =
         serde_json::from_str(&std::fs::read_to_string(&snapshot).unwrap_or_else(|error| {
             panic!(
@@ -743,7 +744,7 @@ fn assert_direct_and_proxy_file_failure_agree(case: &str, schema: &str, expressi
     let diagnostic_headline = if case == "lazy-read-missing" {
         "invalid file path"
     } else {
-        "schema validation"
+        "■ Error (dm.schema.invalid_file_reference)"
     };
 
     for (route, output) in [("direct", &direct), ("proxy", &proxied)] {
@@ -993,7 +994,7 @@ fn shipped_review_router_non_tty_partial_fails_before_initialize() {
         .get_output()
         .stderr
         .clone();
-    let stderr = strip_ansi(&String::from_utf8_lossy(&output));
+    let stderr = crate::common::report_words(&String::from_utf8_lossy(&output));
     assert!(stderr.contains("no existing file matched reference"), "{stderr}");
     assert!(stderr.contains("fixes/2026-09-10-local"), "{stderr}");
     assert!(!stderr.contains("lifecycle evaluation error"), "{stderr}");
@@ -1036,7 +1037,7 @@ fn proxy_target_partial_is_resolved_before_the_target_initialize() {
         .get_output()
         .stderr
         .clone();
-    let stderr = strip_ansi(&String::from_utf8_lossy(&output));
+    let stderr = crate::common::report_words(&String::from_utf8_lossy(&output));
     assert!(stderr.contains("no existing file matched reference"), "{stderr}");
     assert!(stderr.contains("fixes/2026-09-10-local"), "{stderr}");
     assert!(!stderr.contains("lifecycle evaluation error"), "{stderr}");

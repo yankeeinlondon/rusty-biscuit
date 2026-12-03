@@ -41,7 +41,7 @@ pub use site::{SequenceSite, SequenceStateFinding, SettingOrigin};
 mod render;
 pub use render::LaunchTask;
 pub(crate) use render::unknown_current_member_in;
-use render::pointer_to_dotted;
+pub(crate) use render::pointer_to_dotted;
 #[cfg(test)]
 use render::render_agent_resolution_failed_body;
 
@@ -4677,7 +4677,25 @@ impl CompositionError {
         source: &ResolvedCompositionSource,
         stderr_is_tty: bool,
     ) -> Self {
-        self.enrich_frontmatter_text(&source.original_text, stderr_is_tty)
+        self.enrich_supplied_frontmatter_from_source(source, &Default::default(), stderr_is_tty)
+    }
+
+    /// Attach retained authored lines with their document identity, excluding
+    /// properties displaced by the run. Raw-text capture cannot prove which
+    /// document owns a line; use this form once the source has loaded.
+    pub fn enrich_supplied_frontmatter_from_source(
+        self,
+        source: &ResolvedCompositionSource,
+        supplied: &std::collections::BTreeSet<String>,
+        stderr_is_tty: bool,
+    ) -> Self {
+        if matches!(self, Self::WithFrontmatter { .. }) { return self; }
+        match self.enrich_supplied_frontmatter(&source.original_text, supplied, stderr_is_tty) {
+            Self::WithFrontmatter { inner, excerpt } => Self::WithFrontmatter {
+                inner, excerpt: excerpt.in_document(&source.resolved_path),
+            },
+            other => other,
+        }
     }
 
     /// Attach a captured frontmatter excerpt from raw source text.

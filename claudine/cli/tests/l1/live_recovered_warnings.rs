@@ -47,7 +47,7 @@ fn assert_warning_with_fix(name: &str, command: &str, document: &str, lines: &[&
     let (code, stderr, launches) = run(&fixture, &marker, command);
 
     assert_eq!((code, launches), expected, "{stderr}");
-    assert_eq!(stderr.matches("warning: [transclusion]").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("■ Warning (").count(), 1, "{stderr}");
     for line in lines {
         assert!(stderr.contains(line), "missing {line:?}: {stderr}");
     }
@@ -56,7 +56,7 @@ fn assert_warning_with_fix(name: &str, command: &str, document: &str, lines: &[&
     fs::write(fixture.cwd().join(fix.0), fix.1).unwrap();
     let (code, stderr, launches) = run(&fixture, &marker, command);
     assert_eq!((code, launches), expected, "{stderr}");
-    assert!(!stderr.contains("warning: [transclusion]"), "{stderr}");
+    assert!(!stderr.contains("■ Warning ("), "{stderr}");
 }
 
 #[test]

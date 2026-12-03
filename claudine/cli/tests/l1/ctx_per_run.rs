@@ -816,8 +816,8 @@ fn a_transclusion_cycle_during_ctx_collection_is_the_cycle_error() {
     assert_eq!(real.code, Some(1), "{}", real.output);
     // The chain's paths wrap with the terminal; compare without layout.
     let collapsed: String = real.output.chars().filter(|c| !c.is_whitespace() && *c != '┃').collect();
-    assert!(collapsed.contains("TransclusionError:cycledetected"), "{}", real.output);
-    for name in ["a.md:line1", "b.md:line1"] {
+    assert!(collapsed.contains("■Error(dm.transclusion.failure)") && collapsed.contains("Transclusioncycledetected"), "{}", real.output);
+    for name in ["a.md:1", "b.md:1"] {
         assert!(collapsed.contains(name), "`{name}`\n{}", real.output);
     }
 

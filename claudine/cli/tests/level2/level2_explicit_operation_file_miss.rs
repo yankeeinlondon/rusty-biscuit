@@ -26,7 +26,7 @@ const EXPLICIT_INLINE_REFERENCE: &str = "./docs/unifi/access.md";
 const INLINE_SUGGESTION: &str = "homelab/docs/unifi/access.md";
 const EXPLICIT_SEQUENCE_REFERENCE: &str = "./docs/missing-sequence.md";
 const SEQUENCE_SUGGESTION: &str = "flows/missing-sequence.md";
-const DIAGNOSTIC_CODE: &str = "CompositionError: Unresolvable file reference";
+const DIAGNOSTIC_CODE: &str = "■ Error (composition.invalid_file_reference)";
 const CONFIRMATION_PROMPT: &str = "Use this file? (Y/n)";
 const CHOOSER_HINT: &str = "Enter=Submit";
 
@@ -132,8 +132,8 @@ fn combined_output(output: &Output) -> String {
 }
 
 fn assert_explicit_no_match(body: &str, reference: &str, suggestion: &str, base_dir: &Path) {
-    let canonical_base = fs::canonicalize(base_dir).unwrap_or_else(|_| base_dir.to_path_buf());
-    let base_dir = canonical_base.to_string_lossy();
+    let canonical_base = biscuit_file::canonicalize_simplified(base_dir).unwrap_or_else(|_| base_dir.to_path_buf());
+    let base_dir = biscuit_file::to_forward_slash_string(&canonical_base);
     let compact_body: String = body
         .chars()
         .filter(|ch| !ch.is_whitespace() && *ch != '┃')

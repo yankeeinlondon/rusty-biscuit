@@ -1,0 +1,23 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: "normalize(&stderr, &fixture)"
+---
+
+Sequence preflight found 1 error and 0 warnings; no task ran
+
+task build (sequence[1])
+  ■ Error (dm.reference.missing_document)
+  ┃ the prompt file does not exist
+  ┃
+  ┃ prompt: ./missing-step.md
+  ┃ resolved to missing-step.md (relative to seq.yaml)
+  ┃ failure: no-match
+  ┃
+  ┃ seq.yaml:6:13
+  ┃ 6 │     prompt: ./missing-step.md
+  ┃   │             ^
+  ┃
+  ┃ hint: create missing-step.md before a real run, or correct the `prompt:`
+  ┃ reference
+
+The run stopped at: prompt file `./missing-step.md` could not be resolved: file not found

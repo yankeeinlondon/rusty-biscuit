@@ -101,6 +101,7 @@ pub(super) fn run_step_task(
                 tasks: Vec::new(),
                 secondary: Vec::new(),
                 launch_block: None,
+                document_entries: None,
             };
         }
     };
@@ -130,6 +131,7 @@ pub(super) fn run_step_task(
                 tasks: Vec::new(),
                 secondary: Vec::new(),
                 launch_block: None,
+                document_entries: None,
             };
         }
     };
@@ -229,8 +231,15 @@ pub(super) fn run_step_task(
             compose_perf,
             tasks,
         },
-        TaskStatus::Failed => StepOutcome::Failed {
-            launch_block: outcome.error.as_ref().and_then(|d| prompt_runner.launch_block(&d.info.msg)),
+        TaskStatus::Failed => {
+            let block = outcome.error.as_ref().and_then(|d| prompt_runner.failure_block(&d.info.msg));
+            let (launch_block, document_entries) = match block {
+                Some(FailureBlock::LaunchRefusal(block)) => (Some(block), None),
+                Some(FailureBlock::DocumentEntries(entries)) => (None, Some(entries)),
+                None => (None, None),
+            };
+            StepOutcome::Failed {
+            launch_block,
             message: outcome
                 .error
                 .as_ref()
@@ -245,7 +254,9 @@ pub(super) fn run_step_task(
             compose_perf,
             tasks,
             secondary: outcome.secondary_errors.into_iter().map(|d| d.info).collect(),
-        },
+            document_entries,
+            }
+        }
     }
 }
 
@@ -534,10 +545,19 @@ struct WrapperPromptRunner<'a> {
     deferred_selections: std::sync::Mutex<std::collections::HashMap<
         composition::sequence::preflight::TaskIdentity, super::providers::TaskSelection,
     >>,
-    /// The block of each launch refusal a prompt run of this step raised,
-    /// keyed by the message of the task failure that carries it, for the
-    /// step status line (see [`Self::launch_block`]).
-    launch_blocks: std::sync::Mutex<Vec<(String, String)>>,
+    /// The block of each launch refusal or document failure a prompt run of
+    /// this step raised, keyed by the message of the task failure that
+    /// carries it, for the step status line (see [`Self::failure_block`]).
+    failure_blocks: std::sync::Mutex<Vec<(String, FailureBlock)>>,
+}
+
+/// What a step shows of a prompt run's failure besides its status line.
+#[derive(Debug, Clone)]
+enum FailureBlock {
+    /// A launch refusal's block, shown under the status line's message.
+    LaunchRefusal(String),
+    /// A document failure's log entries, shown in place of the message.
+    DocumentEntries(String),
 }
 
 /// What a prompt run reports back out of band, for the step's perf report.
@@ -616,12 +636,13 @@ impl<'a> WrapperPromptRunner<'a> {
             launches: claudine::composition::LaunchLog::default(),
             last_run: std::sync::Mutex::new(PromptRunRecord::default()),
             deferred_selections: Default::default(),
-            launch_blocks: std::sync::Mutex::default(),
+            failure_blocks: std::sync::Mutex::default(),
         }
     }
 
     /// The task failure for a prompt run whose wrapper failed with `error`,
-    /// recording the block of a launch refusal in its chain.
+    /// recording the block of a launch refusal in its chain, or else its
+    /// document failure's entries.
     fn launch_failure(&self, request: &PromptTaskRequest, error: &color_eyre::Report) -> CompositionError {
         let failure = CompositionError::SequenceTaskPromptLaunch {
             task: request.reference.clone(),
@@ -642,19 +663,31 @@ impl<'a> WrapperPromptRunner<'a> {
             trail: &request.task_identity.authored_trail(),
             prompt: &request.path,
         };
-        if let Some(block) = super::iterate::launch_refusal_block(error, task) {
+        let block = super::iterate::launch_refusal_block(error, task)
+            .map(FailureBlock::LaunchRefusal)
+            .or_else(|| crate::output::error_walker::document_failure_entries(error.as_ref()).map(FailureBlock::DocumentEntries));
+        if let Some(block) = block {
             // Keyed as the task's diagnostic reads it: `err.msg`'s one line.
             let message = <claudine::composition::lifecycle::context::LifecycleErrorInfo as claudine::composition::LifecycleErrorInfoExt>::from_composition_error(&failure).msg;
-            self.launch_blocks.lock().expect("launch blocks poisoned").push((message, block));
+            self.failure_blocks.lock().expect("failure blocks poisoned").push((message, block));
         }
         failure
     }
 
-    /// The block of the launch refusal behind the task failure whose
-    /// message is `message`, the most recent one when a retry raised it
-    /// again; `None` when that failure was not a launch refusal.
-    fn launch_block(&self, message: &str) -> Option<String> {
-        let blocks = self.launch_blocks.lock().expect("launch blocks poisoned");
+    /// `error`, recording its entries when it is a document failure.
+    fn document_failure(&self, error: CompositionError) -> CompositionError {
+        if let Some(entries) = crate::output::error_walker::document_failure_entries(&error) {
+            let message = <claudine::composition::lifecycle::context::LifecycleErrorInfo as claudine::composition::LifecycleErrorInfoExt>::from_composition_error(&error).msg;
+            self.failure_blocks.lock().expect("failure blocks poisoned").push((message, FailureBlock::DocumentEntries(entries)));
+        }
+        error
+    }
+
+    /// The block behind the task failure whose message is `message`, the
+    /// most recent one when a retry raised it again; `None` when that
+    /// failure was neither a launch refusal nor a document failure.
+    fn failure_block(&self, message: &str) -> Option<FailureBlock> {
+        let blocks = self.failure_blocks.lock().expect("failure blocks poisoned");
         blocks.iter().rev().find(|(raised, _)| raised == message).map(|(_, block)| block.clone())
     }
 
@@ -973,7 +1006,9 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         crate::commands::sequence::expand_shell_source(command, path, &options)
     }
 
+    #[allow(clippy::result_large_err)]
     fn validate(&self, request: &PromptTaskRequest) -> Result<(), CompositionError> {
+        (|| {
         let document = request.document.as_ref().unwrap_or(&self.run.prep_context.invocation);
         let source = match &request.authored_sequence {
             Some(source) => composition::without_formal_sequence_keys(source),
@@ -1028,6 +1063,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         *request.document_epoch.lock().expect("prompt document epoch poisoned") = options.document_epoch.clone();
         *request.prepared_context.lock().expect("prompt document context poisoned") = options.prepared_context.clone();
         Ok(())
+        })().map_err(|error| self.document_failure(error))
     }
 
     fn open_member_run(&self, task: &PreflightTask) -> Option<TaskRun> {
@@ -1108,7 +1144,9 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         })
     }
 
+    #[allow(clippy::result_large_err)]
     fn run(&self, request: &PromptTaskRequest) -> Result<PromptRunOutcome, CompositionError> {
+        (|| {
         *self.record() = PromptRunRecord::default();
 
         // The document the task runs in: a group leg's own view, or the
@@ -1326,6 +1364,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             exit_code: outcome.exit_code,
             interrupted: super::run_was_interrupted(outcome.exit_code, self.run.interrupted),
         })
+        })().map_err(|error| self.document_failure(error))
     }
 }
 

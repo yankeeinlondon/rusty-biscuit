@@ -260,3 +260,29 @@ property is absent, add it or supply a string with a caller setter such as
 `prompt='Review this draft.'`. If composition yields an empty inline prompt,
 write text in the value that supplied it. For an empty chained composition,
 add text to the Markdown body, `prologue:`, or `epilogue:`.
+
+
+## Document diagnostics
+
+A real run and a dry run show the same entry when they know the same document
+problem. For example, an unclosed expression is
+`■ Error (dm.expression.parse_failure)` with its message, authored location,
+and hint. A known authored source line follows the location, with a caret only
+for a proven column. A setter or task input never borrows an excerpt from the
+document value it replaced. A warning can let a real run launch the provider
+while a dry run returns its warning status.
+
+A terminal report code describes the reported fact; a lifecycle handler reads
+the original typed failure. Continue to match the registered typed code:
+
+```yaml
+failure:
+  - when: "err.code == 'composition.model_required'"
+    then:
+      - info: "Choose a model before retrying this task."
+```
+
+Document failures caught before cleanup are printed once before the
+`failure` and `finalize` output. Provider runtime failures and approval
+prompts retain their own output. Use `--dry-run --json` to read the report's
+codes and locations as data instead of parsing terminal text.

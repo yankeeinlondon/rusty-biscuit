@@ -1,0 +1,71 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+real entries:
+■ Error (composition.missing_properties)
+┃ `topic` (string) is required and has no value; a non-interactive run fails
+┃ here
+┃
+┃ doc.md:4
+┃ 4 │   topic: string(required)
+┃
+┃ hint: pass `topic=<value>` after the file, or give it a default
+
+dry report:
+Dry run of doc.md (no commands run)
+
+doc.md
+  ■ Error (composition.missing_properties)
+  ┃ `topic` (string) is required and has no value; a non-interactive run fails
+  ┃ here
+  ┃
+  ┃ doc.md
+  ┃
+  ┃ hint: pass `topic=<value>` after the file, or give it a default
+
+doc.md uses Goose model default (provider default)
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 1 of 1 task.
+
+
+dry preview:
+Write about {{ topic }} [missing input].
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "composition.missing_properties",
+      "severity": "error",
+      "message": "`topic` (string) is required and has no value; a non-interactive run fails here",
+      "source": {
+        "file": "[ROOT]/cwd/doc.md",
+        "line": null,
+        "column": null,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "pass `topic=<value>` after the file, or give it a default"
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "goose",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

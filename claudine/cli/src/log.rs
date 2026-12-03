@@ -103,6 +103,30 @@ pub fn optimistic_terminal(width: Option<u32>) -> Terminal {
     }
 }
 
+/// The [`Terminal`] for a report Claudine writes to stderr: stderr's own
+/// terminal and columns (`TERM_WIDTH` still wins), or, on a pipe and under
+/// `--plain` or `NO_COLOR`, a plain profile with no color and no links,
+/// `TERM_WIDTH` columns wide (80 by default).
+///
+/// [`terminal`] describes stdout; a report on stderr can go to a terminal
+/// while stdout is piped, or the reverse.
+pub fn stderr_terminal() -> Terminal {
+    use std::io::IsTerminal as _;
+    if !std::io::stderr().is_terminal() || colors_disabled() {
+        // `COLUMNS` describes a terminal, never a pipe.
+        let width = std::env::var("TERM_WIDTH").ok().and_then(|value| value.parse::<u32>().ok()).unwrap_or(80);
+        let mut term = plain_terminal(width);
+        term.osc_link_support = false;
+        term.supports_italic = false;
+        return term;
+    }
+    let columns = biscuit_terminal::output::width::stderr_terminal_columns().unwrap_or(80);
+    let mut term = if force_color_enabled() { with_locale_unicode(Terminal::new_optimistic(columns)) } else { Terminal::new() };
+    term.is_tty = true;
+    term.fixed_width = Some(forced_width(columns));
+    term
+}
+
 fn plain_terminal(width: u32) -> Terminal {
     let mut term = with_locale_unicode(Terminal::new_optimistic(width));
     term.is_tty = false;

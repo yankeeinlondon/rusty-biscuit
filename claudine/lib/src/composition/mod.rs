@@ -42,6 +42,7 @@ pub mod preflight;
 mod prepare;
 pub mod provider_tail;
 pub mod registration;
+pub mod report_diagnostics;
 pub mod ownership;
 pub(crate) mod passive_scope;
 pub mod source_open_log;

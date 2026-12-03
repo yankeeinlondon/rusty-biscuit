@@ -1,0 +1,76 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+real entries:
+■ Error (dm.expression.parse_failure)
+┃ Page block error: Failed to parse condition 'name == ' at line 5: Expected
+┃ expression, found '<EOF>'
+┃
+┃ doc.md:5:1
+┃ 5 │ ::block when="name == "
+┃   │ ^
+┃
+┃ hint: correct the `when=` condition's expression syntax
+
+dry report:
+Dry run of doc.md (no commands run)
+
+doc.md
+  ■ Error (dm.expression.parse_failure)
+  ┃ Page block error: Failed to parse condition 'name == ' at line 5: Expected
+  ┃ expression, found '<EOF>'
+  ┃
+  ┃ doc.md:5:1
+  ┃ 5 │ ::block when="name == "
+  ┃   │ ^
+  ┃
+  ┃ hint: correct the `when=` condition's expression syntax
+
+doc.md uses Goose model default (provider default)
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 0 of 1 task.
+
+
+dry preview:
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "dm.expression.parse_failure",
+      "severity": "error",
+      "message": "Page block error: Failed to parse condition 'name == ' at line 5: Expected expression, found '<EOF>'",
+      "source": {
+        "file": "[ROOT]/cwd/doc.md",
+        "line": 5,
+        "column": 1,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": {
+        "start": 33,
+        "end": 34
+      },
+      "iteration_path": [],
+      "hint": "correct the `when=` condition's expression syntax"
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "goose",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

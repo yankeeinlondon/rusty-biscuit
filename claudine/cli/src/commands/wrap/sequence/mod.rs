@@ -864,7 +864,10 @@ fn execute_sequence_inner(
     if first_preflight && !silent {
         fn warn(task: &composition::PreflightTask) {
             if let Some(advisory) = task.agent_advisory {
-                log::warn(&format!("{} in {} ({})", advisory.message(), task.label, advisory.code()));
+                let finding = composition::report_diagnostics::agent_advisory_diagnostic(
+                    advisory, &task.diagnostic.source_path, &task.diagnostic.task_property,
+                ).with_trail(darkmatter::findings::Trail::host("task", &task.label, &task.diagnostic.task_property));
+                crate::output::error_walker::emit_document_entries(&[finding]);
             }
             match &task.action {
                 composition::PreflightAction::Group(group) => group.tasks.iter().for_each(warn),
@@ -873,7 +876,11 @@ fn execute_sequence_inner(
                         if let Some(child) = &step.task {
                             warn(child);
                         } else if let Some(advisory) = step.body_agent_advisory {
-                            log::warn(&format!("{} in {} → {} ({})", advisory.message(), task.label, step.name, advisory.code()));
+                            let property = format!("sequence[{}]", step.index);
+                            let finding = composition::report_diagnostics::agent_advisory_diagnostic(
+                                advisory, &sequence.origin_path, &property,
+                            ).with_trail(darkmatter::findings::Trail::host("task", format!("{} → {}", task.label, step.name), property));
+                            crate::output::error_walker::emit_document_entries(&[finding]);
                         }
                     }
                 }
@@ -1059,7 +1066,7 @@ fn execute_sequence_inner(
         };
         if let Some(report) = crate::commands::document_check::preflight_advisories(&state) {
             let launch_dir = prep_context.invocation.launch_cwd().to_path_buf();
-            log::message(&crate::commands::document_check::render_preflight_report(&report, None, &log::terminal(), Some(&launch_dir)));
+            log::message(&crate::commands::document_check::render_preflight_report(&report, None, &log::stderr_terminal(), Some(&launch_dir)));
         }
     }
 

@@ -3,15 +3,10 @@
 //! sequence). Such a document must run with `claudine sequence`, not
 //! `inline-compose`.
 //!
-//! Covers the externally observable contract for the inline-compose /
-//! sequence mismatch (spec criteria 1-10, 12, 15). These are **L1** process
-//! tests: `assert_cmd` pipes stderr (never a TTY), so every run exercises the
-//! non-TTY (YAML-withheld) branch. The real-terminal TTY full-diagnostic path
-//! (criteria 11, 13, 14 — verbatim YAML, SGR styling, OSC 8 link) is covered
-//! by the L1 PTY tests in `level1_inline_compose_mismatch_pty.rs`; the plain
-//! readability contract (criterion 16) is covered both here (raw stderr has no
-//! escape byte) and by the L1 render tests in
-//! `claudine/lib/src/composition/error.rs`.
+//! Piped stderr keeps the entry plain, retains the conflicting properties and
+//! guidance, and omits the legacy YAML appendix. The companion L1 PTY module
+//! proves styling and the document link. Source excerpts require a proven
+//! primary position on either stream.
 
 use std::fs;
 use crate::common;
@@ -37,7 +32,7 @@ fn normalize_ws(input: &str) -> String {
 
 /// Run `claudine inline-compose <doc>` (no provider, piped stderr) and return
 /// the **raw** stderr bytes plus whether the process failed. Piped stderr is
-/// never a TTY, so this always exercises the non-TTY (YAML-withheld) branch.
+/// never a TTY, so the entry must be plain.
 fn run_inline_compose_raw(
     fixture: &CliProcessFixture,
     md_file: &std::path::Path,
@@ -185,15 +180,12 @@ fn rejects_mapping_prompt_with_sequence() {
 }
 
 // ============================================================================
-// Non-TTY output: YAML withheld (criterion 12)
+// Piped output
 // ============================================================================
 
 #[test]
-fn non_tty_withholds_yaml_but_keeps_guidance() {
-    // Criterion 12: under piped stderr the diagnostic retains the mismatch +
-    // `sections` guidance and omits the authored YAML block entirely (the
-    // frontmatter excerpt is TTY-gated). The unique frontmatter token must not
-    // leak.
+fn piped_entry_keeps_guidance_without_the_yaml_appendix() {
+    // Unrelated frontmatter stays out of the diagnostic on either stream.
     let fixture = CliProcessFixture::named("inline-compose-mismatch");
     let md_file = fixture.cwd().join("doc.md");
     fs::write(
@@ -303,7 +295,7 @@ fn malformed_frontmatter_keeps_parse_precedence_not_mismatch() {
     // Positive identity: the existing frontmatter-parse diagnostic must be the
     // one surfaced (criterion 9), not merely the mismatch's absence.
     assert!(
-        plain.contains("frontmatter parse failed"),
+        plain.contains("■ Error (dm.frontmatter.yaml_parse)"),
         "expected the frontmatter-parse diagnostic to be retained; stderr:\n{plain}"
     );
 }

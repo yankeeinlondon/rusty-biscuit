@@ -1,7 +1,7 @@
 //! Level 2 real-terminal capture for malformed `----` frontmatter fences.
 //!
 //! Drives the three composition entry points through a real tmux pane and
-//! asserts the user-visible diagnostic, including the line-1 fence highlight,
+//! asserts the user-visible diagnostic, including the proven line-1 source and caret,
 //! reaches the rendered terminal surface.
 
 #[allow(deprecated)]
@@ -118,11 +118,10 @@ fn capture_command(harness: &mut TmuxHarness, subcommand: &str, staged: &Staged)
         )
         .expect("send claudine command");
 
-    // The hint precedes the highlighted YAML snippet, so the marker only proves
-    // the command reached the pane; the asserted frame is the settled one.
+    // The hint ends the entry, so it proves the source line reached the pane.
     wait_for_pane_marker(
         harness,
-        "Use exactly three dashes",
+        "use exactly three dashes",
         Duration::from_secs(15),
     );
     biscuit_test_harness::capture_settled(harness).expect("settled capture")
@@ -130,15 +129,10 @@ fn capture_command(harness: &mut TmuxHarness, subcommand: &str, staged: &Staged)
 
 fn assert_malformed_fence_diagnostic(frame: &CapturedFrame, subcommand: &str) {
     for needle in [
-        "frontmatter fence mismatch",
-        "Fence: ---- on line 1",
-        "Frontmatter fence mismatch here:",
-        "> 1 │ ----",
-        "2 │ agent: goose",
-        "Use exactly three dashes (---)",
-        "yaml",
-        "prompt: Generate a replacement body",
-        "sequence:",
+        "■ Error (dm.frontmatter.yaml_parse)",
+        "1 │ ----",
+        "│ ^",
+        "use exactly three dashes (`---`)",
     ] {
         assert!(
             frame.plain.contains(needle),
@@ -154,14 +148,14 @@ fn assert_malformed_fence_diagnostic(frame: &CapturedFrame, subcommand: &str) {
     );
     assert_row_is_styled(
         &frame.raw,
-        "frontmatter fence mismatch",
+        "■ Error",
         &format!("{subcommand} diagnostic"),
     );
 }
 
 #[test]
 #[serial(level2_terminal)]
-fn level2_malformed_frontmatter_renders_highlighted_diagnostic_in_tmux() {
+fn level2_malformed_frontmatter_renders_source_and_caret_in_tmux() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
     let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");

@@ -1,0 +1,90 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+real entries:
+■ Error (dm.reference.missing_transclusion)
+┃ file not found in prologue:
+┃
+┃ prologue: ./intro.md
+┃ resolved to intro.md
+┃ failure: no-match
+┃
+┃ doc.md:3:11
+┃ 3 │ prologue: ./intro.md
+┃   │           ^
+┃
+┃ hint: create intro.md, or correct the `prologue:` reference
+
+dry report:
+Dry run of doc.md (no commands run)
+
+doc.md
+  ■ Error (dm.reference.missing_transclusion)
+  ┃ file not found in prologue:
+  ┃
+  ┃ prologue: ./intro.md
+  ┃ resolved to intro.md
+  ┃ failure: no-match
+  ┃
+  ┃ doc.md:3:11
+  ┃ 3 │ prologue: ./intro.md
+  ┃   │           ^
+  ┃
+  ┃ hint: create intro.md, or correct the `prologue:` reference
+
+doc.md uses Goose model default (provider default)
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 1 of 1 task.
+
+
+dry preview:
+Summarize the project.
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "dm.reference.missing_transclusion",
+      "severity": "error",
+      "message": "file not found in prologue:",
+      "source": {
+        "file": "[ROOT]/cwd/doc.md",
+        "line": 3,
+        "column": 11,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": {
+        "start": 27,
+        "end": 37
+      },
+      "iteration_path": [],
+      "reason": "file not found",
+      "construct": "prologue:",
+      "reference": "./intro.md",
+      "failure": "no-match",
+      "included_via": [],
+      "base": "[ROOT]/cwd",
+      "resolved": "[ROOT]/cwd/intro.md",
+      "hint": "create intro.md, or correct the `prologue:` reference"
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "goose",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

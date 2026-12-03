@@ -1,0 +1,120 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+dry report:
+Dry run of seq.yaml (no commands run)
+
+task step-1 (sequence[0])
+  ■ Error (composition.failed)
+  ┃ step 1 is missing its required `name` property
+  ┃
+  ┃ seq.yaml:3:5
+  ┃ 3 │   - prompt: ./plan.md
+  ┃   │     ^
+  ┃
+  ┃ hint: Add a `name:` to the step.
+
+  ℹ not checked: provider, inputs (the task could not be read)
+
+Dry run found 1 error and 0 warnings; 2 checks not run. Previewed 0 of 1 task.
+
+
+dry preview:
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/seq.yaml",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "composition.failed",
+      "severity": "error",
+      "message": "step 1 is missing its required `name` property",
+      "source": {
+        "file": "[ROOT]/cwd/seq.yaml",
+        "line": 3,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "Add a `name:` to the step.",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "step-1",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "step 1 is missing its required `name` property",
+          "source": {
+            "file": "[ROOT]/cwd/seq.yaml",
+            "line": 3,
+            "column": 5,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "step-1",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "step 1 is missing its required `name` property",
+          "source": {
+            "file": "[ROOT]/cwd/seq.yaml",
+            "line": 3,
+            "column": 5,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "step-1",
+          "property": "sequence[0]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 2
+  },
+  "models": []
+}

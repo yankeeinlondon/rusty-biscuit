@@ -1,8 +1,8 @@
 # Error Architecture
 
-How a typed error travels from the place it is raised to the place a human reads
-it or a `when:` clause matches it — and the rules that keep those two answers the
-same.
+How a typed error reaches a lifecycle `when:` clause and how a document
+problem becomes a terminal report. Both preserve the cause, while each uses
+the code appropriate to its surface.
 
 The **taxonomy** (the facet enums and the locked code catalog) lives in code:
 the facets in `claudine::diagnostics` and every registered code, with its
@@ -13,9 +13,11 @@ author of a new error must do. For the `err.*` surface those facets reach, see
 
 ## The one-sentence version
 
-A failure is a chain of typed errors. **One** function picks which link speaks
-for it, and rendering, `err.*`, and machine output all call that function — so a
-route cannot classify one cause while rendering another.
+A failure is a chain of typed errors. `select_effective_diagnostic` chooses
+the typed identity used by `err.*`, diagnostic snapshots, and legacy blocks.
+Document-command terminal reports separately project that failure into shared
+finding records; a report can use a more specific Darkmatter code without
+changing the code a lifecycle handler matches.
 
 ## Two traits, one chain
 
@@ -105,9 +107,11 @@ chain.
 
 ## Findings: one record for a report
 
-An error is one failure that stops something. A **finding** is one row of a
-report that collects many problems without stopping: the `--dry-run` check
-and the report a sequence prints when preflight stops it. Claudine does not
+An error is one failure that stops something. A **finding** is one coded
+record that can describe a failure, warning, or informational result. The
+`--dry-run` check and sequence preflight collect many findings; real
+`compose`, `inline-compose`, and `sequence` runs show the same records for
+their document failures and warnings. Claudine does not
 have its own type for findings. It pushes Darkmatter's
 `darkmatter::findings::Diagnostic` into a `FindingSink`, grouped under a
 subject (the root document, or a task by its place in the graph), and
@@ -132,6 +136,70 @@ Context such as the task travels as a trail frame
 (`{ "kind": "host", "host": "task", "label": "find", "property": "sequence[0].agent" }`),
 never as text glued onto the message.
 
+### Shared projection and terminal delivery
+
+`claudine::composition::report_diagnostics` owns the reusable mapping.
+`failure_diagnostics` follows presentation wrappers and reuses Darkmatter's
+specific records when its typed cause explains the failure. The warning
+helpers map composition warnings, invalid triggers, and optional values the
+schema rejected and the run dropped. The caller supplies retained source
+positions, supplied-value origin, and task context through `ReportContext`;
+it still chooses which checks run, which records to keep, and their order.
+Mapping does not select lifecycle errors or perform source reads.
+When preparation has a loaded source, it captures excerpts through
+`CompositionError::enrich_supplied_frontmatter_from_source` so each retained
+line keeps its document identity and primary property location. A parent
+cannot relabel a child's excerpt. If an outer wrapper holds the parent's
+text while the typed failure names the child, the mapper leaves that
+parent excerpt out. Terminal delivery preserves the legacy
+nearby-file suggestions by listing the failed reference's siblings; these
+suggestions are display evidence and do not alter the published data records.
+
+The CLI draws each record with Darkmatter's `DiagnosticEntry`, using stderr's
+width, color, and hyperlink capabilities. The rectangle and bar share the
+record's severity color. Plain output keeps the same layout. An excerpt is
+one authored source line retained when its location was proved, plus a caret
+only when its column is known. Supplied values and transformed positions do
+not borrow an excerpt from the document. Excerpts are display metadata, kept
+out of JSON, finding identity, and deduplication.
+
+For example, a wrapped expression failure can produce this terminal entry:
+
+```text
+■ Error (dm.expression.parse_failure)
+┃ interpolation of `upper(name` failed: parse error: Expected ')', found
+┃ '<EOF>' at position 10
+┃
+┃ doc.md:5:7
+┃ 5 │ Hello {{ upper(name }}.
+┃   │       ^
+┃
+┃ hint: review the expression and the values it references
+```
+
+The report code does not introduce a new lifecycle selector. A handler for a
+missing model continues to match the existing typed code, for example:
+
+```yaml
+failure:
+  - when: "err.code == 'composition.model_required'"
+    then:
+      - info: "Choose a model before retrying this task."
+```
+
+A document failure caught before `failure` or `finalize` is rendered there,
+then marked as already emitted; the outer renderer suppresses the duplicate
+while the original typed cause remains available to handlers and snapshots.
+Previously emitted warnings retain their order and appear once. A dry run's
+human report remains on stderr and its previews on stdout; `--dry-run --json`
+keeps its existing envelope on stdout and empty stderr.
+
+Usage errors, application configuration, provider runtime failures, provider
+model requirements, interactive-session restrictions, approval prompts,
+progress, and lifecycle-authored output retain their existing rendering. An unreadable prompt is a document failure, even without a source
+position; a provider runtime failure does not become one merely by naming a
+prompt. Standalone provider wrappers keep their legacy blocks.
+
 ## A preflight report around a typed error
 
 When a real `claudine sequence` run stops before its first task, the error it
@@ -153,8 +221,8 @@ problem it can prove at the same point, so you can fix them all in one edit.
   and warnings kept.
 
 The wrapper is `Semantic`, so it wins selection, and its identity is its
-cause's. Only the CLI's top-level renderer looks at the report: it prints the
-report once, in place of the cause's error block, and names the failure that
+cause's. The CLI prints the report once at its delivery boundary, in place
+of the cause's error block, and names the failure that
 stopped the run on the last line, unless an entry already states it (the
 cause's own message, alone or after a wrapper's `…: ` prefix). Any other
 surface renders the cause's block.
@@ -193,9 +261,11 @@ missing input first, but a real run meets task two's missing file in graph
 loading, before it collects inputs, and `err.code` is the file's.
 
 A run whose passive check finds nothing, or whose error is not a typed
-`CompositionError`, returns its error unwrapped and renders as before.
+`CompositionError`, returns its error unwrapped. The ordinary delivery path
+then shows document findings as entries and other failures in their existing
+format.
 
-## Sequence errors: a site and a block of their own
+## Sequence errors: authored sites and typed causes
 
 Every `CompositionError::Sequence…` variant says where the author wrote the
 problem. It carries a `site: Box<SequenceSite>` (`lib/src/composition/error/site.rs`),
@@ -213,20 +283,11 @@ its file, so it raises an unlocated site and the first caller that knows the
 location fills it in with `CompositionError::locate_sequence`. The innermost
 location wins: a caller never overwrites what a lower layer proved.
 
-Each variant renders through its own arm of `render/sequence.rs`, in the
-four-part shape the message standard asks for (what, where, why, fix):
-
-```text
-⤫ CompositionError: prompt file not found
-┃
-┃ prompt file ./missing.md could not be resolved: file not found
-┃
-┃ at: prompts/seq.md
-┃ property: sequence[1].prompt
-┃ task: review
-┃
-┃ Correct the reference ./missing.md.
-```
+The library retains each variant's `BlockError` implementation in
+`render/sequence.rs` for legacy callers and typed diagnostic selection. The
+three document commands project it into report records instead. A real
+sequence stopped at preflight shows those records under their task headings;
+a failure later in a task uses the same entry renderer.
 
 - **What** names the construct the author wrote (`prompt file`, `task file`,
   `sequence file`), taken from `ExecutableField::noun`, never "external
@@ -246,9 +307,8 @@ four-part shape the message standard asks for (what, where, why, fix):
 The facets do not change with the wording: these variants keep the code,
 category, disposition, and origin they had, so an author who matches
 `err.code` sees the same failure (`cli/tests/l1/sequence_error_blocks.rs`
-pins each block, its JSON projection, and its identity). A sequence that stops
-at preflight shows the passive check's rows instead of the block, so a row
-carries the same hint as the block and the site's file as its source.
+pins each legacy block, its JSON projection, and its identity). A report
+record carries the same hint and the site's file as its source.
 
 ## The snapshot boundary
 

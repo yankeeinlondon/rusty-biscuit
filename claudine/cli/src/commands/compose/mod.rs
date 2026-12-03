@@ -601,7 +601,7 @@ impl CompositionKind {
             }
             let supplied = prep::layered_keys(set_overrides, None);
             return Err(CompositionError::PromptPropertyMissing
-                .enrich_supplied_frontmatter(&source.original_text, &supplied, stderr_is_tty));
+                .enrich_supplied_frontmatter_from_source(source, &supplied, stderr_is_tty));
         }
         Ok(Some(state))
     }

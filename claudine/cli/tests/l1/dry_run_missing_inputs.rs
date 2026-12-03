@@ -36,7 +36,7 @@ fn run(fixture: &CliProcessFixture, args: &[&str]) -> Run {
 /// `text` with each run of whitespace as one space, so a wrapped row reads as
 /// one line.
 fn prose(text: &str) -> String {
-    text.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ")
+    crate::common::without_excerpts(text).split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ")
 }
 
 /// A fixture with a `claude` on its `PATH` that the check only looks up.

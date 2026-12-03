@@ -224,7 +224,7 @@ impl BlockError for CompositionError {
 /// [`locate_property_line`](super::frontmatter_excerpt::locate_property_line)
 /// expects. A leading `/` and any pointer escaping (`~1` → `/`, `~0` → `~`) are
 /// normalized; a value without a leading `/` is treated as already-dotted.
-pub(super) fn pointer_to_dotted(pointer: &str) -> String {
+pub(crate) fn pointer_to_dotted(pointer: &str) -> String {
     let trimmed = pointer.trim_start_matches('/');
     if pointer.starts_with('/') {
         trimmed

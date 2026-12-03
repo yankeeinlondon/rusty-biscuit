@@ -10,6 +10,8 @@ task metadata (sequence[0])
   ┃ a YAML file has no body
   ┃
   ┃ seq.yaml:2:5
+  ┃ 2 │   - name: metadata
+  ┃   │     ^
   ┃
   ┃ hint: add an executable that names a document: a compose file (`compose:
   ┃ ./metadata.md`), an inline-compose file (`inline-compose: ./metadata.md`),

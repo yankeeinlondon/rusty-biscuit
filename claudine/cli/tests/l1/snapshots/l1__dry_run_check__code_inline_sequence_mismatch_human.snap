@@ -8,7 +8,14 @@ doc.md
   ■ Error (composition.inline_sequence_mismatch)
   ┃ `inline-compose` cannot run a document configured as a sequence
   ┃
+  ┃ the document defines both `prompt` and `sequence`; run it with `claudine
+  ┃ sequence` so each state invokes its inline prompt
+  ┃ the upcoming `sections` feature may suit operations that update a
+  ┃ particular section; it is not available yet
+  ┃
   ┃ doc.md:4:11
+  ┃ 4 │ sequence: []
+  ┃   │           ^
   ┃
   ┃ hint: run the document with `claudine sequence <file>`
 

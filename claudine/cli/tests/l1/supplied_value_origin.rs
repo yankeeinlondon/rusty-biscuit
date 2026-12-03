@@ -52,7 +52,7 @@ fn live_words(fixture: &CliProcessFixture, args: &[&str]) -> String {
         .args(args)
         .output()
         .unwrap();
-    String::from_utf8_lossy(&output.stderr).split_whitespace().collect::<Vec<_>>().join(" ")
+    crate::common::report_words(&String::from_utf8_lossy(&output.stderr))
 }
 
 fn assert_supplied_schema_row(fixture: &CliProcessFixture, args: &[&str], supplier: &str) {

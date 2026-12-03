@@ -36,12 +36,13 @@ impl Outcome {
 
     /// The human report, ending in a newline.
     pub(crate) fn human(&self, styled: bool, launch_dir: Option<&Path>) -> String {
-        let term = if styled && !crate::log::is_plain() {
-            crate::log::terminal()
+        let term = if styled {
+            crate::log::stderr_terminal()
         } else {
             let mut plain = biscuit_terminal::terminal::Terminal::new_optimistic(80);
             plain.color_depth = biscuit_terminal::discovery::detection::ColorDepth::None;
             plain.is_tty = false;
+            plain.osc_link_support = false;
             plain
         };
         let layout = HumanLayout { width: Some(term.width()), launch_dir: launch_dir.map(Path::to_path_buf) };

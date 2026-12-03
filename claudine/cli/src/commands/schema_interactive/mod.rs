@@ -38,7 +38,6 @@ use biscuit_tui::prelude::*;
 use crate::completion::autocomplete_ui::{choose_many_files, choose_one_file, confirm_one_file};
 use crate::completion::schema_completion::file_candidate_paths;
 use crate::completion::scopes::{self, ScopeContext};
-use crate::log;
 
 mod status;
 mod supplied;
@@ -403,18 +402,40 @@ fn merge_overrides(
     out
 }
 
-/// Emit a user-visible stderr warning per dropped optional property.
+/// Emit a user-visible stderr warning entry per dropped optional property
+/// of `document`.
 ///
 /// Schema validation silently elides optional application properties whose
 /// value fails validation so the run can continue (an invalid Claudine
 /// control fails the launch instead); without a CLI-level warning
 /// users never learn that their supplied value was removed. This
-/// surfaces each drop via [`log::warn`] (yellow, always-on) so the
-/// behavior is auditable on every run.
-pub fn emit_dropped_optional_warnings(drops: &[DroppedOptional]) {
-    for drop in drops {
-        log::warn(&drop.message());
+/// surfaces each drop as the `composition.optional_dropped` entry a dry run
+/// reports for it (always on, even under `--silent`), located at the value
+/// the document wrote, read from the text the run already loaded.
+///
+/// `authored` is the document as the run loaded it, when its text is still
+/// the text the value was judged in; without it, a drop names the file
+/// alone.
+pub fn emit_dropped_optional_warnings(
+    drops: &[DroppedOptional],
+    document: &std::path::Path,
+    authored: Option<&claudine::composition::ResolvedCompositionSource>,
+) {
+    use claudine::composition::report_diagnostics::{authored_value_sites, dropped_optional_diagnostic};
+    if drops.is_empty() {
+        return;
     }
+    let sites = authored.map(|source| authored_value_sites(source, drops.iter()
+        .filter(|drop| drop.source == claudine::composition::DroppedOptionalSource::Frontmatter)
+        .map(|drop| drop.property.as_str()))).unwrap_or_default();
+    let records: Vec<_> = drops
+        .iter()
+        .map(|drop| {
+            let site = sites.get(&drop.property).cloned();
+            dropped_optional_diagnostic(document, drop, site)
+        })
+        .collect();
+    crate::output::error_walker::emit_document_entries(&records);
 }
 
 /// Drive `biscuit-tui` prompts for each missing required property and

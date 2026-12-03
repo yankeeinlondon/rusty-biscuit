@@ -188,7 +188,7 @@ fn a_direct_compose_missing_include_carries_no_sequence_note() {
         case.run(&["compose", document.to_str().unwrap(), "-y", "--claude"]);
 
     assert!(!success, "{output}");
-    assert!(output.contains(&format!("File not found: {GENERATED}")), "{output}");
+    assert!(output.contains("■ Error (dm.reference.missing_transclusion)") && output.contains(GENERATED), "{output}");
     assert!(!output.contains("note:"), "{output}");
     assert_eq!(code.as_deref(), Some("composition.failed"), "{output}");
 }

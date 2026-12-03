@@ -10,6 +10,8 @@ task find (sequence[0])
   ┃ provider
   ┃
   ┃ renderers/_fleet.yaml:5:7
+  ┃ 5 │       agent: opencode
+  ┃   │       ^
   ┃
   ┃ hint: to choose the provider, set `agent:` in the task's `with:` or provide
   ┃ a fallback in `default-values:`
@@ -19,6 +21,8 @@ task find (sequence[0])
   ┃ model
   ┃
   ┃ renderers/_fleet.yaml:6:7
+  ┃ 6 │       model: gemini/neon
+  ┃   │       ^
   ┃
   ┃ hint: to choose the model, set `model:` in the task's `with:` or provide a
   ┃ fallback in `default-values:`
@@ -43,6 +47,8 @@ task metadata (sequence[1])
   ┃ renderers/_fleet.yaml, and a YAML file has no body
   ┃
   ┃ renderers/_fleet.yaml:10:7
+  ┃ 10 │     - name: metadata
+  ┃    │       ^
   ┃
   ┃ hint: add an executable that names a document: a compose file (`compose:
   ┃ ./metadata.md`), an inline-compose file (`inline-compose: ./metadata.md`),

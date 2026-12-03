@@ -1120,6 +1120,30 @@ pub fn assert_row_is_styled(raw: &str, needle: &str, what: &str) {
     );
 }
 
+/// `text` without the source excerpt rows of its report entries (a
+/// numbered authored line, `┃ 4 │ …`, and its caret row, `┃   │ ^`), so a
+/// test can match an entry's words in order whether or not it shows the
+/// line its location proved.
+pub fn without_excerpts(text: &str) -> String {
+    text.lines()
+        .filter(|line| {
+            let Some(rest) = line.trim_start().strip_prefix('┃') else { return true };
+            let rest = rest.trim_start();
+            let gutter = rest.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start();
+            !(gutter.starts_with('│') && (rest.len() != gutter.len() || rest.starts_with('│')))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Semantic text across wrapped entry rows, retaining excerpt content.
+pub fn report_words(text: &str) -> String {
+    strip_ansi(text).lines()
+        .map(|line| line.trim_start().strip_prefix('┃').unwrap_or(line))
+        .collect::<Vec<_>>().join(" ")
+        .split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn strip_ansi(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();

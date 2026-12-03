@@ -67,13 +67,10 @@ pub(crate) const INVALID_ARGUMENTS: &str = "composition.invalid_arguments";
 /// A file reference that names no file but matches files a real run on
 /// this terminal would ask the caller to choose from.
 pub(crate) const FILE_CHOICE_PENDING: &str = "composition.file_choice_pending";
-/// An optional schema property whose value fails its schema, which the real
-/// run drops with a warning and runs without.
-pub(crate) const OPTIONAL_DROPPED: &str = "composition.optional_dropped";
-/// An error no projector classifies: a defect in Claudine.
-pub(crate) const INTERNAL_BUG: &str = "internal.bug";
-
-const BUG_HINT: &str = "this is a defect in Claudine; please report it with the command you ran";
+/// An error no projector classifies is a defect in Claudine.
+pub(crate) use claudine::composition::report_diagnostics::{BUG_HINT, INTERNAL_BUG};
+#[cfg(test)]
+pub(crate) use claudine::composition::report_diagnostics::OPTIONAL_DROPPED;
 
 /// Which report the passive check writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -854,7 +851,8 @@ impl Check {
     }
 
     fn finish(self) -> Outcome {
-        let report = self.sink.finish();
+        let locations = &self.locations;
+        let report = self.sink.finish().filling_excerpts(|finding| locations.proven_excerpt(finding));
         let models = self.identities.into_iter().collect::<std::collections::BTreeMap<_, _>>()
             .into_iter().filter_map(|(subject, identity)| {
                 let LaunchIdentity::Known(target) = identity else { return None };
@@ -1067,9 +1065,7 @@ impl Check {
         &mut self, subject: SubjectId, error: &(dyn std::error::Error + 'static), trail: Trail,
         document: Option<&Path>, task: Option<&composition::CheckedTask>,
     ) -> Option<FindingId> {
-        use darkmatter::markdown::compose::report_diagnostics::{
-            COMPOSE_FAILURE_CODE, error_diagnostics, with_document_fallback,
-        };
+        use claudine::composition::report_diagnostics;
         // A display wrapper changes how an error is shown, not what it is:
         // its class, code, and site are the error's it presents.
         if let Some(composition) = error.downcast_ref::<CompositionError>()
@@ -1132,7 +1128,7 @@ impl Check {
         }) = error.downcast_ref::<CompositionError>()
         {
             // The live message names the document by its absolute path; the
-            // row's source already says where, so the message says what.
+            // row's source already says where, so the record says what.
             let source = match property {
                 _ if *line > 0 => DiagnosticSource::at(Some(source_file.clone()), *line, 1),
                 // A supplied value has no line in the document.
@@ -1149,29 +1145,15 @@ impl Check {
                 }
                 None => DiagnosticSource::file_only(Some(source_file.clone())),
             };
-            let diagnostic = Diagnostic::actionable(
-                "composition.shell_approval",
-                Severity::Error,
-                format!("shell command `{command}` is refused by the built-in blacklist: {reason}"),
-                "remove the command or run another; no approval or `--yolo` runs a blacklisted command",
-            )
-            .with_source(source);
+            let diagnostic = report_diagnostics::blacklisted_shell_diagnostic(command, reason, source);
             let diagnostic = if trail.is_empty() { diagnostic } else { diagnostic.with_trail(trail) };
             return Some(self.push_row(subject, diagnostic));
         }
-        // A slot refusal is reported by each slot's own typed, located
-        // record, as the preview's preparation reports it; the launch-time
-        // wrapper names neither.
-        let mut projected = match error.downcast_ref::<CompositionError>() {
-            Some(CompositionError::SchemaSlotFailed { slots, .. }) if !slots.is_empty() => slots.clone(),
-            _ => error_diagnostics(error),
-        };
-        with_document_fallback(&mut projected, document);
-        let unclassified = matches!(projected.as_slice(), [only] if only.code == COMPOSE_FAILURE_CODE);
-        // Darkmatter's catch-all is never the answer: Claudine's own code
+        // Darkmatter's records speak for a failure it types (a slot refusal
+        // by each slot's own); its catch-all never does: Claudine's own code
         // speaks for an error it types, and an error neither crate types is
         // `internal.bug`.
-        if !projected.is_empty() && !unclassified {
+        if let Some(projected) = report_diagnostics::darkmatter_diagnostics(error, document) {
             let mut first = None;
             for diagnostic in projected {
                 // The invocation's configuration is reported once, under the
@@ -1194,49 +1176,25 @@ impl Check {
         {
             return Some(*id);
         }
-        let mut diagnostic = match claudine::diagnostics::as_diagnostic(error) {
-            // The typed cause supplies the meaning and hint. The report
-            // carries the authored address separately.
-            Some(known) => {
-                let hint = composition.and_then(CompositionError::remedy);
-                let message = task.filter(|task| task.site.row.is_some() || task.template_source.is_some())
-                    .and(composition).and_then(Self::task_grammar_message)
-                    .unwrap_or_else(|| error.to_string());
-                let mut diagnostic = Diagnostic::projected(known.code(), Severity::Error, message, hint);
-                if matches!(composition, Some(CompositionError::MarkdownRowAction { .. }
-                    | CompositionError::MarkdownSequenceWithoutAction { .. } | CompositionError::ListNotRunnable { .. }
-                    | CompositionError::SequenceTaskWithReserved { .. } | CompositionError::SequenceDefaultValuesInvalid { .. }))
-                {
-                    diagnostic.detail = Some(known.detail());
-                }
-                if let Some(CompositionError::SequenceSourceShape { actual_type, .. }) = composition {
-                    diagnostic.actual_type = Some((*actual_type).to_string());
-                }
-                match composition.and_then(|composition| self.task_error_source(composition, task)) {
-                    Some(source) => diagnostic.with_source(source),
-                    None => diagnostic,
-                }
-            }
-            None => Diagnostic::actionable(INTERNAL_BUG, Severity::Error, error.to_string(), BUG_HINT),
-        };
-        if let Some(related) = composition.and_then(CompositionError::sequence_related_site)
-            && let Some(file) = &related.file
-        {
-            let source = if let Some((line, column)) = related.position {
+        // The typed cause supplies the meaning and hint; the check supplies
+        // the authored address it located.
+        let related = composition.and_then(CompositionError::sequence_related_site).and_then(|related| {
+            let file = related.file.as_ref()?;
+            Some(if let Some((line, column)) = related.position {
                 DiagnosticSource::at(Some(file.clone()), line, column)
             } else if let Some(property) = &related.property {
                 self.locate_path(file, &tasks::authored_task_path(file, property, None).1, false)
             } else {
                 DiagnosticSource::file_only(Some(file.clone()))
-            };
-            diagnostic.related.push(darkmatter::findings::DiagnosticRelated { message: "referenced here".into(), source });
-        }
-        if let Some(failure) = error.downcast_ref::<CompositionError>().and_then(CompositionError::resolution_failure) {
-            diagnostic.reference_details = Some(darkmatter::findings::ReferenceDetails {
-                failure: Some(darkmatter::markdown::errors::resolution_failure_name(failure).to_string()),
-                ..Default::default()
-            });
-        }
+            })
+        });
+        let context = report_diagnostics::ReportContext {
+            source: composition.and_then(|composition| self.task_error_source(composition, task)),
+            related,
+            selected_task: task.is_some_and(|task| task.site.row.is_some() || task.template_source.is_some()),
+            ..report_diagnostics::ReportContext::default()
+        };
+        let diagnostic = report_diagnostics::typed_failure_diagnostic(error, &context);
         let diagnostic = if trail.is_empty() { diagnostic } else { diagnostic.with_trail(trail) };
         let id = self.push_row(subject, diagnostic);
         if let Some(identity) = state_identity {
@@ -1314,56 +1272,6 @@ impl Check {
             | CompositionError::SequenceDeclarationLoad { source_path, property, .. } => {
                 Some(address(source_path, property, true))
             }
-            _ => None,
-        }
-    }
-
-    /// Grammar messages use the effective construct name. Its where is
-    /// carried by the diagnostic source and authored trail.
-    fn task_grammar_message(error: &CompositionError) -> Option<String> {
-        fn field_name(property: &str) -> &str {
-            property.rsplit('.').next().unwrap_or(property)
-        }
-        match error.presented() {
-            CompositionError::TaskWhenInvalid { message, .. } => Some(format!("invalid task guard: {message}")),
-            CompositionError::LifecycleWithNotMapping { path, actual, .. } => {
-                Some(format!("`{path}` must be a mapping, got {actual}"))
-            }
-            CompositionError::LifecycleWithWholeMapping { path, raw, .. } => {
-                Some(format!("`{path}` cannot be supplied as a whole-mapping interpolation `{raw}`"))
-            }
-            CompositionError::LifecycleWithDynamicKey { key, .. } => {
-                Some(format!("`with:` has a dynamic key `{key}`; keys must be static strings"))
-            }
-            CompositionError::LifecycleWithEvaluationFailed { path, message, .. } => {
-                Some(format!("`{path}` could not be resolved: {message}"))
-            }
-            CompositionError::LifecycleStackInvalidShape { property, message, .. } => {
-                Some(format!("invalid lifecycle stack item in `{}`: {message}", field_name(property)))
-            }
-            CompositionError::LoopInvalid { property, message, .. } => {
-                let message = match property.rsplit_once(".loop") {
-                    Some((owner, _)) => message.replace(&format!("`{owner}.loop"), "`loop"),
-                    None => message.clone(),
-                };
-                Some(format!("invalid loop definition: {message}"))
-            }
-            CompositionError::WhenMisplaced { property, hint, .. }
-            | CompositionError::SequenceDeclarationMisplaced { property, hint, .. } => {
-                Some(format!("`{}` is not accepted here: {hint}", field_name(property)))
-            }
-            CompositionError::SequenceDeclarationShape { property, message, .. } => {
-                Some(format!("invalid sequence declaration `{}`: {message}", field_name(property)))
-            }
-            CompositionError::SequenceDeclarationLoad { property, source, .. } => {
-                Some(format!("sequence declaration `{}` could not be loaded: {source}", field_name(property)))
-            }
-            CompositionError::SequenceReferenceInvalid { path, problem, site, .. }
-                if site.file.as_ref() == Some(path) => {
-                    let field = site.property.as_deref()?.rsplit('.').next()?;
-                    claudine::composition::ExecutableField::from_key(field)
-                        .map(|field| format!("`{}:` {problem}", field.key()))
-                }
             _ => None,
         }
     }
@@ -1459,42 +1367,20 @@ impl Check {
         &mut self, subject: SubjectId, error: &CompositionError, file: &Path,
         supplied: Option<DiagnosticSource>, trail: Trail,
     ) -> Option<FindingId> {
-        use simplified_schema::ValidationProblemCode;
-
-        let (row, source) = match error {
-            CompositionError::PromptPropertyWrongType(actual) => {
-                let mut row = Diagnostic::actionable(
-                    ValidationProblemCode::TypeMismatch.diagnostic_code(), Severity::Error, error.to_string(),
-                    "write a string such as `prompt: Review this draft.`",
-                );
-                row.expected_type = Some("string".into());
-                row.actual_type = Some(actual.clone());
-                let source = supplied.unwrap_or_else(|| {
-                    let value = self.locate_in(file, "prompt", None, true);
-                    if value.line.is_some() { value } else { self.locate_in(file, "prompt", None, false) }
-                });
-                (row, source)
-            }
-            CompositionError::PromptPropertyMissing => (
-                Diagnostic::actionable(
-                    ValidationProblemCode::MissingRequired.diagnostic_code(), Severity::Error, error.to_string(),
-                    "add a `prompt:` string to frontmatter or pass `prompt=<text>` after the file",
-                ),
-                DiagnosticSource::file_only(Some(file.to_path_buf())),
-            ),
-            CompositionError::InlineComposeSequenceMismatch { .. } => (
-                Diagnostic::actionable(
-                    "composition.inline_sequence_mismatch", Severity::Error, error.to_string(),
-                    "run the document with `claudine sequence <file>`",
-                ),
-                self.locate_in(file, "sequence", None, true),
-            ),
+        let source = match error {
+            CompositionError::PromptPropertyWrongType(_) => supplied.unwrap_or_else(|| {
+                let value = self.locate_in(file, "prompt", None, true);
+                if value.line.is_some() { value } else { self.locate_in(file, "prompt", None, false) }
+            }),
+            CompositionError::PromptPropertyMissing => DiagnosticSource::file_only(Some(file.to_path_buf())),
+            CompositionError::InlineComposeSequenceMismatch { .. } => self.locate_in(file, "sequence", None, true),
             _ => return None,
         };
+        let row = claudine::composition::report_diagnostics::prompt_property_diagnostic(error, source)?;
         if !matches!(error, CompositionError::PromptPropertyMissing) {
             self.hint_refused.insert((subject, "prompt"));
         }
-        Some(self.push_row(subject, row.with_source(source).with_trail(trail)))
+        Some(self.push_row(subject, row.with_trail(trail)))
     }
 
     /// Only the invocation's own input and body checks depend on its mode.
@@ -1707,15 +1593,7 @@ impl Check {
         let Some(invocation) = self.invocation.clone() else { return };
         for warning in invocation.trigger_findings().warnings() {
             let subject = self.root_subject();
-            let mut finding = Diagnostic::actionable(
-                darkmatter::markdown::schemas::SCHEMA_INVALID_TRIGGER_CODE,
-                Severity::Warning,
-                warning.message,
-                "fix or remove the trigger file; a real run skips it with this warning",
-            );
-            if let Some(path) = warning.source.path() {
-                finding = finding.with_source(DiagnosticSource::file_only(Some(path.to_path_buf())));
-            }
+            let finding = claudine::composition::report_diagnostics::trigger_warning_diagnostic(&warning);
             self.sink.push(subject, finding);
         }
     }
@@ -1832,7 +1710,8 @@ fn run_for(purpose: Purpose, state: &RunState<'_>) -> FindingReport {
     // among `values` and what it wrote is on disk.
     check.root_initialize = initialized::RootInitialize::ran();
     check.check_sequence();
-    check.sink.finish()
+    let locations = &check.locations;
+    check.sink.finish().filling_excerpts(|finding| locations.proven_excerpt(finding))
 }
 
 

@@ -1,0 +1,626 @@
+//! Report records for a composition failure.
+
+use std::error::Error as StdError;
+use std::path::Path;
+
+use darkmatter::findings::{Diagnostic, DiagnosticRelated, DiagnosticSource, ReferenceDetails, Severity};
+use darkmatter::markdown::compose::report_diagnostics::{COMPOSE_FAILURE_CODE, error_diagnostics, with_document_fallback};
+use simplified_schema::ValidationProblemCode;
+
+use super::ReportContext;
+use crate::composition::{CompositionError, ExecutableField, MissingProperty, ShellApprovalFailure};
+use crate::diagnostics::as_diagnostic;
+
+/// The code of a failure neither Claudine nor Darkmatter types: a defect.
+pub const INTERNAL_BUG: &str = "internal.bug";
+/// The hint of an [`INTERNAL_BUG`] record.
+pub const BUG_HINT: &str = "this is a defect in Claudine; please report it with the command you ran";
+/// The code of one required input a run has no value for.
+pub const MISSING_INPUT: &str = "composition.missing_properties";
+
+/// The report records for `error`, in report order.
+///
+/// A display wrapper ([`CompositionError::presented`]) is followed to the
+/// failure it presents. A prompt-property failure, a blacklisted command,
+/// and a missing input are Claudine's records; any other failure Darkmatter
+/// types is reported by Darkmatter's records (a slot refusal by each slot's
+/// own); what remains is Claudine's typed record, or [`INTERNAL_BUG`]. A
+/// wrapper's retained authored line is attached only to that document's
+/// proven site; a sole captured focus supplies a line but never a column.
+#[must_use]
+pub fn failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportContext<'_>) -> Vec<Diagnostic> {
+    let mut context = context.clone();
+    if context.document.is_none() {
+        context.document = error.downcast_ref::<CompositionError>()
+            .and_then(CompositionError::frontmatter_excerpt).and_then(|excerpt| excerpt.document());
+    }
+    let context = &context;
+    let mut records = project_failure_diagnostics(error, context);
+    if let Some(CompositionError::LifecycleEvaluationError { source_path, event, surface, property, .. }) = error.downcast_ref::<CompositionError>().map(CompositionError::presented) {
+        let site = property.clone().unwrap_or_else(|| format!("{event}.{surface}"));
+        for record in &mut records {
+            record.display.notes.push(format!("in `{site}` ({event} event)"));
+            if record.source.is_none() {
+                record.source = Some(DiagnosticSource::file_only(Some(source_path.clone())));
+            }
+        }
+    }
+    if let Some(CompositionError::LifecycleNestedSpanInLiteral { source_path, suggestion, .. }) = error.downcast_ref::<CompositionError>().map(CompositionError::presented) {
+        for record in &mut records {
+            if let Some(suggestion) = suggestion { record.display.notes.push(format!("suggestion: {suggestion}")); }
+            if record.source.is_none() { record.source = Some(DiagnosticSource::file_only(Some(source_path.clone()))); }
+        }
+    }
+    if let Some(composition) = error.downcast_ref::<CompositionError>()
+        && let Some(excerpt) = composition.frontmatter_excerpt()
+    {
+        let document = match composition.presented() {
+            CompositionError::SchemaParse { source_path, .. }
+            | CompositionError::SchemaLoad { source_path, .. }
+            | CompositionError::SchemaSlotFailed { source_path, .. }
+            | CompositionError::MissingProperties { source_path, .. }
+            | CompositionError::SchemaValidation { source_path, .. } => Some(source_path.as_path()),
+            CompositionError::InvalidFileReference { context, .. } => Some(context.source_path.as_path()),
+            _ => context.document,
+        };
+        // An outer preparation layer may retain the parent's text while the
+        // typed failure still names its child. Their lines are not interchangeable.
+        if excerpt.document().is_some_and(|captured| Some(captured) != document) {
+            return records;
+        }
+        for (index, record) in records.iter_mut().enumerate() {
+            if record.excerpt().is_some() || context.supplied.is_some() {
+                continue;
+            }
+            let Some(source) = record.source.as_mut().filter(|source| !source.inserted && source.file.as_deref() == document && document.is_some()) else { continue };
+            let property_line = match composition.presented() {
+                CompositionError::SchemaValidation { violations, .. } => violations.get(index)
+                    .and_then(|problem| excerpt.property_line(&problem.path)),
+                _ => None,
+            };
+            let Some(line) = source.line.or(property_line).or_else(|| excerpt.single_focus()) else { continue };
+            let Some(text) = excerpt.retained_line(line) else { continue };
+            source.line = Some(line);
+            record.display.excerpt = Some(darkmatter::findings::DiagnosticExcerpt::of_line(
+                source.file.clone(), text, line, source.column, source.column.map(|column| column.saturating_sub(1)),
+            ));
+        }
+    }
+    records
+}
+
+fn project_failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportContext<'_>) -> Vec<Diagnostic> {
+    let error = presented(error);
+    if let Some(composition) = error.downcast_ref::<CompositionError>() {
+        let file_only = || DiagnosticSource::file_only(context.document.map(Path::to_path_buf));
+        let source = context.supplied.clone().or_else(|| context.source.clone()).unwrap_or_else(file_only);
+        if let Some(record) = prompt_property_diagnostic(composition, source) {
+            return vec![with_context(record.with_excerpt(context.excerpt.clone()), context)];
+        }
+        if let CompositionError::ShellApprovalUnavailable {
+            command,
+            source_file,
+            line,
+            failure: ShellApprovalFailure::Blacklisted(reason),
+            ..
+        } = composition
+        {
+            let source = context.source.clone().unwrap_or_else(|| match *line {
+                0 => DiagnosticSource::file_only(Some(source_file.clone())),
+                line => DiagnosticSource::at(Some(source_file.clone()), line, 1),
+            });
+            let record = blacklisted_shell_diagnostic(command, reason, source).with_excerpt(context.excerpt.clone());
+            return vec![with_context(record, context)];
+        }
+        if let Some(records) = missing_properties_diagnostics(composition) {
+            return records.into_iter().map(|record| with_context(record, context)).collect();
+        }
+        // Each problem is its own record; the validator's positions count
+        // the frontmatter it was handed, not the document, so the record
+        // names the document alone.
+        if let CompositionError::SchemaValidation { source_path, violations, .. } = composition
+            && !violations.is_empty()
+        {
+            return violations
+                .iter()
+                .map(|problem| {
+                    let record = Diagnostic::projected(
+                        problem.code.diagnostic_code(),
+                        Severity::Error,
+                        problem.message.clone(),
+                        problem.hint.clone(),
+                    )
+                    .with_source(DiagnosticSource::file_only(Some(source_path.clone())))
+                    .with_display_note(format!("property: {}", problem.path));
+                    with_context(record, context)
+                })
+                .collect();
+        }
+    }
+    let document = match error.downcast_ref::<CompositionError>() {
+        Some(CompositionError::InvalidFileReference { context: site, .. }) => Some(site.source_path.as_path()),
+        _ => context.document,
+    };
+    if let Some(records) = darkmatter_diagnostics(error, document) {
+        return records.into_iter().map(|record| with_context(record, context)).collect();
+    }
+    let mut record = typed_failure_diagnostic(error, context);
+    if let Some(CompositionError::InvalidFileReference { context: site, source }) = error.downcast_ref::<CompositionError>() {
+        // These were facts of the legacy terminal block, not fields of the
+        // published passive record. Keep the fallback here, after that
+        // record's shared projection, so dry-run data stays unchanged.
+        record.source.get_or_insert_with(|| DiagnosticSource::file_only(Some(site.source_path.clone())));
+        if record.hint.is_none() && !site.hint.is_empty() {
+            record.hint = Some(site.hint.clone());
+        }
+        let surface = match &site.event {
+            Some(event) => format!("referenced by `{}` in the `{event}` event", site.property),
+            None => format!("referenced by `{}`", site.property),
+        };
+        record = record.with_display_note(surface);
+        let failure = match source {
+            crate::harness::HarnessError::PathResolutionFailed { failure, .. } => Some(match failure {
+                crate::harness::PathResolutionFailure::EmptyReference => biscuit_file::ResolutionFailure::InvalidReference,
+                crate::harness::PathResolutionFailure::NoSourceParent => biscuit_file::ResolutionFailure::MissingContext,
+                crate::harness::PathResolutionFailure::TargetMissing => biscuit_file::ResolutionFailure::NoMatch,
+            }),
+            crate::harness::HarnessError::FileReferenceUnresolvable { source, .. } => Some(source.resolution_failure()),
+            _ => None,
+        };
+        if let Some(failure) = failure {
+            record = record.with_display_note(format!("failure: {}", darkmatter::markdown::errors::resolution_failure_name(failure)));
+        }
+        let candidates = source.resolution_candidates();
+        if candidates.len() >= 2 {
+            for candidate in candidates {
+                record = record.with_display_note(format!("tried: {}", biscuit_file::to_forward_slash_string(candidate.candidate().path())));
+            }
+        }
+    }
+    if let Some(CompositionError::FileReferenceNoMatch { resolution, suggestions, .. }) = error.downcast_ref::<CompositionError>() {
+        use biscuit_file::{FileReference, FileReferenceKind, RootProvenance};
+        if resolution.kind() == FileReferenceKind::Magic && !resolution.magic_search_roots().is_empty() {
+            let parsed = FileReference::new(resolution.reference()).expect("a no-match reference already parsed");
+            record = record.with_display_note(format!("`{}` was not found under any directory an `@` reference searches:", parsed.payload()));
+            for root in resolution.magic_search_roots() {
+                let marker = if root.provenance() == RootProvenance::Magic { " (*)" } else { "" };
+                record = record.with_display_note(format!("- `{}`{marker}", biscuit_file::to_forward_slash_string(root.path())));
+            }
+            record = record.with_display_note("(*) searched in addition to the standard `@` roots, for this context");
+        } else {
+            record = record.with_display_note(format!("relative to {}", biscuit_file::to_forward_slash_string(resolution.base_dir())));
+            for candidate in resolution.candidates() {
+                let provenance = match candidate.candidate().provenance() {
+                    RootProvenance::Repository => "repository",
+                    RootProvenance::Source => "launch directory",
+                    RootProvenance::PackageRoot => "package",
+                    RootProvenance::PackageArea => "package area",
+                    RootProvenance::Home => "home",
+                    RootProvenance::Magic => "magic",
+                    RootProvenance::Vault => "vault",
+                    RootProvenance::Absolute => "absolute",
+                    RootProvenance::LocalRoot => "local root",
+                };
+                record = record.with_display_note(format!("tried: {provenance}: `{}`", biscuit_file::to_forward_slash_string(candidate.candidate().path())));
+            }
+        }
+        if record.hint.is_none() {
+            record.hint = Some(error.downcast_ref::<CompositionError>().and_then(CompositionError::glob_hint).unwrap_or("Correct the reference and try again.").to_string());
+        }
+        if !suggestions.is_empty() {
+            record = record.with_display_note(format!("did you mean: {}", suggestions.join(", ")));
+        }
+    }
+    if record.source.is_none()
+        && let Some(CompositionError::FileNotFound(path)) = error.downcast_ref::<CompositionError>()
+    {
+        record.source = Some(DiagnosticSource::file_only(Some(path.into())));
+    }
+    if record.source.is_none()
+        && let Some(document) = context.document
+    {
+        record.source = Some(DiagnosticSource::file_only(Some(document.to_path_buf())));
+    }
+    vec![with_context(record, context)]
+}
+
+/// Whether `error` is about a document an author wrote, which a real run
+/// reports as log entries like a dry run: reading, parsing, or composing it,
+/// its schema and inputs, its sequence, task, loop, and lifecycle grammar,
+/// the selection values it authors, and a command the blacklist refuses.
+///
+/// Configuration, usage, approval prompts and consent decisions, provider
+/// and runner execution, rate limiting, hand-off, and agent-produced
+/// artifacts keep their own output, even when they name a document.
+#[must_use]
+pub fn is_document_failure(error: &CompositionError) -> bool {
+    use CompositionError as E;
+    match error.presented() {
+        E::ShellApprovalUnavailable { failure, .. } => matches!(failure, ShellApprovalFailure::Blacklisted(_)),
+        E::InvalidReference { .. }
+        | E::InvalidFileReference { .. }
+        | E::FileNotFound(_)
+        | E::FileReferenceNoMatch { .. }
+        | E::NotMarkdown { .. }
+        | E::MarkdownLoad { .. }
+        | E::FrontmatterParse { .. }
+        | E::PromptPropertyMissing
+        | E::PromptPropertyWrongType(_)
+        | E::InlineComposeSequenceMismatch { .. }
+        | E::ComposeFailed(_)
+        | E::PreFlightDiscoveryFailed(_)
+        | E::InlinePromptDirectiveFailed { .. }
+        | E::AgentHintInvalid { .. }
+        | E::AgentHintWrongType { .. }
+        | E::ModelHintWrongType { .. }
+        | E::InteractiveHintWrongType { .. }
+        | E::YoloHintWrongType { .. }
+        | E::AgentHintAmbiguous { .. }
+        | E::RemovedValidationKey { .. }
+        | E::RemovedGrammar { .. }
+        | E::SchemaLoad { .. }
+        | E::SchemaSlotFailed { .. }
+        | E::SchemaParse { .. }
+        | E::SchemaValidation { .. }
+        | E::MissingProperties { .. }
+        | E::UnresolvedFileReference { .. }
+        | E::ComposedBodyEmpty { .. }
+        | E::TaskWhenInvalid { .. }
+        | E::WhenMisplaced { .. }
+        | E::LoopInvalid { .. }
+        | E::LoopMaxTemplateInvalid { .. }
+        | E::LoopExpressionInvalid { .. }
+        | E::LoopActionExpressionInvalid { .. }
+        | E::InvalidAction { .. }
+        | E::MarkdownRowAction { .. }
+        | E::MarkdownSequenceWithoutAction { .. }
+        | E::ListNotRunnable { .. }
+        | E::LifecycleEvaluationError { .. }
+        | E::LifecycleInvalid { .. }
+        | E::LifecycleSayConflict (..)
+        | E::LifecycleUnknownEffect (..)
+        | E::LifecycleNestedSpanInLiteral { .. }
+        | E::LifecycleCallRejected { .. }
+        | E::LifecycleStackInvalidShape { .. }
+        | E::LifecycleWhenExpressionInvalid { .. }
+        | E::LifecycleActionInvalidShortForm { .. }
+        | E::LifecycleActionInvalidLongForm { .. }
+        | E::LifecycleUnknownVerb { .. }
+        | E::LifecycleObjectDataThroughInterpolationPositional { .. }
+        | E::LifecycleSetPositionalRemoved { .. }
+        | E::LifecycleSetNotMapping { .. }
+        | E::LifecycleSetInvalidKey { .. }
+        | E::LifecycleObjectDataThroughInterpolationParameter { .. }
+        | E::LifecycleWithNotMapping { .. }
+        | E::LifecycleWithWholeMapping { .. }
+        | E::LifecycleWithDynamicKey { .. }
+        | E::LifecycleWithEvaluationFailed { .. }
+        | E::LifecycleWithUnsupported { .. }
+        | E::LifecycleWrongArity { .. }
+        | E::LifecycleShortFormRemoved { .. }
+        | E::LifecycleExpressionFunctionKeyValueUnsupported { .. }
+        | E::LifecycleActionPlacement { .. }
+        | E::LifecycleRenamedEvent { .. }
+        | E::LifecycleMultipleLifecycleActions { .. }
+        | E::LifecycleActionOrder { .. }
+        | E::LifecycleInvalidArgs { .. }
+        | E::LifecycleErrNotAvailable { .. }
+        | E::LifecycleShellTemplateRefused { .. }
+        | E::LifecycleBreakWithoutLoop { .. }
+        | E::LifecyclePrepCycle { .. }
+        | E::LifecycleProxyCycle { .. }
+        | E::SequenceInvalid { .. }
+        | E::SequenceSourceShape { .. }
+        | E::SequenceEmpty { .. }
+        | E::SequenceReferenceResolution { .. }
+        | E::SequenceSourceRead { .. }
+        | E::SequenceSourceParse { .. }
+        | E::SequenceExternalWrongType { .. }
+        | E::SequenceList { .. }
+        | E::SequenceStepNameMissing { .. }
+        | E::SequenceStepNameWrongType { .. }
+        | E::SequenceReservedTemplateKey { .. }
+        | E::SequenceExclusiveExecutable { .. }
+        | E::SequenceReservedStateKey { .. }
+        | E::SequenceTaskOptionInvalid { .. }
+        | E::SequenceOperationMismatch { .. }
+        | E::SequenceDefaultValuesInvalid { .. }
+        | E::SequenceTaskTargetInvalid { .. }
+        | E::SequenceUnknownTaskField { .. }
+        | E::SequenceSourceSyntax { .. }
+        | E::SequenceUnknownOperator { .. }
+        | E::SequenceOperatorArity { .. }
+        | E::SequenceOffsetMissing { .. }
+        | E::SequenceOffsetNotAList { .. }
+        | E::SequenceOffsetUnsupported { .. }
+        | E::SequenceOperatorItemNotObject { .. }
+        | E::SequenceOperatorMissingField { .. }
+        | E::SequenceOperatorEmptyName { .. }
+        | E::SequenceNullItem { .. }
+        | E::SequenceDeclarationMisplaced { .. }
+        | E::SequenceDeclarationShape { .. }
+        | E::SequenceDeclarationLoad { .. }
+        | E::SequenceContainerSchemaViolation { .. }
+        | E::SequenceReferenceCycle { .. }
+        | E::SequenceReferenceInvalid { .. }
+        | E::SequenceNestedSequence { .. }
+        | E::SequenceUndefined { .. }
+        | E::SequenceUnsupportedConstruct { .. }
+        | E::SequenceStepNotExecutable { .. }
+        | E::SequenceGroupInvalid { .. }
+        | E::SequenceTaskTimeoutInvalid { .. }
+        | E::SequenceTaskInvalidSideEffect { .. }
+        | E::SequenceTaskWithReserved { .. }
+        | E::SequenceTaskUnsupported { .. }
+        | E::SequenceMissingProperties { .. } => true,
+        _ => false,
+    }
+}
+
+/// Darkmatter's records for `error`, each naming `document` when it names
+/// no file of its own: a slot refusal's own typed records, else
+/// [`error_diagnostics`]. `None` when Darkmatter has no record for it but
+/// its catch-all, which never speaks for a failure Claudine reports.
+#[must_use]
+pub fn darkmatter_diagnostics(error: &(dyn StdError + 'static), document: Option<&Path>) -> Option<Vec<Diagnostic>> {
+    let error = presented(error);
+    let mut records = match error.downcast_ref::<CompositionError>() {
+        Some(CompositionError::SchemaSlotFailed { slots, .. }) if !slots.is_empty() => slots.clone(),
+        _ => error_diagnostics(error),
+    };
+    with_document_fallback(&mut records, document);
+    let unclassified = matches!(records.as_slice(), [only] if only.code == COMPOSE_FAILURE_CODE);
+    (!records.is_empty() && !unclassified).then_some(records)
+}
+
+/// Claudine's record for a failure it types: the registered code, its
+/// message (a selected task's grammar failure names the effective construct,
+/// [`task_grammar_message`]), its hint ([`CompositionError::remedy`]), and the
+/// caller's location; [`INTERNAL_BUG`] for a failure neither crate types.
+#[must_use]
+pub fn typed_failure_diagnostic(error: &(dyn StdError + 'static), context: &ReportContext<'_>) -> Diagnostic {
+    let error = presented(error);
+    let Some(known) = as_diagnostic(error) else {
+        return Diagnostic::actionable(INTERNAL_BUG, Severity::Error, error.to_string(), BUG_HINT);
+    };
+    let composition = error.downcast_ref::<CompositionError>();
+    let hint = composition.and_then(CompositionError::remedy);
+    let message = composition
+        .filter(|_| context.selected_task)
+        .and_then(task_grammar_message)
+        .unwrap_or_else(|| error.to_string());
+    let mut record = Diagnostic::projected(known.code(), Severity::Error, message, hint);
+    if matches!(
+        composition,
+        Some(
+            CompositionError::MarkdownRowAction { .. }
+                | CompositionError::MarkdownSequenceWithoutAction { .. }
+                | CompositionError::ListNotRunnable { .. }
+                | CompositionError::SequenceTaskWithReserved { .. }
+                | CompositionError::SequenceDefaultValuesInvalid { .. }
+        )
+    ) {
+        record.detail = Some(known.detail());
+    }
+    if let Some(CompositionError::SequenceSourceShape { actual_type, .. }) = composition {
+        record.actual_type = Some((*actual_type).to_string());
+    }
+    let source = context.source.clone().or_else(|| {
+        match composition? {
+            CompositionError::SchemaParse { source_path, .. }
+            | CompositionError::SchemaLoad { source_path, .. }
+            | CompositionError::SchemaSlotFailed { source_path, .. } => {
+                return Some(DiagnosticSource::file_only(Some(source_path.clone())));
+            }
+            _ => {}
+        }
+        let site = composition?.sequence_site()?;
+        let file = site.file.clone()?;
+        Some(match site.position {
+            Some((line, column)) => DiagnosticSource::at(Some(file), line, column),
+            None => DiagnosticSource::file_only(Some(file)),
+        })
+    });
+    if let Some(source) = source {
+        record = record.with_source(source).with_excerpt(context.excerpt.clone());
+    }
+    let related = context.related.clone().or_else(|| {
+        let related = composition?.sequence_related_site()?;
+        let file = related.file.clone()?;
+        Some(match related.position {
+            Some((line, column)) => DiagnosticSource::at(Some(file), line, column),
+            None => DiagnosticSource::file_only(Some(file)),
+        })
+    });
+    if let Some(source) = related {
+        record.related.push(DiagnosticRelated { message: "referenced here".into(), source });
+    }
+    if let Some(failure) = composition.and_then(CompositionError::resolution_failure) {
+        record.reference_details = Some(ReferenceDetails {
+            failure: Some(darkmatter::markdown::errors::resolution_failure_name(failure).to_string()),
+            ..Default::default()
+        });
+    }
+    record
+}
+
+/// The record of a `prompt` property the composition refused, at `source`:
+/// the value the document wrote, or where a supplied value came from.
+/// `None` for any other failure.
+#[must_use]
+pub fn prompt_property_diagnostic(error: &CompositionError, source: DiagnosticSource) -> Option<Diagnostic> {
+    let record = match error.presented() {
+        CompositionError::PromptPropertyWrongType(actual) => {
+            let mut record = Diagnostic::actionable(
+                ValidationProblemCode::TypeMismatch.diagnostic_code(),
+                Severity::Error,
+                error.presented().to_string(),
+                "write a string such as `prompt: Review this draft.`",
+            );
+            record.expected_type = Some("string".into());
+            record.actual_type = Some(actual.clone());
+            record
+        }
+        CompositionError::PromptPropertyMissing => Diagnostic::actionable(
+            ValidationProblemCode::MissingRequired.diagnostic_code(),
+            Severity::Error,
+            error.presented().to_string(),
+            "add a `prompt:` string to frontmatter or pass `prompt=<text>` after the file",
+        ),
+        CompositionError::InlineComposeSequenceMismatch { .. } => Diagnostic::actionable(
+            "composition.inline_sequence_mismatch",
+            Severity::Error,
+            error.presented().to_string(),
+            "run the document with `claudine sequence <file>`",
+        )
+        .with_display_note("the document defines both `prompt` and `sequence`; run it with `claudine sequence` so each state invokes its inline prompt")
+        .with_display_note("the upcoming `sections` feature may suit operations that update a particular section; it is not available yet"),
+        _ => return None,
+    };
+    Some(record.with_source(source))
+}
+
+/// The record of `command`, refused by the built-in blacklist for `reason`.
+/// The message says what was refused; `source` says where.
+#[must_use]
+pub fn blacklisted_shell_diagnostic(command: &str, reason: &str, source: DiagnosticSource) -> Diagnostic {
+    Diagnostic::actionable(
+        "composition.shell_approval",
+        Severity::Error,
+        format!("shell command `{command}` is refused by the built-in blacklist: {reason}"),
+        "remove the command or run another; no approval or `--yolo` runs a blacklisted command",
+    )
+    .with_source(source)
+}
+
+/// The hint of a missing input a caller can pass after the file.
+#[must_use]
+pub fn missing_input_hint(name: &str) -> String {
+    format!("pass `{name}=<value>` after the file, or give it a default")
+}
+
+/// The record of one missing input of `declared_in`, at `severity`: a
+/// warning when the real run asks for it, an error when it fails there.
+#[must_use]
+pub fn missing_property_diagnostic(
+    property: &MissingProperty,
+    severity: Severity,
+    declared_in: &Path,
+    hint: String,
+) -> Diagnostic {
+    let note = match (property.type_label.as_deref(), property.description.as_deref()) {
+        (Some(label), Some(description)) => format!(" ({label} — {description})"),
+        (Some(note), None) | (None, Some(note)) => format!(" ({note})"),
+        (None, None) => String::new(),
+    };
+    let message = match severity {
+        Severity::Warning => format!("`{}`{note} has no value; an interactive run asks for it", property.name),
+        _ => format!("`{}`{note} is required and has no value; a non-interactive run fails here", property.name),
+    };
+    Diagnostic::actionable(MISSING_INPUT, severity, message, hint)
+        .with_source(DiagnosticSource::file_only(Some(declared_in.to_path_buf())))
+}
+
+/// One error record per missing input of a run that failed for them, in
+/// declared order and sequence-owner order; `None` for any other failure.
+/// A raw JSON Schema names its inputs by pointer, with neither type nor
+/// description.
+fn missing_properties_diagnostics(error: &CompositionError) -> Option<Vec<Diagnostic>> {
+    let records = |declared_in: &Path, missing: &[MissingProperty], pointers: &[String]| -> Vec<Diagnostic> {
+        let by_pointer: Vec<MissingProperty>;
+        let missing = if missing.is_empty() {
+            by_pointer = pointers
+                .iter()
+                .map(|pointer| MissingProperty {
+                    name: pointer.trim_start_matches('/').replace('/', "."),
+                    type_label: None,
+                    description: None,
+                    interactive_shape: None,
+                })
+                .collect();
+            &by_pointer
+        } else {
+            missing
+        };
+        missing
+            .iter()
+            .map(|property| {
+                missing_property_diagnostic(property, Severity::Error, declared_in, missing_input_hint(&property.name))
+            })
+            .collect()
+    };
+    match error.presented() {
+        CompositionError::MissingProperties { source_path, missing, pointer_paths, .. } => {
+            Some(records(source_path, missing, pointer_paths))
+        }
+        CompositionError::SequenceMissingProperties { failures, .. } => Some(
+            failures
+                .iter()
+                .flat_map(|entry| records(&entry.source_path, &entry.missing, &entry.pointer_paths))
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// A grammar failure's message under its effective construct name; where it
+/// was written is the record's location and trail. `None` for any failure
+/// whose own message already says it.
+#[must_use]
+pub fn task_grammar_message(error: &CompositionError) -> Option<String> {
+    fn field_name(property: &str) -> &str {
+        property.rsplit('.').next().unwrap_or(property)
+    }
+    match error.presented() {
+        CompositionError::TaskWhenInvalid { message, .. } => Some(format!("invalid task guard: {message}")),
+        CompositionError::LifecycleWithNotMapping { path, actual, .. } => {
+            Some(format!("`{path}` must be a mapping, got {actual}"))
+        }
+        CompositionError::LifecycleWithWholeMapping { path, raw, .. } => {
+            Some(format!("`{path}` cannot be supplied as a whole-mapping interpolation `{raw}`"))
+        }
+        CompositionError::LifecycleWithDynamicKey { key, .. } => {
+            Some(format!("`with:` has a dynamic key `{key}`; keys must be static strings"))
+        }
+        CompositionError::LifecycleWithEvaluationFailed { path, message, .. } => {
+            Some(format!("`{path}` could not be resolved: {message}"))
+        }
+        CompositionError::LifecycleStackInvalidShape { property, message, .. } => {
+            Some(format!("invalid lifecycle stack item in `{}`: {message}", field_name(property)))
+        }
+        CompositionError::LoopInvalid { property, message, .. } => {
+            let message = match property.rsplit_once(".loop") {
+                Some((owner, _)) => message.replace(&format!("`{owner}.loop"), "`loop"),
+                None => message.clone(),
+            };
+            Some(format!("invalid loop definition: {message}"))
+        }
+        CompositionError::WhenMisplaced { property, hint, .. }
+        | CompositionError::SequenceDeclarationMisplaced { property, hint, .. } => {
+            Some(format!("`{}` is not accepted here: {hint}", field_name(property)))
+        }
+        CompositionError::SequenceDeclarationShape { property, message, .. } => {
+            Some(format!("invalid sequence declaration `{}`: {message}", field_name(property)))
+        }
+        CompositionError::SequenceDeclarationLoad { property, source, .. } => {
+            Some(format!("sequence declaration `{}` could not be loaded: {source}", field_name(property)))
+        }
+        CompositionError::SequenceReferenceInvalid { path, problem, site, .. } if site.file.as_ref() == Some(path) => {
+            let field = site.property.as_deref()?.rsplit('.').next()?;
+            ExecutableField::from_key(field).map(|field| format!("`{}:` {problem}", field.key()))
+        }
+        _ => None,
+    }
+}
+
+/// `error`, or the failure a display wrapper around it presents.
+fn presented<'a>(error: &'a (dyn StdError + 'static)) -> &'a (dyn StdError + 'static) {
+    match error.downcast_ref::<CompositionError>() {
+        Some(composition) if !std::ptr::eq(composition.presented(), composition) => composition.presented(),
+        _ => error,
+    }
+}
+
+fn with_context(record: Diagnostic, context: &ReportContext<'_>) -> Diagnostic {
+    if context.trail.is_empty() { record } else { record.with_trail(context.trail.clone()) }
+}

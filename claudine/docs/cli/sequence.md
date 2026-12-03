@@ -656,6 +656,14 @@ task metadata (sequence[1])
   ℹ not checked: provider, inputs (the prompt file could not be read)
 ```
 
+Real sequence preflight reports use these same entries, with task headings,
+grouped skipped checks, and a stopping footer when no entry states the failure
+that stopped the run. A document failure during a task also uses an entry.
+The lifecycle handler still receives the original typed failure in `err.*`;
+its code can differ from the report code. Provider runtime errors and approval
+prompts keep their existing presentation. See
+[Error architecture](../topics/error-architecture.md#findings-one-record-for-a-report).
+
 Each finding is an entry headed by its severity and code
 (`■ Error (…)`, `■ Warning (…)`, `■ Info (…)`), the same entry `md`
 prints. Beside the `┃` bar come a message that names what failed and why,
@@ -895,6 +903,8 @@ What the check does:
     ┃ validation): "missing" is not one of "a"
     ┃
     ┃ doc.md:3:8
+    ┃ 3 │ topic: missing
+    ┃   │        ^
     ┃
     ┃ hint: give `topic` a value its schema accepts, or remove it
   ```

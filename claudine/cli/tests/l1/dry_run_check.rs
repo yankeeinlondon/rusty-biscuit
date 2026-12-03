@@ -32,7 +32,7 @@ fn run(fixture: &CliProcessFixture, args: &[&str]) -> Run {
 /// The report's words on one line, without the entry gutter (`┃`), so an
 /// expectation reads across wrapped and evidence lines alike.
 fn prose(text: &str) -> String {
-    text.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ")
+    crate::common::without_excerpts(text).split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ")
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -269,7 +269,7 @@ fn a_transcluded_part_that_does_not_parse_stops_the_run_before_it_composes() {
 
     let real = run(&fixture, &["compose", "doc.md"]);
     assert_eq!(real.status.code(), Some(1), "stderr:\n{}", real.stderr);
-    assert!(real.stderr.contains("frontmatter parse failed"), "stderr:\n{}", real.stderr);
+    assert!(real.stderr.contains("■ Error (dm.frontmatter.yaml_parse)"), "stderr:\n{}", real.stderr);
 }
 
 /// The control of [`a_transcluded_part_that_does_not_parse_stops_the_run_before_it_composes`]: a
@@ -1939,7 +1939,7 @@ fn a_reserved_task_input_blocks_a_live_sequence_before_initialize() {
     fs::write(fixture.cwd().join("ask.md"), "Control prompt.\n").unwrap();
     let live = run(&fixture, &["sequence", "seq.yaml", "--silent"]);
     assert_eq!(live.status.code(), Some(1), "{}\n{}", live.stdout, live.stderr);
-    assert!(prose(&live.stderr).contains("reserved `with` key"), "{}", live.stderr);
+    assert!(prose(&live.stderr).contains("composition.task_with_reserved"), "{}", live.stderr);
     assert!(!fixture.cwd().join("started.log").exists());
     assert_eq!(fs::read_to_string(fixture.cwd().join("seq.yaml")).unwrap(), source);
 }

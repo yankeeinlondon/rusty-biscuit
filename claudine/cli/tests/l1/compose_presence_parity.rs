@@ -105,13 +105,13 @@ presence_rows! {
         "a: null\nb: null\nc: null\nd: present\ne: [1, x, null]\n" => Outcome::Succeeded, None::<&str>;
     // A null-admitting type does not make its key optional.
     null_admitting_required_properties_must_be_written:
-        "d: present\ne: []\n" => Outcome::FailedAtLaunch, Some("missing properties");
+        "d: present\ne: []\n" => Outcome::FailedAtLaunch, Some("composition.missing_properties");
     // Direct `compose` has no agent to supply a property, so its launch gate
     // already demands every required one.
     an_omitted_required_string_fails_before_launch:
-        "a: null\nb: null\nc: null\ne: []\n" => Outcome::FailedAtLaunch, Some("missing properties");
+        "a: null\nb: null\nc: null\ne: []\n" => Outcome::FailedAtLaunch, Some("composition.missing_properties");
     an_omitted_required_unknown_list_fails_before_launch:
-        "a: null\nb: null\nc: null\nd: present\n" => Outcome::FailedAtLaunch, Some("missing properties");
+        "a: null\nb: null\nc: null\nd: present\n" => Outcome::FailedAtLaunch, Some("composition.missing_properties");
     nullables_cleared_by_start_pass_completion:
         &format!("a: null\nb: x\nc: abc\nd: present\ne: []\n{CLEAR_AT_START}") => Outcome::Succeeded, None::<&str>;
     a_required_string_cleared_by_start_fails_completion:

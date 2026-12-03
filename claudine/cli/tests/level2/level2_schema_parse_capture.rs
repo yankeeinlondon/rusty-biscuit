@@ -3,8 +3,7 @@
 //! Drives `claudine compose` through a real tmux pane against a prompt whose
 //! inline `$schema` mapping has a grammar error (a `,` constraint separator
 //! where `;` is required) and asserts the user-visible diagnostic — the
-//! `invalid schema` headline, the appended frontmatter excerpt with the
-//! offending `$schema.spec` line highlighted, and the OSC8-linked prompt file —
+//! coded entry, its retained authored line, and the prompt location —
 //! reaches the rendered terminal surface with styling.
 
 #[allow(deprecated)]
@@ -122,40 +121,14 @@ fn capture_command(harness: &mut TmuxHarness, staged: &Staged) -> CapturedFrame 
         )
         .expect("send claudine command");
 
-    let frame = wait_for_pane_marker(harness, "invalid schema", Duration::from_secs(15));
+    let frame = wait_for_pane_marker(harness, "composition.schema_parse", Duration::from_secs(15));
     let _ = biscuit_test_harness::wait_for_prompt(harness);
     frame
 }
 
-/// The `48;2;R;G;B` truecolor background SGR codes present on the single captured
-/// pane row whose visible text contains `needle`.
-///
-/// The frontmatter excerpt's offending line is highlighted by painting a
-/// distinct background color — the `CodeBlock` appendix does not use a `>` gutter
-/// glyph — so a highlighted row carries a background its unhighlighted siblings
-/// do not. The row is located by its escape-stripped text, then the original
-/// (escapes-intact) row is scanned for background codes.
-fn row_truecolor_backgrounds(raw: &str, needle: &str) -> Vec<String> {
-    let row = raw
-        .lines()
-        .find(|line| biscuit_test_harness::strip_ansi(line).contains(needle))
-        .unwrap_or_else(|| panic!("no captured row contains {needle:?}.\nraw:\n{raw}"));
-
-    let mut backgrounds = Vec::new();
-    let mut rest = row;
-    while let Some(pos) = rest.find("\u{1b}[48;2;") {
-        // Skip the `\x1b[` prefix; capture the `48;2;…` body up to the `m`.
-        let body = &rest[pos + 2..];
-        let Some(end) = body.find('m') else { break };
-        backgrounds.push(body[..end].to_string());
-        rest = &body[end + 1..];
-    }
-    backgrounds
-}
-
 #[test]
 #[serial(level2_terminal)]
-fn level2_schema_parse_renders_highlighted_excerpt_in_tmux() {
+fn level2_schema_parse_renders_authored_line_in_tmux() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
     let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");
@@ -163,10 +136,9 @@ fn level2_schema_parse_renders_highlighted_excerpt_in_tmux() {
     let frame = capture_command(&mut harness, &staged);
 
     for needle in [
-        "invalid schema",
+        "schema parse failed",
         "spec",
         "spec: file(required, match(**/*spec*.md))",
-        "yaml",
     ] {
         assert!(
             frame.plain.contains(needle),
@@ -175,29 +147,10 @@ fn level2_schema_parse_renders_highlighted_excerpt_in_tmux() {
         );
     }
 
-    // The offending `$schema.spec` line (file line 3) is highlighted in the
-    // appended excerpt by painting a distinct background — the `CodeBlock`
-    // appendix highlights with color, not a gutter glyph. So the `spec:`
-    // type-string row carries a truecolor background its unhighlighted
-    // `spec: "x"` sibling row does not.
-    let offending_backgrounds =
-        row_truecolor_backgrounds(&frame.raw, "spec: file(required, match(**/*spec*.md))");
-    let sibling_backgrounds = row_truecolor_backgrounds(&frame.raw, "spec: \"x\"");
-    assert!(
-        !offending_backgrounds.is_empty(),
-        "the offending `$schema.spec` row should carry a code-block background.\nraw:\n{}",
-        frame.raw
-    );
-    assert!(
-        offending_backgrounds
-            .iter()
-            .any(|bg| !sibling_backgrounds.contains(bg)),
-        "the offending `$schema.spec` row (file line 3) should be highlighted with a \
-         background distinct from its unhighlighted `spec: \"x\"` sibling row.\n\
-         offending: {offending_backgrounds:?}\nsibling: {sibling_backgrounds:?}\nraw:\n{}",
-        frame.raw
-    );
-    assert_row_is_styled(&frame.raw, "invalid schema", "schema-parse diagnostic");
+    assert!(frame.plain.contains("■ Error (composition.schema_parse)"), "{}", frame.plain);
+    assert!(frame.plain.contains("3 │     spec: file(required, match(**/*spec*.md))"), "{}", frame.plain);
+    assert!(!frame.plain.contains("4 │ spec:"), "one authored line: {}", frame.plain);
+    assert_row_is_styled(&frame.raw, "■ Error", "schema-parse marker");
     assert!(
         !staged.launch_count.exists(),
         "schema parse error should fail before provider launch"

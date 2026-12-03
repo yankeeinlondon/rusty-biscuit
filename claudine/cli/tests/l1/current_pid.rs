@@ -731,7 +731,7 @@ Say hello.\n"
         let run = run(&fixture, "compose", &doc, "ok", &[]);
         assert_ne!(run.code, Some(0), "{}", run.stderr);
         assert!(
-            run.stderr.contains("incompatible lifecycle call") && run.stderr.contains("is null"),
+            run.stderr.contains("■ Error (dm.expression.evaluation_failure)") && run.stderr.contains("is null"),
             "{read}: {}",
             run.stderr
         );

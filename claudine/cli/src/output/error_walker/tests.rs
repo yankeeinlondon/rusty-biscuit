@@ -1,6 +1,7 @@
 use claudine::diagnostics::DiagnosticSnapshotExt;
 use claudine::composition::LifecycleErrorInfoExt;
 use super::*;
+use claudine::composition::FrontmatterExcerpt;
 use biscuit_terminal::utils::escape_codes::strip_escape_codes;
 use color_eyre::eyre::eyre;
 use darkmatter::markdown::MarkdownError;
@@ -180,21 +181,19 @@ fn leak_with_frontmatter(stderr_is_tty: bool) -> CompositionError {
     }
 }
 
+/// The multiline frontmatter appendix is gone: a document run reports the
+/// wrapped failure as a log entry with its one authored line, and a block
+/// (any other route) shows the inner diagnostic alone.
 #[test]
-fn appends_frontmatter_yaml_block_for_lifecycle_leak_on_tty() {
+fn a_frontmatter_wrapper_appends_no_yaml_block() {
     let report: Report = eyre!(leak_with_frontmatter(true));
     let rendered = try_render_block_report(&report, &width80()).expect("block error found");
     let plain = strip_escape_codes(&rendered);
     // The primary diagnostic still renders from the inner leak error.
     assert!(plain.contains("nested interpolation inside a string literal"), "got:\n{plain}");
     let rows: Vec<_> = plain.lines().map(str::trim).collect();
-    assert_eq!(rows.iter().filter(|&&row| row == "yaml").count(), 1, "{plain}");
-    assert!(
-        rows.windows(3).any(|rows| rows == ["3 │ success:", "⋮", "6 │     - info: before"]),
-        "{plain}"
-    );
-    assert!(rows.iter().any(|row| row.starts_with("9 │     - message:")), "{plain}");
-    assert!(!plain.contains("- info: omitted"), "{plain}");
+    assert!(!rows.contains(&"yaml"), "{plain}");
+    assert!(!plain.contains("- info: before"), "{plain}");
 }
 
 #[test]
@@ -207,8 +206,11 @@ fn withholds_frontmatter_yaml_block_when_not_tty() {
     assert!(!plain.contains("- info: before"), "yaml leaked to non-tty:\n{plain}");
 }
 
+/// A wrapped document failure is reported by the failure it presents, as a
+/// log entry, and the outer renderer is told it was reported; the original
+/// error stays the cause the snapshot and handlers read.
 #[test]
-fn appends_yaml_block_for_inline_sequence_mismatch_on_tty() {
+fn a_document_failure_is_one_entry_and_marked_reported() {
     let doc = "---\nprompt: Do it\nsequence:\n  - name: Hello\n---\nbody\n";
     let excerpt = FrontmatterExcerpt::capture_properties(doc, &["prompt", "sequence"], true)
         .expect("both keys are authored");
@@ -219,12 +221,67 @@ fn appends_yaml_block_for_inline_sequence_mismatch_on_tty() {
         excerpt,
     };
     let report: Report = eyre!(err);
-    let plain =
-        strip_escape_codes(try_render_block_report(&report, &width80()).expect("block"));
-    assert!(plain.contains("claudine sequence"), "diagnostic: {plain}");
-    // The authored frontmatter is shown as a YAML block.
-    assert!(plain.contains("prompt: Do it"), "yaml block missing: {plain}");
-    assert!(plain.contains("sequence:"), "yaml block missing: {plain}");
+    let failure = document_failure(report.as_ref()).expect("a document failure");
+    let records = failure_diagnostics(failure, &ReportContext::default());
+    let [record] = records.as_slice() else { panic!("one record: {records:?}") };
+    assert_eq!(record.code, "composition.inline_sequence_mismatch");
+    let plain = document_entries_text(&records, &crate::log::stderr_terminal());
+    assert!(plain.starts_with("■ Error (composition.inline_sequence_mismatch)"), "{plain}");
+    assert!(plain.contains("claudine sequence"), "the hint survives: {plain}");
+    assert!(!plain.contains('\x1b'), "a piped stderr is plain: {plain:?}");
+
+    let expected = claudine::diagnostics::DiagnosticSnapshot::select(report.as_ref()).expect("a snapshot");
+    let emitted = emit_document_failure(report);
+    assert!(document_diagnostic_emitted(&emitted));
+    let snapshot = claudine::diagnostics::DiagnosticSnapshot::select(emitted.as_ref()).expect("the original error still speaks");
+    assert_eq!(snapshot.code, expected.code);
+    assert!(emitted.downcast_ref::<CompositionError>().is_some(), "the typed error is still the cause");
+}
+
+/// A provider or runtime failure keeps its block, even when it names a
+/// prompt; so does an unregistered error.
+#[test]
+fn a_runtime_failure_naming_a_prompt_is_not_a_document_failure() {
+    let err = claudine::harness::HarnessError::PathResolutionFailed {
+        raw: "no/such/target.md".to_string(),
+        failure: claudine::harness::PathResolutionFailure::TargetMissing,
+        source_path: Some(PathBuf::from("route.md")),
+        resolved: Some(PathBuf::from("/repo/no/such/target.md")),
+        resolution: None,
+    };
+    let report: Report = eyre!(err);
+    assert!(document_failure(report.as_ref()).is_none());
+    let report = emit_document_failure(report);
+    assert!(!document_diagnostic_emitted(&report), "the outer renderer keeps it");
+
+    let approval = CompositionError::ShellApprovalUnavailable {
+        command: "make".into(),
+        source_file: PathBuf::from("doc.md"),
+        line: 3,
+        property: None,
+        failure: claudine::composition::ShellApprovalFailure::NoHandler,
+    };
+    assert!(document_failure(&approval).is_none(), "an approval decision is not a document problem");
+    let untyped: Report = eyre!("bare error");
+    assert!(document_failure(untyped.as_ref()).is_none());
+}
+
+/// A Darkmatter failure under Claudine's typed wrapper is reported by
+/// Darkmatter's specific record, while the handler's selection still names
+/// the wrapper's own code.
+#[test]
+fn a_wrapped_parse_failure_reports_darkmatters_record() {
+    let err = CompositionError::ComposeFailed(MarkdownError::Interpolation {
+        key: None,
+        expression: "upper(name".to_string(),
+        source: Box::new(darkmatter::markdown::SourceRef::Effective { rendered: "upper(name".to_string(), origin_key: None }),
+        cause: Box::new(darkmatter::markdown::compose::expression::ExpressionError::Parse("Expected ')'".to_string())),
+    });
+    let records = failure_diagnostics(document_failure(&err).expect("a document failure"), &ReportContext::default());
+    assert_eq!(records[0].code, "dm.expression.parse_failure");
+    let info = LifecycleErrorInfo::from_composition_error(&err);
+    let handler_code = info.snapshot.as_ref().map(|snapshot| snapshot.code.clone());
+    assert_ne!(handler_code.as_deref(), Some("dm.expression.parse_failure"), "`err.code` keeps its existing contract");
 }
 
 const SCHEMA_DOC: &str =
@@ -250,7 +307,7 @@ fn schema_parse_with_frontmatter(stderr_is_tty: bool) -> CompositionError {
 }
 
 #[test]
-fn schema_parse_appends_highlighted_frontmatter_and_links_file_on_tty() {
+fn schema_parse_block_links_its_file_without_an_appendix() {
     let report: Report = eyre!(schema_parse_with_frontmatter(true));
     let term = width80();
     let rendered = try_render_block_report(&report, &term).expect("block error found");
@@ -259,11 +316,7 @@ fn schema_parse_appends_highlighted_frontmatter_and_links_file_on_tty() {
     // The primary diagnostic still renders from the inner SchemaParse error.
     assert!(plain.contains("invalid schema"), "header missing:\n{plain}");
     assert!(plain.contains("spec"), "property name missing:\n{plain}");
-    // The appended excerpt shows the offending `$schema.spec` line.
-    assert!(
-        plain.contains("spec: file(required, match(**/*spec*.md))"),
-        "offending frontmatter line missing:\n{plain}"
-    );
+    assert!(!plain.contains("```yaml"), "no frontmatter appendix:\n{plain}");
     // The OSC8 link to the prompt file survives at optimistic color depth.
     assert!(
         rendered.contains("\u{1b}]8;;"),
@@ -482,4 +535,14 @@ fn provider_overlay_diagnostics_render_through_the_effective_walk() {
             assert!(!lower.contains(misleading), "{misleading:?} in:\n{plain}");
         }
     }
+}
+
+#[test]
+fn a_step_does_not_repeat_an_early_evaluation_entry() {
+    let error = CompositionError::LifecycleEvaluationError {
+        source_path: PathBuf::from("early.md"), event: "initialize".into(),
+        surface: "when".into(), message: "unknown function".into(),
+        property: None, reason: Default::default(), cause: None,
+    }.already_emitted();
+    assert_eq!(document_failure_entries(&error).as_deref(), Some(""));
 }

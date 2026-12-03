@@ -16,12 +16,25 @@ use claudine::composition::sequence::preflight::CheckedSource;
 use darkmatter::markdown::MappingOrders;
 use simplified_schema::{PositionMap, ValidationProblem};
 
+use darkmatter::findings::{Diagnostic, DiagnosticExcerpt};
+
 use super::{Check, DiagnosticSource, composition};
 
+/// Each file's retained source, and the authored line of every position a
+/// pass proved in it, which its report shows under the finding located there.
 #[derive(Default)]
-pub(super) struct Locations(RefCell<HashMap<PathBuf, Option<SourceLocations>>>);
+pub(super) struct Locations(RefCell<HashMap<PathBuf, Option<SourceLocations>>>, RefCell<HashMap<(PathBuf, usize, usize), DiagnosticExcerpt>>);
 
 impl Locations {
+    /// The authored line at `finding`'s location, when the check proved
+    /// that position in source it retained. A supplied, inserted, or other
+    /// producer's position gets none.
+    pub(super) fn proven_excerpt(&self, finding: &Diagnostic) -> Option<DiagnosticExcerpt> {
+        let source = finding.source.as_ref().filter(|source| !source.inserted)?;
+        let key = (source.file.clone()?, source.line?, source.column?);
+        self.1.borrow().get(&key).cloned()
+    }
+
     pub(super) fn observed(&self, file: &Path, source: &CheckedSource<'_>) {
         self.0.borrow_mut().entry(file.to_path_buf()).or_default().get_or_insert_with(|| {
             let mut positions = SourceLocations::new(source.text, source.markdown.is_some(), Some(source.orders));
@@ -62,6 +75,14 @@ impl SourceLocations {
         self.coordinates.get_or_init(|| SourcePositions::new(Arc::clone(&self.text))).position(offset)
     }
 
+    /// The position of byte `offset` and the authored line holding it, the
+    /// caret at that byte.
+    fn located(&self, file: &Path, offset: usize) -> Option<Located> {
+        let (line, column) = self.coordinates(offset)?;
+        let excerpt = DiagnosticExcerpt::at_offset(Some(file.to_path_buf()), &self.text, offset, line, column);
+        Some(Located { line, column, excerpt })
+    }
+
     fn json(&self, file: &Path, format: SourceFormat) -> Option<&JsonLocations> {
         self.json.get_or_init(|| {
             #[cfg(feature = "test-fixtures")]
@@ -99,14 +120,14 @@ impl SourceLocations {
         }).clone()
     }
 
-    fn locate(&self, file: &Path, path: &[YamlPathSegment], value: bool) -> Option<(usize, usize)> {
+    fn locate(&self, file: &Path, path: &[YamlPathSegment], value: bool) -> Option<Located> {
         let format = SourceFormat::for_path(file);
         if format != SourceFormat::Yaml {
             let pointer = pointer(path);
             // Fallback findings historically point at the JSON value even
             // when they name a key. Schema key findings use the key token.
             let offset = self.json(file, format)?.value_offset(&pointer)?;
-            return self.coordinates(offset);
+            return self.located(file, offset);
         }
 
         let lexical = self.lexical.get_or_init(|| {
@@ -129,7 +150,7 @@ impl SourceLocations {
             lexical.index.key_offset(path)
         };
         if let Some(offset) = offset {
-            return self.coordinates(lexical.span.start + offset);
+            return self.located(file, lexical.span.start + offset);
         }
         let map = self.schema(file);
         let (path, key) = match (value, path.split_last()) {
@@ -139,8 +160,15 @@ impl SourceLocations {
         };
         let offset = map.exact_offset(&segments(path), key)?;
         let bom = if self.markdown { 0 } else { usize::from(self.text.starts_with('\u{feff}')) * '\u{feff}'.len_utf8() };
-        self.coordinates(offset + bom)
+        self.located(file, offset + bom)
     }
+}
+
+/// A position a pass proved in retained source, with its authored line.
+struct Located {
+    line: usize,
+    column: usize,
+    excerpt: Option<DiagnosticExcerpt>,
 }
 
 impl LexicalYaml {
@@ -214,14 +242,14 @@ impl Check {
     pub(super) fn locate_path(&self, file: &Path, path: &[YamlPathSegment], value: bool) -> DiagnosticSource {
         let file_path = Some(file.to_path_buf());
         let located = self.with_locations(file, |source| source.locate(file, path, value)).flatten();
-        match located {
+        match located.map(|located| self.proved(file, located)) {
             Some((line, column)) => DiagnosticSource::at(file_path, line, column),
             None => DiagnosticSource::file_only(file_path),
         }
     }
 
     pub(super) fn locate_read_path(&self, file: &Path, mut path: &[YamlPathSegment]) -> Option<(usize, usize)> {
-        self.with_locations(file, |source| {
+        let located = self.with_locations(file, |source| {
             while let Some((_, parent)) = path.split_last() {
                 if let Some(location) = source.locate(file, path, true).or_else(|| source.locate(file, path, false)) {
                     return Some(location);
@@ -229,8 +257,18 @@ impl Check {
                 path = parent;
             }
             None
-        }).flatten()
+        }).flatten()?;
+        Some(self.proved(file, located))
     }
+
+    /// Keeps the authored line of a position this pass proved.
+    fn proved(&self, file: &Path, located: Located) -> (usize, usize) {
+        if let Some(excerpt) = located.excerpt {
+            self.locations.1.borrow_mut().entry((file.to_path_buf(), located.line, located.column)).or_insert(excerpt);
+        }
+        (located.line, located.column)
+    }
+
 }
 
 fn pointer(path: &[YamlPathSegment]) -> String {

@@ -9,6 +9,8 @@ task both (sequence[0])
   ┃ this task names more than one executable: `shell`, `prompt`
   ┃
   ┃ seq.yaml:2:5
+  ┃ 2 │   - name: both
+  ┃   │     ^
   ┃
   ┃ hint: keep exactly one executable per task, and move the others into their
   ┃ own tasks

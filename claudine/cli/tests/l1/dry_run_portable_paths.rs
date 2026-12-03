@@ -62,7 +62,7 @@ fn run(fixture: &CliProcessFixture, json: bool) -> (Option<i32>, String, String)
 /// `text` with each run of whitespace as one space, so a wrapped row reads as
 /// one line.
 fn prose(text: &str) -> String {
-    text.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ")
+    crate::common::without_excerpts(text).split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ")
 }
 
 fn missing_documents(envelope: &Value) -> Vec<&Value> {

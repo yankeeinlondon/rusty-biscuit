@@ -369,10 +369,13 @@ fn render_top_level_error(report: &Report) {
     #[cfg(feature = "test-fixtures")]
     write_diagnostic_snapshot_for_tests(report);
 
-    // A lifecycle evaluation error already rendered its styled block to stderr
-    // at its catch point (Decision #2), before any catch events fired. Suppress
-    // the duplicate styled block here while still exiting non-zero.
-    if output::error_walker::evaluation_error_already_emitted(report) {
+    // A lifecycle evaluation error already rendered to stderr at its catch
+    // point (Decision #2), before any catch events fired, and a document
+    // command reported its document failure where it returned. Suppress the
+    // duplicate here while still exiting non-zero.
+    if output::error_walker::evaluation_error_already_emitted(report)
+        || output::error_walker::document_diagnostic_emitted(report)
+    {
         return;
     }
     let term = log::terminal();
@@ -710,14 +713,22 @@ async fn dispatch(
         | Commands::Kilo(_)
         | Commands::Pi(_)
         | Commands::Antigravity(_) => unreachable!("wrapper commands are handled before this match"),
+        // A document command reports its document failure as log entries
+        // where it returns; the outer renderer keeps every other failure.
         Commands::Compose(args) => {
-            return commands::compose::run_compose(args, cli.verbose, startup_timings);
+            output::error_walker::set_document_run();
+            return commands::compose::run_compose(args, cli.verbose, startup_timings)
+                .map_err(output::error_walker::emit_document_failure);
         }
         Commands::InlineCompose(args) => {
-            return commands::compose::run_inline_compose(args, cli.verbose, startup_timings);
+            output::error_walker::set_document_run();
+            return commands::compose::run_inline_compose(args, cli.verbose, startup_timings)
+                .map_err(output::error_walker::emit_document_failure);
         }
         Commands::Sequence(args) => {
-            return commands::sequence::run_sequence(args, cli.verbose, startup_timings);
+            output::error_walker::set_document_run();
+            return commands::sequence::run_sequence(args, cli.verbose, startup_timings)
+                .map_err(output::error_walker::emit_document_failure);
         }
         Commands::Steer(args) => return Ok(commands::steer::run(args).await),
         Commands::Dashboard(args) => commands::dashboard::run(args).await,

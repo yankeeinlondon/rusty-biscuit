@@ -704,7 +704,7 @@ fn a_top_level_error_after_a_send_still_drains_and_exits_one() {
     );
 
     let (run, _) = run.await_requests(&listener, 1);
-    let run = run.await_stderr("lifecycle evaluation error");
+    let run = run.await_stderr("■ Error (dm.expression.unknown_function)");
     let run = run.assert_running_for(
         WITHHOLD_WINDOW,
         "after rendering the error while the start message's reply was withheld",
