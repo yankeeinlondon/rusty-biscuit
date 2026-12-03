@@ -86,7 +86,7 @@ pub(super) fn plan<'a>(spec: &DefaultModelSpec, ctx: &DefaultModelContext<'a>) -
 /// A path variable's value.
 enum PathVar {
     Unset,
-    /// Not absolute for the platform; already recorded as an issue.
+    /// Unusable for the platform; already recorded as an issue.
     Invalid,
     Valid(PathBuf),
 }
@@ -103,21 +103,28 @@ impl<'a> Planner<'_, 'a> {
         self.ctx.platform
     }
 
-    /// A variable's value, trimmed; `None` when unset or blank.
-    fn var(&mut self, name: &'static str) -> Option<&'a str> {
+    /// A variable's authored value, bounded before trimming or splitting it.
+    fn var(&mut self, name: &'static str) -> Result<Option<&'a str>, ()> {
         #[cfg(test)]
         self.planned.read.push(name);
-        self.ctx.var(name).map(str::trim).filter(|value| !value.is_empty())
+        let value = self.ctx.var(name);
+        if value.is_some_and(|text| text.len() as u64 > super::MAX_CONFIG_FILE_BYTES) {
+            let (kind, reason) = super::read::too_large();
+            self.planned.issues.push((DefaultModelSource::Env(name), kind, reason));
+            return Err(());
+        }
+        Ok(value)
     }
 
     fn path_var(&mut self, name: &'static str) -> PathVar {
-        match self.var(name) {
-            None => PathVar::Unset,
-            Some(value) if self.platform().is_absolute(value) => PathVar::Valid(PathBuf::from(value)),
-            Some(_) => {
+        match self.var(name).map(|value| value.map(str::trim)) {
+            Ok(None) => PathVar::Unset,
+            Ok(Some(value)) if self.platform().is_absolute(value) => PathVar::Valid(PathBuf::from(value)),
+            Ok(Some(_)) => {
                 self.invalid(name);
                 PathVar::Invalid
             }
+            Err(()) => PathVar::Invalid,
         }
     }
 
@@ -152,7 +159,7 @@ impl<'a> Planner<'_, 'a> {
     }
 
     fn inline(&mut self, name: &'static str) {
-        if let Some(text) = self.var(name) {
+        if let Ok(Some(text)) = self.var(name) && !text.trim().is_empty() {
             self.planned.candidates.push(Candidate {
                 source: DefaultModelSource::Env(name),
                 format: Format::Json,
@@ -421,7 +428,7 @@ pub(crate) mod specs {
         if let Some(dir) = legacy {
             p.file(join(&dir, &["Block", "goose", "config", "config.yaml"]), Format::Yaml);
         }
-        if let Some(list) = p.var("GOOSE_ADDITIONAL_CONFIG_FILES") {
+        if let Ok(Some(list)) = p.var("GOOSE_ADDITIONAL_CONFIG_FILES") {
             let separator = p.platform().list_separator();
             let entries: Vec<&str> = list.split(separator).map(str::trim).filter(|entry| !entry.is_empty()).collect();
             // A later entry overrides an earlier one.
@@ -539,7 +546,7 @@ pub(crate) mod specs {
         if let PathVar::Valid(dir) = p.path_var("KILO_CONFIG_DIR") {
             p.files(&dir, &["opencode.jsonc", "opencode.json", "kilo.jsonc", "kilo.json"]);
         }
-        if !p.var("KILO_DISABLE_PROJECT_CONFIG").is_some_and(is_truthy) {
+        if !matches!(p.var("KILO_DISABLE_PROJECT_CONFIG"), Ok(Some(value)) if is_truthy(value.trim())) {
             let names = ["kilo.jsonc", "kilo.json", "opencode.jsonc", "opencode.json"];
             for dir in p.project_walk() {
                 p.files(&dir, &names);

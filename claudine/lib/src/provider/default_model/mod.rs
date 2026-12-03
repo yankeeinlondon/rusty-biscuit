@@ -192,8 +192,7 @@ impl fmt::Display for DefaultModelSource {
 /// Why a candidate configuration was passed over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnreadableConfigKind {
-    /// A path variable whose value is empty after trimming is unset; one that
-    /// is not absolute for the platform is this.
+    /// A set path variable is blank or has no absolute path for the platform.
     InvalidPath,
     /// The path names a directory, FIFO, socket, or device.
     NotAFile,

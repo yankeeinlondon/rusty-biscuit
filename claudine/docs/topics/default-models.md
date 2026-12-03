@@ -63,9 +63,9 @@ entry, the home, project and environment rules above apply on every OS.
 | Qwen Code | `/Library/Application Support/QwenCode/` | `/etc/qwen-code/` | `%ProgramData%/qwen-code/` |
 | Kilo Code | `/Library/Application Support/kilo/` | `/etc/kilo/` | `%ProgramData%/kilo/` |
 
-Environment path values must be absolute for the current OS. A relative
-override produces an informational finding and leaves ordinary fallbacks
-available. A nonblank but invalid `KIMI_CODE_HOME` leaves only the
+Environment path values must be absolute for the current OS. A blank or
+relative override produces an informational finding and leaves ordinary
+fallbacks available. An invalid `KIMI_CODE_HOME` leaves only the
 current-generation home file eligible. Windows matches environment names
 case-insensitively, preferring the exact spelling and then lexical key
 order. A Windows system path based on an unavailable `ProgramData` is
@@ -73,8 +73,8 @@ skipped.
 
 ## Missing or unreadable configuration
 
-Claudine examines regular files and reads at most 1 MiB of file or inline
-configuration before accepting it. A missing file, absent model, empty
+Claudine examines regular files and accepts up to 1 MiB per file or
+configuration environment variable, including whitespace. A missing file, absent model, empty
 model string, or optional null model does not supply a choice. A malformed,
 oversized or unreadable candidate produces `config.provider_default_unreadable`
 once per provider and exact path or environment variable during an

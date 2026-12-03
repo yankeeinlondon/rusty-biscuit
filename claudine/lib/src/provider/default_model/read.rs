@@ -140,12 +140,7 @@ fn invalid_type(reason: &str) -> Skip {
 /// A candidate's parsed document; `None` when it does not exist.
 fn load(candidate: &Candidate<'_>) -> Result<Option<Value>, Skip> {
     let text = match (candidate.inline, &candidate.source) {
-        (Some(text), _) => {
-            if text.len() as u64 > MAX_CONFIG_FILE_BYTES {
-                return Err(too_large());
-            }
-            std::borrow::Cow::Borrowed(text)
-        }
+        (Some(text), _) => std::borrow::Cow::Borrowed(text),
         (None, DefaultModelSource::File(path)) => match read_bounded(path)? {
             Some(text) => std::borrow::Cow::Owned(text),
             None => return Ok(None),
@@ -155,7 +150,7 @@ fn load(candidate: &Candidate<'_>) -> Result<Option<Value>, Skip> {
     parse(text.trim_start_matches('\u{feff}'), candidate.format).map(Some)
 }
 
-fn too_large() -> Skip {
+pub(super) fn too_large() -> Skip {
     (UnreadableConfigKind::TooLarge, "larger than 1 MiB".to_string())
 }
 
@@ -232,9 +227,9 @@ fn parse(text: &str, format: Format) -> Result<Value, Skip> {
             serde_json::from_str(text).map_err(syntax)
         }
         Format::Jsonc => {
-            let parsed = biscuit_file::Json5::from_str(text)
-                .map_err(|_| at("not valid JSON with comments", biscuit_file::json5_parse_error_offset(text)))?;
-            if let Ok(DuplicateScan(Some(duplicate))) = parsed.deserialize_raw::<DuplicateScan>() {
+            let syntax = |_| at("not valid JSON with comments", biscuit_file::json5_parse_error_offset(text));
+            let parsed = biscuit_file::Json5::from_str(text).map_err(syntax)?;
+            if let DuplicateScan(Some(duplicate)) = parsed.deserialize_raw::<DuplicateScan>().map_err(syntax)? {
                 return Err(at("a key is repeated", biscuit_file::locate_json5(text, &duplicate.pointer)));
             }
             Ok(parsed.as_json_value().clone())

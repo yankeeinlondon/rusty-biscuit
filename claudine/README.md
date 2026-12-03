@@ -155,7 +155,8 @@ Repeated inclusions get a diagnostic row for each failed occurrence.
 Non-interactive OpenCode requires a model. Claudine can read a
 [configured provider default](docs/topics/default-models.md) when the
 [model selection tiers](docs/topics/composition.md#model-resolution)
-leave it unset.
+leave it unset. Blank or relative configuration path overrides produce
+informational findings and leave the provider's fallback rules in effect.
 
 ```sh
 claudine sequence renderers/_fleet.yaml --dry-run           # report on stderr, previews on stdout

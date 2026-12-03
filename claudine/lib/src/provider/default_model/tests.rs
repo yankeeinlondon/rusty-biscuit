@@ -312,8 +312,7 @@ fn an_exclusive_root_ends_the_search() {
     );
 }
 
-/// A relative or blank path variable never becomes a candidate; a relative
-/// one is reported against the variable.
+/// Invalid path variables never become candidates.
 #[test]
 fn a_relative_path_variable_is_reported_and_never_read() {
     let home = Path::new("/h");
@@ -332,8 +331,63 @@ fn a_relative_path_variable_is_reported_and_never_read() {
             strings(&["$GOOSE_ADDITIONAL_CONFIG_FILES"])
         )
     );
-    let blank = env(&[("CODEX_HOME", "  ")]);
-    assert_eq!(planned(Provider::Codex, &unix_ctx(&blank, home)).1, Vec::<String>::new(), "blank is unset");
+}
+
+#[test]
+fn a_blank_path_override_is_located_and_keeps_ordinary_fallbacks() {
+    let fixture = Fixture::new();
+    let codex = fixture.write("home/.codex/config.toml", "model = 'fallback' # legal trailing comment\n");
+    let unset = fixture.lookup(Provider::Codex, &env(&[]));
+    assert_eq!(found(&unset), ("fallback", codex.clone()));
+    assert!(unset.unreadable.is_empty());
+
+    for invalid in ["  ", "", "relative"] {
+        let lookup = fixture.lookup(Provider::Codex, &env(&[("CODEX_HOME", invalid)]));
+        assert_eq!(found(&lookup), ("fallback", codex.clone()));
+        assert_eq!(lookup.unreadable.len(), 1);
+        assert_eq!(lookup.unreadable[0].source, DefaultModelSource::Env("CODEX_HOME"));
+        assert_eq!(lookup.unreadable[0].kind, UnreadableConfigKind::InvalidPath);
+    }
+}
+
+#[test]
+fn a_blank_kimi_code_home_does_not_consult_legacy_config() {
+    let fixture = Fixture::new();
+    let legacy = fixture.write("home/.kimi/config.json", r#"{"default_model": "legacy"}"#);
+    assert_eq!(found(&fixture.lookup(Provider::KimiCode, &env(&[]))), ("legacy", legacy));
+
+    let blank = env(&[("KIMI_CODE_HOME", "  ")]);
+    assert!(matches!(fixture.lookup(Provider::KimiCode, &blank).outcome,
+        DefaultModelOutcome::Unreadable { source: DefaultModelSource::Env("KIMI_CODE_HOME"), kind: UnreadableConfigKind::InvalidPath, .. }));
+
+    let current = fixture.write("home/.kimi-code/config.toml", "default_model = 'current'\n");
+    let lookup = fixture.lookup(Provider::KimiCode, &blank);
+    assert_eq!(found(&lookup), ("current", current));
+    assert_eq!(lookup.unreadable.len(), 1);
+    assert_eq!(lookup.unreadable[0].source, DefaultModelSource::Env("KIMI_CODE_HOME"));
+}
+
+#[test]
+fn goose_skips_empty_and_relative_config_list_entries_and_reads_last_first() {
+    let fixture = Fixture::new();
+    let first = fixture.write("first.yaml", "GOOSE_MODEL: first\n");
+    let last = fixture.write("last.yaml", "GOOSE_MODEL: last\n");
+    let sep = ConfigPlatform::current().list_separator();
+    let list = format!("{sep}{}{sep}relative.yaml{sep} {sep}{}{sep}", first.display(), last.display());
+    let vars = env(&[("GOOSE_ADDITIONAL_CONFIG_FILES", &list)]);
+    let lookup = fixture.lookup(Provider::Goose, &vars);
+    assert_eq!(found(&lookup), ("last", last));
+    assert_eq!(lookup.unreadable.len(), 1);
+    assert_eq!(lookup.unreadable[0].source, DefaultModelSource::Env("GOOSE_ADDITIONAL_CONFIG_FILES"));
+    assert_eq!(lookup.unreadable[0].kind, UnreadableConfigKind::InvalidPath);
+    fixture.write("last.yaml", "GOOSE_MODEL:\n");
+    assert_eq!(found(&fixture.lookup(Provider::Goose, &vars)), ("first", first));
+
+    let padded = format!("{list}{}", " ".repeat(MAX_CONFIG_FILE_BYTES as usize));
+    let lookup = fixture.lookup(Provider::Goose, &env(&[("GOOSE_ADDITIONAL_CONFIG_FILES", &padded)]));
+    assert_eq!(lookup.unreadable.len(), 1);
+    assert!(matches!(lookup.outcome,
+        DefaultModelOutcome::Unreadable { source: DefaultModelSource::Env("GOOSE_ADDITIONAL_CONFIG_FILES"), kind: UnreadableConfigKind::TooLarge, .. }));
 }
 
 #[test]
@@ -662,7 +716,7 @@ fn every_provider_skips_a_model_that_is_not_text() {
 
 #[test]
 fn absent_null_and_blank_models_name_nothing() {
-    for text in ["{}", r#"{"model": null}"#, r#"{"model": "   "}"#, "null"] {
+    for text in ["{}", r#"{"model": null}"#, r#"{"model": ""}"#, r#"{"model": "   "}"#, "null"] {
         let fixture = Fixture::new();
         fixture.write("home/.gemini/antigravity-cli/settings.json", text);
         let lookup = fixture.lookup(Provider::Antigravity, &env(&[]));
@@ -703,6 +757,12 @@ fn a_higher_file_wins_and_a_broken_one_is_passed_over() {
     // The persisted environment override wins over `model` in one file.
     fixture.write("repo/.claude/settings.local.json", r#"{"model": "haiku", "env": {"ANTHROPIC_MODEL": "opus-4"}}"#);
     assert_eq!(found(&fixture.lookup(Provider::Claude, &env(&[]))).0, "opus-4");
+
+    fixture.write("repo/.claude/settings.local.json", r#"{"model": "haiku", "env": {"ANTHROPIC_MODEL": 42}}"#);
+    let lookup = fixture.lookup(Provider::Claude, &env(&[]));
+    assert_eq!(found(&lookup).0, "sonnet");
+    assert_eq!(lookup.unreadable[0].source, DefaultModelSource::File(local.clone()));
+    assert_eq!(lookup.unreadable[0].kind, UnreadableConfigKind::InvalidType);
 
     fixture.write("repo/.claude/settings.local.json", "{ not json");
     let lookup = fixture.lookup(Provider::Claude, &env(&[]));
@@ -758,6 +818,12 @@ fn pi_merges_its_two_settings_across_files() {
     fixture.write("repo/.pi/settings.json", r#"{"defaultModel": "omlx/qwen"}"#);
     assert_eq!(found(&fixture.lookup(Provider::Pi, &env(&[]))).0, "omlx/qwen", "already prefixed");
 
+    let invalid = fixture.write("repo/.pi/settings.json", r#"{"defaultModel": "qwen", "defaultProvider": 42}"#);
+    let lookup = fixture.lookup(Provider::Pi, &env(&[]));
+    assert_eq!(found(&lookup), ("omlx/other", user));
+    assert_eq!(lookup.unreadable[0].source, DefaultModelSource::File(invalid));
+    assert_eq!(lookup.unreadable[0].kind, UnreadableConfigKind::InvalidType);
+
     std::fs::remove_file(fixture.path("repo/.pi/settings.json")).unwrap();
     fixture.write("home/.pi/agent/settings.json", r#"{"defaultProvider": "omlx"}"#);
     assert_eq!(
@@ -791,7 +857,7 @@ fn inline_configuration_is_read_after_the_managed_files() {
 /// syntax, each against its control.
 #[test]
 fn each_format_refuses_what_it_forbids_and_accepts_what_it_allows() {
-    let cases: [(Provider, &str, &str, Option<UnreadableConfigKind>); 13] = [
+    let cases: [(Provider, &str, &str, Option<UnreadableConfigKind>); 14] = [
         (Provider::Antigravity, "home/.gemini/antigravity-cli/settings.json", r#"{"model": "a"}"#, None),
         (Provider::Antigravity, "home/.gemini/antigravity-cli/settings.json", r#"{"model": "a", "model": "b"}"#, Some(UnreadableConfigKind::Parse)),
         (Provider::Antigravity, "home/.gemini/antigravity-cli/settings.json", r#"{"model": "a"} trailing"#, Some(UnreadableConfigKind::Parse)),
@@ -802,6 +868,7 @@ fn each_format_refuses_what_it_forbids_and_accepts_what_it_allows() {
         (Provider::Codex, "home/.codex/config.toml", "model = \"a\"\nmodel = \"b\"\n", Some(UnreadableConfigKind::Parse)),
         (Provider::Codex, "home/.codex/config.toml", "model = \"a\" trailing\n", Some(UnreadableConfigKind::Parse)),
         (Provider::Goose, "home/.config/goose/config.yaml", "GOOSE_MODEL: a\nGOOSE_MODEL: b\n", Some(UnreadableConfigKind::Parse)),
+        (Provider::Goose, "home/.config/goose/config.yaml", "GOOSE_MODEL: a\n] trailing\n", Some(UnreadableConfigKind::Parse)),
         (Provider::Goose, "home/.config/goose/config.yaml", "GOOSE_MODEL: a\n---\nGOOSE_MODEL: b\n", Some(UnreadableConfigKind::Parse)),
         (Provider::Goose, "home/.config/goose/config.yaml", "# set later\nGOOSE_MODEL:\n", None),
         (Provider::Goose, "home/.config/goose/config.yaml", "", None),
@@ -870,8 +937,17 @@ fn a_file_of_exactly_1_mib_is_read_and_one_byte_more_is_not() {
 #[test]
 fn inline_configuration_over_1_mib_is_not_parsed() {
     let fixture = Fixture::new();
-    let huge = format!(r#"{{"model": "big", "pad": "{}"}}"#, "x".repeat(MAX_CONFIG_FILE_BYTES as usize));
+    let fallback = fixture.write("home/.config/opencode/opencode.json", r#"{"model": "fallback"}"#);
+    let head = r#"{"model": "inline"}"#;
+    let exact = format!("{head}{}", " ".repeat(MAX_CONFIG_FILE_BYTES as usize - head.len()));
+    let lookup = fixture.lookup(Provider::OpenCode, &env(&[("OPENCODE_CONFIG_CONTENT", &exact)]));
+    assert_eq!(lookup.model(), Some("inline"));
+    assert!(lookup.unreadable.is_empty());
+
+    let huge = format!("{exact} ");
     let lookup = fixture.lookup(Provider::OpenCode, &env(&[("OPENCODE_CONFIG_CONTENT", &huge)]));
+    assert_eq!(found(&lookup), ("fallback", fallback));
+    assert_eq!(lookup.unreadable.len(), 1);
     assert_eq!(lookup.unreadable[0].source, DefaultModelSource::Env("OPENCODE_CONFIG_CONTENT"));
     assert_eq!(lookup.unreadable[0].kind, UnreadableConfigKind::TooLarge);
 }
@@ -879,8 +955,12 @@ fn inline_configuration_over_1_mib_is_not_parsed() {
 #[test]
 fn a_directory_where_a_file_belongs_is_not_a_file() {
     let fixture = Fixture::new();
-    std::fs::create_dir_all(fixture.path("home/.gemini/antigravity-cli/settings.json")).unwrap();
-    let lookup = fixture.lookup(Provider::Antigravity, &env(&[]));
+    let path = fixture.path("home/.config/opencode/opencode.jsonc");
+    std::fs::create_dir_all(&path).unwrap();
+    let fallback = fixture.write("home/.config/opencode/opencode.json", r#"{"model": "fallback"}"#);
+    let lookup = fixture.lookup(Provider::OpenCode, &env(&[]));
+    assert_eq!(found(&lookup), ("fallback", fallback));
+    assert_eq!(lookup.unreadable[0].source, DefaultModelSource::File(path));
     assert_eq!(lookup.unreadable[0].kind, UnreadableConfigKind::NotAFile);
 }
 
@@ -896,10 +976,12 @@ fn a_file_where_a_folder_belongs_means_the_candidate_is_absent() {
 #[test]
 fn text_that_is_not_utf8_is_a_parse_problem() {
     let fixture = Fixture::new();
-    let path = fixture.path("home/.gemini/antigravity-cli/settings.json");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let fallback = fixture.write("home/.config/opencode/opencode.json", r#"{"model": "fallback"}"#);
+    let path = fixture.path("home/.config/opencode/opencode.jsonc");
     std::fs::write(&path, [b'{', 0xff, b'}']).unwrap();
-    let lookup = fixture.lookup(Provider::Antigravity, &env(&[]));
+    let lookup = fixture.lookup(Provider::OpenCode, &env(&[]));
+    assert_eq!(found(&lookup), ("fallback", fallback));
+    assert_eq!(lookup.unreadable[0].source, DefaultModelSource::File(path));
     assert_eq!(lookup.unreadable[0].reason, "not UTF-8 text");
 }
 
