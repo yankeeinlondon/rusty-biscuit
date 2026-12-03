@@ -551,10 +551,10 @@ fn sequence_last_step_success_message_is_delivered_before_exit() {
     let fixture = CliProcessFixture::named("lifecycle-message-sequence");
     write_webhook_route(fixture.home());
     write_one_line_claude(fixture.bin_dir());
-    let document = fixture.cwd().join("steps.md");
+    let document = fixture.cwd().join("steps.yaml");
     write(
         &document,
-        "---\nsequence:\n  - {name: alpha, prompt: step.md}\n  - {name: beta, prompt: step.md}\n---\n",
+        "kind: sequence\nsequence:\n  - {name: alpha, prompt: step.md}\n  - {name: beta, prompt: step.md}\n",
     );
 
     write(

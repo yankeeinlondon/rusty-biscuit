@@ -2255,7 +2255,8 @@ fn project_shape_source(
             project_extends_source(extends, &pair.value, &property_path, source_offset, source_map)?;
             continue;
         }
-        // A removed key and the advice opt-in have no type to locate inside;
+        // A removed key, the advice opt-in, and a description have no type to
+        // locate inside;
         // the key span recorded above is their whole source.
         if is_key_metadata(shape, &pair.key) {
             continue;
@@ -2281,10 +2282,14 @@ fn project_shape_source(
     Ok(())
 }
 
-/// Whether `key` of `shape`'s mapping is a `removed(…)` declaration or the
-/// `$advise-unknown-keys` opt-in rather than a typed member.
+/// Whether `key` is a removed-key declaration, advisory metadata, or the
+/// object's description (a `types` table keeps `$description` as a type name,
+/// so it is metadata only where it is not a member).
 fn is_key_metadata(shape: &SchemaShape, key: &str) -> bool {
-    shape.removed().contains_key(key) || (key == super::ADVISE_UNKNOWN_KEYS && shape.advise_unknown_keys().is_some())
+    (key == super::DESCRIPTION_KEY && !shape.properties.contains_key(key))
+        || shape.removed().contains_key(key)
+        || (key == super::ADVISE_UNKNOWN_KEYS && shape.advise_unknown_keys().is_some())
+        || (key == super::KEY_ADVICE_SCOPE && shape.key_advice_scope().is_some())
 }
 
 /// Whether `key` of `shape`'s mapping is its `$extends` directive rather

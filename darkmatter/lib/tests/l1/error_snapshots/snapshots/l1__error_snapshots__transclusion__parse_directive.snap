@@ -1,5 +1,6 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/transclusion.rs
+source: darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
+assertion_line: 32
 expression: out
 ---
 ⤫ TransclusionError: directive parse failed
@@ -15,4 +16,6 @@ expression: out
 ┃ Gutter: Column 8 is near the error.
 ┃ 
 ┃ Error: unexpected token
-┃ Check syntax: ::file path="..."
+┃ 
+┃ Correct the directive line: ::file <path>, ::code <path>, or ::url
+┃ <url>, then any key=value options.

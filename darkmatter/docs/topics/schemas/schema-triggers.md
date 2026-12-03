@@ -413,11 +413,12 @@ because a later layer can win a property the other order would not (see
 
 A type belongs to the source that declares it. A `node` in this trigger and a
 `node` in the document's own `$schema` remain different types. Recursive
-definitions, and [shared](../../../../simplified-schema/docs/topics/language/objects-and-named-types.md#shared-named-types) structured types
-that one payload uses in two or more places, are stored once in JSON Schema's
+definitions, and every [shared](../../../../simplified-schema/docs/topics/language/objects-and-named-types.md#shared-named-types) structured type
+a payload reaches (even from one place), are stored once in JSON Schema's
 `$defs`, with references from their uses. Each payload is resolved on its
-own, so its uses are counted on their own too: a type that this trigger and
-the document's `$schema` each use once is copied into both, not shared.
+own and keeps its own definitions: a type that this trigger and the
+document's `$schema` each use is stored in both, and the merge keeps one body
+when the two are equal.
 
 When layers bring definitions with the same generated key, an equal body is
 kept once, so a trigger and a document that store the same imported type end
@@ -433,6 +434,21 @@ cannot use a root `$ref` or root union. The
 also apply to trigger payloads. A discovered payload that breaks these rules
 [skips its trigger with a warning](#invalid-discovered-triggers), even when
 the trigger does not match the current document.
+
+### Isolated properties across layers
+
+Any layer that marks a property `isolated` keeps it local during
+composition. Darkmatter collects the union of keys from the baseline,
+every matched trigger, and the document's own `$schema`. This includes
+trigger keys whose definitions are later pruned during schema merging.
+
+For example, if a trigger declares `audience: string(isolated)` and
+the document declares `audience: string(required)`, the effective
+property is required and stays isolated. Both facts hold even though the
+later declaration supplies the property's validation rules. The shipped
+baseline's isolated keys remain in effect when a library request
+disables baseline validation or falls back from an unavailable schema.
+See [frontmatter transclusion](darkmatter/docs/transclusion/fm-transclusion.md#which-values-an-included-document-inherits).
 
 ## Validation and runtime phases
 

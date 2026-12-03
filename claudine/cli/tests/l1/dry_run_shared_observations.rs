@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::dry_run_network_approval::{Responder, dry_run, fixture, rows};
 
 /// A sequence running `ask.md` twice with the same inputs.
-const TWICE: &str = "---\nsequence:\n  - name: first\n    prompt: ./ask.md\n  - name: second\n    prompt: ./ask.md\n---\nBody.\n";
+const TWICE: &str = "kind: sequence\nsequence:\n  - name: first\n    prompt: ./ask.md\n  - name: second\n    prompt: ./ask.md\n";
 
 /// The exit code is 0 and every route was requested exactly once.
 fn assert_once(server: &Responder, (code, envelope): (Option<i32>, Value), routes: &[&str]) {
@@ -62,13 +62,13 @@ fn sequence_load_data() {
         format!("---\nagent: claude\n---\n{}Then {{{{ missing_value }}}}.\n", load_data_body(&server)),
     )
     .unwrap();
-    fs::write(fixture.cwd().join("seq.md"), TWICE).unwrap();
-    let (code, envelope) = dry_run(&fixture, "sequence", "seq.md");
+    fs::write(fixture.cwd().join("seq.yaml"), TWICE).unwrap();
+    let (code, envelope) = dry_run(&fixture, "sequence", "seq.yaml");
     // Each occurrence keeps its own finding for the undeclared read.
     let labels = task_labels(&envelope, "missing_value");
     assert!(labels.contains(&"first".to_string()) && labels.contains(&"second".to_string()), "{labels:?} {:#?}", rows(&envelope));
     let rows = rows(&envelope);
-    assert!(code == Some(0) || code == Some(2), "{rows:#?}");
+    assert_eq!(code, Some(1), "{rows:#?}");
     assert_eq!(server.hits("/data.json"), 1, "{rows:#?}");
     assert_eq!(server.requests(), 1, "{rows:#?}");
 }
@@ -110,8 +110,8 @@ fn sequence_transclusions() {
     let server = Responder::start();
     let fixture = fixture("allow");
     fs::write(fixture.cwd().join("ask.md"), transclusions(&server)).unwrap();
-    fs::write(fixture.cwd().join("seq.md"), TWICE).unwrap();
-    assert_once(&server, dry_run(&fixture, "sequence", "seq.md"), &TRANSCLUDED);
+    fs::write(fixture.cwd().join("seq.yaml"), TWICE).unwrap();
+    assert_once(&server, dry_run(&fixture, "sequence", "seq.yaml"), &TRANSCLUDED);
 }
 
 /// A schema whose enum slot reads the responder.
@@ -145,6 +145,26 @@ fn inline_compose_schema_slot() {
     assert_once(&server, dry_run(&fixture, "inline-compose", "doc.md"), &["/os.yaml"]);
 }
 
+#[test]
+fn failed_preview_shares_schema_slot_reads_with_the_launch_verdict() {
+    let server = Responder::start();
+    let fixture = fixture("allow");
+    write_slot_schema(&fixture, &server);
+    fs::write(
+        fixture.cwd().join("doc.md"),
+        "---\nagent: claude\n$schema: ./schema.yaml\nos: macOS\nmode: true\n---\n{{ 3 / 0 }}\n",
+    ).unwrap();
+    let (code, envelope) = dry_run(&fixture, "compose", "doc.md");
+    assert_eq!(code, Some(2), "{envelope:#}");
+    let errors: Vec<_> = envelope["diagnostics"].as_array().unwrap().iter()
+        .filter(|row| row["severity"] == "error")
+        .map(|row| (row["code"].as_str().unwrap(), row["source"]["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(errors, [("dm.expression.evaluation_failure", 7), ("composition.schema_validation", 5)], "{envelope:#}");
+    assert_eq!(server.hits("/os.yaml"), 1, "{envelope:#}");
+    assert_eq!(server.requests(), 1, "{envelope:#}");
+}
+
 /// R2-F5.5: two occurrences read the slot once, and each keeps its own
 /// verdict: the second's `with:` value is outside the enum.
 fn sequence_schema_slot() {
@@ -153,11 +173,11 @@ fn sequence_schema_slot() {
     write_slot_schema(&fixture, &server);
     fs::write(fixture.cwd().join("ask.md"), "---\nagent: claude\n$schema: ./schema.yaml\nos: macOS\n---\nCheck {{ os }}.\n").unwrap();
     fs::write(
-        fixture.cwd().join("seq.md"),
-        "---\nsequence:\n  - name: first\n    prompt: ./ask.md\n  - name: second\n    prompt: ./ask.md\n    with:\n      os: Plan9\n---\nBody.\n",
+        fixture.cwd().join("seq.yaml"),
+        "kind: sequence\nsequence:\n  - name: first\n    prompt: ./ask.md\n  - name: second\n    prompt: ./ask.md\n    with:\n      os: Plan9\n",
     )
     .unwrap();
-    let (code, envelope) = dry_run(&fixture, "sequence", "seq.md");
+    let (code, envelope) = dry_run(&fixture, "sequence", "seq.yaml");
     let rows = rows(&envelope);
     assert_eq!(code, Some(2), "{rows:#?}");
     assert_eq!(task_labels(&envelope, "Plan9"), ["second"], "{rows:#?}");
@@ -268,10 +288,10 @@ mod one_open_per_source {
 
     fn sequence_of(fixture: &CliProcessFixture, prompts: &[&str]) {
         let steps: String = prompts.iter().enumerate().map(|(index, prompt)| format!("  - name: t{index}\n    prompt: ./{prompt}\n")).collect();
-        fs::write(fixture.cwd().join("seq.md"), format!("---\nsequence:\n{steps}---\nBody.\n")).unwrap();
+        fs::write(fixture.cwd().join("seq.yaml"), format!("kind: sequence\nsequence:\n{steps}")).unwrap();
     }
 
-    const PROMPT_SOURCES: [&str; 7] = ["seq.md", "ask.md", "s.yaml", "pro.md", "epi.md", "inc.md", "snippet.txt"];
+    const PROMPT_SOURCES: [&str; 7] = ["seq.yaml", "ask.md", "s.yaml", "pro.md", "epi.md", "inc.md", "snippet.txt"];
 
     /// R2-F5.6, R3-F4.2, R3-F4.3: one task and two tasks of one prompt open
     /// the prompt and each source it reads once, and each occurrence keeps
@@ -281,7 +301,7 @@ mod one_open_per_source {
         for occurrences in [1, 2] {
             let fixture = prompt_fixture("");
             sequence_of(&fixture, &vec!["ask.md"; occurrences]);
-            let (code, rows, opened) = opens(&fixture, "sequence", "seq.md", &PROMPT_SOURCES);
+            let (code, rows, opened) = opens(&fixture, "sequence", "seq.yaml", &PROMPT_SOURCES);
             assert_eq!(code, Some(0), "{rows:#?}");
             assert_eq!(opened, [1; 7], "{occurrences} occurrence(s) of {PROMPT_SOURCES:?}: {rows:#?}");
         }
@@ -294,7 +314,7 @@ mod one_open_per_source {
         for occurrences in [1, 2] {
             let fixture = prompt_fixture("\n::file ./missing.md\n");
             sequence_of(&fixture, &vec!["ask.md"; occurrences]);
-            let (code, rows, opened) = opens(&fixture, "sequence", "seq.md", &PROMPT_SOURCES);
+            let (code, rows, opened) = opens(&fixture, "sequence", "seq.yaml", &PROMPT_SOURCES);
             assert_eq!(code, Some(2), "{rows:#?}");
             let missing = rows.iter().filter(|(code, _, _)| code == "dm.reference.missing_transclusion").count();
             assert_eq!(missing, occurrences, "{rows:#?}");
@@ -309,7 +329,7 @@ mod one_open_per_source {
         let fixture = prompt_fixture("");
         fs::write(fixture.cwd().join("ask2.md"), "---\nagent: claude\n---\nSecond.\n\n::file ./other.md\n").unwrap();
         sequence_of(&fixture, &["ask.md", "ask2.md", "ask.md"]);
-        let (code, rows, opened) = opens(&fixture, "sequence", "seq.md", &["ask.md", "ask2.md", "inc.md", "other.md"]);
+        let (code, rows, opened) = opens(&fixture, "sequence", "seq.yaml", &["ask.md", "ask2.md", "inc.md", "other.md"]);
         assert_eq!(code, Some(0), "{rows:#?}");
         assert_eq!(opened, [1, 1, 1, 1], "{rows:#?}");
     }
@@ -354,10 +374,10 @@ mod one_open_per_source {
         )
         .unwrap();
         let list: String = (0..occurrences).map(|index| step.replace("NN", &index.to_string())).collect();
-        fs::write(cwd.join("seq.md"), format!("---\nagent: claude\nsequence:\n{list}---\nBody.\n")).unwrap();
+        fs::write(cwd.join("seq.yaml"), format!("kind: sequence\nagent: claude\nsequence:\n{list}")).unwrap();
 
-        let watched = ["seq.md", "x.md", "child.yaml", "t.yaml", "g.yaml", "cat.yaml"];
-        let (code, rows, opened) = opens(&fixture, "sequence", "seq.md", &watched);
+        let watched = ["seq.yaml", "x.md", "child.yaml", "t.yaml", "g.yaml", "cat.yaml"];
+        let (code, rows, opened) = opens(&fixture, "sequence", "seq.yaml", &watched);
 
         assert_eq!(code, Some(2), "{rows:#?}");
         let keys = rows.iter().filter(|(code, _, message)| code == "dm.schema.unknown_key" && message.contains("whem")).count();
@@ -383,7 +403,7 @@ mod one_open_per_source {
         fs::write(fixture.cwd().join("rows.json"), "[\"a\", \"b\"]").unwrap();
         fs::write(fixture.cwd().join("ask.md"), "---\nagent: claude\n---\nData {{ load_data('./rows.json', 'string[]') }}.\n").unwrap();
         sequence_of(&fixture, &["ask.md", "ask.md"]);
-        let (code, rows, opened) = opens(&fixture, "sequence", "seq.md", &["rows.json"]);
+        let (code, rows, opened) = opens(&fixture, "sequence", "seq.yaml", &["rows.json"]);
         assert_eq!(code, Some(0), "{rows:#?}");
         assert_eq!(opened, [1], "{rows:#?}");
     }
@@ -404,7 +424,7 @@ mod one_preparation_per_schema {
 
     type Rows = Vec<(String, String, String)>;
 
-    /// `claudine sequence seq.md --dry-run --json` with the preparation
+    /// `claudine sequence seq.yaml --dry-run --json` with the preparation
     /// log: the exit code, the rows, the envelope, and how many times each
     /// of `watched` had its schema prepared.
     fn preparations(fixture: &CliProcessFixture, watched: &[&str]) -> (Option<i32>, Rows, serde_json::Value, Vec<usize>) {
@@ -412,7 +432,7 @@ mod one_preparation_per_schema {
         let _ = fs::remove_file(&log);
         let output = fixture
             .command()
-            .args(["sequence", "seq.md", "--dry-run", "--json"])
+            .args(["sequence", "seq.yaml", "--dry-run", "--json"])
             .env("CLAUDINE_TEST_SCHEMA_PREPARATIONS", &log)
             .output()
             .unwrap();
@@ -422,24 +442,24 @@ mod one_preparation_per_schema {
         (output.status.code(), rows(&envelope), envelope.clone(), watched.iter().map(|name| count(name)).collect())
     }
 
-    /// A sequence of `steps` (each a task's name, prompt, and `count:`).
+    /// A sequence of `steps` (each a task's name, prompt, and `quantity:`).
     fn sequence_of(fixture: &CliProcessFixture, steps: &[(&str, &str, i64)]) {
         let list: String = steps
             .iter()
-            .map(|(name, prompt, count)| format!("  - name: {name}\n    prompt: ./{prompt}\n    with:\n      count: {count}\n"))
+            .map(|(name, prompt, quantity)| format!("  - name: {name}\n    prompt: ./{prompt}\n    with:\n      quantity: {quantity}\n"))
             .collect();
-        fs::write(fixture.cwd().join("seq.md"), format!("---\nsequence:\n{list}---\nBody.\n")).unwrap();
+        fs::write(fixture.cwd().join("seq.yaml"), format!("kind: sequence\nsequence:\n{list}")).unwrap();
     }
 
-    /// Prompts `ask.md` (`$schema: ./s.yaml`, `count` at least 1) and
-    /// `other.md` (`$schema: ./t.yaml`, `count` at most 2).
+    /// Prompts `ask.md` (`$schema: ./s.yaml`, `quantity` at least 1) and
+    /// `other.md` (`$schema: ./t.yaml`, `quantity` at most 2).
     fn prompts() -> CliProcessFixture {
         let fixture = fixture("deny");
         let cwd = fixture.cwd();
-        fs::write(cwd.join("s.yaml"), "$schema:\n  count: number(min(1))\n").unwrap();
-        fs::write(cwd.join("t.yaml"), "$schema:\n  count: number(max(2))\n").unwrap();
-        fs::write(cwd.join("ask.md"), "---\nagent: claude\n$schema: ./s.yaml\ncount: 1\n---\nCount {{ count }}.\n").unwrap();
-        fs::write(cwd.join("other.md"), "---\nagent: claude\n$schema: ./t.yaml\ncount: 1\n---\nOther {{ count }}.\n").unwrap();
+        fs::write(cwd.join("s.yaml"), "$schema:\n  quantity: number(min(1))\n").unwrap();
+        fs::write(cwd.join("t.yaml"), "$schema:\n  quantity: number(max(2))\n").unwrap();
+        fs::write(cwd.join("ask.md"), "---\nagent: claude\n$schema: ./s.yaml\nquantity: 1\n---\nQuantity {{ quantity }}.\n").unwrap();
+        fs::write(cwd.join("other.md"), "---\nagent: claude\n$schema: ./t.yaml\nquantity: 1\n---\nOther {{ quantity }}.\n").unwrap();
         fixture
     }
 
@@ -463,9 +483,11 @@ mod one_preparation_per_schema {
         sequence_of(&fixture, &[("t0", "ask.md", 2), ("t1", "ask.md", 3)]);
         let (code, rows, _, two) = preparations(&fixture, &["ask.md"]);
         assert_eq!(code, Some(0), "{rows:#?}");
-        // Measured 2 (two distinct preparation inputs across the passes);
-        // before the memo every pass prepared again, 14 times per task.
-        assert!((1..=2).contains(&one[0]), "the prompt's schema is prepared once per distinct input: {one:?}");
+        // Measured 3 (three distinct preparation inputs across the passes:
+        // the passes made before any target is selected, and those made
+        // under the task's launch identity, whose context differs); before
+        // the memo every pass prepared again, 14 times per task.
+        assert!((1..=3).contains(&one[0]), "the prompt's schema is prepared once per distinct input: {one:?}");
         assert_eq!(one, two, "a second task of the same prompt prepares nothing new");
     }
 

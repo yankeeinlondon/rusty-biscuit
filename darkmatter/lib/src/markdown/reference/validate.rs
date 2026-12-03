@@ -177,6 +177,11 @@ pub struct ReferenceIssue {
     /// which its record names the resolved path and the file to create.
     /// `None` for every other issue. Not serialized.
     pub resolution: Option<std::sync::Arc<biscuit_file::DetailedResolution>>,
+    /// Who supplied the `prologue:`/`epilogue:` value the issue is about,
+    /// when the document did not write it (a phrase completing "the value
+    /// came from …"); the issue then has no position in the document.
+    /// `None` for every other issue. Not serialized.
+    pub supplier: Option<String>,
 }
 
 impl ReferenceIssue {
@@ -476,6 +481,7 @@ fn validate_graph_contents(
         None
     };
 
+    let first_local_issue = report.issues.len();
     for (record, occurrence) in &occurrences.records {
         let trail = occurrences.documents[*occurrence].included_via.as_slice();
         // Use the reference's own origin source for validation (rec #5),
@@ -587,6 +593,7 @@ fn validate_graph_contents(
                         included_via: trail.to_vec(),
                         detail: Some(e.to_string()),
                         failure: None,
+                        supplier: None,
                         resolution: None,
                     });
                 } else if options.validate_remote {
@@ -618,6 +625,7 @@ fn validate_graph_contents(
                                 included_via: trail.to_vec(),
                 detail: None,
                 failure: None,
+                supplier: None,
                 resolution: None,
                             });
                         } else {
@@ -648,6 +656,7 @@ fn validate_graph_contents(
                     included_via: trail.to_vec(),
                 detail: None,
                 failure: None,
+                supplier: None,
                 resolution: None,
                 });
                 report.references_valid += 1;
@@ -657,6 +666,7 @@ fn validate_graph_contents(
             }
         }
     }
+    name_suppliers(&mut report.issues[first_local_issue..], &occurrences.records);
 
     // Remote URL validation (batch, async)
     if options.validate_remote {
@@ -696,6 +706,7 @@ fn validate_graph_contents(
                             included_via: trail.clone(),
                             detail: Some(detail),
                             failure: None,
+                            supplier: None,
                             resolution: None,
                         });
                     }
@@ -926,6 +937,7 @@ fn validate_local_path(
                 included_via: trail.to_vec(),
                 detail: None,
                 failure: None,
+                supplier: None,
                 resolution: None,
             });
             Ok(None)
@@ -936,6 +948,22 @@ fn validate_local_path(
                 .push(format!("Local path in URL-sourced document: {raw}"));
             report.references_valid += 1;
             Ok(None)
+        }
+    }
+}
+
+/// Each issue about a section value a supplier wrote, which has no position
+/// in the document, with its supplier named.
+fn name_suppliers(issues: &mut [ReferenceIssue], records: &[(ReferenceRecord, usize)]) {
+    for issue in issues {
+        let supplier = records
+            .iter()
+            .find(|(record, _)| record.id == issue.reference_id && record.origin.source == issue.origin.source)
+            .and_then(|(record, _)| record.attributes.get(super::graph::SUPPLIED_BY_ATTRIBUTE))
+            .and_then(serde_json::Value::as_str);
+        if let Some(supplier) = supplier {
+            issue.message = format!("{} (the value came from {supplier})", issue.message);
+            issue.supplier = Some(supplier.to_string());
         }
     }
 }
@@ -983,6 +1011,7 @@ fn missing_local_target(
         included_via: trail.to_vec(),
         detail: None,
         failure: None,
+        supplier: None,
         resolution: resolution.map(std::sync::Arc::from),
     }
 }
@@ -1014,6 +1043,7 @@ fn invalid_local_target(
         included_via: trail.to_vec(),
         detail: Some(error.to_string()),
         failure: Some(failure),
+        supplier: None,
         resolution: None,
     }
 }
@@ -1054,6 +1084,7 @@ fn empty_target(record: &ReferenceRecord, trail: &[ReferenceTrailStep]) -> Refer
         included_via: trail.to_vec(),
         detail: None,
         failure: None,
+        supplier: None,
         resolution: None,
     }
 }
@@ -1196,7 +1227,7 @@ fn validate_cross_doc_fragment(
         return;
     }
 
-    // A dry run's file the run's initializer appends to has other headings
+    // A dry run's file the run's initializer changes has other headings
     // by then: the fragment is not judged now.
     if graph_options.compose.passive_session().is_some_and(|session| session.initializer_changes(target_path).is_some()) {
         return;
@@ -1219,6 +1250,7 @@ fn validate_cross_doc_fragment(
                 included_via: trail.to_vec(),
                 detail: None,
                 failure: None,
+                supplier: None,
                 resolution: None,
             });
             return;
@@ -1249,6 +1281,7 @@ fn missing_cross_doc_fragment(
         included_via: trail.to_vec(),
         detail: None,
         failure: None,
+        supplier: None,
         resolution: None,
     }
 }
@@ -1784,9 +1817,12 @@ mod tests {
             included_via: vec![ReferenceTrailStep {
                 file: ComposeSource::File("/tmp/root.md".into()),
                 line: Some(2),
+                authored_offset: None,
+                section: None,
             }],
             detail: None,
             failure: None,
+            supplier: None,
             resolution: None,
         };
         let report = ReferenceValidationReport {
@@ -1860,6 +1896,7 @@ mod tests {
             included_via: Vec::new(),
             detail: None,
             failure: None,
+            supplier: None,
             resolution: None,
         };
         let report = ReferenceValidationReport {

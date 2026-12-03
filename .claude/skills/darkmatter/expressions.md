@@ -168,6 +168,29 @@ member name; a bracket key's quotes included). Never build them elsewhere.
   `dmls/tests/l1/undeclared_member.rs` (editor/library agreement per surface).
   User docs: `darkmatter/docs/topics/darkmatter-expressions.md#misspelled-members`.
 
+**Unknown `current` member check** (`expression/current_member_check.rs`,
+`dm.expression.unknown_current_member`, Error). Composition fails the read as
+`ReservedRootPathUnknown` and `report_diagnostics::evaluation_code` reports it
+under the same code (interpolation, `::block`/`::file` `when=` conditions);
+`CollectionError::code` keeps it for a `::map`/`::filter` callback (the
+iteration trail stays on the record). Which chain carries such a read is one
+lookup, `expression::unknown_current_member_in` (each link through
+`unknown_current_member_at`, which reads the typed carriers that hide their
+cause from `source()`: interpolation, page-block and transclusion
+conditions, collection callbacks, `LifecycleExprError`/`LifecycleCause`).
+Claudine's `err.code` twin is `composition.unknown_current_member`, decided
+by `error/render/mod.rs::unknown_current_member_in` (that lookup plus its own
+`LoopExpressionCause`/`TaskGuardFailure`) for every `CompositionError`
+wrapper and, for a bare evaluation error at the lifecycle envelope,
+`DiagnosticSnapshot::select`. It reports a dotted `Variable` read whose
+first member `context::current::unknown_current_member(path, catalog)` calls
+unknown. The lazy root (`CurrentScope::resolve_current`) admits members by the
+same private rule (`current_member_kind`), so the two cannot drift. The
+message is the runtime error's `Display`. Placeholder selectors (`(current).x`,
+`current['x']`) are not `Variable` reads and are never reported. Tests:
+`context/current.rs::the_static_membership_check_agrees_with_the_lazy_root`,
+`current_member_check.rs` unit tests.
+
 **Function binding** (`expression/call_binding/`). Ordinary value calls bind
 through the shared coercion engine before their handler runs; handlers are
 `PureFn = fn(&BoundCall) -> Result<Value, String>` and
@@ -295,7 +318,10 @@ check typed in the current scope; unknown/uncertain/nullable arguments do not
 reject), so a binding failure or wrong arity proves neither side; `and`/`or`
 bind any value, so their arity check is their acceptance. There is no Rust-side
 `narrows` setter on `RegistrationBuilder`; never key a fact on a name. Host functions (`expression::host`): `HostFunctions::builder(HostFunctionCatalog)`
-validates names, catalog parity, eagerness, and facts at `build`;
+validates names, catalog parity, eagerness, and facts at `build`. A
+signature refuses `string(no-coerce)` (`translate.rs::text`, `InvalidConstraint`);
+a text-only parameter is `reject_sources(param, &[ValueKind::Number])` on the
+registration, carried to the editor as the facts' `source_exclusions`;
 `expression::is_callable_name` requires the lexer token the parser uses for
 call names, with its text matching exactly. Expression catalog keys, builder
 names and aliases, and facts aliases all use it. The installed loader keeps

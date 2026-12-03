@@ -747,7 +747,9 @@ impl ComposeRequest {
         })?;
         options.establish_request_repository();
         options.align_context_environment(context.env());
-        options.admit_source_in(context, &SourceRepositories::for_request(context));
+        let repositories = Arc::new(SourceRepositories::for_request(context));
+        options.admit_source_in(context, &repositories);
+        options.source_repositories = Some(repositories);
         Ok(options.local_expression_resolution_context_in(context))
     }
 
@@ -768,6 +770,7 @@ impl ComposeRequest {
     ) -> Self {
         options.align_context_environment(context.env());
         options.admit_source_in(&context, &repositories);
+        options.source_repositories = Some(Arc::clone(&repositories));
         options.config_snapshot = Some(Arc::clone(&config));
         options.align_remote_network();
         Self { options, context, config, repositories }

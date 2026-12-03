@@ -125,48 +125,64 @@ fn a_prologue_problem_is_reported_at_its_value() {
     assert_eq!(found["construct"], "prologue:");
 }
 
-/// Each family's failure: a position only where its producer proves one, its
-/// file when it knows only that, and none of the reference fields.
-#[test]
-fn other_families_report_their_positions_and_no_reference_details() {
+/// Each family's failure proves its source position and the absence of
+/// reference-specific fields.
+fn assert_family_report(
+    name: &str, content: &str, code: &str, file: Option<&str>, line: Option<u32>, column: Option<u32>,
+) {
     let fixture = CliProcessFixture::named("report_families");
     fixture.write_file("cwd/cycle.md", "::file ./cycle.md\n");
     fixture.write_file("cwd/x.md", "# X\n");
-    for (name, content, code, file, line, column) in [
-        ("schema.md", "---\ncount: hello\n$schema:\n  count: number(required)\n---\nbody\n", "dm.schema.type_mismatch", Some("schema.md"), Some(2), Some(8)),
-        ("prepare.md", "---\n$schema:\n  count: definitely_unknown_type\n---\nbody\n", "dm.schema.prepare", Some("prepare.md"), None, None),
-        ("expression.md", "# Doc\n\n{{ 1 / 0 }}\n", "dm.expression.evaluation_failure", Some("expression.md"), Some(3), Some(1)),
-        ("condition.md", "---\nmulti: \"a\\n\\nb\"\n---\n{{ multi }}\n\n::file ./x.md when=\"current.nosuch\"\n", "dm.expression.evaluation_failure", Some("condition.md"), Some(6), Some(1)),
-        ("block.md", "---\nmulti: \"a\\n\\nb\"\n---\n{{ multi }}\n\n::block when=\"current.nosuch\"\nhi\n::end-block\n", "dm.expression.evaluation_failure", Some("block.md"), Some(6), Some(1)),
-        ("transclusion.md", "::file ./cycle.md\n", "dm.transclusion.failure", Some("cycle.md"), None, None),
-        ("shell.md", "::shell not-a-real-command --flag\n", "dm.shell.failure", Some("shell.md"), None, None),
-        ("frontmatter_shell.md", "---\nx: \"$(echo hello)\"\n---\nbody\n", "dm.shell.failure", Some("frontmatter_shell.md"), Some(2), None),
-        ("lifecycle_shell.md", "---\ncomposed:\n  - shell: \"false\"\n---\nbody\n", "dm.shell.failure", Some("lifecycle_shell.md"), None, None),
-        // Names nothing a document wrote: a lifecycle `error:` is a message.
-        ("lifecycle.md", "---\ncomposed:\n  - error: boom\n---\nbody\n", "dm.lifecycle.failure", None, None, None),
-    ] {
-        let document = fixture.write_file(format!("cwd/{name}"), content);
+    let document = fixture.write_file(format!("cwd/{name}"), content);
 
-        let (status, report) = report(&fixture, &document);
+    let (status, report) = report(&fixture, &document);
 
-        assert_eq!(status, Some(1), "{name}: {report:#}");
-        assert_eq!(report["outcome"], "failure", "{name}");
-        let [diagnostic] = report["diagnostics"].as_array().unwrap().as_slice() else {
-            panic!("{name}: one record: {report:#}");
+    assert_eq!(status, Some(1), "{name}: {report:#}");
+    assert_eq!(report["outcome"], "failure", "{name}");
+    let [diagnostic] = report["diagnostics"].as_array().unwrap().as_slice() else {
+        panic!("{name}: one record: {report:#}");
+    };
+    assert_eq!(diagnostic["code"], code, "{name}: {diagnostic:#}");
+    match file {
+        Some(file) => {
+            assert_eq!(file_of(&diagnostic["source"]["file"]).file_name().unwrap(), file, "{name}: {diagnostic:#}");
+            assert_eq!(diagnostic["source"]["line"], json!(line), "{name}: {diagnostic:#}");
+            assert_eq!(diagnostic["source"]["column"], json!(column), "{name}: {diagnostic:#}");
+            assert_eq!(diagnostic["source"]["inserted"], false, "{name}");
+        }
+        None => assert_eq!(diagnostic["source"], Value::Null, "{name}: {diagnostic:#}"),
+    }
+    for key in ["reason", "construct", "reference", "failure", "included_via"] {
+        assert!(diagnostic.get(key).is_none(), "{name}: {key}: {diagnostic:#}");
+    }
+}
+
+mod other_families_report_their_positions_and_no_reference_details {
+    use super::assert_family_report;
+
+    macro_rules! family_tests {
+        ($($name:ident: ($($field:expr),+),)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    assert_family_report($($field),+);
+                }
+            )*
         };
-        assert_eq!(diagnostic["code"], code, "{name}: {diagnostic:#}");
-        match file {
-            Some(file) => {
-                assert_eq!(file_of(&diagnostic["source"]["file"]).file_name().unwrap(), file, "{name}: {diagnostic:#}");
-                assert_eq!(diagnostic["source"]["line"], json!(line), "{name}: {diagnostic:#}");
-                assert_eq!(diagnostic["source"]["column"], json!(column), "{name}: {diagnostic:#}");
-                assert_eq!(diagnostic["source"]["inserted"], false, "{name}");
-            }
-            None => assert_eq!(diagnostic["source"], Value::Null, "{name}: {diagnostic:#}"),
-        }
-        for key in ["reason", "construct", "reference", "failure", "included_via"] {
-            assert!(diagnostic.get(key).is_none(), "{name}: {key}: {diagnostic:#}");
-        }
+    }
+
+    family_tests! {
+        schema_type: ("schema.md", "---\ncount: hello\n$schema:\n  count: number(required)\n---\nbody\n", "dm.schema.type_mismatch", Some("schema.md"), Some(2), Some(8)),
+        schema_prepare: ("prepare.md", "---\n$schema:\n  count: definitely_unknown_type\n---\nbody\n", "dm.schema.prepare", Some("prepare.md"), None, None),
+        expression: ("expression.md", "# Doc\n\n{{ 1 / 0 }}\n", "dm.expression.evaluation_failure", Some("expression.md"), Some(3), Some(1)),
+        file_condition: ("condition.md", "---\nmulti: \"a\\n\\nb\"\n---\n{{ multi }}\n\n::file ./x.md when=\"current.nosuch\"\n", "dm.expression.unknown_current_member", Some("condition.md"), Some(6), Some(1)),
+        block_condition: ("block.md", "---\nmulti: \"a\\n\\nb\"\n---\n{{ multi }}\n\n::block when=\"current.nosuch\"\nhi\n::end-block\n", "dm.expression.unknown_current_member", Some("block.md"), Some(6), Some(1)),
+        transclusion_cycle: ("transclusion.md", "::file ./cycle.md\n", "dm.transclusion.failure", Some("cycle.md"), None, None),
+        body_shell: ("shell.md", "::shell not-a-real-command --flag\n", "dm.shell.failure", Some("shell.md"), None, None),
+        frontmatter_shell: ("frontmatter_shell.md", "---\nx: \"$(echo hello)\"\n---\nbody\n", "dm.shell.failure", Some("frontmatter_shell.md"), Some(2), None),
+        lifecycle_shell: ("lifecycle_shell.md", "---\ncomposed:\n  - shell: \"false\"\n---\nbody\n", "dm.shell.failure", Some("lifecycle_shell.md"), None, None),
+        // Names nothing a document wrote: a lifecycle `error:` is a message.
+        lifecycle_message: ("lifecycle.md", "---\ncomposed:\n  - error: boom\n---\nbody\n", "dm.lifecycle.failure", None, None, None),
     }
 }
 
@@ -182,20 +198,22 @@ fn warnings_and_a_typeless_failure_name_the_document() {
     let (status, warned) = report(&fixture, &document);
 
     assert_eq!(status, Some(0), "{warned:#}");
-    let sources = |report: &Value| -> Vec<(u64, Option<u64>)> {
+    let sources = |report: &Value| -> Vec<(Option<u64>, Option<u64>)> {
         report["diagnostics"]
             .as_array()
             .unwrap()
             .iter()
             .map(|diagnostic| {
                 assert_eq!(file_of(&diagnostic["source"]["file"]).file_name().unwrap(), "warns.md", "{diagnostic:#}");
-                (diagnostic["source"]["line"].as_u64().unwrap(), diagnostic["source"]["column"].as_u64())
+                (diagnostic["source"]["line"].as_u64(), diagnostic["source"]["column"].as_u64())
             })
             .collect()
     };
-    // The body composes to nothing, so the empty-body warning names the
-    // excluded block that accounts for it.
-    assert_eq!(sources(&warned), [(7, Some(1)), (5, None), (7, Some(1))], "{warned:#}");
+    // The interpolation and the false block both contribute to emptiness.
+    assert_eq!(sources(&warned), [(Some(7), Some(1)), (Some(5), None), (None, None)], "{warned:#}");
+    let empty = &warned["diagnostics"][2];
+    assert_eq!(empty["code"], "dm.compose.empty_body", "{warned:#}");
+    assert_eq!(empty["message"], "the composed body is empty: the document rendered to nothing", "{empty:#}");
 
     let output = fixture
         .command()
@@ -205,7 +223,7 @@ fn warnings_and_a_typeless_failure_name_the_document() {
         .unwrap();
     let blocked: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(1), "{blocked:#}");
-    assert_eq!(sources(&blocked), [(7, Some(1))], "the stop is before the undeclared read is judged: {blocked:#}");
+    assert_eq!(sources(&blocked), [(Some(7), Some(1))], "the stop is before the undeclared read is judged: {blocked:#}");
 
     // The typed target failure names the directive that wrote the target.
     fixture.write_file("cwd/picture.png", "x");

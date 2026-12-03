@@ -156,7 +156,7 @@ live session.
 |---|---|---|
 | `err` | `blocked`, `failure`, `cancelled`, `finalize` (`null` on success) | `code` (e.g. `cap.rate_limit`, `timeout.wall_clock`), `msg`, `category`, `detail.*`, `cause.*`, `is_transient`, `is_throttled`, `is_correctable`, `reset_at`, `retry_after_ms` |
 | `timing` | every event | `document_ms`, `total_ms`, `step_ms` |
-| `current` | every event | live `ctx` values |
+| `current` | every event | live `ctx` values, plus `claudine_pid` and `agent_pid` (below) |
 | `seq` | every event | sequence position and `seq.outputs` |
 | `loop` | inside a loop | `count` (from 1), `is_first`, `is_last`, `last_output`, `last_exit_code` |
 | `group` | inside a group | `legs`, `succeeded`, `failed`, `cancelled` |
@@ -165,6 +165,42 @@ Plus everything a document can read: frontmatter, `fm.*`, `ctx.*`, and
 `env.*`. Reading `err` in `initialize`, `start`, or `success` is rejected
 when the document is parsed. Shell commands can't read `err`, `timing`, or
 `current`.
+
+### Process IDs: `current.claudine_pid` and `current.agent_pid`
+
+- `current.claudine_pid`: the Claudine process running the workflow, in
+  every event; never `null`, and never taken from `CLAUDINE_PID` in the
+  environment.
+- `current.agent_pid`: the agent (provider) process **this attempt**
+  started. `null` in `initialize`, `start`, `blocked` (which fires only
+  before launch), a sequence's or group's own events, and the composed body
+  or a `--dry-run` preview. After the agent starts it is set through
+  `success`, `failure`, `cancelled`, `finalize`, and the loop gate and
+  condition, even after the agent exited (it records which process ran; it
+  may be gone, and its ID reused).
+- The event name does not say whether an agent started: a `failure` (and
+  its `finalize`) after a spawn that failed reads `null`. So does one after
+  a controlled launch (Pi RPC, Codex app-server) that never became ready and
+  whose fallback could not start; that run ends in `failure`, not
+  `blocked`. A fallback that starts publishes its own ID. Test
+  `current.agent_pid != null`, not the event.
+- Every new attempt (`retry`, `resume`, a `proxy` or `prep` target, the next
+  loop pass) starts at `null` and never sees an earlier attempt's agent.
+- Only Claudine has these members: not `md`, not `ctx`, not
+  `claudine context`. There is no `AGENT_PID` variable.
+
+Guard with `when:`, and give `agent_pid` a fallback wherever a number is
+required: a guard does not narrow its type.
+
+```yaml
+finalize:
+  - when: "current.agent_pid != null"
+    then:
+      - append_line: ["runs.log", "claudine {{ current.claudine_pid }} ran agent {{ current.agent_pid }}"]
+      - info: "larger PID: {{ max(current.agent_pid || 0, current.claudine_pid) }}"
+loop:
+  until: "current.agent_pid != null && loop.count >= 2"
+```
 
 `claudine errors` lists every `err.code`.
 

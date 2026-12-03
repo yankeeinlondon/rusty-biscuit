@@ -26,11 +26,7 @@ const PROBE: &str = "{{ has_alias('zz') }}";
 
 fn staged(name: &str, files: &[(&str, String)]) -> CliProcessFixture {
     let fixture = CliProcessFixture::named(name);
-    fs::copy(
-        biscuit_test_harness::bin_exe!("claudine-fake-goose"),
-        fixture.bin_dir().join(format!("goose{}", std::env::consts::EXE_SUFFIX)),
-    )
-    .expect("the fake provider is built with `test-fixtures`");
+    fixture.install_fake_provider("goose");
     for (path, text) in files {
         fs::write(fixture.cwd().join(path), text).unwrap();
     }
@@ -49,11 +45,21 @@ fn launches(fixture: &CliProcessFixture) -> usize {
     fs::read_to_string(marker(fixture)).map_or(0, |log| log.lines().count())
 }
 
+/// The fixture's command with no `SHELL`, so `has_alias` answers `false`
+/// without starting a login shell (on Windows its `pwsh`/`powershell`
+/// fallback finds neither on the fixture's `PATH`). The refusal is the
+/// shape's and either answer names an existing file, so the inherited shell
+/// only cost time: the two tests whose real run evaluates the probe took
+/// 10-13 s on native Windows with it, 3 s without.
+fn command_for(fixture: &CliProcessFixture) -> assert_cmd::Command {
+    let mut command = fixture.command();
+    command.env("PROVIDER_MARKER", marker(fixture)).env_remove("SHELL");
+    command
+}
+
 /// The exit code and `(code, severity, message)` rows of a `--json` dry run.
 fn dry_run(fixture: &CliProcessFixture, command: &[&str]) -> (Option<i32>, Vec<(String, String, String)>) {
-    let output = fixture
-        .command()
-        .env("PROVIDER_MARKER", marker(fixture))
+    let output = command_for(fixture)
         .args(command)
         .args(["--dry-run", "--json"])
         .output()
@@ -74,7 +80,7 @@ fn dry_run(fixture: &CliProcessFixture, command: &[&str]) -> (Option<i32>, Vec<(
 }
 
 fn real_run(fixture: &CliProcessFixture, command: &[&str]) -> (Option<i32>, String) {
-    let output = fixture.command().env("PROVIDER_MARKER", marker(fixture)).args(command).output().unwrap();
+    let output = command_for(fixture).args(command).output().unwrap();
     (output.status.code(), strip_ansi(&String::from_utf8_lossy(&output.stderr)))
 }
 
@@ -82,8 +88,8 @@ fn real_run(fixture: &CliProcessFixture, command: &[&str]) -> (Option<i32>, Stri
 enum Dry {
     /// Exit 2 with the one error row the discovery refusal is.
     Refused,
-    /// Exit 0 with no error, and the inclusion `not checked`.
-    Unchecked,
+    /// Exit 0 with no error, and the construct `not checked: <check>`.
+    Unchecked(&'static str),
     /// Exit 0 with no row at all.
     Proven,
 }
@@ -98,13 +104,15 @@ fn assert_paired(name: &str, files: &[(&str, String)], command: &[&str], dry: Dr
             assert_eq!(errors.len(), 1, "{rows:#?}");
             assert_eq!(errors[0].0, SHAPE, "{rows:#?}");
             assert!(errors[0].2.starts_with("dynamic command shape"), "{rows:#?}");
-            assert!(errors[0].2.contains("frontmatter.topic"), "{rows:#?}");
+            // A shell probe's refusal names `frontmatter.topic`, a frontmatter
+            // `$( … )`'s the frontmatter key 'topic'.
+            assert!(errors[0].2.contains("frontmatter.topic") || errors[0].2.contains("key 'topic'"), "{rows:#?}");
         }
-        Dry::Unchecked => {
+        Dry::Unchecked(check) => {
             assert_eq!(code, Some(0), "{rows:#?}");
             assert!(errors.is_empty(), "{rows:#?}");
             assert!(
-                rows.iter().any(|(code, _, message)| code == NOT_CHECKED && message.starts_with("not checked: transclusion")),
+                rows.iter().any(|(code, _, message)| code == NOT_CHECKED && message.starts_with(&format!("not checked: {check}"))),
                 "{rows:#?}"
             );
         }
@@ -138,7 +146,7 @@ fn root_body(topic: &str) -> Vec<(&'static str, String)> {
 
 fn prompt_task(topic: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", "---\nagent: goose\nsequence:\n  - name: task\n    prompt: task.md\n---\n".to_string()),
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: task\n    prompt: task.md\n".to_string()),
         ("task.md", format!("---\ntopic: \"{topic}\"\n---\nHi\n\n::file ./{{{{ topic }}}}.md\n")),
     ]
 }
@@ -178,12 +186,12 @@ fn a_root_body_target_reading_a_literal_composes() {
 
 #[test]
 fn a_prompt_task_target_reading_its_own_shell_probe_value_is_the_discovery_refusal() {
-    assert_paired("shape-prompt-task", &prompt_task(PROBE), &["sequence", "seq.md"], Dry::Refused, 1, 0);
+    assert_paired("shape-prompt-task", &prompt_task(PROBE), &["sequence", "seq.yaml"], Dry::Refused, 1, 0);
 }
 
 #[test]
 fn a_prompt_task_target_reading_a_literal_composes() {
-    assert_paired("shape-prompt-task-literal", &prompt_task("zz"), &["sequence", "seq.md"], Dry::Proven, 0, 1);
+    assert_paired("shape-prompt-task-literal", &prompt_task("zz"), &["sequence", "seq.yaml"], Dry::Proven, 0, 1);
 }
 
 /// The same probe in the task's `with:` reaches the prompt as data, which
@@ -193,10 +201,173 @@ fn a_prompt_task_target_reading_a_literal_composes() {
 fn a_prompt_task_target_reading_a_with_probe_value_is_not_checked() {
     let files = vec![
         (
-            "seq.md",
-            format!("---\nagent: goose\nsequence:\n  - name: task\n    prompt: task.md\n    with:\n      topic: \"{PROBE}\"\n---\n"),
+            "seq.yaml",
+            format!("kind: sequence\nagent: goose\nsequence:\n  - name: task\n    prompt: task.md\n    with:\n      topic: \"{PROBE}\"\n"),
         ),
         ("task.md", "---\n$schema:\n  topic: string(required)\n---\nHi\n\n::file ./{{ topic }}.md\n".to_string()),
     ];
-    assert_paired("shape-prompt-task-with", &files, &["sequence", "seq.md"], Dry::Unchecked, 0, 1);
+    assert_paired("shape-prompt-task-with", &files, &["sequence", "seq.yaml"], Dry::Unchecked("transclusion"), 0, 1);
+}
+
+/// R7-F3.S5: a frontmatter `$( … )` the passive preview leaves as written
+/// decides a `::shell` command's shape too. A `prompt:` task's approval
+/// discovery refuses it before any task runs; the dry run's blacklist walk
+/// of the same commands meets that refusal, which is its row (it was once
+/// swallowed there). A literal value is the control both runs pass.
+fn prompt_task_command(topic: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: task\n    prompt: task.md\n".to_string()),
+        ("task.md", format!("---\ntopic: \"{topic}\"\n---\nHi\n\n::shell {PRINT_ARGUMENT} {{{{ topic }}}}\n")),
+    ]
+}
+
+/// A program on the fixture `PATH` of every OS that takes the value as its
+/// argument and exits 0: Windows has no `echo` executable (it is a `cmd`
+/// builtin), and `where` succeeds for a program that exists.
+const PRINT_ARGUMENT: &str = if cfg!(windows) { "where" } else { "echo" };
+
+#[test]
+fn a_prompt_task_command_reading_its_own_shell_expansion_is_the_discovery_refusal() {
+    assert_paired("shape-prompt-task-shell", &prompt_task_command("$(echo zz)"), &["sequence", "seq.yaml", "--yolo"], Dry::Refused, 1, 0);
+}
+
+#[test]
+fn a_prompt_task_command_reading_a_literal_runs() {
+    assert_paired("shape-prompt-task-shell-literal", &prompt_task_command("hostname"), &["sequence", "seq.yaml", "--yolo"], Dry::Unchecked("`::shell` directive"), 0, 1);
+}
+
+const SECTION_SHAPE: &str = "dm.transclusion.pending_section_target";
+const SECTION_COMMAND: &str = "$(echo ./zz.md)";
+
+fn assert_section_dependency(
+    name: &str,
+    files: &[(&str, String)],
+    args: &[&str],
+    key: &str,
+    source_file: &str,
+    expected_line: Option<u64>,
+    task: bool,
+    missing_sibling: bool,
+) {
+    let fixture = staged(name, files);
+    let output = command_for(&fixture).args(args).args(["--dry-run", "--json"]).output().unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+    let rows = report["diagnostics"].as_array().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{report:#?}");
+    assert_eq!(launches(&fixture), 0);
+    let pending: Vec<_> = rows.iter().filter(|row| row["code"] == SECTION_SHAPE).collect();
+    let [row] = pending.as_slice() else { panic!("{rows:#?}") };
+    assert_eq!(row["severity"], "error", "{rows:#?}");
+    assert!(row["message"].as_str().unwrap().contains(&format!("`{key}:`")), "{row:#?}");
+    assert!(row["hint"].as_str().unwrap().contains("static file reference"), "{row:#?}");
+    assert!(row["source"]["file"].as_str().unwrap().ends_with(source_file), "{row:#?}");
+    assert_eq!(row["source"]["line"].as_u64(), expected_line, "{row:#?}");
+    if task {
+        assert!(row["trail"].as_array().is_some_and(|trail| trail.iter().any(|frame| frame["host"] == "task")), "{row:#?}");
+    }
+    assert!(rows.iter().any(|row| {
+        row["code"] == NOT_CHECKED && row["message"].as_str().unwrap().starts_with("not checked: transclusion")
+    }), "{rows:#?}");
+    let missing: Vec<_> = rows.iter().filter(|row| row["code"] == "dm.reference.missing_transclusion").collect();
+    assert_eq!(missing.len(), usize::from(missing_sibling), "{rows:#?}");
+    if let Some(row) = missing.first() {
+        assert_eq!(row["reference"], "./missing.md", "{row:#?}");
+    }
+    let (code, stderr) = real_run(&fixture, args);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(launches(&fixture), 0, "{stderr}");
+    assert!(stderr.contains("before approval"), "{stderr}");
+    assert!(stderr.contains("static file reference"), "{stderr}");
+    assert!(!stderr.contains("File not found: $("), "{stderr}");
+}
+
+#[test]
+fn pending_section_chained_prologue_keeps_its_authored_source() {
+    assert_section_dependency(
+        "pending-section-chained",
+        &[("doc.md", format!("---\nagent: goose\nprologue: '{SECTION_COMMAND}'\n---\nVisible.\n"))],
+        &["compose", "doc.md"], "prologue", "doc.md", Some(3), false, false,
+    );
+}
+
+#[test]
+fn pending_section_chained_keeps_an_independent_literal_missing_epilogue() {
+    assert_section_dependency(
+        "pending-section-independent",
+        &[("doc.md", format!("---\nagent: goose\nprologue: '{SECTION_COMMAND}'\nepilogue: ./missing.md\n---\nVisible.\n"))],
+        &["compose", "doc.md"], "prologue", "doc.md", Some(3), false, true,
+    );
+}
+
+#[test]
+fn pending_section_inline_epilogue_reads_another_key() {
+    assert_section_dependency(
+        "pending-section-inline",
+        &[("doc.md", format!("---\nagent: goose\npath: '{SECTION_COMMAND}'\nepilogue: '{{{{ path }}}}'\nprompt: Visible.\n---\n"))],
+        &["inline-compose", "doc.md"], "epilogue", "doc.md", Some(4), false, false,
+    );
+}
+
+#[test]
+fn pending_section_uses_a_caller_supplied_command() {
+    assert_section_dependency(
+        "pending-section-setter",
+        &[("doc.md", "---\nagent: goose\nprologue: '{{ path }}'\n---\nVisible.\n".into())],
+        &["compose", "doc.md", "path=$(echo ./zz.md)"], "prologue", "doc.md", Some(3), false, false,
+    );
+}
+
+#[test]
+fn pending_section_chained_task_keeps_its_scope() {
+    assert_section_dependency(
+        "pending-section-sequence-task",
+        &[
+            ("seq.yaml", "kind: sequence\nagent: goose\nsequence: [{name: task, prompt: ./doc.md}]\n".into()),
+            ("doc.md", format!("---\nepilogue: '{SECTION_COMMAND}'\n---\nVisible.\n")),
+        ],
+        &["sequence", "seq.yaml"], "epilogue", "doc.md", Some(2), true, false,
+    );
+}
+
+#[test]
+fn pending_section_inline_task_keeps_its_scope() {
+    assert_section_dependency(
+        "pending-section-sequence-inline",
+        &[
+            ("seq.yaml", "kind: sequence\nagent: goose\nsequence: [{name: task, prompt: ./doc.md}]\n".into()),
+            ("doc.md", format!("---\nkind: inline-compose\nprologue: '{SECTION_COMMAND}'\nprompt: Visible.\n---\n")),
+        ],
+        &["sequence", "seq.yaml"], "prologue", "doc.md", Some(3), true, false,
+    );
+}
+
+#[test]
+fn pending_section_implicit_sequence_body_keeps_the_preflight_stop() {
+    assert_section_dependency(
+        "pending-section-sequence-body",
+        &[("seq.md", format!("---\nagent: goose\nepilogue: '{SECTION_COMMAND}'\nsequence: [{{name: body}}]\n---\nVisible.\n"))],
+        &["sequence", "seq.md"], "epilogue", "seq.md", Some(3), false, false,
+    );
+}
+
+#[test]
+fn pending_section_reports_the_child_that_owns_it() {
+    assert_section_dependency(
+        "pending-section-child",
+        &[
+            ("doc.md", "---\nagent: goose\n---\nVisible.\n\n::file ./child.md\n".into()),
+            ("child.md", format!("---\nprologue: '{SECTION_COMMAND}'\n---\nVisible.\n")),
+        ],
+        &["compose", "doc.md"], "prologue", "child.md", Some(2), false, false,
+    );
+}
+
+#[test]
+fn pending_section_caller_supplied_value_does_not_name_a_replaced_declaration() {
+    assert_section_dependency(
+        "pending-section-direct-setter",
+        &[("doc.md", "---\nagent: goose\nprologue: ./zz.md\n---\nVisible.\n".into())],
+        &["compose", "doc.md", "prologue=$(echo ./zz.md)"], "prologue", "doc.md", None, false, false,
+    );
 }

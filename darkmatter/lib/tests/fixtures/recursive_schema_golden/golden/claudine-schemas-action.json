@@ -445,21 +445,7 @@
                   "description": "skip the provider run (the parser allows skip only in initialize)"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ],
-                      "default": false
-                    }
-                  }
+                  "$ref": "#/$defs/skip-long"
                 }
               ]
             },
@@ -3327,6 +3313,23 @@
   },
   "$defs": {
     "stop-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": false
+        }
+      }
+    },
+    "skip-long": {
       "type": "object",
       "additionalProperties": false,
       "properties": {

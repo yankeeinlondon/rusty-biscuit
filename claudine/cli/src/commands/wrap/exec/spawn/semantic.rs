@@ -153,7 +153,7 @@ pub(crate) fn run_child_stream_semantic(
     show_timing_output: bool,
     stdin_seed: Option<&str>,
     build_parser: SemanticParserBuilder,
-    child_spawned: &mut bool,
+    observation: &mut super::SpawnObservation,
     live_metrics: LiveMetrics,
     stream_output: Arc<StreamOutput>,
     stderr_bridge: Option<StderrBridgeHandle>,
@@ -184,7 +184,7 @@ pub(crate) fn run_child_stream_semantic(
     let (mut child, stdout_source, stderr_source, control_receivers): (Child, LineSource, LineSource, _) =
         match &control {
             Some((session, task)) => {
-                match spawn_retained(binary, args, env, cwd, session, task, child_spawned, run_scope.clone())? {
+                match spawn_retained(binary, args, env, cwd, session, task, observation, run_scope.clone())? {
                     Preflight::Ready(ready) => {
                         let ready = *ready;
                         #[cfg(unix)]
@@ -209,6 +209,9 @@ pub(crate) fn run_child_stream_semantic(
                         };
                         let warning = format!("{reason}. {}", fallback.warning);
                         stream_output.emit_stderr_line(&Status::new(&warning).state(StatusState::Warning).render(&term));
+                        // The fallback is a new child: until it spawns, this
+                        // attempt has none to expose. The launch bit stays set.
+                        observation.clear_visible();
                         return run_child_stream_semantic(
                             binary,
                             &fallback.args,
@@ -220,7 +223,7 @@ pub(crate) fn run_child_stream_semantic(
                             show_timing_output,
                             stdin_seed,
                             build_parser,
-                            child_spawned,
+                            observation,
                             live_metrics,
                             stream_output,
                             stderr_bridge,
@@ -242,8 +245,7 @@ pub(crate) fn run_child_stream_semantic(
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
                 setup::isolate_into_process_group(&mut command);
-                let mut child = command.spawn()?;
-                *child_spawned = true;
+                let mut child = super::spawn_observed(&mut command, observation)?;
                 Span::current().record("child_pid", tracing::field::display(child.id()));
                 let stdout = child
                     .stdout

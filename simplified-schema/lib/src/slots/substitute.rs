@@ -40,9 +40,16 @@ impl SlotKey {
 }
 
 /// The values a host produced, by [`SlotKey`]. Cloning shares the map.
+///
+/// Values a [`PendingSchema::resolve_recording`](super::PendingSchema::resolve_recording)
+/// returns also carry the reads the host admitted for its template types'
+/// returned definitions, with the exact texts read and the file each
+/// reference selected, so a [`replay`](super::PendingSchema::replay) makes
+/// those same reads of the same files from memory and no others.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SlotValues {
     values: Arc<HashMap<SlotKey, Value>>,
+    reads: Option<Arc<super::reads::RecordedReads>>,
 }
 
 impl SlotValues {
@@ -54,6 +61,18 @@ impl SlotValues {
     /// The value recorded for `slot`.
     pub fn get(&self, slot: &Slot) -> Option<&Value> {
         self.values.get(&SlotKey::of(slot))
+    }
+
+    /// These values with `reads`, the returned definitions' reads the
+    /// resolution that produced them made.
+    pub(crate) fn with_reads(mut self, reads: super::reads::RecordedReads) -> Self {
+        self.reads = Some(Arc::new(reads));
+        self
+    }
+
+    /// The returned definitions' reads recorded with these values.
+    pub(crate) fn recorded_reads(&self) -> Option<&Arc<super::reads::RecordedReads>> {
+        self.reads.as_ref()
     }
 
     #[allow(missing_docs)]

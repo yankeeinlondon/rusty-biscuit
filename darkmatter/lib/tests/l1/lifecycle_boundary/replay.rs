@@ -801,7 +801,7 @@ fn known_divergences_still_diverge() {
     }
 }
 
-/// Each scenario's documents (its `.md` fixtures) and scripted host facts
+/// Each scenario's Markdown or YAML documents and scripted host facts
 /// (its `# given:` lines).
 mod worlds {
     use serde_json::{Value, json};
@@ -876,18 +876,18 @@ mod worlds {
     }
 
     pub(super) fn cancelled_not_opted_in() -> World {
-        fail_fast_sequence("cancelled-not-opted-in.md", Subject::new("opted:", document("opted")).operation(waiting("task opted waiting", "task opted completed")))
+        fail_fast_sequence("cancelled-not-opted-in.yaml", Subject::new("opted:", document("opted")).operation(waiting("task opted waiting", "task opted completed")))
     }
 
     pub(super) fn cancelled_with_handler() -> World {
-        fail_fast_sequence("cancelled-with-handler.md", Subject::new("opted:", container(document("opted"))).operation(waiting("task opted waiting", "task opted completed")))
+        fail_fast_sequence("cancelled-with-handler.yaml", Subject::new("opted:", container(document("opted"))).operation(waiting("task opted waiting", "task opted completed")))
     }
 
     pub(super) fn cancelled_without_handler() -> World {
         let inner = Subject::new("inner:", document("inner")).operation(waiting("task inner waiting", "task inner completed"));
         let opted = Subject::new("opted:", document("opted").with("cancelled", json!([])))
             .operation(Operation::Tasks(vec![Task::Subject(inner)]));
-        fail_fast_sequence("cancelled-without-handler.md", opted)
+        fail_fast_sequence("cancelled-without-handler.yaml", opted)
     }
 
     pub(super) fn catch_blocked() -> World {
@@ -1019,7 +1019,7 @@ mod worlds {
             leg("leg-a:", "task leg-a"),
             leg("leg-b:", "task leg-b"),
         ]));
-        World::new(Subject::new("seq:", document("sequence-nested-group.md")).operation(Operation::Tasks(vec![
+        World::new(Subject::new("seq:", document("sequence-nested-group.yaml")).operation(Operation::Tasks(vec![
             Task::Subject(Subject::new("step:", document("sequence-nested-group.step.md"))),
             Task::Subject(checks),
             Task::Shell(shell("task last", true)),
@@ -1115,7 +1115,7 @@ mod worlds {
     }
 
     pub(super) fn cancelled_root_sequence() -> World {
-        World::new(Subject::new("seq:", container(document("cancelled-root-sequence.md"))).operation(Operation::Tasks(vec![
+        World::new(Subject::new("seq:", container(document("cancelled-root-sequence.yaml"))).operation(Operation::Tasks(vec![
             Task::Interrupt("task interrupt"),
             Task::Shell(shell("task later", true)),
         ])))
@@ -1153,7 +1153,7 @@ mod worlds {
 
     pub(super) fn retry_in_initialize_root_sequence() -> World {
         World::new(
-            Subject::new("seq:", container(document("retry-in-initialize-root-sequence.md")).with("initialize", json!(["event", { "retry": 1 }])))
+            Subject::new("seq:", container(document("retry-in-initialize-root-sequence.yaml")).with("initialize", json!(["event", { "retry": 1 }])))
                 .operation(Operation::Tasks(vec![Task::Shell(shell("task only", true))])),
         )
         .reports("setup-recovery-unsupported")
@@ -1165,7 +1165,7 @@ mod worlds {
             .kind(SubjectKind::Sequence)
             .operation(Operation::Tasks(vec![Task::Shell(shell("task leg", true))]));
         let checks = Subject::new("checks:", container(document("checks"))).operation(Operation::Tasks(vec![Task::Subject(leg)]));
-        World::new(Subject::new("seq:", container(document("retry-in-initialize-group-leg.md"))).operation(Operation::Tasks(vec![
+        World::new(Subject::new("seq:", container(document("retry-in-initialize-group-leg.yaml"))).operation(Operation::Tasks(vec![
             Task::Subject(checks),
             Task::Shell(shell("task later", true)),
         ])))

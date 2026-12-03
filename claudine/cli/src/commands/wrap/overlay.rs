@@ -63,7 +63,11 @@ pub(crate) fn materialize_passthrough_harness_seed(
     let document_epoch = invocation.begin_document_epoch();
     let context = document_epoch.capture_launch_context(&requirements);
     let options = claudine::composition::bind_agent_workspace(
-        claudine::composition::compose_options_with_context(context.clone())
+        claudine::composition::with_claudine_current(
+            claudine::composition::compose_options_with_context(context.clone()),
+            Some(invocation),
+            None,
+        )
             .with_context_authority(document_epoch.compose_context_authority())
             .with_shell_child_environment(document_epoch.env_baseline().shell_child_environment()),
         source_path,
@@ -103,6 +107,9 @@ pub(crate) fn materialize_passthrough_harness_seed(
         // the provider memory file it wraps would fabricate a moved facet and
         // send this path into a replay it recorded no inputs for.
         mcp_body_tags: Vec::new(),
+        // Passthrough fires no lifecycle event; the cell only receives the
+        // spawn.
+        attempt_pid: claudine::invocation_context::AttemptPid::default(),
     })
 }
 

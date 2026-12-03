@@ -32,20 +32,29 @@ use serde_json::{Value, json};
 
 /// Claudine's registration members, copied byte for byte into the fixture;
 /// `globals.lifecycle.json` is the bundle's lifecycle artifact.
-const BUNDLE: [(&str, &str); 14] = [
+const BUNDLE: [(&str, &str); 23] = [
     ("action.yaml", include_str!("../../../../claudine/registration/action.yaml")),
     ("composition.yaml", include_str!("../../../../claudine/registration/composition.yaml")),
     ("document.yaml", include_str!("../../../../claudine/registration/document.yaml")),
+    ("group-catalog-document.yaml", include_str!("../../../../claudine/registration/group-catalog-document.yaml")),
+    ("group-document.yaml", include_str!("../../../../claudine/registration/group-document.yaml")),
     ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
     ("lifecycle-events.yaml", include_str!("../../../../claudine/registration/lifecycle-events.yaml")),
     ("linking.yaml", include_str!("../../../../claudine/registration/linking.yaml")),
     ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
     ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
     ("sequence.yaml", include_str!("../../../../claudine/registration/sequence.yaml")),
+    ("markdown-sequence-state.yaml", include_str!("../../../../claudine/registration/markdown-sequence-state.yaml")),
+    ("formal-sequence-file.yaml", include_str!("../../../../claudine/registration/formal-sequence-file.yaml")),
     ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
     ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
     ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+    ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
     ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
+    ("task-document.yaml", include_str!("../../../../claudine/registration/task-document.yaml")),
+    ("task-file.yaml", include_str!("../../../../claudine/registration/task-file.yaml")),
+    ("group-file.yaml", include_str!("../../../../claudine/registration/group-file.yaml")),
+    ("group-catalog-file.yaml", include_str!("../../../../claudine/registration/group-catalog-file.yaml")),
     ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
 ];
 
@@ -81,6 +90,14 @@ impl Fixture {
     /// `git`) that registers the bundle installed in its `.claudine/`, and an
     /// empty home.
     pub(crate) fn new(workspace: &Path) -> Self {
+        Self::install(workspace, false)
+    }
+
+    fn with_sequence_states(workspace: &Path) -> Self {
+        Self::install(workspace, true)
+    }
+
+    fn install(workspace: &Path, states: bool) -> Self {
         let fixture = Self { root: canonicalize_simplified(workspace).unwrap() };
         let repo = fixture.repo();
         std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
@@ -94,6 +111,7 @@ impl Fixture {
         );
         write(&repo.join("claudine/lib/src/lib.rs"), "");
         let mut bundle = Bundle {
+            format_version: if states { 4 } else { 3 },
             host: "claudine".to_string(),
             version: "0.0.1".to_string(),
             files: Vec::new(),
@@ -105,6 +123,21 @@ impl Fixture {
             bundle = if path == LIFECYCLE { bundle.with_member(&path, text) } else { bundle.with_file(&path, text) };
         }
         bundle.write_to(&repo.join(".claudine"));
+        if states {
+            let details = |names: &[(&str, &str, bool)]| names.iter().map(|(name, ty, optional)| {
+                (name.to_string(), json!({"type": ty, "optional": optional}))
+            }).collect::<serde_json::Map<_, _>>();
+            let descriptor = json!({
+                "action-keys": ["prompt", "task", "sequence", "group", "shell", "side_effect", "compose", "inline-compose"],
+                "task-option-keys": ["with", "when"],
+                "errors": {
+                    "composition.markdown_row_action": details(&[("document", "string", false), ("source", "string", false), ("property", "string", false), ("row", "number", true), ("name", "string", true)]),
+                    "composition.markdown_sequence_without_action": details(&[("document", "string", false), ("property", "string", false)]),
+                    "composition.list_not_runnable": details(&[("source", "string", false), ("document", "string", true), ("property", "string", true)])
+                }
+            });
+            write(&repo.join(".claudine").join(MANIFEST_NAME), &format!("{}markdown-sequence-states: {descriptor}\n", bundle.manifest()));
+        }
         write(&repo.join(".darkmatter.yaml"), &format!("register:\n  - ./.claudine/{MANIFEST_NAME}\n"));
         std::fs::create_dir_all(fixture.home()).unwrap();
         fixture
@@ -194,7 +227,11 @@ fn session_diagnostics(workspace: &LspWorkspace, fixture: &Fixture, documents: &
         .iter()
         .map(|(path, text)| {
             let uri = uri_of(path);
-            open(&session, &uri, text);
+            if path.extension().is_some_and(|extension| extension == "yaml") {
+                crate::yaml_document_session::open(&session, &uri, text);
+            } else {
+                open(&session, &uri, text);
+            }
             schema_diagnostics(&session.wait_for_diagnostics(&uri))
         })
         .collect();
@@ -260,21 +297,27 @@ const VALID_LIFECYCLE_DOCUMENT: &str = concat!(
         "---\n\nBody\n",
 );
 
-/// A sequence document with no `$schema` pointer is typed by the
-/// `sequence-document.yaml` trigger: the container specification's example raises no
-/// schema diagnostic, and an undeclared step key is step data.
+/// Both the Markdown state trigger and the installed YAML sequence kind
+/// accept open data on their rows without an authored schema.
 #[test]
-fn sequence_documents_are_typed_by_the_sequence_trigger() {
+fn sequence_documents_use_the_state_trigger_or_the_yaml_kind() {
     let workspace = LspWorkspace::new();
     let fixture = Fixture::new(workspace.path());
-    let kinds = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/example-containers-kinds.md");
-    let step_data = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/step-data.md");
-    let kinds_path = fixture.document("kinds.md", kinds);
-    let step_data_path = fixture.document("step-data.md", step_data);
+    let states = "---\nsequence: [{name: draft, color: blue}]\n---\nReview.\n";
+    let kinds = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/example-containers-kinds.yaml");
+    let step_data = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/step-data.yaml");
+    let states_path = fixture.document("states.md", states);
+    let kinds_path = fixture.document("kinds.yaml", kinds);
+    let step_data_path = fixture.document("step-data.yaml", step_data);
 
-    let found = session_diagnostics(&workspace, &fixture, &[(&kinds_path, kinds), (&step_data_path, step_data)]);
-    assert!(found[0].is_empty(), "kinds: {:?}", found[0]);
-    assert!(found[1].is_empty(), "step data: {:?}", found[1]);
+    let found = session_diagnostics(
+        &workspace,
+        &fixture,
+        &[(&states_path, states), (&kinds_path, kinds), (&step_data_path, step_data)],
+    );
+    assert!(found[0].is_empty(), "states: {:?}", found[0]);
+    assert!(found[1].is_empty(), "kinds: {:?}", found[1]);
+    assert!(found[2].is_empty(), "step data: {:?}", found[2]);
 }
 
 /// A group's removed `execution` key is reported at the group, and a
@@ -284,10 +327,10 @@ fn sequence_documents_are_typed_by_the_sequence_trigger() {
 fn removed_sequence_keys_are_reported_at_their_paths() {
     let workspace = LspWorkspace::new();
     let fixture = Fixture::new(workspace.path());
-    let execution = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/group-execution.md");
-    let fail_fast = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/root-fail-fast.md");
-    let execution_path = fixture.document("execution.md", execution);
-    let fail_fast_path = fixture.document("fail-fast.md", fail_fast);
+    let execution = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/group-execution.yaml");
+    let fail_fast = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/root-fail-fast.yaml");
+    let execution_path = fixture.document("execution.yaml", execution);
+    let fail_fast_path = fixture.document("fail-fast.yaml", fail_fast);
 
     let found = session_diagnostics(&workspace, &fixture, &[(&execution_path, execution), (&fail_fast_path, fail_fast)]);
     assert!(
@@ -746,4 +789,395 @@ fn a_registered_root_union_keeps_its_editor_declarations() {
     assert!(has(other, "prompt"), "{other:?}");
     assert!(has(shared, "agent"), "{shared:?}");
     assert_eq!(value, &["append", "replace"]);
+}
+
+#[test]
+fn markdown_states_reports_authored_null_action_and_missing_action() {
+    let workspace = LspWorkspace::new();
+    let fixture = Fixture::with_sequence_states(workspace.path());
+    let text = "---\nsequence:\n  - name: draft\n    shell: null\n---\n";
+    let uri = uri_of(&fixture.document("states.md", text));
+    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    session.initialize(initialize_params(&fixture.repo()));
+    open(&session, &uri, text);
+    let diagnostics = session.wait_for_diagnostics(&uri);
+    let action = diagnostics.iter().find(|d| d["code"] == "composition.markdown_row_action").expect("row action");
+    assert_eq!(action["range"]["start"], json!({"line": 3, "character": 4}));
+    assert_eq!(action["data"]["detail"]["row"], 1);
+    assert_eq!(action["data"]["detail"]["property"], "shell");
+    assert_eq!(action["data"]["detail"]["name"], "draft");
+    let missing = diagnostics.iter().find(|d| d["code"] == "composition.markdown_sequence_without_action").expect("missing action");
+    assert_eq!(missing["range"]["start"], json!({"line": 1, "character": 0}));
+    let empty = "---\nprompt: null\nsequence: []\n---\n";
+    let uri = uri_of(&fixture.document("empty.md", empty));
+    open(&session, &uri, empty);
+    let diagnostics = session.wait_for_diagnostics(&uri);
+    let missing = diagnostics.iter().find(|d| d["code"] == "composition.markdown_sequence_without_action").expect("empty list still needs an action");
+    assert_eq!(missing["range"]["start"], json!({"line": 2, "character": 0}));
+    assert_eq!(missing["data"]["detail"]["property"], "sequence");
+    assert!(diagnostics.iter().all(|d| d["code"] != "composition.markdown_row_action"));
+    session.shutdown();
+}
+
+fn edit(session: &LspFixture<'_>, uri: &str, text: &str) {
+    session.notify("textDocument/didChange", json!({
+        "textDocument": { "uri": uri, "version": 2 },
+        "contentChanges": [{ "text": text }]
+    }));
+}
+
+fn editor_items(session: &mut LspFixture<'_>, uri: &str, text: &str, before_cursor: &str) -> Vec<Value> {
+    let end = text.find(before_cursor).unwrap() + before_cursor.len();
+    let before = &text[..end];
+    let line = before.bytes().filter(|&byte| byte == b'\n').count();
+    let character = before.rsplit('\n').next().unwrap().len();
+    let response = session.request("textDocument/completion", json!({
+        "textDocument": { "uri": uri }, "position": { "line": line, "character": character }
+    }));
+    let result = response.result.unwrap();
+    result.get("items").unwrap_or(&result).as_array().unwrap().clone()
+}
+
+#[test]
+fn markdown_states_observes_a_list_and_retires_stale_findings_after_an_unsaved_change() {
+    let workspace = LspWorkspace::new();
+    let fixture = Fixture::with_sequence_states(workspace.path());
+    let bad = "kind: list\nlist:\n  - name: draft\n    shell: null\n";
+    let good = "kind: list\nlist:\n  - name: draft\n    heading: Review\n";
+    let source_path = fixture.document("rows.yaml", bad);
+    let source = uri_of(&source_path);
+    let content = "---\nsequence: ./rows.yaml\n---\nReview {{ seq.name }}.\n";
+    let owner = uri_of(&fixture.document("owner.md", content));
+    let mut session = LspFixture::start_with_slot_options(&workspace, fixture.snapshot(), true, None, None);
+    session.initialize(initialize_params(&fixture.repo()));
+    session.notify("textDocument/didOpen", json!({
+        "textDocument": { "uri": source, "version": 1, "languageId": "yaml", "text": bad }
+    }));
+    open(&session, &owner, content);
+    session.release_slot_job();
+    while !session.wait_for_slot_prepared() {
+        session.release_slot_job();
+    }
+    session.flush_server();
+    let referred = session.wait_for_diagnostics(&owner);
+    let primary = session.wait_for_diagnostics(&source);
+    let action = |diagnostics: &[Value]| diagnostics.iter().find(|d| d["code"] == "composition.markdown_row_action").cloned();
+    let referred = action(&referred).expect("referral");
+    let primary = action(&primary).expect("source");
+    assert_eq!(referred["data"], primary["data"]);
+    assert_eq!(referred["range"]["start"], json!({"line": 1, "character": 0}));
+    assert_eq!(referred["relatedInformation"][0]["location"]["uri"], source);
+    assert_eq!(primary["range"]["start"], json!({"line": 3, "character": 4}));
+    assert_eq!(primary["relatedInformation"][0]["location"]["uri"], owner);
+
+    edit(&session, &source, good);
+    session.flush_server();
+    assert!(action(&session.wait_for_diagnostics(&owner)).is_none(), "the old observation is withdrawn");
+    session.release_slot_job();
+    while !session.wait_for_slot_prepared() {
+        session.release_slot_job();
+    }
+    session.flush_server();
+    assert!(action(&session.wait_for_diagnostics(&owner)).is_none(), "the current buffer has no action");
+    let items = editor_items(&mut session, &owner, content, "{{ seq.");
+    assert!(items.iter().any(|item| item["label"] == "seq.heading"), "{items:?}");
+    assert_eq!(std::fs::read_to_string(source_path).unwrap(), bad);
+    session.shutdown();
+}
+
+#[test]
+fn markdown_states_diagnostics_follow_yaml_dispatch_and_keep_selected_data_raw() {
+    let workspace = LspWorkspace::new();
+    let fixture = Fixture::with_sequence_states(workspace.path());
+    let list = fixture.document("rows.yaml", "kind: list\ntemplate: { shell: null }\nlist: [{name: draft}]\n");
+    let yaml = "sequence: [{name: step, prompt: ./rows.yaml}]\n";
+    let markdown = "---\nsequence: './rows.yaml -> list'\n---\nReview.\n";
+    let yaml_owner = uri_of(&fixture.document("owner.yaml", yaml));
+    let markdown_owner = uri_of(&fixture.document("owner.md", markdown));
+    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    session.initialize(initialize_params(&fixture.repo()));
+    session.notify("textDocument/didOpen", json!({
+        "textDocument": { "uri": yaml_owner, "version": 1, "languageId": "yaml", "text": yaml }
+    }));
+    let diagnostics = session.wait_for_diagnostics(&yaml_owner);
+    let finding = diagnostics.iter().find(|d| d["code"] == "composition.list_not_runnable").expect("list dispatch");
+    assert_eq!(finding["data"]["detail"]["property"], "sequence[0].prompt");
+    assert_eq!(finding["relatedInformation"][0]["location"]["uri"], uri_of(&list));
+
+    open(&session, &markdown_owner, markdown);
+    while !session.wait_for_slot_prepared() {}
+    session.flush_server();
+    assert!(session.wait_for_diagnostics(&markdown_owner).iter().all(|d| d["code"] != "composition.markdown_row_action"));
+    session.shutdown();
+}
+
+#[test]
+fn markdown_states_completes_declared_template_and_observed_state_fields() {
+    let workspace = LspWorkspace::new();
+    let fixture = Fixture::with_sequence_states(workspace.path());
+    let markdown = "---\n$state: {heading: string}\ntemplate: {slug: ready}\nsequence:\n  - name: draft\n    color: blue\n  - name: final\n    placeholder: true\n---\nReview.\n";
+    let uri = uri_of(&fixture.document("states.md", markdown));
+    let yaml = "kind: sequence\nsequence:\n  - name: draft\n    shell: echo draft\n";
+    let yaml_uri = uri_of(&fixture.document("tasks.yaml", yaml));
+    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    session.initialize(initialize_params(&fixture.repo()));
+    open(&session, &uri, markdown);
+    let items = editor_items(&mut session, &uri, markdown, "name: final\n    ");
+    for key in ["heading", "slug", "color"] {
+        assert!(items.iter().any(|item| item["label"] == key), "{key}: {items:?}");
+    }
+    assert!(items.iter().all(|item| item["label"] != "shell"));
+    session.notify("textDocument/didOpen", json!({
+        "textDocument": { "uri": yaml_uri, "version": 1, "languageId": "yaml", "text": yaml }
+    }));
+    let items = editor_items(&mut session, &yaml_uri, yaml, "name: draft\n    ");
+    assert!(items.iter().any(|item| item["label"] == "prompt"), "{items:?}");
+    session.shutdown();
+}
+
+#[test]
+fn markdown_states_types_lifecycle_detail_and_leaves_computed_rows_unavailable() {
+    let workspace = LspWorkspace::new();
+    let fixture = Fixture::with_sequence_states(workspace.path());
+    let content = "---\nsequence: '{{ runtime_rows }}'\nfailure:\n  - when: \"err.code == 'composition.markdown_row_action'\"\n    then:\n      - warn: '{{ err.detail.row }} {{ err.detail.not_a_field }}'\n---\nReview.\n";
+    let uri = uri_of(&fixture.document("computed.md", content));
+    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    session.initialize(initialize_params(&fixture.repo()));
+    open(&session, &uri, content);
+    let diagnostics = session.wait_for_diagnostics(&uri);
+    assert!(diagnostics.iter().any(|d| d["code"] == "dm.expression.undeclared_member" && d["message"].as_str().unwrap().contains("not_a_field")));
+    assert!(diagnostics.iter().all(|d| d["code"] != "composition.markdown_row_action" && d["code"] != "dm.expression.unknown_error_code"));
+    let items = editor_items(&mut session, &uri, content, "err.detail.");
+    let row = items.iter().find(|item| item["label"] == "err.detail.row").expect("typed row detail");
+    assert!(row["detail"].as_str().unwrap().starts_with("number | null"), "{row}");
+    let items = editor_items(&mut session, &uri, content, "'composition.markdown_row");
+    assert!(items.iter().any(|item| item["label"] == "composition.markdown_row_action"), "{items:?}");
+    session.shutdown();
+}
+
+#[test]
+fn markdown_states_projects_a_literal_map_action_at_the_operator() {
+    let workspace = LspWorkspace::new();
+    let fixture = Fixture::with_sequence_states(workspace.path());
+    let file = fixture.document("rows.yaml", "kind: list\nlist:\n  - name: draft\n    instruction: null\n");
+    let source_line = "sequence: './rows.yaml -> list::map(instruction, shell)'";
+    let content = format!("---\n{source_line}\n---\nReview.\n");
+    let owner = fixture.document("projection.md", &content);
+    let uri = uri_of(&owner);
+    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    session.initialize(initialize_params(&fixture.repo()));
+    open(&session, &uri, &content);
+    while !session.wait_for_slot_prepared() {}
+    session.flush_server();
+    let diagnostics = session.wait_for_diagnostics(&uri);
+    let finding = diagnostics.iter().find(|d| d["code"] == "composition.markdown_row_action").expect("projected action");
+    assert_eq!(finding["range"]["start"], json!({"line": 1, "character": source_line.find("::").unwrap()}));
+    assert_eq!(finding["data"]["detail"]["property"], "shell");
+    assert_eq!(finding["data"]["detail"]["row"], 1);
+    assert_eq!(finding["relatedInformation"][0]["location"]["uri"], uri_of(&file));
+    assert_eq!(finding["relatedInformation"][0]["location"]["range"]["start"], json!({"line": 2, "character": 4}));
+    session.shutdown();
+}
+
+#[test]
+fn markdown_states_observes_all_authored_actions_without_evaluating_templates() {
+    let workspace = LspWorkspace::new();
+    let fixture = Fixture::with_sequence_states(workspace.path());
+    let rows = include_str!("../../../../claudine/cli/tests/fixtures/sequence-states/forbidden-actions.yaml");
+    let source_path = fixture.document("rows.yaml", rows);
+    let source = uri_of(&source_path);
+    let content = "---\nagent: goose\nsequence: ./rows.yaml\ninitialize: [{append_line: [effects.log, initialized]}]\n---\nReview {{ seq.name }}.\n";
+    let owner_path = fixture.document("run.md", content);
+    let owner = uri_of(&owner_path);
+    let mut session = LspFixture::start_with_slot_options(&workspace, fixture.snapshot(), true, None, None);
+    session.initialize(initialize_params(&fixture.repo()));
+    session.notify("textDocument/didOpen", json!({
+        "textDocument": { "uri": source, "version": 1, "languageId": "yaml", "text": rows }
+    }));
+    open(&session, &owner, content);
+    session.release_slot_job();
+    while !session.wait_for_slot_prepared() {
+        session.release_slot_job();
+    }
+    session.flush_server();
+
+    let primary = session.wait_for_diagnostics(&source);
+    let referred = session.wait_for_diagnostics(&owner);
+    let matching = |records: Vec<Value>| records.into_iter()
+        .filter(|record| record["code"] == "composition.markdown_row_action")
+        .collect::<Vec<_>>();
+    let primary = matching(primary);
+    let referred = matching(referred);
+    assert_eq!(primary.len(), 4, "{primary:#?}");
+    assert_eq!(referred.len(), 4, "{referred:#?}");
+    for (property, line, character, row, name) in [
+        ("shell", 2, 2, Value::Null, Value::Null),
+        ("prompt", 3, 2, Value::Null, Value::Null),
+        ("task", 6, 4, json!(1), json!("draft")),
+        ("group", 7, 4, json!(1), json!("draft")),
+    ] {
+        let action = primary.iter().find(|d| d["data"]["detail"]["property"] == property).unwrap();
+        let reference = referred.iter().find(|d| d["data"]["detail"]["property"] == property).unwrap();
+        assert_eq!(action["data"], reference["data"]);
+        assert_eq!(action["data"]["detail"], json!({
+            "document": owner_path.to_string_lossy().replace('\\', "/"),
+            "source": source_path.to_string_lossy().replace('\\', "/"),
+            "property": property, "row": row, "name": name,
+        }));
+        let primary_start = json!({"line": line, "character": character});
+        let owner_start = json!({"line": 2, "character": 0});
+        assert_eq!(action["range"]["start"], primary_start);
+        assert_eq!(reference["range"]["start"], owner_start);
+        let primary_location = &action["relatedInformation"][0]["location"];
+        assert_eq!(primary_location["uri"], owner);
+        assert_eq!(primary_location["range"]["start"], owner_start);
+        let referred_location = &reference["relatedInformation"][0]["location"];
+        assert_eq!(referred_location["uri"], source);
+        assert_eq!(referred_location["range"]["start"], primary_start);
+    }
+    assert!(!owner_path.with_file_name("effects.log").exists());
+    session.shutdown();
+}
+
+fn selected_states_missing_action(source: &str) {
+    let workspace = LspWorkspace::new();
+    let fixture = Fixture::with_sequence_states(workspace.path());
+    fixture.document("rows.yaml", "kind: list\nlist: [{name: draft, heading: Review}]\n");
+    let content = format!("---\nsequence: '{source}'\n---\n");
+    let uri = uri_of(&fixture.document("owner.md", &content));
+    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    session.initialize(initialize_params(&fixture.repo()));
+    open(&session, &uri, &content);
+    if source == "./rows.yaml" {
+        while !session.wait_for_slot_prepared() {}
+        session.flush_server();
+    }
+    let diagnostics = session.wait_for_diagnostics(&uri);
+    let missing = diagnostics.iter().find(|d| d["code"] == "composition.markdown_sequence_without_action")
+        .unwrap_or_else(|| panic!("missing action for {source}: {diagnostics:?}"));
+    assert_eq!(missing["range"]["start"], json!({"line": 1, "character": 0}));
+    assert_eq!(missing["data"]["detail"]["property"], "sequence");
+    assert!(diagnostics.iter().all(|d| d["code"] != "composition.list_not_runnable"));
+    session.shutdown();
+}
+
+fn selected_states_observation(source: &str, expected_name: Value) {
+    let workspace = LspWorkspace::new();
+    let fixture = Fixture::with_sequence_states(workspace.path());
+    let bad = "kind: list\nlist:\n  - name: draft\n    heading: Review\n    shell: null\nother: [{name: ignored, task: ./ignored.yaml}]\n";
+    let good = "kind: list\nlist:\n  - name: draft\n    heading: Review\nother: [{name: ignored, task: ./ignored.yaml}]\n";
+    let source_path = fixture.document("rows.yaml", bad);
+    let source_uri = uri_of(&source_path);
+    let content = format!("---\nsequence: '{source}'\n---\nReview {{{{ seq.name }}}}.\n");
+    let owner_path = fixture.document("owner.md", &content);
+    let owner = uri_of(&owner_path);
+    let mut session = LspFixture::start_with_slot_options(&workspace, fixture.snapshot(), true, None, None);
+    session.initialize(initialize_params(&fixture.repo()));
+    session.notify("textDocument/didOpen", json!({
+        "textDocument": { "uri": source_uri, "version": 1, "languageId": "yaml", "text": bad }
+    }));
+    open(&session, &owner, &content);
+    session.release_slot_job();
+    while !session.wait_for_slot_prepared() {
+        session.release_slot_job();
+    }
+    session.flush_server();
+    let diagnostics = session.wait_for_diagnostics(&owner);
+    let actions: Vec<_> = diagnostics.iter().filter(|d| d["code"] == "composition.markdown_row_action").collect();
+    assert_eq!(actions.len(), 1, "selected rows only: {diagnostics:?}");
+    let action = actions[0];
+    assert_eq!(action["data"]["detail"], json!({
+        "document": owner_path.to_string_lossy().replace('\\', "/"),
+        "source": source_path.to_string_lossy().replace('\\', "/"),
+        "property": "shell", "row": 1, "name": expected_name,
+    }));
+    assert_eq!(action["range"]["start"], json!({"line": 1, "character": 0}));
+    assert_eq!(action["relatedInformation"][0]["location"]["uri"], source_uri);
+    assert_eq!(action["relatedInformation"][0]["location"]["range"]["start"], json!({"line": 4, "character": 4}));
+    assert!(diagnostics.iter().all(|d| d["code"] != "composition.list_not_runnable"));
+
+    edit(&session, &source_uri, good);
+    session.flush_server();
+    assert!(session.wait_for_diagnostics(&owner).iter().all(|d| d["code"] != "composition.markdown_row_action"));
+    let items = editor_items(&mut session, &owner, &content, "{{ seq.");
+    assert!(items.iter().all(|item| item["label"] != "seq.heading"), "stale fields are withdrawn: {items:?}");
+    session.release_slot_job();
+    while !session.wait_for_slot_prepared() {
+        session.release_slot_job();
+    }
+    session.flush_server();
+    let diagnostics = session.wait_for_diagnostics(&owner);
+    assert!(diagnostics.iter().all(|d| d["code"] != "composition.markdown_row_action" && d["code"] != "composition.list_not_runnable"));
+    let items = editor_items(&mut session, &owner, &content, "{{ seq.");
+    assert!(items.iter().any(|item| item["label"] == "seq.heading"), "observed field for {source}: {items:?}");
+    assert!(items.iter().all(|item| item["label"] != "seq.shell" && item["label"] != "seq.task"));
+    assert_eq!(std::fs::read_to_string(source_path).unwrap(), bad);
+    session.shutdown();
+}
+
+macro_rules! selected_state_controls {
+    ($($missing:ident, $observed:ident, $source:literal, $name:expr;)*) => {$(
+        #[test]
+        fn $missing() {
+            selected_states_missing_action($source);
+        }
+
+        #[test]
+        fn $observed() {
+            selected_states_observation($source, $name);
+        }
+    )*};
+}
+
+selected_state_controls! {
+    markdown_states_whole_list_missing_action, markdown_states_whole_list_observation,
+        "./rows.yaml", json!("draft");
+    markdown_states_offset_missing_action, markdown_states_offset_observation,
+        "./rows.yaml -> list", json!("draft");
+    markdown_states_map_missing_action, markdown_states_map_observation,
+        "./rows.yaml -> list::map(name, label)", Value::Null;
+    markdown_states_name_missing_action, markdown_states_name_observation,
+        "./rows.yaml -> list::name(name)", json!("draft");
+    markdown_states_template_missing_action, markdown_states_template_observation,
+        "./rows.yaml -> list::template(name)", Value::Null;
+    markdown_states_template_shell_marker_missing_action, markdown_states_template_shell_marker_observation,
+        "./rows.yaml -> list::template(name + \"$(suffix)\")", Value::Null;
+    markdown_states_template_expression_marker_missing_action, markdown_states_template_expression_marker_observation,
+        "./rows.yaml -> list::template(name + \"{{ suffix }}\")", Value::Null;
+    markdown_states_template_computed_name_missing_action, markdown_states_template_computed_name_observation,
+        "./rows.yaml -> list::template(replace(name, name, runtime_suffix))", Value::Null;
+}
+
+fn unavailable_selected_states(source: &str) {
+    let workspace = LspWorkspace::new();
+    let fixture = Fixture::with_sequence_states(workspace.path());
+    fixture.document("rows.yaml", "kind: list\nlist: [{name: draft, heading: Review, shell: null}]\n");
+    let content = format!("---\nsequence: '{source}'\n---\nReview {{{{ seq.name }}}}.\n");
+    let uri = uri_of(&fixture.document("owner.md", &content));
+    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    session.initialize(initialize_params(&fixture.repo()));
+    open(&session, &uri, &content);
+    session.flush_server();
+    let diagnostics = session.wait_for_diagnostics(&uri);
+    assert!(diagnostics.iter().all(|d| d["code"] != "composition.markdown_row_action" && d["code"] != "composition.list_not_runnable"), "{source}: {diagnostics:?}");
+    let items = editor_items(&mut session, &uri, &content, "{{ seq.");
+    assert!(items.iter().all(|item| item["label"] != "seq.heading"), "unavailable rows for {source}: {items:?}");
+    session.shutdown();
+}
+
+macro_rules! unavailable_selected_state_controls {
+    ($($test:ident, $source:literal;)*) => {$(
+        #[test]
+        fn $test() {
+            unavailable_selected_states($source);
+        }
+    )*};
+}
+
+unavailable_selected_state_controls! {
+    markdown_states_template_empty_suffix_is_unavailable, "./rows.yaml -> list::template()";
+    markdown_states_template_unclosed_suffix_is_unavailable, "./rows.yaml -> list::template(name";
+    markdown_states_template_trailing_suffix_is_unavailable, "./rows.yaml -> list::template(name)::name(name)";
+    markdown_states_template_computed_file_is_unavailable, "./{{ rows }}.yaml -> list::template(name)";
+    markdown_states_template_computed_offset_is_unavailable, "./rows.yaml -> {{ selection }}::template(name)";
 }

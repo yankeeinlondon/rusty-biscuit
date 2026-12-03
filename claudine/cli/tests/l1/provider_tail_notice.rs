@@ -201,15 +201,16 @@ fn quiet_and_silent_suppress_the_notice_but_not_forwarding() {
 fn sequence_steps_and_parallel_tasks_share_one_notice_per_pair() {
     let fixture = CliProcessFixture::named("tail-notice-sequence");
     let log = recording_codex(&fixture);
+    fs::write(fixture.cwd().join("body.md"), "Step body\n").unwrap();
     fs::write(fixture.cwd().join("a.md"), "---\ntitle: a\n---\nTask A\n").unwrap();
     fs::write(fixture.cwd().join("b.md"), "---\ntitle: b\n---\nTask B\n").unwrap();
-    let md = fixture.cwd().join("seq.md");
+    let sequence = fixture.cwd().join("seq.yaml");
     fs::write(
-        &md,
-        r#"---
+        &sequence,
+        r#"kind: sequence
 sequence:
-  - step_one
-  - step_two
+  - {name: step_one, prompt: body.md}
+  - {name: step_two, prompt: body.md}
   - name: fan
     group:
       name: fan
@@ -218,15 +219,13 @@ sequence:
           prompt: a.md
         - name: b
           prompt: b.md
----
-Step body
 "#,
     )
     .unwrap();
 
     let (code, stderr) = run(
         &fixture,
-        &["sequence", "--codex", md.to_str().unwrap(), "-c", "x=y"],
+        &["sequence", "--codex", sequence.to_str().unwrap(), "-c", "x=y"],
     );
 
     assert_eq!(code, 0, "stderr:\n{stderr}");
@@ -364,8 +363,8 @@ mod a_switch_whose_record_is_typed_unknown_is_not_called_known {
             "compose" => prompt_file(&fixture),
             "sequence" => {
                 prompt_file(&fixture);
-                let seq = fixture.cwd().join("seq.md");
-                fs::write(&seq, "---\nsequence:\n  - name: plan\n    prompt: plan.md\n---\nBody\n").unwrap();
+                let seq = fixture.cwd().join("seq.yaml");
+                fs::write(&seq, "kind: sequence\nsequence:\n  - name: plan\n    prompt: plan.md\n").unwrap();
                 seq.to_str().unwrap().to_owned()
             }
             "inline-compose" => {

@@ -14,8 +14,8 @@
 //!   `<file-ref> [-> offset] [::op(args)]` suffix parser;
 //! - [`data`] — multi-format loading, offset traversal, operator application;
 //! - [`expr`] — expression evaluation for dynamic sources and templates;
-//! - [`formal`] — the one pipeline for authored lists (scalar shorthand →
-//!   `template:` → generated fields → `$state`) every entry mode shares;
+//! - [`formal`] — the one pipeline for authored lists, rendered by
+//!   Darkmatter's shared list renderer, that every entry mode shares;
 //! - [`document`] — the document that owns a list, and the prepared values
 //!   its `template:` reads;
 //! - [`normalize`] — strict/lenient state normalization, id suffixing, and the
@@ -29,6 +29,7 @@
 //!
 //! See `claudine/features/2026-07-11-sequence-plus/spec.md`.
 
+mod caller_values;
 pub mod data;
 pub mod declarations;
 pub mod document;
@@ -41,6 +42,7 @@ pub mod preflight;
 pub mod removed;
 pub mod reserved;
 pub mod source;
+pub mod states;
 pub mod task;
 
 use std::path::Path;
@@ -67,8 +69,9 @@ use model::SequenceSource as Source;
 /// Injected rather than called directly so the library never owns the approval
 /// prompt: the CLI supplies a runner backed by the shared approval cache and
 /// the interactive handler. Without one, a `$( … )` source is a typed error
-/// rather than a silent unapproved execution.
-pub type ShellSourceRunner<'a> = &'a dyn Fn(&str) -> Result<String, CompositionError>;
+/// rather than a silent unapproved execution. The runner is given the command
+/// and the file whose `sequence` wrote it.
+pub type ShellSourceRunner<'a> = &'a dyn Fn(&str, &Path) -> Result<String, CompositionError>;
 
 /// Caller-supplied capabilities for sequence-source resolution.
 ///
@@ -91,13 +94,26 @@ pub struct SequenceSourceOptions<'a> {
     /// file-resolution context for its owner values. Without it they resolve
     /// through [`Self::file_resolution_context`].
     invocation: Option<&'a crate::invocation_context::InvocationContext>,
+    /// The run's schema-slot session, through which a list's `$state` and
+    /// `$schema` slots resolve. Without it Darkmatter builds one for the
+    /// request that asks nothing.
+    slot_session: Option<&'a Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
+    owner: Option<&'a ResolvedCompositionSource>,
+    sources: Option<&'a preflight::NestedSources>,
+    admitted: Option<&'a SequenceSourceSpec>,
+    reference_text: Option<&'a str>,
+
+
 }
 
 impl<'a> SequenceSourceOptions<'a> {
     /// Options resolving through `file_resolution_context`, with no shell
     /// runner, no captured context, and no caller input.
     pub fn new(file_resolution_context: &'a biscuit_file::FileResolutionContext) -> Self {
-        Self { shell_runner: None, file_resolution_context, compose_context: None, caller_layers: None, invocation: None }
+        Self {
+            shell_runner: None, file_resolution_context, compose_context: None, caller_layers: None, invocation: None,
+            slot_session: None, owner: None, sources: None, admitted: None, reference_text: None,
+        }
     }
 
     /// Expand `$( … )` sources through `runner`.
@@ -131,16 +147,65 @@ impl<'a> SequenceSourceOptions<'a> {
         self
     }
 
+    /// Resolve every list declaration's schema slots through the run's
+    /// `session` ([`crate::composition::launch_slot_session`]), so a read
+    /// `permissions` leave to `ask` is asked about once per run, as a
+    /// document `$schema` slot's is.
+    #[must_use]
+    pub fn with_slot_session(mut self, session: &'a Arc<darkmatter::markdown::schemas::slots::SlotSession>) -> Self {
+        self.slot_session = Some(session);
+        self
+    }
+
+    pub(super) fn for_owner(mut self, owner: &'a ResolvedCompositionSource) -> Self {
+        self.owner = Some(owner);
+        self
+    }
+
+    pub(super) fn with_nested_sources(mut self, sources: &'a preflight::NestedSources) -> Self {
+        self.sources = Some(sources);
+        self
+    }
+
+    /// Reuse the source revision already captured by input discovery.
+    pub fn with_input_inventory(mut self, inventory: &'a preflight::SequenceInputInventory) -> Self {
+        self.sources = Some(&inventory.sources);
+        self
+    }
+
+    /// Use the source accepted before the document entered its lifecycle.
+    pub fn with_admitted_source(mut self, spec: &'a SequenceSourceSpec) -> Self {
+        self.admitted = Some(spec);
+        self
+    }
+
     /// The request's file-resolution context.
     pub fn file_resolution_context(&self) -> &'a biscuit_file::FileResolutionContext {
         self.file_resolution_context
+    }
+
+    /// The run's schema-slot session, when the caller supplied one.
+    pub(crate) fn slot_session(&self) -> Option<&'a Arc<darkmatter::markdown::schemas::slots::SlotSession>> {
+        self.slot_session
+    }
+
+    /// How a formal list read with these options renders.
+    pub(crate) fn formal_render(&self, recover: bool) -> formal::FormalRender<'a> {
+        formal::FormalRender {
+            file_resolution_context: self.file_resolution_context,
+            compose_context: self.compose_context,
+            recover,
+            slot_session: self.slot_session,
+        }
     }
 }
 
 /// Detect and resolve a sequence plan from a resolved composition source.
 ///
 /// Returns `Ok(None)` when the source has no `sequence` frontmatter key, and
-/// `Ok(Some(plan))` for a valid inline or externally-referenced sequence.
+/// `Ok(Some(plan))` for a valid inline or externally-referenced sequence. A
+/// YAML `kind: sequence` file whose rows are under the retired `list:` key
+/// is refused with that key's migration advice instead.
 ///
 /// ## Errors
 ///
@@ -178,10 +243,11 @@ fn validate_formal_sequence_file(
     if !claims_sequence || !super::resolve::is_yaml_source(&source.resolved_path) {
         return Ok(());
     }
-    let refused = |message: String, problems: Vec<String>| CompositionError::SchemaValidation {
+    let refused = |message: String, violations: Vec<simplified_schema::ValidationProblem>| CompositionError::SchemaValidation {
         source_path: source.resolved_path.clone(),
         message,
-        problems,
+        problems: violations.iter().map(|problem| problem.path.clone()).collect(),
+        violations,
         failures: Vec::new(),
     };
     let kind = crate::composition::schema::shipped::formal_sequence_kind();
@@ -211,7 +277,7 @@ fn validate_formal_sequence_file(
         .join("; ");
     Err(refused(
         format!("not a valid `kind: sequence` file: {message}"),
-        problems.iter().map(|problem| problem.path.clone()).collect(),
+        problems.to_vec(),
     ))
 }
 
@@ -231,14 +297,60 @@ pub fn resolve_sequence_plan_with(
     resolve_root_plan(source, options).map_err(|error| error.locate_sequence(&source.resolved_path, "sequence", None))
 }
 
+/// Classify and check an authored root before entering its lifecycle.
+pub fn admit_authored_sequence(source: &ResolvedCompositionSource) -> Result<SequenceSourceSpec, CompositionError> {
+    let path = &source.resolved_path;
+    let root = source.markdown.frontmatter().as_map();
+    let value = root.get("sequence").ok_or_else(|| retired_list_shape(source)
+        .unwrap_or_else(|| CompositionError::sequence_undefined(path)))?;
+    let spec = grammar::classify_source(value).map_err(|error| error.locate_sequence(path, "sequence", None))?;
+    states::check_action(source, &spec)?;
+    if let SequenceSourceSpec::Inline(items) = &spec {
+        if data::is_markdown(path) {
+            let (template, rows) = states::inline_keys(source, items);
+            if let Some(error) = template.into_iter().chain(rows.into_iter().map(|failure| failure.error)).next() {
+                return Err(error);
+            }
+            let template_names = root.get("template").and_then(Value::as_object)
+                .is_some_and(|template| template.contains_key("name"));
+            for (index, item) in items.iter().enumerate() {
+                if let Some(error) = formal::authored_row_refusal(index, item, template_names, path, "sequence") {
+                    return Err(error);
+                }
+            }
+        }
+        for (index, item) in items.iter().enumerate() {
+            if let Value::Object(map) = item {
+                grammar::validate_task_grammar(map, path, &format!("sequence[{index}]"))?;
+            }
+        }
+    }
+    Ok(spec)
+}
+
+/// Data-root projection preserves the original mapping index. A mapping has
+/// an entry at the empty pointer, while an array only has row pointers.
+pub(crate) fn bare_data_root(source: &ResolvedCompositionSource) -> bool {
+    !source.original_text.is_empty()
+        && super::classify_document(&source.resolved_path, None) == Some(super::DocumentClass::DataSequence)
+        && source.markdown.frontmatter().mapping_orders().get("").is_none()
+        && source.markdown.frontmatter().as_map().keys().all(|key| matches!(key.as_str(), "sequence" | "default-values"))
+}
+
+fn bare_data_source(path: &Path) -> Source {
+    Source::DataFile { path: path.to_path_buf(), list: String::new(), operator: None }
+}
+
 fn resolve_root_plan(
     source: &ResolvedCompositionSource,
     options: SequenceSourceOptions<'_>,
 ) -> Result<Option<SequencePlan>, CompositionError> {
     let fm = source.markdown.frontmatter();
-    let sequence_value = match fm.as_map().get("sequence") {
-        Some(v) => v.clone(),
-        None => return Ok(None),
+    if fm.as_map().get("kind").and_then(Value::as_str) == Some("list") {
+        return Err(source::list_not_runnable(&source.resolved_path, Some(&source.original_text), None));
+    }
+    let Some(sequence_value) = fm.as_map().get("sequence") else {
+        return retired_list_shape(source).map_or(Ok(None), Err);
     };
 
     if let Some(value) = fm.as_map().get("fail_fast") {
@@ -258,7 +370,21 @@ fn resolve_root_plan(
     // The root's `when` and `loop` are judged before the source is expanded,
     // so a refused root runs no `$( … )` source either.
     grammar::validate_sequence_root(&frontmatter, &source.resolved_path)?;
-    let mut plan = match grammar::classify_source(&sequence_value)? {
+    let spec = match options.admitted {
+        Some(spec) => spec.clone(),
+        None => admit_authored_sequence(source)?,
+    };
+    let markdown_states = data::is_markdown(&source.resolved_path);
+    let options = options.for_owner(source);
+    formal::formal_keys(&frontmatter, &source.resolved_path)?;
+    let mut plan = match spec {
+        SequenceSourceSpec::Inline(items) if bare_data_root(source) => {
+            let mut plan = normalize::normalize_plan_at(
+                &items, bare_data_source(&source.resolved_path), &source.resolved_path, fail_fast, "",
+            )?;
+            plan.authored = AuthoredOrder::at_root(Arc::new(fm.mapping_orders().clone()));
+            return Ok(Some(plan));
+        }
         // An authored list is the document's own, in Markdown frontmatter or a
         // YAML root alike, and takes the one formal pipeline.
         SequenceSourceSpec::Inline(items) => {
@@ -267,7 +393,7 @@ fn resolve_root_plan(
             let values = Arc::new(document::owner_values(&authored, &keys, &options, None, || {
                 Ok(std::borrow::Cow::Borrowed(source))
             })?);
-            let mut plan = formal::normalize_formal_plan(
+            let mut plan = formal::render_formal_plan(
                 items,
                 formal::FormalOwner {
                     keys,
@@ -278,8 +404,9 @@ fn resolve_root_plan(
                 Source::Inline,
                 &source.resolved_path,
                 fail_fast,
-                options.file_resolution_context,
-            )?;
+                options.formal_render(false),
+            )?
+            .plan;
             // The runtime grammar's own refusals are more precise (a task's
             // declaration, a `$state` that does not load), so the kind judges
             // only what that grammar accepted, before anything runs.
@@ -292,13 +419,17 @@ fn resolve_root_plan(
             }));
             plan
         }
-        SequenceSourceSpec::Expression(expression) => resolve_expression_source(
-            &expression,
-            &frontmatter,
-            &source.resolved_path,
-            options.file_resolution_context,
-            fail_fast,
-        )?,
+        SequenceSourceSpec::Expression(expression) => {
+            let prepared = if markdown_states { list_caller_values(source, &frontmatter, &options)? } else { None };
+            let values: &dyn expr::DocumentFrontmatter = prepared.as_ref().map_or(&frontmatter, |values| values);
+            let items = expression_source_items(&expression, values, &source.resolved_path, &options)?;
+            if markdown_states
+                && let Some(failure) = expression_row_failures(&items, source).into_iter().next()
+            {
+                return Err(failure.error);
+            }
+            normalize::normalize_plan(&items, Source::Expression, &source.resolved_path, fail_fast)?
+        }
         SequenceSourceSpec::Shell(command) => {
             resolve_shell_source(&command, &options, &source.resolved_path, fail_fast)?
         }
@@ -309,11 +440,23 @@ fn resolve_root_plan(
                 &source.resolved_path,
                 options.file_resolution_context,
             )?;
-            source::load_referenced_sequence(
+            let local_sources = preflight::NestedSources::default();
+            let loaded = options.sources.unwrap_or(&local_sources).captured_document(&path)?;
+            let list = source::is_list_document(&loaded.value, &reference, &path);
+            let caller = if markdown_states && !list && reference.operator.is_some() {
+                list_caller_values(source, &frontmatter, &options)?
+            } else {
+                None
+            };
+            let mut options = options;
+            options.reference_text = loaded.text();
+            source::plan_referenced_sequence(
                 &reference,
                 &path,
+                &loaded.value,
+                Arc::clone(&loaded.orders),
                 &source.resolved_path,
-                &frontmatter,
+                caller.as_ref().map_or(&frontmatter as &dyn expr::DocumentFrontmatter, |caller| caller),
                 fail_fast,
                 &options,
             )?
@@ -330,33 +473,68 @@ fn resolve_root_plan(
     Ok(Some(plan))
 }
 
-/// Resolve a whole-value `{{ … }}` source.
+/// The retired `kind: sequence` + `list:` shape, when `source` is a YAML
+/// file with that kind whose rows are under `list:` and not `sequence:`:
+/// Darkmatter's shared [`misplaced_rows_key`] finding (`dm.list.invalid_root`
+/// at `/list`, reason `wrong_rows_key`), which advises renaming the key or
+/// declaring `kind: list`. `None` for any other source.
 ///
-/// A typed array result is already a list of entries and bypasses `ListFormat`
-/// classification entirely; any other value is rendered to a string and
-/// classified, which is what makes the CSV-by-default `ctx.*` list variables
-/// work without asking the author to convert them.
-fn resolve_expression_source(
-    expression: &str,
-    frontmatter: &Map<String, Value>,
-    invocation_path: &Path,
-    file_resolution_context: &biscuit_file::FileResolutionContext,
-    fail_fast: bool,
-) -> Result<SequencePlan, CompositionError> {
-    let items = expression_source_items(expression, frontmatter, invocation_path, file_resolution_context)?;
-    normalize::normalize_plan(&items, Source::Expression, invocation_path, fail_fast)
+/// [`misplaced_rows_key`]: darkmatter::markdown::lists::misplaced_rows_key
+pub(crate) fn retired_list_shape(source: &ResolvedCompositionSource) -> Option<CompositionError> {
+    let fm = source.markdown.frontmatter();
+    if !super::resolve::is_yaml_source(&source.resolved_path)
+        || fm.as_map().get("kind").and_then(|kind| kind.as_str()) != Some("sequence")
+    {
+        return None;
+    }
+    let root: Map<String, Value> = fm
+        .as_map()
+        .iter()
+        .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value)))
+        .collect();
+    let kind = darkmatter::markdown::lists::ListKind::Registered(formal::sequence_policy());
+    darkmatter::markdown::lists::misplaced_rows_key(&root, &source.resolved_path, &kind).map(source::list_error)
 }
 
-/// The items a whole-value `{{ … }}` source yields, before any is read as a
-/// task: the list [`resolve_expression_source`] normalizes.
+/// The values a list document the root `source` references reads as its
+/// caller: the root's prepared values under the caller's layers when
+/// `options` carries the invocation's captured context; `None` otherwise,
+/// for its authored frontmatter under the setters.
+pub(super) fn list_caller_values(
+    source: &ResolvedCompositionSource,
+    frontmatter: &Map<String, Value>,
+    options: &SequenceSourceOptions<'_>,
+) -> Result<Option<document::OwnerValues>, CompositionError> {
+    if let Some(values) = document::prepared_owner_values(options, None, || Ok(std::borrow::Cow::Borrowed(source)))? {
+        return Ok(Some(values));
+    }
+    let Some(Value::Object(setters)) = options.caller_layers.and_then(|layers| layers.set_overrides.as_ref()) else {
+        return Ok(None);
+    };
+    let mut values = frontmatter.clone();
+    values.extend(setters.iter().map(|(key, value)| (key.clone(), value.clone())));
+    Ok(Some(document::OwnerValues::authored(values)))
+}
+
+fn expression_row_failures(items: &[Value], source: &ResolvedCompositionSource) -> Vec<normalize::ItemFailure> {
+    states::StateKeys {
+        document: &source.resolved_path, source: &source.resolved_path, property: "sequence",
+        order: AuthoredOrder::default(), reference: None, source_text: None, owner_text: Some(&source.original_text),
+    }.rows(items)
+}
+
+/// Evaluate a whole-value source while retaining a typed array's native items.
 fn expression_source_items(
     expression: &str,
-    frontmatter: &Map<String, Value>,
+    frontmatter: &dyn expr::DocumentFrontmatter,
     invocation_path: &Path,
-    file_resolution_context: &biscuit_file::FileResolutionContext,
+    options: &SequenceSourceOptions<'_>,
 ) -> Result<Vec<Value>, CompositionError> {
-    let lookup = SourceExpressionLookup::new(frontmatter, file_resolution_context, invocation_path);
-    Ok(match expr::evaluate_whole(expression, &lookup)? {
+    let lookup = SourceExpressionLookup::new(frontmatter, options.file_resolution_context, invocation_path)
+        .with_compose_context(options.compose_context)
+        .with_slot_session(options.slot_session);
+    let value = expr::evaluate_whole(expression, &lookup).map_err(|error| source::expression_failure(error, invocation_path))?;
+    Ok(match value {
         Value::Array(items) => items,
         Value::Null => Vec::new(),
         Value::String(text) => classify_string_items(&text),
@@ -379,7 +557,7 @@ fn resolve_shell_source(
             site: Box::new(super::error::SequenceSite::at(invocation_path, "sequence")),
         })?;
 
-    let output = runner(command)?;
+    let output = runner(command, invocation_path)?;
     let items = classify_string_items(&output);
     normalize::normalize_plan(&items, Source::Shell, invocation_path, fail_fast)
 }

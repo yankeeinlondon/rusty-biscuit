@@ -14,6 +14,7 @@ use common::CliProcessFixture;
 use std::path::Path;
 
 /// One `md` run: exit status and both streams, the workspace written `<WS>`.
+#[derive(Debug)]
 struct Run {
     status: Option<i32>,
     stdout: String,
@@ -102,7 +103,7 @@ fn a_true_condition_prints_the_reference_report_alone() {
     assert_eq!(run.stdout, "");
     assert_eq!(
         run.stderr,
-        "Broken references in notes.md\n\nnotes.md\n  file not found in `::file`  `./missing.md`  notes.md:6:1\n\n\
+        "Broken references in notes.md\n\nnotes.md\n  file not found in `::file`  `./missing.md`  notes.md:6:1\n  hint: create missing.md, or correct the `::file` reference\n\n\
          Checked 1 reference across 1 document: 0 ok, 1 broken\n"
     );
 }
@@ -220,7 +221,7 @@ fn fixing_the_expression_leaves_the_reference_report_alone() {
     assert_eq!(plain.stdout, "");
     assert_eq!(
         plain.stderr,
-        "Broken references in doc.md\n\ndoc.md\n  file not found in `::file`  `./missing.md`  doc.md:8:1\n\n\
+        "Broken references in doc.md\n\ndoc.md\n  file not found in `::file`  `./missing.md`  doc.md:8:1\n  hint: create missing.md, or correct the `::file` reference\n\n\
          Checked 1 reference across 1 document: 0 ok, 1 broken\n"
     );
 
@@ -277,29 +278,353 @@ fn the_missing_transclusion_recovery_still_composes() {
     );
     assert_eq!(run.status, Some(0), "{}", run.stderr);
     assert_eq!(run.stdout, "\n");
-    assert!(run.stderr.contains("the composed body is empty"), "{}", run.stderr);
+    assert_eq!(run.stderr.matches("the composed body is empty").count(), 1, "{}", run.stderr);
+    assert_eq!(run.stderr.matches("at notes.md:5:1").count(), 1, "{}", run.stderr);
+    assert_eq!(run.stderr.matches(&format!("hint: {EMPTY_BODY_FIX}")).count(), 1, "{}", run.stderr);
+    assert!(!run.stderr.contains("./missing.md"), "{}", run.stderr);
     assert!(!run.stderr.contains("Checked"), "{}", run.stderr);
 }
 
 const EMPTY_BODY: &str = "---\ndraft: false\n---\n::block when=\"draft\"\nhidden\n::end-block\n";
+const ENABLED_BLOCK: &str = "::block when=\"true\"\n{{ blank }}\n::end-block\n";
+const INITIALIZE: &str = "initialize:\n  - info: initialized\n";
+const EMPTY_BODY_FIX: &str = "pass the values those conditions read, or add body content outside the conditional blocks";
+const RENDERED_BODY_FIX: &str = "add text to the body, `prologue:`, or `epilogue:`";
 
-#[test]
-fn an_empty_composed_body_warns() {
-    let run = compose("combined-empty-warns", "empty.md", EMPTY_BODY, &["--output", "json"]);
-    assert_eq!(run.status, Some(0), "{}", run.stdout);
-    let report: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
-    let [record] = report["diagnostics"].as_array().unwrap().as_slice() else { panic!("{report:#}") };
-    assert_eq!(record["code"], "dm.compose.empty_body", "{record:#}");
-    assert_eq!(record["severity"], "warning", "{record:#}");
-    assert_eq!((&record["source"]["line"], &record["source"]["column"]), (&4.into(), &1.into()), "{record:#}");
+macro_rules! empty_body_cases {
+    ($check:ident; $($name:ident($($arg:literal),+)),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                $check($($arg),+);
+            }
+        )+
+    };
+}
+
+empty_body_cases!(
+    successful_empty_body_warning;
+    ordinary_human_output_locates_the_empty_body_and_shows_the_edit(false, false, false),
+    lifecycle_human_output_locates_the_empty_body_and_shows_the_edit(true, false, false),
+    lifecycle_human_output_keeps_the_warning_after_allowed_recovery(true, true, false),
+    ordinary_visible_body_clears_the_warning(false, false, true),
+    lifecycle_visible_body_clears_the_warning(true, false, true),
+);
+
+fn successful_empty_body_warning(lifecycle: bool, allow_missing: bool, visible: bool) {
+    let mut document = EMPTY_BODY.to_string();
+    if lifecycle {
+        document.insert_str(4, INITIALIZE);
+    }
+    if allow_missing {
+        document = document.replace("hidden", "::file ./missing.md");
+    }
+    if visible {
+        document = document.replace("draft: false", "draft: true").replace("hidden", "Release notes.");
+    }
+    let args: &[&str] = if allow_missing { &["--allow", "missing-transclusions"] } else { &[] };
+    let run = compose("human-empty-body", "notes.md", &document, args);
+    let hint = format!("hint: {EMPTY_BODY_FIX}");
+    assert_eq!(run.status, Some(0), "{}", run.stderr);
+    if visible {
+        assert_eq!(run.stdout.trim_end(), "Release notes.", "{}", run.stderr);
+        assert!(!run.stderr.contains("the composed body is empty"), "{}", run.stderr);
+        assert!(!run.stderr.contains(&hint), "{}", run.stderr);
+        assert_eq!(run.stderr.contains("initialized"), lifecycle, "{}", run.stderr);
+    } else {
+        assert_eq!(run.stdout, "\n", "{}", run.stderr);
+        assert_eq!(run.stderr.matches("the composed body is empty").count(), 1, "{}", run.stderr);
+        let location = if lifecycle { "at notes.md:6:1" } else { "at notes.md:4:1" };
+        assert_eq!(run.stderr.matches(location).count(), 1, "{}", run.stderr);
+        assert_eq!(run.stderr.matches(&hint).count(), 1, "{}", run.stderr);
+        assert!(!run.stderr.contains("./missing.md"), "{}", run.stderr);
+        assert!(!run.stderr.contains("Checked notes.md"), "{}", run.stderr);
+        if lifecycle {
+            let initialize = run.stderr.find("initialized").unwrap();
+            let warning = run.stderr.find("the composed body is empty").unwrap();
+            assert!(initialize < warning, "{}", run.stderr);
+        }
+    }
+}
+
+empty_body_cases!(
+    mixed_empty_body_keeps_only_the_established_cause;
+    ordinary_mixed_empty_body(false, false, false),
+    ordinary_json_mixed_empty_body(false, false, true),
+    lifecycle_mixed_empty_body(true, false, false),
+    lifecycle_json_mixed_empty_body(true, false, true),
+    prospective_mixed_empty_body(false, true, false),
+    prospective_json_mixed_empty_body(false, true, true),
+    lifecycle_prospective_mixed_empty_body(true, true, false),
+    lifecycle_prospective_json_mixed_empty_body(true, true, true),
+);
+
+fn mixed_empty_body_keeps_only_the_established_cause(lifecycle: bool, broken: bool, json: bool) {
+    let init = if lifecycle { INITIALIZE } else { "" };
+    let hidden = if broken { "::file ./missing.md" } else { "Not rendered." };
+    let document = format!(
+        "---\ndraft: false\nblank: ''\n{init}---\n::block when=\"draft\"\n{hidden}\n::end-block\n{ENABLED_BLOCK}"
+    );
+    let args: &[&str] = if json { &["--output", "json"] } else { &[] };
+    let run = compose("mixed-empty-body", "notes.md", &document, args);
+    assert_eq!(run.status, Some(if broken { 1 } else { 0 }), "{}", run.stderr);
+    let message = if broken { "the body would be empty" } else { "the composed body is empty" };
+    let message = format!("{message}: the document rendered to nothing");
+    if json {
+        let report: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+        assert_eq!(report["outcome"], if broken { "failure" } else { "success" }, "{report}");
+        let records = report["diagnostics"].as_array().unwrap();
+        assert_eq!(records.len(), if broken { 2 } else { 1 }, "{records:#?}");
+        let empty = records.iter().find(|row| row["code"] == "dm.compose.empty_body").unwrap();
+        assert_eq!(empty["severity"], "warning", "{empty}");
+        assert_eq!(empty["message"], message, "{empty}");
+        assert_eq!(empty["source"]["file"], "<WS>/cwd/notes.md", "{empty}");
+        assert!(empty["source"]["line"].is_null() && empty["source"]["column"].is_null(), "{empty}");
+        assert_eq!(empty["hint"], RENDERED_BODY_FIX, "{empty}");
+        if broken {
+            let reference = records.iter().find(|row| row["severity"] == "error").unwrap();
+            assert_eq!(reference["reference"], "./missing.md", "{reference}");
+            assert_eq!(reference["source"]["line"], if lifecycle { 8 } else { 6 }, "{reference}");
+        }
+    } else {
+        assert!(run.stdout.trim().is_empty(), "{}", run.stdout);
+        assert!(run.stderr.contains(&message), "{}", run.stderr);
+        assert!(!run.stderr.contains("every block"), "{}", run.stderr);
+        assert_eq!(run.stderr.matches("in notes.md").count(), 1, "{}", run.stderr);
+        assert_eq!(run.stderr.matches(&format!("hint: {RENDERED_BODY_FIX}")).count(), 1, "{}", run.stderr);
+        if broken {
+            assert!(run.stderr.contains("./missing.md"), "{}", run.stderr);
+        }
+    }
+}
+
+empty_body_cases!(
+    section_empty_body_offers_an_applicable_edit;
+    ordinary_blank_prologue(false, "prologue", "success"),
+    lifecycle_blank_epilogue(true, "epilogue", "success"),
+    ordinary_denied_blank_epilogue(false, "epilogue", "denied"),
+    lifecycle_denied_blank_prologue(true, "prologue", "denied"),
+    ordinary_prospective_blank_prologue(false, "prologue", "prospective"),
+    lifecycle_prospective_blank_epilogue(true, "epilogue", "prospective"),
+);
+
+fn section_empty_body_offers_an_applicable_edit(lifecycle: bool, key: &str, outcome: &str) {
+    let fixture = CliProcessFixture::named("blank-section-body");
+    fixture.write_file("cwd/section.md", "---\nblank: ''\n---\n{{ blank }}\n");
+    let init = if lifecycle { INITIALIZE } else { "" };
+    let body = if outcome == "prospective" {
+        "::block when=\"false\"\n::file ./missing.md\n::end-block\n"
+    } else {
+        ""
+    };
+    let source = format!("---\n{init}{key}: ./section.md\n---\n{body}");
+    let path = fixture.write_file("cwd/notes.md", &source);
+    let compose = |format: &[&str]| {
+        let mut command = fixture.command_builder().plain_terminal(80, 40).build();
+        command.arg("compose").args(format);
+        if outcome == "denied" {
+            command.args(["--deny", "dm.compose.empty_body"]);
+        }
+        observed(&fixture, &command.arg(&path).output().unwrap())
+    };
+    let expected_status = i32::from(outcome != "success");
+    let lead = if outcome == "prospective" { "the body would be empty" } else { "the composed body is empty" };
+    let message = format!("{lead}: the document rendered to nothing");
+    let plain = compose(&[]);
+    assert_eq!(plain.status, Some(expected_status), "{plain:?}");
+    assert_eq!(plain.stdout, if outcome == "success" { "\n" } else { "" }, "{plain:?}");
+    let stderr = common::unwrapped(&plain.stderr);
+    assert_eq!(stderr.matches(&message).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches(&format!("hint: {RENDERED_BODY_FIX}")).count(), 1, "{stderr}");
+    assert!(stderr.contains("notes.md"), "{stderr}");
+    assert!(!stderr.contains("every block"), "{stderr}");
+    if lifecycle {
+        assert!(stderr.find("initialized").unwrap() < stderr.find(&message).unwrap(), "{stderr}");
+    }
+
+    let json = compose(&["--output", "json"]);
+    assert_eq!(json.status, Some(expected_status), "{json:?}");
+    assert!(json.stderr.is_empty(), "{json:?}");
+    let report: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    let records = report["diagnostics"].as_array().unwrap();
+    assert_eq!(records.len(), 1 + usize::from(outcome == "prospective"), "{report:#}");
+    let warning = records.iter().find(|row| row["code"] == "dm.compose.empty_body").unwrap();
+    assert_eq!(warning["message"], message, "{warning}");
+    assert_eq!(warning["hint"], RENDERED_BODY_FIX, "{warning}");
+    assert_eq!(warning["severity"], "warning", "{warning}");
+    assert_eq!(warning["source"]["file"], "<WS>/cwd/notes.md", "{warning}");
+    assert!(warning["source"]["line"].is_null() && warning["source"]["column"].is_null(), "{warning}");
+    if outcome == "prospective" {
+        let reference = records.iter().find(|row| row["code"] == "dm.reference.missing_transclusion").unwrap();
+        assert_eq!(reference["reference"], "./missing.md", "{reference}");
+    }
+    if outcome == "success" {
+        assert_eq!(report["document"], "", "{report:#}");
+        fixture.write_file("cwd/notes.md", &format!("---\n{init}---\n"));
+        let absent = compose(&["--output", "json"]);
+        let report: serde_json::Value = serde_json::from_str(&absent.stdout).unwrap();
+        let [warning] = report["diagnostics"].as_array().unwrap().as_slice() else { panic!("{report:#}") };
+        assert_eq!(warning["message"], "the composed body is empty: the document has no body", "{warning}");
+        assert_eq!(warning["hint"], "add text after the frontmatter", "{warning}");
+    } else {
+        assert!(report["document"].is_null(), "{report:#}");
+    }
 }
 
 #[test]
-fn denying_the_empty_body_warning_fails_the_run() {
-    let run = compose("combined-empty-denied", "empty.md", EMPTY_BODY, &["--deny", "dm.compose.empty_body"]);
+fn the_first_excluded_block_uses_its_authored_column() {
+    let document = EMPTY_BODY.replace("::block", "  ::block");
+    let run = compose("indented-empty-body", "indented.md", &document, &["--output", "json"]);
+    assert_eq!(run.status, Some(0), "{}", run.stderr);
+    let report: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    let [warning] = report["diagnostics"].as_array().unwrap().as_slice() else { panic!("{report}") };
+    assert_eq!(warning["source"]["line"], 4, "{warning}");
+    assert_eq!(warning["source"]["column"], 3, "{warning}");
+    assert!(warning["message"].as_str().unwrap().contains("every block was left out"), "{warning}");
+}
+
+empty_body_cases!(
+    prospective_emptiness_distinguishes_false_and_unread_inclusions;
+    a_false_inclusion_can_prove_prospective_emptiness("./present.md", "false", true),
+    a_visible_inclusion_rules_out_prospective_emptiness("./present.md", "true", false),
+    an_unread_inclusion_leaves_prospective_emptiness_unproven("./also-missing.md", "true", false),
+);
+
+fn prospective_emptiness_distinguishes_false_and_unread_inclusions(target: &str, gate: &str, empty: bool) {
+    let fixture = CliProcessFixture::named("prospective-inclusion-gate");
+    fixture.write_file("cwd/present.md", "Visible text.\n");
+    let path = fixture.write_file("cwd/notes.md", &format!(
+        "---\ndraft: false\n---\n::block when=\"draft\"\n::file ./missing.md\n::end-block\n\n::file {target} when=\"{gate}\"\n"
+    ));
+    let output = fixture.command_builder().plain_terminal(80, 40).build()
+        .args(["compose", "--output", "json"]).arg(path).output().unwrap();
+    let run = observed(&fixture, &output);
+    assert_eq!(run.status, Some(1), "{}", run.stdout);
+    let report: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    let records = report["diagnostics"].as_array().unwrap();
+    let expected_reference = if target == "./also-missing.md" { target } else { "./missing.md" };
+    let missing = records.iter().find(|row| row["reference"] == expected_reference)
+        .unwrap_or_else(|| panic!("{records:#?}"));
+    assert_eq!(missing["severity"], "error", "{missing}");
+    let warning = records.iter().find(|row| row["code"] == "dm.compose.empty_body");
+    if empty {
+        let warning = warning.unwrap();
+        assert_eq!(warning["message"], "the body would be empty: the document rendered to nothing", "{warning}");
+        assert!(warning["source"]["line"].is_null(), "{warning}");
+    } else {
+        assert!(warning.is_none(), "{records:#?}");
+    }
+}
+
+empty_body_cases!(
+    prospective_section_emptiness;
+    a_deferred_prologue_leaves_emptiness_unchecked("prologue", true),
+    a_deferred_epilogue_leaves_emptiness_unchecked("epilogue", true),
+    a_visible_prologue_proves_the_body_nonempty("prologue", false),
+    a_visible_epilogue_proves_the_body_nonempty("epilogue", false),
+);
+
+fn prospective_section_emptiness(key: &str, deferred: bool) {
+    let fixture = CliProcessFixture::named("prospective-section");
+    fixture.write_file("cwd/section.md", "Visible text.\n");
+    let command = "$(printf %s ./section.md)";
+    let target = if deferred { format!("'{command}'") } else { "./section.md".to_string() };
+    let path = fixture.write_file("cwd/notes.md", &format!(
+        "---\ndraft: false\n{key}: {target}\n---\n::block when=\"draft\"\n::file ./missing.md\n::end-block\n"
+    ));
+    let output = fixture.command_builder().plain_terminal(80, 40).build()
+        .args(["compose", "--output", "json"]).arg(path).output().unwrap();
+    let run = observed(&fixture, &output);
+    assert_eq!(run.status, Some(1), "{}", run.stdout);
+    let report: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    let records = report["diagnostics"].as_array().unwrap();
+    let references: Vec<_> = records.iter().filter(|row| row["code"] == "dm.reference.missing_transclusion").collect();
+    assert_eq!(references.len(), 1, "{records:#?}");
+    assert_eq!(references[0]["reference"], "./missing.md", "{records:#?}");
+    assert!(!records.iter().any(|row| row["code"] == "dm.compose.empty_body"), "{records:#?}");
+    assert_eq!(records.iter().any(|row| {
+        row["code"] == "dm.check.not_checked"
+            && row["message"].as_str().is_some_and(|message| message.contains("empty body"))
+    }), deferred, "{records:#?}");
+}
+
+empty_body_cases!(
+    empty_body_json_keeps_the_finding;
+    ordinary_empty_body_json_keeps_the_finding(false, false),
+    lifecycle_empty_body_json_keeps_the_finding(true, false),
+    ordinary_denied_empty_body_json_keeps_the_finding(false, true),
+    lifecycle_denied_empty_body_json_keeps_the_finding(true, true),
+);
+
+fn empty_body_json_keeps_the_finding(lifecycle: bool, denied: bool) {
+    let mut document = EMPTY_BODY.to_string();
+    if lifecycle {
+        document.insert_str(4, INITIALIZE);
+    }
+    let mut args = vec!["--output", "json"];
+    if denied {
+        args.extend(["--deny", "dm.compose.empty_body"]);
+    }
+    let run = compose("combined-empty-json", "empty.md", &document, &args);
+    assert_eq!(run.status, Some(if denied { 1 } else { 0 }), "{}", run.stdout);
+    let report: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(report["outcome"], if denied { "failure" } else { "success" }, "{report:#}");
+    if denied {
+        assert!(report["document"].is_null(), "{report:#}");
+    } else {
+        assert_eq!(report["document"], "", "{report:#}");
+    }
+    let lifecycle_output = report["lifecycle_output"].as_array().unwrap();
+    assert_eq!(lifecycle_output.len(), usize::from(lifecycle), "{report:#}");
+    if lifecycle {
+        assert_eq!(lifecycle_output[0]["text"], "initialized", "{report:#}");
+    }
+    let [record] = report["diagnostics"].as_array().unwrap().as_slice() else { panic!("{report:#}") };
+    assert_eq!(record["code"], "dm.compose.empty_body", "{record:#}");
+    assert_eq!(record["severity"], "warning", "{record:#}");
+    assert_eq!(record["source"]["file"], "<WS>/cwd/empty.md", "{record:#}");
+    assert_eq!(record["source"]["line"], if lifecycle { 6 } else { 4 }, "{record:#}");
+    assert_eq!(record["source"]["column"], 1, "{record:#}");
+    assert_eq!(record["hint"], EMPTY_BODY_FIX, "{record:#}");
+    assert_eq!(run.stderr, "");
+}
+
+empty_body_cases!(
+    empty_body_denial_keeps_the_finding;
+    ordinary_empty_body_denial_keeps_the_finding(false, false),
+    lifecycle_empty_body_denial_keeps_the_finding(true, false),
+    ordinary_visible_body_succeeds_under_empty_body_denial(false, true),
+    lifecycle_visible_body_succeeds_under_empty_body_denial(true, true),
+);
+
+fn empty_body_denial_keeps_the_finding(lifecycle: bool, visible: bool) {
+    let mut document = EMPTY_BODY.to_string();
+    if lifecycle {
+        document.insert_str(4, INITIALIZE);
+    }
+    if visible {
+        document = document.replace("draft: false", "draft: true");
+    }
+    let run = compose("combined-empty-denied", "empty.md", &document, &["--deny", "dm.compose.empty_body"]);
+    if visible {
+        assert_eq!(run.status, Some(0), "{}", run.stderr);
+        assert_eq!(run.stdout.trim_end(), "hidden", "{}", run.stderr);
+        assert!(!run.stderr.contains("the composed body is empty"), "{}", run.stderr);
+        assert_eq!(run.stderr.contains("initialized"), lifecycle, "{}", run.stderr);
+        return;
+    }
     assert_eq!(run.status, Some(1), "{}", run.stderr);
     assert_eq!(run.stdout, "");
-    assert!(run.stderr.contains("(dm.compose.empty_body)"), "{}", run.stderr);
+    let stderr = common::unwrapped(&run.stderr);
+    assert_eq!(stderr.matches("the composed body is empty").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("(dm.compose.empty_body)").count(), 1, "{stderr}");
+    let line = if lifecycle { 6 } else { 4 };
+    assert_eq!(stderr.matches(&format!("at <WS>/cwd/empty.md:{line}:1")).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches(&format!("hint: {EMPTY_BODY_FIX}")).count(), 1, "{stderr}");
+    assert!(stderr.contains("These warnings fail the command because its policy denies them"), "{stderr}");
+    if lifecycle {
+        assert!(stderr.find("initialized").unwrap() < stderr.find("blocking diagnostics").unwrap(), "{stderr}");
+    }
 }
 
 /// A call the check proves wrong stops the reference check itself; the
@@ -403,6 +728,8 @@ fn the_lifecycle_route_reports_the_combined_findings_after_initialize() {
     let failed = run.stderr.find("event:failed").expect("failed ran");
     assert!(initialize < report && report < failed, "{}", run.stderr);
     assert!(run.stderr.contains("⚠ the body would be empty"), "{}", run.stderr);
+    assert!(run.stderr.contains("at notes.md:9:1"), "{}", run.stderr);
+    assert_eq!(run.stderr.matches(&format!("hint: {EMPTY_BODY_FIX}")).count(), 1, "{}", run.stderr);
 }
 
 /// `initialize` can create the file the body includes: the check that runs
@@ -471,4 +798,343 @@ fn a_refused_check_keeps_the_reference_warnings() {
     let plain = compose("combined-refused-warned-plain", "doc.md", &document, &[]);
     assert_eq!(plain.status, Some(1), "{}", plain.stderr);
     assert_eq!(rows(&plain.stderr), WARNED_ROWS, "{}", plain.stderr);
+}
+
+empty_body_cases!(
+    pending_section_target_reports;
+    pending_section_ordinary_refuses_before_approval(false, false, "prologue"),
+    pending_section_lifecycle_refuses_before_approval(true, false, "epilogue"),
+    pending_section_shell_listing_refuses_before_approval(false, true, "epilogue"),
+);
+
+fn pending_section_target_reports(lifecycle: bool, shell: bool, key: &str) {
+    let fixture = CliProcessFixture::named("pending-section-target");
+    fixture.write_file("cwd/section.md", "Section text.\n");
+    let init = if lifecycle { INITIALIZE } else { "" };
+    let path = fixture.write_file("cwd/notes.md", &format!(
+        "---\n{init}{key}: '$(echo ./section.md)'\n---\nVisible.\n"
+    ));
+    let mut command = fixture.command_builder().plain_terminal(80, 40).build();
+    command.arg("compose");
+    if shell {
+        command.arg("--shell");
+    }
+    let output = command.arg(path).output().unwrap();
+    let run = observed(&fixture, &output);
+    assert_eq!(run.status, Some(1), "{run:?}");
+    assert_eq!(run.stderr.matches("static file reference").count(), 1, "{run:?}");
+    assert!(run.stderr.contains("before approval"), "{run:?}");
+    assert!(!run.stderr.contains("File not found"), "{run:?}");
+    assert!(!run.stdout.contains("Visible."), "{run:?}");
+    if lifecycle {
+        assert!(run.stderr.contains("initialized"), "{run:?}");
+    }
+}
+
+#[test]
+fn pending_section_does_not_change_standalone_reference_validation() {
+    let fixture = CliProcessFixture::named("standalone-pending-section");
+    let path = fixture.write_file("cwd/notes.md", "---\nprologue: '$(echo ./section.md)'\n---\nVisible.\n");
+    let output = fixture.command_builder().plain_terminal(80, 40).build()
+        .args(["validate", "refs", "--output", "json"]).arg(path).output().unwrap();
+    let run = observed(&fixture, &output);
+    assert_eq!(run.status, Some(1), "{run:?}");
+    let report: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(report["valid"], false, "{report:#?}");
+    assert_eq!(report["issues"][0]["reference"], "$(echo ./section.md)", "{report:#?}");
+    assert_eq!(report["diagnostics"][0]["code"], "dm.reference.missing_transclusion", "{report:#?}");
+    assert!(report.get("document").is_none(), "{report:#?}");
+}
+
+empty_body_cases!(
+    pending_section_body_target_controls;
+    pending_section_body_quoted_file_uses_approval_dependency("file", false),
+    pending_section_body_quoted_code_uses_approval_dependency("code", true),
+);
+
+fn pending_section_body_target_controls(directive: &str, lifecycle: bool) {
+    let fixture = CliProcessFixture::named("pending-body-target");
+    let init = if lifecycle { INITIALIZE } else { "" };
+    let path = fixture.write_file("cwd/notes.md", &format!(
+        "---\n{init}path: '$(echo ./section.md)'\n---\nVisible.\n\n::{directive} \"{{{{ path }}}}\"\n"
+    ));
+    let output = fixture.command_builder().plain_terminal(80, 40).build()
+        .args(["compose", "--output", "json"]).arg(path).output().unwrap();
+    let run = observed(&fixture, &output);
+    assert_eq!(run.status, Some(1), "{run:?}");
+    let report: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    let errors: Vec<_> = report["diagnostics"].as_array().unwrap()
+        .iter().filter(|row| row["severity"] == "error").collect();
+    let [error] = errors.as_slice() else { panic!("{report:#?}") };
+    assert_eq!(error["code"], "dm.shell.failure", "{report:#?}");
+    assert!(error["message"].as_str().unwrap().contains("frontmatter key 'path'"), "{report:#?}");
+}
+
+const MISSING_INCLUSION: &str = "dm.reference.missing_transclusion";
+const REPEATED_MAP: &str = "items: [clip, clip-long, clip]\n$schema:\n  items: string[]\n";
+const MAP_BODY: &str = "::map items \"i => i\"\n::file ./{{ i }}.md\n::end-map\n";
+
+fn compose_fixture(fixture: &CliProcessFixture, text: &str, args: &[&str]) -> Run {
+    let path = fixture.write_file("cwd/doc.md", text);
+    let output = fixture.command_builder().plain_terminal(80, 40).build()
+        .arg("compose").args(args).arg(path).output().unwrap();
+    observed(fixture, &output)
+}
+
+fn included_misses(report: &serde_json::Value) -> Vec<&serde_json::Value> {
+    report["diagnostics"].as_array().unwrap().iter()
+        .filter(|row| row["code"] == MISSING_INCLUSION).collect()
+}
+
+empty_body_cases!(
+    recovered_target_reports_once;
+    ordinary_recovered_file(false, "", "::file ./part.md", "./part.md"),
+    ordinary_recovered_code(false, "", "::code ./part.rs", "./part.rs"),
+    ordinary_recovered_prologue(false, "prologue: ./part.md\n", "", "./part.md"),
+    ordinary_recovered_epilogue(false, "epilogue: ./part.md\n", "", "./part.md"),
+    lifecycle_recovered_file(true, "", "::file ./part.md", "./part.md"),
+    lifecycle_recovered_code(true, "", "::code ./part.rs", "./part.rs"),
+    lifecycle_recovered_prologue(true, "prologue: ./part.md\n", "", "./part.md"),
+    lifecycle_recovered_epilogue(true, "epilogue: ./part.md\n", "", "./part.md"),
+);
+
+fn recovered_target_reports_once(lifecycle: bool, fields: &str, directive: &str, target: &str) {
+    let fixture = CliProcessFixture::named("recovered-target-once");
+    let init = if lifecycle { INITIALIZE } else { "" };
+    let document = format!("---\n{init}{fields}---\nVisible text.\n\n{directive}\n");
+    let allowance = ["--allow", "missing-transclusions"];
+    let plain = compose_fixture(&fixture, &document, &allowance);
+    assert_eq!(plain.status, Some(0), "{plain:?}");
+    assert!(plain.stdout.contains("Visible text."), "{plain:?}");
+    assert_eq!(plain.stderr.matches(target).count(), 1, "{plain:?}");
+    assert!(plain.stderr.contains(&format!("create {}", &target[2..])), "{plain:?}");
+    assert!(plain.stderr.contains("1 broken"), "{plain:?}");
+    if lifecycle {
+        assert!(plain.stderr.find("initialized").unwrap() < plain.stderr.find(target).unwrap(), "{plain:?}");
+    }
+    let data_args = [allowance[0], allowance[1], "--output", "json"];
+    let json = compose_fixture(&fixture, &document, &data_args);
+    assert_eq!(json.status, Some(0), "{json:?}");
+    let report: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    let rows = included_misses(&report);
+    let [row] = rows.as_slice() else { panic!("{report:#?}") };
+    assert_eq!(row["reference"], target);
+    assert_eq!(row["severity"], "error");
+    assert_eq!(row["failure"], "no-match");
+    assert_eq!(row["source"]["file"], "<WS>/cwd/doc.md");
+    let line = if fields.is_empty() { 5 } else { 2 } + usize::from(lifecycle) * 2;
+    assert_eq!(row["source"]["line"], line, "{row}");
+    let column = if fields.is_empty() { 1 } else { fields.find("./").unwrap() + 1 };
+    assert_eq!(row["source"]["column"], column, "{row}");
+    assert!(row["hint"].as_str().is_some_and(|hint| hint.contains(&target[2..])), "{row}");
+    assert_eq!(report["summary"]["broken"], 1);
+    assert!(report["document"].as_str().unwrap().contains("Visible text."));
+
+    fixture.write_file(format!("cwd/{}", &target[2..]), "Present.\n");
+    let fixed = compose_fixture(&fixture, &document, &data_args);
+    assert_eq!(fixed.status, Some(0), "{fixed:?}");
+    let fixed: serde_json::Value = serde_json::from_str(&fixed.stdout).unwrap();
+    assert!(included_misses(&fixed).is_empty(), "{fixed}");
+    assert_eq!(fixed["summary"]["broken"], 0, "{fixed}");
+    assert!(fixed["document"].as_str().unwrap().contains("Present."), "{fixed}");
+}
+
+empty_body_cases!(
+    recovered_references_survive_a_later_stop;
+    ordinary_recovered_before_empty_denial(false, "empty"),
+    lifecycle_recovered_before_empty_denial(true, "empty"),
+    ordinary_recovered_before_child_warning_denial(false, "child"),
+    lifecycle_recovered_before_child_warning_denial(true, "child"),
+    ordinary_recovered_before_approval_refusal(false, "approval"),
+    lifecycle_recovered_before_approval_refusal(true, "approval"),
+);
+
+fn recovered_references_survive_a_later_stop(lifecycle: bool, stop: &str) {
+    let fixture = CliProcessFixture::named("recovered-before-stop");
+    fixture.write_file("cwd/child.md", "{{ 1 / 0 }}\n");
+    let init = if lifecycle { INITIALIZE } else { "" };
+    let (fields, body, code, reason, deny) = match stop {
+        "empty" => ("", "::file ./gone.md\n", "dm.compose.empty_body", "the composed body is empty", true),
+        "child" => ("", "Visible.\n\n::file ./gone.md\n\n::file ./child.md\n", "dm.transclusion.failure", "Division by zero", true),
+        "approval" => ("prologue: '$(echo ./section.md)'\n", "Visible.\n\n::file ./gone.md\n", "dm.transclusion.pending_section_target", "before approval", false),
+        _ => unreachable!(),
+    };
+    let document = format!("---\n{init}{fields}---\n{body}");
+    let mut args = vec!["--allow", "missing-transclusions"];
+    if deny {
+        args.extend(["--deny", code]);
+    }
+    let plain = compose_fixture(&fixture, &document, &args);
+    assert_eq!(plain.status, Some(1), "{plain:?}");
+    assert!(plain.stdout.is_empty(), "{plain:?}");
+    assert_eq!(plain.stderr.matches("./gone.md").count(), 1, "{plain:?}");
+    assert!(plain.stderr.contains(reason), "{plain:?}");
+
+    args.extend(["--output", "json"]);
+    let json = compose_fixture(&fixture, &document, &args);
+    assert_eq!(json.status, Some(1), "{json:?}");
+    let report: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    assert!(report["document"].is_null(), "{report}");
+    let row = included_misses(&report);
+    let [row] = row.as_slice() else { panic!("{report:#?}") };
+    assert_eq!(row["reference"], "./gone.md");
+    assert_eq!(row["severity"], "error");
+    assert_eq!(report["diagnostics"].as_array().unwrap().iter().filter(|row| row["code"] == code).count(), 1, "{report}");
+}
+
+empty_body_cases!(
+    repeated_recoveries_keep_their_occurrences;
+    ordinary_repeated_included_children(false, "children"),
+    lifecycle_repeated_included_children(true, "children"),
+    repeated_same_line_child_sections(false, "sections"),
+    repeated_same_line_section_targets(false, "targets"),
+    independent_root_targets(false, "root"),
+    repeated_recoveries_in_one_collection(false, "map"),
+);
+
+fn repeated_recoveries_keep_their_occurrences(lifecycle: bool, shape: &str) {
+    let fixture = CliProcessFixture::named("recovered-occurrences");
+    fixture.write_file("cwd/child.md", "Included.\n\n::file ./clip.md\n");
+    let init = if lifecycle { INITIALIZE } else { "" };
+    let (fields, body, targets, trails): (&str, &str, &[&str], &[usize]) = match shape {
+        "children" => ("", "::file ./child.md\n\n::file ./child.md\n", &["./clip.md", "./clip.md"], &[5, 7]),
+        "sections" => ("prologue: [./child.md, ./child.md]\n", "", &["./clip.md", "./clip.md"], &[2, 2]),
+        "targets" => ("prologue: [./clip.md, ./clip.md]\n", "", &["./clip.md", "./clip.md"], &[]),
+        "root" => ("", "::file ./clip.md\n\n::file ./clip-long.md\n", &["./clip.md", "./clip-long.md"], &[]),
+        "map" => (REPEATED_MAP, MAP_BODY, &["./clip.md", "./clip-long.md", "./clip.md"], &[]),
+        _ => unreachable!(),
+    };
+    let document = format!("---\n{init}{fields}---\nVisible.\n\n{body}");
+    let args = ["--allow", "missing-transclusions", "--output", "json"];
+    let json = compose_fixture(&fixture, &document, &args);
+    assert_eq!(json.status, Some(0), "{json:?}");
+    let report: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    let misses = included_misses(&report);
+    let names: Vec<_> = misses.iter().map(|row| row["reference"].as_str().unwrap()).collect();
+    assert_eq!(names, targets, "{report}");
+    assert!(misses.iter().all(|row| row["severity"] == "error" && row["hint"].is_string()), "{report}");
+    assert_eq!(report["summary"]["broken"], targets.len(), "{report}");
+    if trails.is_empty() {
+        assert!(misses.iter().all(|row| row["source"]["file"] == "<WS>/cwd/doc.md" && row["included_via"] == serde_json::json!([])), "{report}");
+    } else {
+        for (miss, line) in misses.iter().zip(trails) {
+            assert_eq!(miss["source"]["file"], "<WS>/cwd/child.md", "{miss}");
+            assert_eq!(miss["source"]["line"], 3, "{miss}");
+            assert_eq!(miss["included_via"][0]["line"], line + usize::from(lifecycle) * 2, "{miss}");
+        }
+    }
+    if shape == "targets" {
+        assert_eq!(misses[0]["source"]["column"], 12, "{report}");
+        assert_eq!(misses[1]["source"]["column"], 23, "{report}");
+    }
+    fixture.write_file("cwd/clip.md", "Clipped.\n");
+    let fixed = compose_fixture(&fixture, &document, &args);
+    assert_eq!(fixed.status, Some(0), "{fixed:?}");
+    let fixed: serde_json::Value = serde_json::from_str(&fixed.stdout).unwrap();
+    let remaining: Vec<_> = included_misses(&fixed).into_iter().map(|row| row["reference"].as_str().unwrap()).collect();
+    assert_eq!(remaining, if matches!(shape, "root" | "map") { vec!["./clip-long.md"] } else { vec![] }, "{fixed}");
+    if matches!(shape, "root" | "map") {
+        fixture.write_file("cwd/clip-long.md", "Long clip.\n");
+        let all_present = compose_fixture(&fixture, &document, &args);
+        assert_eq!(all_present.status, Some(0), "{all_present:?}");
+        let all_present: serde_json::Value = serde_json::from_str(&all_present.stdout).unwrap();
+        assert!(included_misses(&all_present).is_empty(), "{all_present}");
+    }
+}
+
+#[test]
+fn a_compose_only_child_failure_survives_a_matched_recovery() {
+    let fixture = CliProcessFixture::named("recovered-and-unmatched");
+    fixture.write_file("cwd/child.md", "{{ 1 / 0 }}\n");
+    let doc = "Visible.\n\n::file ./gone.md\n\n::file ./child.md\n";
+    let json = compose_fixture(&fixture, doc, &["--allow", "missing-transclusions", "--output", "json"]);
+    assert_eq!(json.status, Some(0), "{json:?}");
+    let report: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(included_misses(&report).len(), 1, "{report}");
+    let child: Vec<_> = report["diagnostics"].as_array().unwrap().iter()
+        .filter(|row| row["code"] == "dm.transclusion.failure").collect();
+    let [child] = child.as_slice() else { panic!("{report}") };
+    assert_eq!(child["severity"], "warning");
+    assert_eq!(child["source"]["line"], 5);
+}
+
+empty_body_cases!(
+    combined_stop_preserves_reference_occurrences;
+    combined_stop_preserves_map_targets(false),
+    combined_stop_preserves_same_line_children(true),
+);
+
+fn combined_stop_preserves_reference_occurrences(children: bool) {
+    let fixture = CliProcessFixture::named("combined-repeated-references");
+    fixture.write_file("cwd/child.md", "::file ./clip.md\n");
+    let (fields, body, targets): (_, _, &[_]) = if children {
+        ("prologue: [./child.md, ./child.md]\n", "", &["./clip.md", "./clip.md"])
+    } else {
+        (REPEATED_MAP, MAP_BODY, &["./clip.md", "./clip-long.md", "./clip.md"])
+    };
+    let doc = format!("---\n{fields}---\n{{{{ 1 / 0 }}}}\n\n{body}");
+    let plain = compose_fixture(&fixture, &doc, &[]);
+    assert_eq!(plain.status, Some(1), "{plain:?}");
+    assert!(plain.stdout.is_empty(), "{plain:?}");
+    assert_eq!(plain.stderr.matches("file not found in").count(), targets.len(), "{plain:?}");
+    let json = compose_fixture(&fixture, &doc, &["--output", "json"]);
+    assert_eq!(json.status, Some(1), "{json:?}");
+    let report: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    let names: Vec<_> = included_misses(&report).into_iter().map(|row| row["reference"].as_str().unwrap()).collect();
+    assert_eq!(names, targets, "{report}");
+    assert_eq!(report["summary"]["broken"], targets.len(), "{report}");
+    assert!(report["diagnostics"].as_array().unwrap().iter().any(|row| row["code"] == "dm.check.not_checked"), "{report}");
+}
+
+#[test]
+fn unrecovered_and_denied_inclusions_refuse_once_per_occurrence() {
+    let fixture = CliProcessFixture::named("recovered-refusal-controls");
+    let doc = "Visible.\n\n::file ./gone.md\n\n::file ./gone.md\n";
+    for extra in [&[][..], &["--allow", "all", "--deny", MISSING_INCLUSION][..]] {
+        let mut args = vec!["--output", "json"];
+        args.extend(extra);
+        let run = compose_fixture(&fixture, doc, &args);
+        assert_eq!(run.status, Some(1), "{run:?}");
+        let report: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+        let rows = included_misses(&report);
+        assert_eq!(rows.len(), 2, "{report}");
+        assert_eq!(rows[0]["source"]["line"], 3);
+        assert_eq!(rows[1]["source"]["line"], 5);
+        assert!(rows.iter().all(|row| row["severity"] == "error"), "{report}");
+        assert_eq!(report["summary"]["broken"], 2);
+        assert!(report["document"].is_null(), "{report}");
+    }
+}
+
+#[test]
+fn a_recovered_link_and_image_keep_their_own_grades() {
+    let run = compose("recovered-link-image-controls", "doc.md", "[Link](./gone.md)\n\n![Image](./gone.png)\n", &[
+        "--output", "json", "--allow", "missing-hyperlinks", "--allow", "missing-image-refs",
+    ]);
+    assert_eq!(run.status, Some(0), "{run:?}");
+    let report: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    let rows = report["diagnostics"].as_array().unwrap();
+    let [link, image] = rows.as_slice() else { panic!("{report}") };
+    assert_eq!(link["code"], "dm.reference.missing_hyperlink");
+    assert_eq!(image["code"], "dm.reference.missing_image");
+    assert!(rows.iter().all(|row| row["severity"] == "error"), "{report}");
+    assert_eq!(report["summary"]["broken"], 2);
+}
+
+#[test]
+fn stdin_keeps_its_only_recovered_inclusion_warning() {
+    let fixture = CliProcessFixture::named("recovered-stdin-control");
+    let target = biscuit_file::to_forward_slash_string(&fixture.cwd().join("gone.md"));
+    let body = format!("Visible.\n\n::file \"{target}\"\n");
+    let output = fixture.command()
+        .args(["compose", "--allow", "missing-transclusions", "--output", "json", "-"])
+        .write_stdin(body).output().unwrap();
+    let run = observed(&fixture, &output);
+    assert_eq!(run.status, Some(0), "{run:?}");
+    let report: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    let misses = included_misses(&report);
+    let [miss] = misses.as_slice() else { panic!("{report}") };
+    assert_eq!(miss["severity"], "warning");
+    assert!(report["summary"].is_null());
+    assert!(report["document"].as_str().unwrap().contains("Visible."));
 }

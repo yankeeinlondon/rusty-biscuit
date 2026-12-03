@@ -110,15 +110,22 @@ flowchart TD
 | `global_catalog` | Whether the host types those globals with its namespace catalog. Registration requires every `host_globals` name to be a namespace the bundle declares either way (see [Reading it](#reading-it)) |
 | `unknown_verbs` | `"reject"`, `"ignore"`, or `{ "ignore_unprovided": [verbs] }` |
 | `effects` | The effect names the host accepts in a literal `effect` operand |
-| `catalog_hash`, `format_version` | The hash of the namespace catalog the artifact was generated for, and the format (`2`) |
+| `errors` | The error codes the host registers, sorted by `code`, each with the names of the `err.detail` fields that code declares (`[]` when the host publishes none). DMLS completes and checks a handler's `err.code` comparisons and `err.detail` reads from it; see [Error codes in a handler](#error-codes-in-a-handler) |
+| `catalog_hash`, `format_version` | The hash of the namespace catalog the artifact was generated for, and the format (`3`) |
 
 `catalog_hash` is `config::registration::namespaces::namespace_catalog_hash`
 of a map from each namespace file, and each bundled file its preparation
 read, to the BLAKE3 digest of its bytes (`namespaces::member_digest`), keyed
 by bundle-relative path. Editing a namespace file, or a library one imports,
 makes the artifact stale. An artifact whose `format_version` is `1` (the
-earlier format, which hashed a single catalog file) is refused; the host
-regenerates and republishes it.
+earlier format, which hashed a single catalog file) or `2` (the format
+before `errors`) is refused; the host regenerates and republishes it.
+
+An `errors` entry looks like this:
+
+```json
+{ "code": "composition.unknown_current_member", "detail": ["path"] }
+```
 
 An availability is `"available"`, `"execution-dependent"`, or
 `{ "unavailable": { "code": "claudine.event-has-no-error", "parameters": {} } }`.
@@ -145,13 +152,30 @@ let text = darkmatter::lifecycle::host_profile::lifecycle_artifact(
 );
 ```
 
+A host that registers error codes publishes them with
+`lifecycle_artifact_with_errors`, which takes the same three arguments plus
+one `(code, detail field names)` pair per code. Generate the pairs from the
+host's own code registry, never from a hand list, so the editor agrees with
+what the host reports at run time; Claudine passes every row of its
+diagnostic registry:
+
+```rust
+let errors: Vec<(&str, &[&str])> = CODES.iter().map(|spec| (spec.code, spec.detail)).collect();
+let text = darkmatter::lifecycle::host_profile::lifecycle_artifact_with_errors(
+    &parse_options,
+    playa::SoundEffect::all_names(),
+    &catalog_hash,
+    &errors,
+);
+```
+
 `namespaces::prepare_catalog` returns the same map and hash after preparing
 the namespace files, so a host can generate both from one preparation.
 Commit the result in the bundle, and add a test that compares it with the
 committed file. The root `just shipped-schemas` rewrites Claudine's, after
 loading the candidate against the namespace files' current hash. Regenerate
 it whenever a namespace file, a library it imports,
-the registration, or the effect catalog changes.
+the registration, the effect catalog, or the host's error codes change.
 
 ## Reading it
 
@@ -168,6 +192,7 @@ namespace catalog and its hash, from the artifact's verified bytes;
 passive: nothing in a profile runs. The profile owns everything it loaded
 (its registry, catalog, host-global names, and ignored verbs), so dropping
 the last holder of the profile or its registry releases them.
+`profile.error_codes()` maps each published code to its detail field names.
 
 The reader is strict. Each of these makes the whole profile unusable, with a
 reason naming the file:
@@ -176,8 +201,10 @@ reason naming the file:
 - it is not strict JSON (a duplicate key or trailing content counts);
 - `catalog_hash` is not the hash of the namespace catalog that was loaded,
   so a namespace file changed after the artifact was written (regenerate it);
-- `format_version` is not `2`, or a field is missing, unknown, or of the
+- `format_version` is not `3`, or a field is missing, unknown, or of the
   wrong type;
+- an `errors` entry has an empty code, or its code is not after the previous
+  entry's in sorted order (a code listed twice included);
 - `global_catalog` is `true` and a `host_globals` name is not a declared
   namespace;
 - the registration is refused, such as an outcome alternative naming an event
@@ -203,6 +230,88 @@ because they read the same loaded registrations. A host can run the same
 check on an artifact before it publishes it with
 `darkmatter::lifecycle::host_profile::undeclared_root(text, &catalog)`;
 Claudine's generator does this.
+
+## Error codes in a handler
+
+A `failure` (or other error-handling) stack usually matches the error by its
+code and then reads that code's detail. DMLS checks both against the codes
+the stack knows. Every host, the `md` host included, knows Darkmatter's
+shared list codes (`dm.list.requirement`, `dm.list.state`, … with their
+typed detail), because composing a list can fail under any host. When the
+host's artifact publishes `errors`, those codes are known too, inside the
+stacks of every document the host's triggers match (a published code with
+the same name as a list code replaces it):
+
+```yaml
+failure:
+  - when: "err.code == 'composition.unknown_current_member'"
+    then:
+      - append_line: [events.log, "{{ err.detail.path }}"]
+```
+
+- **Codes.** Inside a string compared with `err.code` (`==` or `!=`, on
+  either side), completion offers the known codes; a list code's item shows
+  its detail fields and their types. Under a host that publishes codes, a
+  compared string that is none of them is a
+  `dm.expression.unknown_error_code` warning on the string's text, with the
+  nearest code when one is close (`'composition.unknown_current_membr'`
+  suggests `composition.unknown_current_member`). Under `md`, or a host
+  that publishes no codes, a host's own codes are unknown to the editor, so
+  only a string in the reserved `dm.list` category is checked:
+  `'dm.list.requirment'` warns (suggesting `dm.list.requirement`), while
+  `'my.custom.code'` does not.
+
+  ```yaml
+  failed:                      # the md host
+    - when: "err.code == 'dm.list.state'"
+      then:
+        - info: "row {{ err.detail.row }}"     # completed: number
+        - info: "{{ err.detail.limit }}"       # warning: not declared by dm.list.state
+  ```
+
+- **Detail.** Where a comparison `err.code == '<code>'` proves the code,
+  `err.detail.` completes the fields that code declares (`err.detail.path`
+  here), and a field it does not declare is a
+  `dm.expression.undeclared_member` warning on the field name
+  (`err.detail.pathh`), since it reads `null`. A comparison proves its code
+  for the conjuncts after it in a `&&` chain, a ternary's `then` branch, and
+  a stack item's `then:` body (or the actions beside a dictionary's `when`),
+  at any depth; never for `else:`, and `!=` and `||` prove nothing.
+- **Where it applies.** Every expression in the stack is read the same way:
+  a `when` guard, and a `{{ … }}` span in any action operand, whether the
+  action is in a `then:` body or not. A span such as
+  `say: "{{ err.code == 'cap.plan_limit' ? err.detail.reset_at : '' }}"`
+  gets the code check on `'cap.plan_limit'` and the detail check on
+  `reset_at`.
+- **The cause.** `err.cause` is the next registered diagnostic below the
+  selected one, taken from the same catalog, so its code is a registered
+  code too. `err.cause.code` comparisons are completed and checked like
+  `err.code` ones, and a guard `err.cause.code == '<code>'` narrows
+  `err.cause.detail` the same way. Each guard narrows only its own subject:
+  `err.code == 'x'` says nothing about `err.cause.detail`, and the reverse.
+
+  ```yaml
+  failure:
+    - when: "err.cause.code == 'composition.unknown_current_member'"
+      then:
+        - say: "{{ err.cause.detail.path }}"   # completed and checked
+        - say: "{{ err.detail.anything }}"     # not narrowed: open object
+  ```
+
+- **Spelling.** A member is identified by what it selects, as the
+  evaluator reads it, so a literal bracket key and a parenthesized base
+  count as the dotted name: `err['code'] == '…'` and `(err).code == '…'`
+  are code comparisons, and `err.detail['pathh']` is checked like
+  `err.detail.pathh`, with the warning on the quoted key. A bracket key is
+  one field even when it contains a dot (`err.detail['a.b']` reads the
+  field `a.b`), and a computed key (`err.detail[name]`) is not checked.
+  This differs from `current`, where only the dotted path reads a live
+  member, because `err` is an ordinary object value, not a key listing.
+- **Elsewhere.** Without such a guard, `err.detail` (and `err.cause.detail`)
+  stays the open object Darkmatter's `err` type declares: any field is
+  accepted and never flagged. Completion offers every field a list code
+  declares (`err.detail.row`, `err.detail.source`, …), since any stack may
+  handle a list error.
 
 ## What the editor does without a usable artifact
 

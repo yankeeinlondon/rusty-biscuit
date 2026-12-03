@@ -1,4 +1,4 @@
-# A host registration manifest (`darkmatter-host`, format version 3): the one
+# A host registration manifest (`darkmatter-host`, format version 3 or 4): the one
 # file a host program publishes that lists every file of its registration
 # bundle and the BLAKE3 digest of each. A `register` entry of
 # `.darkmatter.yaml` points at it.
@@ -15,18 +15,29 @@
 # `./schemas/project.facts.json`). Darkmatter checks `format_version` first
 # and refuses any other integer version with a request to update and
 # republish; it then validates the manifest against `darkmatter-host` before
-# it reads any member.
+# it reads any member. Format 4 also admits host list-rendering and an optional
+# Markdown state descriptor.
 kind: schema
 description: Darkmatter's host registration manifest.
 types:
     member-reference: "string(not-empty) -> A bundle member, written from the manifest's directory with forward slashes (`./schemas/composition.yaml`)."
     digest: "string(pattern(^[0-9a-f]{64}$)) -> The BLAKE3 hash of a member's exact bytes: 64 lowercase hexadecimal digits."
+    detail-field:
+        type: "literal(string; required) | literal(number)"
+        optional: "boolean(required)"
+        $constraints: { closed: true }
+    markdown-state-descriptor:
+        action-keys: "string[](required; min(1); unique)"
+        task-option-keys: "string[](required; min(1); unique)"
+        errors: "{ <string>: { <string>: detail-field } }(required)"
+        $constraints: { closed: true }
     darkmatter-host:
         kind: "literal(darkmatter-host; required) -> The manifest envelope."
-        format_version: "literal(3; required) -> The manifest format; this reader understands 3."
+        format_version: "literal(3; required) | literal(4) -> The manifest format; this reader understands 3 and 4."
         host: "string(not-empty; required) -> The host's identifier; its lifecycle artifact must record the same host."
         version: "string(not-empty; required) -> The host release that wrote the manifest (not the format)."
         files: "member-reference[](required) -> The bundle's schema files and expression catalogs; their order has no effect."
         lifecycle: "member-reference(required) -> The host's lifecycle artifact."
         digests: "{ <string>: digest }(required) -> Each member reference as written above, and each expression catalog's derived `.facts.json` companion, mapped to its digest."
+        markdown-sequence-states: "markdown-state-descriptor -> The registered authored row keys and sequence diagnostic detail types."
         $constraints: { closed: true }

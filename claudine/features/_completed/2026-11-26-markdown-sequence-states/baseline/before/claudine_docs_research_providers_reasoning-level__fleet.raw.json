@@ -1,0 +1,1601 @@
+{
+  "file": "<repo>/claudine/docs/research/providers/reasoning-level/_fleet.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "composition.failed",
+      "severity": "error",
+      "message": "cannot select a provider from `agent` because it reads `env.AGENT`, which is the identity it selects",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 12,
+        "column": 8,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "Name the provider in that `agent`, or pass --claude, --codex, etc. so the hint is not read.",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Claude Code",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Claude Code",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: interpolation (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Claude Code",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: frontmatter value (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Claude Code",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `contract`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Claude Code",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `relations`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Claude Code",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `update`, which is not known until the document runs)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Claude Code",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ? 'claude' : 'codex')` failed: Remainder requires numeric operands",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 7,
+        "column": 12,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": {
+        "start": 353,
+        "end": 434
+      },
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Claude Code",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "composition.failed",
+      "severity": "error",
+      "message": "cannot select a provider from `agent` because it reads `env.AGENT`, which is the identity it selects",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 12,
+        "column": 8,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "Name the provider in that `agent`, or pass --claude, --codex, etc. so the hint is not read.",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Codex CLI",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Codex CLI",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: interpolation (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Codex CLI",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: frontmatter value (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Codex CLI",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `contract`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Codex CLI",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `relations`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Codex CLI",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `update`, which is not known until the document runs)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Codex CLI",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ? 'claude' : 'codex')` failed: Remainder requires numeric operands",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 7,
+        "column": 12,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": {
+        "start": 353,
+        "end": 434
+      },
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Codex CLI",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "composition.failed",
+      "severity": "error",
+      "message": "cannot select a provider from `agent` because it reads `env.AGENT`, which is the identity it selects",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 12,
+        "column": 8,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "Name the provider in that `agent`, or pass --claude, --codex, etc. so the hint is not read.",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Gemini CLI",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Gemini CLI",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: interpolation (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Gemini CLI",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: frontmatter value (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Gemini CLI",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `contract`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Gemini CLI",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `relations`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Gemini CLI",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `update`, which is not known until the document runs)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Gemini CLI",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ? 'claude' : 'codex')` failed: Remainder requires numeric operands",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 7,
+        "column": 12,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": {
+        "start": 353,
+        "end": 434
+      },
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Gemini CLI",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "composition.failed",
+      "severity": "error",
+      "message": "cannot select a provider from `agent` because it reads `env.AGENT`, which is the identity it selects",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 12,
+        "column": 8,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "Name the provider in that `agent`, or pass --claude, --codex, etc. so the hint is not read.",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Goose CLI",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Goose CLI",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: interpolation (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Goose CLI",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: frontmatter value (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Goose CLI",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `contract`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Goose CLI",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `relations`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Goose CLI",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `update`, which is not known until the document runs)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Goose CLI",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ? 'claude' : 'codex')` failed: Remainder requires numeric operands",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 7,
+        "column": 12,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": {
+        "start": 353,
+        "end": 434
+      },
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Goose CLI",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "composition.failed",
+      "severity": "error",
+      "message": "cannot select a provider from `agent` because it reads `env.AGENT`, which is the identity it selects",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 12,
+        "column": 8,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "Name the provider in that `agent`, or pass --claude, --codex, etc. so the hint is not read.",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kimi Code CLI",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kimi Code CLI",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: interpolation (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kimi Code CLI",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: frontmatter value (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kimi Code CLI",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `contract`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kimi Code CLI",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `relations`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kimi Code CLI",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `update`, which is not known until the document runs)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kimi Code CLI",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ? 'claude' : 'codex')` failed: Remainder requires numeric operands",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 7,
+        "column": 12,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": {
+        "start": 353,
+        "end": 434
+      },
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kimi Code CLI",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "composition.failed",
+      "severity": "error",
+      "message": "cannot select a provider from `agent` because it reads `env.AGENT`, which is the identity it selects",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 12,
+        "column": 8,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "Name the provider in that `agent`, or pass --claude, --codex, etc. so the hint is not read.",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "OpenCode CLI",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "OpenCode CLI",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: interpolation (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "OpenCode CLI",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: frontmatter value (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "OpenCode CLI",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `contract`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "OpenCode CLI",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `relations`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "OpenCode CLI",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `update`, which is not known until the document runs)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "OpenCode CLI",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ? 'claude' : 'codex')` failed: Remainder requires numeric operands",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 7,
+        "column": 12,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": {
+        "start": 353,
+        "end": 434
+      },
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "OpenCode CLI",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "composition.failed",
+      "severity": "error",
+      "message": "cannot select a provider from `agent` because it reads `env.AGENT`, which is the identity it selects",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 12,
+        "column": 8,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "Name the provider in that `agent`, or pass --claude, --codex, etc. so the hint is not read.",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Qwen CLI",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Qwen CLI",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: interpolation (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Qwen CLI",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: frontmatter value (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Qwen CLI",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `contract`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Qwen CLI",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `relations`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Qwen CLI",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `update`, which is not known until the document runs)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Qwen CLI",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ? 'claude' : 'codex')` failed: Remainder requires numeric operands",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 7,
+        "column": 12,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": {
+        "start": 353,
+        "end": 434
+      },
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Qwen CLI",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "composition.failed",
+      "severity": "error",
+      "message": "cannot select a provider from `agent` because it reads `env.AGENT`, which is the identity it selects",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 12,
+        "column": 8,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "Name the provider in that `agent`, or pass --claude, --codex, etc. so the hint is not read.",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Pi",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Pi",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: interpolation (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Pi",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: frontmatter value (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Pi",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `contract`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Pi",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `relations`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Pi",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `update`, which is not known until the document runs)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Pi",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ? 'claude' : 'codex')` failed: Remainder requires numeric operands",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 7,
+        "column": 12,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": {
+        "start": 353,
+        "end": 434
+      },
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Pi",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "composition.failed",
+      "severity": "error",
+      "message": "cannot select a provider from `agent` because it reads `env.AGENT`, which is the identity it selects",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 12,
+        "column": 8,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "Name the provider in that `agent`, or pass --claude, --codex, etc. so the hint is not read.",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kilo Code",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kilo Code",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: interpolation (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kilo Code",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: frontmatter value (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kilo Code",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `contract`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kilo Code",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `relations`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kilo Code",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `update`, which is not known until the document runs)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kilo Code",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ? 'claude' : 'codex')` failed: Remainder requires numeric operands",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 7,
+        "column": 12,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": {
+        "start": 353,
+        "end": 434
+      },
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kilo Code",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "composition.failed",
+      "severity": "error",
+      "message": "cannot select a provider from `agent` because it reads `env.AGENT`, which is the identity it selects",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 12,
+        "column": 8,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "Name the provider in that `agent`, or pass --claude, --codex, etc. so the hint is not read.",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Antigravity",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Antigravity",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: interpolation (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Antigravity",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: frontmatter value (reads `env.AGENT`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Antigravity",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `contract`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Antigravity",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `relations`, which the run writes before this point, so it is known only at launch)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Antigravity",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: `::block` condition (reads `update`, which is not known until the document runs)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Antigravity",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ? 'claude' : 'codex')` failed: Remainder requires numeric operands",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/reasoning-level/_research.md",
+        "line": 7,
+        "column": 12,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": {
+        "start": 353,
+        "end": 434
+      },
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Antigravity",
+          "property": "sequence[9]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 20,
+    "warnings": 0,
+    "info": 60
+  }
+}

@@ -173,9 +173,14 @@ pub(crate) struct RootSequence<'a> {
     /// The invocation token, allocated before the root's `initialize` so its
     /// events and the plan share one `seq.run_id`.
     pub(crate) sequence_id: String,
-    /// The root document as authored, with its `$state`/`template:` and its
-    /// inline containers' declarations, which the composition view drops.
+    /// The root document with the declarations the composition view drops.
+    /// Schema cleanup retains the original document when its authored prompt
+    /// type will stop preflight before planning reads it.
     pub(crate) authored: ResolvedCompositionSource,
+    /// The authored YAML parse for a whole-YAML sequence invocation.
+    pub(crate) yaml: Option<std::sync::Arc<biscuit_file::serde_yaml_ng::Value>>,
+    /// The authored source accepted before `initialize`.
+    pub(crate) admitted: composition::SequenceSourceSpec,
     /// Expander for a `$( … )` source.
     pub(crate) shell_runner: claudine::composition::ShellSourceRunner<'a>,
 }
@@ -194,6 +199,9 @@ pub(super) struct RootPlanRequest<'a> {
     pub(super) file_resolution_context: &'a biscuit_file::FileResolutionContext,
     pub(super) launch_area: Option<&'a std::path::Path>,
     pub(super) silent: bool,
+    /// The run's schema-slot session: a list declaration's slot read is
+    /// asked about through it, once for discovery, the plan, and the graph.
+    pub(super) slot_session: &'a std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>,
 }
 
 /// The root plan, with what preparing it found.
@@ -219,6 +227,15 @@ impl RootPlanRequest<'_> {
             let mut values = overrides.and_then(serde_json::Value::as_object).cloned().unwrap_or_default();
             values.extend(self.runtime_writes.clone());
             layers.set_overrides = Some(serde_json::Value::Object(values));
+            // A write is data the run supplied, as at a task's turn, so no
+            // finding about it names the caller or the document.
+            for key in self.runtime_writes.keys() {
+                if key != "model" {
+                    layers.caller_input_records.remove(key);
+                }
+                layers.data_override_keys.insert(key.clone());
+                layers.value_suppliers.insert(key.clone(), claudine::composition::runtime_set_supplier());
+            }
         }
         layers.file_ref_fallback_dir = self.launch_area.map(std::path::Path::to_path_buf);
         layers
@@ -229,17 +246,21 @@ impl RootPlanRequest<'_> {
     pub(super) fn recheck_owners(&self, layers: &claudine::composition::CallerInputLayers) -> Result<()> {
         let options = composition::InputDiscoveryOptions::new(self.file_resolution_context, self.compose_context)
             .with_caller_layers(layers)
-            .with_invocation(self.invocation, self.source_context);
+            .with_invocation(self.invocation, self.source_context)
+            .with_slot_session(self.slot_session);
         composition::discover_sequence_inputs(&self.root.authored, options)?;
         Ok(())
     }
 
-    fn plan(&self, layers: &claudine::composition::CallerInputLayers) -> Result<SequencePlan> {
+    fn plan(&self, layers: &claudine::composition::CallerInputLayers, inventory: &claudine::composition::SequenceInputInventory) -> Result<SequencePlan> {
         let options = composition::SequenceSourceOptions::new(self.file_resolution_context)
+            .with_admitted_source(&self.root.admitted)
+            .with_input_inventory(inventory)
             .with_shell_runner(self.root.shell_runner)
             .with_compose_context(self.compose_context)
             .with_caller_layers(layers)
-            .with_invocation(self.invocation);
+            .with_invocation(self.invocation)
+            .with_slot_session(self.slot_session);
         let plan = composition::resolve_sequence_plan_with(&self.root.authored, options)?
             .ok_or_else(|| CompositionError::sequence_undefined(&self.root.authored.resolved_path))?;
         Ok(plan.with_sequence_id(&self.root.sequence_id))
@@ -269,7 +290,8 @@ pub(super) fn prepare_root_plan(
         let layers = request.layers(overrides.as_ref());
         let options = composition::InputDiscoveryOptions::new(request.file_resolution_context, request.compose_context)
             .with_caller_layers(&layers)
-            .with_invocation(request.invocation, request.source_context);
+            .with_invocation(request.invocation, request.source_context)
+            .with_slot_session(request.slot_session);
         // An owner's own verdict (an invalid value, a removed spelling) is
         // reported after the graph's structure and provider selection, as it
         // always was: the root's by Phase 1c's per-step probes, every other
@@ -277,9 +299,9 @@ pub(super) fn prepare_root_plan(
         let inventory = composition::discover_sequence_inputs(&request.root.authored, options.leaving_verdicts())?;
         let mut missing = inventory.owners.iter().filter(|owner| owner.missing.is_some()).peekable();
         let plan = if missing.peek().is_none() {
-            Some(request.plan(&layers)?)
+            Some(request.plan(&layers, &inventory)?)
         } else if inventory.pending.is_empty() && missing.all(|owner| owner.role == composition::InputOwnerRole::Root) {
-            request.plan(&layers).ok().filter(|plan| !plan.steps.is_empty())
+            request.plan(&layers, &inventory).ok().filter(|plan| !plan.steps.is_empty())
         } else {
             None
         };
@@ -377,6 +399,7 @@ fn run_phase_1c_attempt(
         // Share execution's option builder while keeping document shell stages
         // passive until the step reaches its turn.
         let step_context = StepComposeContext {
+            model_identity: target.as_ref().map(|target| target.model.clone().unwrap_or_else(|| "default".into())),
             lifecycle_group: None,
             loop_values: None,
             validation_probe: true,
@@ -459,12 +482,12 @@ fn collect_sequence_missing_values(
             // status report. The library helper expects a resolved source
             // so we re-resolve here; if that fails we fall through with
             // a header-only note.
-            if let Ok(source) = composition::resolve_composition_source_in_context(
+            if let Ok(source) = crate::commands::sequence::resolve_sequence_source(
                 &failure.source_path.display().to_string(),
                 file_resolution_context,
             )
                 && let Ok(Some(report)) = composition::build_schema_status_report(
-                    &source,
+                    &source.document,
                     ctx.effective_overrides.as_ref(),
                     launch_area,
                     file_resolution_context,

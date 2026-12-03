@@ -140,7 +140,9 @@ fn an_unrelated_decode_failure_keeps_its_message() {
             panic!("expected a schema-document error, got {error:?}");
         };
         assert!(message.starts_with("not valid YAML: "), "{text:?}: {message}");
-        assert_eq!(*span, None);
+        // Located at the parser's own mark (a position, never a slot's text).
+        let span = span.clone().unwrap_or_else(|| panic!("{text:?}: the loader's position is kept"));
+        assert!(span.is_empty() && !text[span.start..].starts_with("{{"), "{text:?}: {span:?}");
     }
 }
 

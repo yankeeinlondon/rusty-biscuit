@@ -9,6 +9,8 @@
 
 use super::*;
 
+mod launch;
+pub use launch::LaunchTask;
 mod lifecycle;
 mod provider;
 mod schema;
@@ -117,17 +119,22 @@ impl BlockError for CompositionError {
 
             // Sequence errors: a block per variant, its site as data.
             CompositionError::SequenceInvalid { .. }
+            | CompositionError::SequenceSourceShape { .. }
             | CompositionError::SequenceEmpty { .. }
             | CompositionError::SequenceReferenceResolution { .. }
             | CompositionError::SequenceSourceRead { .. }
             | CompositionError::SequenceSourceParse { .. }
             | CompositionError::SequenceExternalWrongType { .. }
+            | CompositionError::SequenceList { .. }
             | CompositionError::SequenceStepNameMissing { .. }
             | CompositionError::SequenceStepNameWrongType { .. }
             | CompositionError::SequenceReservedTemplateKey { .. }
             | CompositionError::SequenceExclusiveExecutable { .. }
             | CompositionError::SequenceReservedStateKey { .. }
-            | CompositionError::SequenceInvalidTaskField { .. }
+            | CompositionError::SequenceTaskOptionInvalid { .. }
+            | CompositionError::SequenceOperationMismatch { .. }
+            | CompositionError::SequenceDefaultValuesInvalid { .. }
+            | CompositionError::SequenceTaskTargetInvalid { .. }
             | CompositionError::SequenceUnknownTaskField { .. }
             | CompositionError::SequenceSourceSyntax { .. }
             | CompositionError::SequenceUnknownOperator { .. }
@@ -141,7 +148,6 @@ impl BlockError for CompositionError {
             | CompositionError::SequenceExpressionFailed { .. }
             | CompositionError::SequenceShellFailed { .. }
             | CompositionError::SequenceNullItem { .. }
-            | CompositionError::SequenceStateSchemaViolation { .. }
             | CompositionError::SequenceDeclarationMisplaced { .. }
             | CompositionError::SequenceDeclarationShape { .. }
             | CompositionError::SequenceDeclarationLoad { .. }
@@ -151,6 +157,9 @@ impl BlockError for CompositionError {
             | CompositionError::SequenceNestedSequence { .. }
             | CompositionError::SequenceUnsupportedConstruct { .. }
             | CompositionError::SequenceUndefined { .. }
+            | CompositionError::MarkdownRowAction { .. }
+            | CompositionError::MarkdownSequenceWithoutAction { .. }
+            | CompositionError::ListNotRunnable { .. }
             | CompositionError::SequenceTaskPromptLaunch { .. }
             | CompositionError::SequenceStepNotExecutable { .. }
             | CompositionError::SequenceGroupCatalogLookup { .. }
@@ -173,6 +182,12 @@ impl BlockError for CompositionError {
             | CompositionError::SequenceTaskWithReserved { .. }
             | CompositionError::SequenceTaskValueResolution { .. }
             | CompositionError::SequenceTaskUnsupported { .. } => sequence::status_block(self),
+
+            // Refusals a launch makes before it spawns the provider.
+            CompositionError::InlineInteractiveUnsupported { .. }
+            | CompositionError::InteractiveTimeoutConflict { .. }
+            | CompositionError::ProviderTailMismatch(_)
+            | CompositionError::ModelRequired { .. } => launch::status_block(self),
 
             // Provider / execution / file-reference family, plus the generic
             // catch-all for every variant without a dedicated block.
@@ -277,6 +292,24 @@ pub(super) fn render_file_link(path: &std::path::Path) -> String {
 
 /// Project a 1-based line number, or `null` for the `0` sentinel the
 /// composition layer uses to mean "the source carried no line".
+/// A task-grammar error's located file and property, as its detail reads them.
+fn site_detail(base: &mut Value, site: &SequenceSite) {
+    base["source_path"] = json!(site.file.as_deref().map(biscuit_file::to_forward_slash_string));
+    base["property"] = json!(site.property);
+}
+
+/// The class a `composition.operation_mismatch` detail names.
+fn document_class_name(class: crate::composition::DocumentClass) -> &'static str {
+    use crate::composition::DocumentClass as C;
+    match class {
+        C::Compose => "compose",
+        C::InlineCompose => "inline-compose",
+        C::ComposeSequence => "compose-sequence",
+        C::InlineSequence => "inline-sequence",
+        C::DataSequence => "data-sequence",
+    }
+}
+
 fn optional_line(line: usize) -> Value {
     if line > 0 { json!(line) } else { Value::Null }
 }
@@ -321,6 +354,41 @@ fn compose_failed_code(md: &MarkdownError) -> &'static str {
         | MarkdownError::CallerFileClassificationChanged { .. } => "composition.schema_validation",
         _ => "composition.failed",
     }
+}
+
+/// Claudine's code for a `current` read naming no member, the twin of
+/// Darkmatter's `dm.expression.unknown_current_member`.
+const UNKNOWN_CURRENT_MEMBER: &str = "composition.unknown_current_member";
+
+/// The authored `current` path (`current.claudine_pidd`) an evaluation
+/// failed on because it names no member, wherever `error`'s chain carries
+/// that read.
+///
+/// The one rule that gives the failure its code and `err.detail.path`: every
+/// wrapper that only says where it failed (a task value, a loop control, a
+/// lifecycle event, a `prep` target, a directive condition, a collection
+/// callback) reports it through this lookup. It walks the source chain and
+/// reads, at each link, Darkmatter's typed carriers
+/// ([`unknown_current_member_at`](darkmatter::markdown::compose::expression::unknown_current_member_at))
+/// and Claudine's own transparent ones, which hide their cause from
+/// `source()`.
+pub(crate) fn unknown_current_member_in<'e>(error: &'e (dyn std::error::Error + 'static)) -> Option<&'e str> {
+    use darkmatter::markdown::compose::expression::unknown_current_member_at;
+    let mut current = Some(error);
+    while let Some(link) = current {
+        let found = unknown_current_member_at(link).or_else(|| match link.downcast_ref::<LoopExpressionCause>() {
+            Some(LoopExpressionCause::Evaluate(cause)) => unknown_current_member_at(cause.as_ref()),
+            _ => match link.downcast_ref::<TaskGuardFailure>() {
+                Some(TaskGuardFailure::Evaluate(cause)) => unknown_current_member_at(cause),
+                _ => None,
+            },
+        });
+        if found.is_some() {
+            return found;
+        }
+        current = link.source();
+    }
+    None
 }
 
 /// The file-reference diagnostic an interpolation failure reports at its own
@@ -479,7 +547,10 @@ impl Diagnostic for CompositionError {
             // cause's identity, so the cause must not appear a second time
             // as its own `err.cause`.
             CompositionError::CheckFailed { cause, .. } => checked_diagnostic(cause).diagnostic_source(),
-            other => std::error::Error::source(other),
+            other => match carried_identity(other) {
+                Some((_, Carried::Typed(cause))) => cause.diagnostic_source(),
+                _ => std::error::Error::source(other),
+            },
         }
     }
 
@@ -490,6 +561,21 @@ impl Diagnostic for CompositionError {
             CompositionError::WithFrontmatter { inner, .. }
             | CompositionError::LifecycleEvaluationAlreadyEmitted { inner } => inner.code(),
             CompositionError::CheckFailed { cause, .. } => checked_diagnostic(cause).code(),
+            // A list a sequence read speaks with Darkmatter's shared
+            // `dm.list.*` code, never a Claudine one.
+            CompositionError::SequenceList { error, .. } => error.code().as_str(),
+            // An exhausted iteration budget, beneath any callback that met
+            // it, speaks with Darkmatter's `dm.iteration.*` code, as a list
+            // failure keeps its `dm.list.*` one.
+            CompositionError::SequenceExpressionFailed { source: SequenceExpressionCause::Evaluate(cause), .. }
+                if let ExpressionError::IterationLimit(limit) = cause.without_callbacks() =>
+            {
+                limit.kind.code()
+            }
+            // A `current` read naming no member, met by any site and kept
+            // by any wrapper: the one evaluation failure an author can fix
+            // by spelling, so it keeps its own code.
+            other if unknown_current_member_in(other).is_some() => UNKNOWN_CURRENT_MEMBER,
             CompositionError::ComposeFailed(md)
             | CompositionError::PreFlightDiscoveryFailed(md) => compose_failed_code(md),
             CompositionError::InvalidReference { .. }
@@ -500,7 +586,28 @@ impl Diagnostic for CompositionError {
             }
             CompositionError::CompletionBodyUnchanged { .. } => "composition.body_unchanged",
             CompositionError::LifecycleEditFailed { .. } => "composition.lifecycle_edit_failed",
+            CompositionError::MarkdownRowAction { .. } => "composition.markdown_row_action",
+            CompositionError::MarkdownSequenceWithoutAction { .. } => "composition.markdown_sequence_without_action",
+            CompositionError::ListNotRunnable { .. } => "composition.list_not_runnable",
             CompositionError::SequenceUndefined { .. } => "composition.sequence_undefined",
+            CompositionError::SequenceSourceShape { .. } => "composition.sequence_shape",
+            CompositionError::SequenceTaskOptionInvalid { .. } => "composition.task_option_invalid",
+            CompositionError::SequenceOperationMismatch { .. } => "composition.operation_mismatch",
+            CompositionError::SequenceDefaultValuesInvalid { .. } => "composition.default_values_invalid",
+            CompositionError::SequenceTaskWithReserved { .. } => "composition.task_with_reserved",
+            CompositionError::SequenceTaskTargetInvalid { .. } => "composition.task_target_invalid",
+            CompositionError::InlineInteractiveUnsupported { .. } => {
+                "composition.inline_interactive_unsupported"
+            }
+            CompositionError::InteractiveTimeoutConflict { .. } => {
+                "composition.interactive_timeout_conflict"
+            }
+            CompositionError::ProviderTailMismatch(_) => "composition.provider_tail_mismatch",
+            CompositionError::ModelRequired { .. } => "composition.model_required",
+            // A wrapper that carried a registered cause speaks with that
+            // cause's identity, so a `when:` clause can tell a task that
+            // never launched for a missing model from any other.
+            other if let Some((code, _)) = carried_identity(other) => code,
             // The agent produced the document, so its output postcondition
             // failed, not the author's document.
             CompositionError::InlineAgentFrontmatterRejected { .. } => {
@@ -609,14 +716,69 @@ impl Diagnostic for CompositionError {
         // optional still projects its key (error-catalog §2.5). Explicit arms
         // overwrite the keys they can populate; variants with no extractable
         // specifics keep the all-`null` base.
-        let mut base = null_detail_for(self.code());
-
         match self {
             CompositionError::WithFrontmatter { inner, .. }
             | CompositionError::LifecycleEvaluationAlreadyEmitted { inner } => {
                 return inner.detail();
             }
             CompositionError::CheckFailed { cause, .. } => return checked_diagnostic(cause).detail(),
+            CompositionError::SequenceList { error, .. } => return error.detail(),
+            _ => {}
+        }
+        if let Some(path) = unknown_current_member_in(self) {
+            let mut base = null_detail_for(UNKNOWN_CURRENT_MEMBER);
+            base["path"] = json!(path);
+            return base;
+        }
+        if let Some((_, carried)) = carried_identity(self) {
+            return carried.detail();
+        }
+        let mut base = null_detail_for(self.code());
+
+        match self {
+            CompositionError::MarkdownRowAction { document, source_path, property, row, name, .. } => {
+                base["document"] = json!(biscuit_file::to_forward_slash_string(document));
+                base["source"] = json!(biscuit_file::to_forward_slash_string(source_path));
+                base["property"] = json!(property);
+                base["row"] = json!(row);
+                base["name"] = json!(name);
+            }
+            CompositionError::MarkdownSequenceWithoutAction { site } => {
+                base["document"] = json!(site.file.as_deref().map(biscuit_file::to_forward_slash_string));
+                base["property"] = json!("sequence");
+            }
+            CompositionError::ListNotRunnable { site, related } => {
+                base["source"] = json!(site.file.as_deref().map(biscuit_file::to_forward_slash_string));
+                base["document"] = json!(related.as_deref().and_then(|site| site.file.as_deref()).map(biscuit_file::to_forward_slash_string));
+                base["property"] = json!(related.as_deref().and_then(|site| site.property.as_deref()));
+            }
+            CompositionError::SequenceSourceShape { actual_type, .. } => {
+                base["actual_type"] = json!(actual_type);
+            }
+            CompositionError::SequenceTaskOptionInvalid { option, executable, site, .. } => {
+                site_detail(&mut base, site);
+                base["option"] = json!(option);
+                base["executable"] = json!(executable.map(|field| field.key()));
+            }
+            CompositionError::SequenceOperationMismatch { executable, target, class, site, .. } => {
+                site_detail(&mut base, site);
+                base["executable"] = json!(executable.key());
+                base["target"] = json!(biscuit_file::to_forward_slash_string(target));
+                base["class"] = json!(class.map(document_class_name));
+            }
+            CompositionError::SequenceDefaultValuesInvalid { key, site, .. } => {
+                site_detail(&mut base, site);
+                base["key"] = json!(key);
+            }
+            CompositionError::SequenceTaskWithReserved { key, site, .. } => {
+                site_detail(&mut base, site);
+                base["key"] = json!(key);
+            }
+            CompositionError::SequenceTaskTargetInvalid { executable, authored, site, .. } => {
+                site_detail(&mut base, site);
+                base["executable"] = json!(executable.key());
+                base["authored"] = json!(authored);
+            }
             CompositionError::ComposeFailed(MarkdownError::Interpolation {
                 cause,
                 expression,
@@ -794,6 +956,29 @@ impl Diagnostic for CompositionError {
             // is the one key that code declares.
             CompositionError::InlineBaselineUnstampable { path, .. } => {
                 base["source_path"] = json!(biscuit_file::to_forward_slash_string(path));
+            }
+            // `composition.inline_interactive_unsupported` declares
+            // `provider`, `source`.
+            CompositionError::InlineInteractiveUnsupported { provider, source_kind, .. } => {
+                base["provider"] = json!(provider);
+                base["source"] = json!(source_kind.to_string());
+            }
+            // `composition.interactive_timeout_conflict` declares `source`,
+            // `flag`.
+            CompositionError::InteractiveTimeoutConflict { source_kind, flag, .. } => {
+                base["source"] = json!(source_kind.to_string());
+                base["flag"] = json!(flag);
+            }
+            // `composition.provider_tail_mismatch` declares `provider`,
+            // `switch`, `reason`.
+            CompositionError::ProviderTailMismatch(mismatch) => {
+                base["provider"] = json!(mismatch.provider.to_string());
+                base["switch"] = json!(mismatch.switch);
+                base["reason"] = json!(mismatch.kind.as_str());
+            }
+            // `composition.model_required` declares `provider`.
+            CompositionError::ModelRequired { provider, .. } => {
+                base["provider"] = json!(provider);
             }
             // `io.read_failed` declares `path`.
             CompositionError::InlineArtifactUnreadable { path, .. } => {
@@ -1028,6 +1213,60 @@ impl Diagnostic for CompositionError {
 
         base
     }
+}
+
+/// The cause a wrapper speaks for, when the wrapper adds only where the
+/// cause failed: a task, a loop pass, a `prep` call, a pre-flight stage, a
+/// `$( … )` sequence source.
+enum Carried<'a> {
+    /// A cause that crossed an erased `Report` boundary as a snapshot.
+    Snapshot(&'a DiagnosticSnapshot),
+    /// A typed cause the wrapper holds, as the selector would choose it.
+    Typed(&'a (dyn Diagnostic + 'static)),
+}
+
+impl Carried<'_> {
+    fn detail(&self) -> Value {
+        match self {
+            Carried::Snapshot(snapshot) => snapshot.detail.clone(),
+            Carried::Typed(cause) => cause.detail(),
+        }
+    }
+}
+
+/// The registered code, and the cause it comes from, that a wrapper takes
+/// as its own identity, so `err.code`, `err.detail`, and the facets are the
+/// cause's while the message still names the wrapper's task or pass.
+///
+/// `None` for every other variant, and for a wrapper with no cause or one
+/// whose code is unregistered or the catch-all itself: that wrapper keeps
+/// `composition.failed`.
+fn carried_identity(err: &CompositionError) -> Option<(&'static str, Carried<'_>)> {
+    let carried = match err {
+        CompositionError::SequenceTaskPromptLaunch { snapshot: Some(snapshot), .. }
+        | CompositionError::LoopIterationFailed { snapshot: Some(snapshot), .. }
+        | CompositionError::LifecyclePrepFailed { snapshot: Some(snapshot), .. } => Carried::Snapshot(snapshot),
+        CompositionError::PreFlightShellAuditFailed { source }
+        | CompositionError::SequenceTaskTimeoutInvalid { source, .. } => Carried::Typed(effective(source)),
+        CompositionError::LoopEvaluationFailed { source, .. } => Carried::Typed(effective(source.as_ref())),
+        CompositionError::SequenceShellFailed {
+            source: SequenceShellCause::Refused { refusal, .. }, ..
+        } => Carried::Typed(refusal.as_ref()),
+        _ => return None,
+    };
+    let code = match &carried {
+        Carried::Snapshot(snapshot) => code_spec(&snapshot.code)?.code,
+        Carried::Typed(cause) => code_spec(cause.code())?.code,
+    };
+    (code != "composition.failed").then_some((code, carried))
+}
+
+/// The diagnostic the selector chooses for `cause` alone, looking through
+/// a transparent wrapper; `cause` itself when it chooses none.
+fn effective<E: Diagnostic + 'static>(cause: &E) -> &(dyn Diagnostic + 'static) {
+    crate::diagnostics::select_effective_diagnostic(cause)
+        .and_then(crate::diagnostics::EffectiveDiagnostic::diagnostic)
+        .unwrap_or(cause)
 }
 
 /// The diagnostic that speaks for a [`CompositionError::CheckFailed`]'s

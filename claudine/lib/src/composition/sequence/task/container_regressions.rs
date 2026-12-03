@@ -45,7 +45,7 @@ fn nested_group_legs_keep_memory_private_but_reread_shared_files_between_steps()
     write_yaml(dir.path(), "next.yaml", &json!({"own":"initial", "sibling":"initial", "sequence":[
         {"name":"observe", "side_effect":{"set":{"observed":"{{ frontmatter('shared.md', 'state') }};own={{ own }};sibling={{ sibling }}"}}}
     ]}));
-    let source = write_source(dir.path(), "root.md", &[
+    let source = write_sequence_fixture(dir.path(), "root.yaml", &[
         ("own", json!("initial")), ("sibling", json!("initial")),
         ("sequence", json!([{"name":"container", "group":{"name":"concurrent", "tasks":[
             {"name":"a", "sequence":[
@@ -58,7 +58,7 @@ fn nested_group_legs_keep_memory_private_but_reread_shared_files_between_steps()
                 {"name":"publish", "shell":"publish-file"}
             ]}
         ]}}]))
-    ], "Body.");
+    ]);
     let fixture = Fixture::build(dir, &source).unwrap();
     let recorder = Recorder::default();
     let fake = FakeTaskShell::default();
@@ -166,12 +166,12 @@ fn container_failure_proxy_skips_source_finalize_and_runs_target_finalize() {
     let dir = TempDir::new().unwrap();
     write_yaml(dir.path(), "target.yaml", &json!({"sequence":[{"name":"target", "shell":"target"}],
         "success":[{"info":"target-success"}], "finalize":[{"info":"target-finalize"}]}));
-    let source = write_source(dir.path(), "root.md", &[("sequence", json!([
+    let source = write_sequence_fixture(dir.path(), "root.yaml", &[("sequence", json!([
         {"name":"source", "sequence":[{"name":"bad", "shell":"bad"}],
             "failure":[{"info":"source-failure"},{"proxy":"target.yaml"}],
             "finalize":[{"info":"source-finalize-forbidden"}]},
         {"name":"preapproved-target", "sequence":"target.yaml"}
-    ]))], "Body.");
+    ]))]);
     let fixture = Fixture::build(dir, &source).unwrap();
     let recorder = Recorder::default();
     let shell = FakeTaskShell::default().stdout_for("bad", "partial").failing("bad")
@@ -205,7 +205,7 @@ macro_rules! repeated_retry {
         #[test]
         fn $name() {
             let dir = TempDir::new().unwrap();
-            let source = write_source(dir.path(), "root.md", &[
+            let source = write_sequence_fixture(dir.path(), "root.yaml", &[
                 ("retained", json!("initial")), ("recovered", json!("initial")),
                 ("sequence", json!([{"name":"retrying", "sequence":[
                     {"name":"first", "shell":"first"},
@@ -215,7 +215,7 @@ macro_rules! repeated_retry {
                 "start":[{"info":"start={{ length(seq.outputs) }};retained={{ retained }};recovered={{ recovered }}"}],
                 "failure":[{"set":{"recovered":"yes"}}, {"retry":{"max_attempts":2,"delay":"0s","with":{"attempt_note":"second"}}}],
                 "finalize":[{"info":"finalize={{ attempt_note }}"}]}]))
-            ], "Body.");
+            ]);
             let original = fs::read_to_string(&source).unwrap();
             let fixture = Fixture::build(dir, &source).unwrap();
             let recorder = Recorder::default();
@@ -460,17 +460,21 @@ fn small_leg_writes_stay_private_over_a_large_inline_definition() {
     const LEGS: usize = 40;
     let dir = TempDir::new().unwrap();
     let padding = "x".repeat(2_048);
-    let document = dir.path().join("seq.md").to_string_lossy().into_owned();
+    let document = write_source(dir.path(), "state.md", &[("own", json!("initial"))], "State.\n");
     let tasks: Vec<Value> = (0..LEGS).map(|index| json!({
         "name": format!("leg-{index}"), "shell": format!("work-{index}"),
-        "setup": [{ "set_frontmatter": [document, "own", format!("leg-{index}")] }],
+        "setup": [
+            { "set": { "own": format!("leg-{index}") } },
+            { "set_frontmatter": [document, "own", format!("leg-{index}")] }
+        ],
         "teardown": [{ "set": { format!("seen_{index}"): "{{ own }}|{{ title }}" } }],
     })).collect();
     let variables: Map<String, Value> = (0..LEGS).map(|index| (format!("pad_{index}"), json!(padding))).collect();
     let sequence = json!([{ "name": "fan-out", "group": { "name": "legs", "max_parallel": 4,
         "variables": variables, "tasks": tasks } }]);
-    let source = write_source(dir.path(), "seq.md",
-        &[("title", json!("T")), ("own", json!("initial")), ("sequence", sequence.clone())], "Body.\n");
+    let source = write_sequence_fixture(dir.path(), "seq.yaml",
+        &[("title", json!("T")), ("own", json!("initial")), ("sequence", sequence)]);
+    let authored = fs::read_to_string(&source).unwrap();
     let fixture = Fixture::build(dir, &source).unwrap().mutating_its_directory();
     let recorder = Recorder::default();
     let shell = FakeTaskShell::default();
@@ -487,9 +491,9 @@ fn small_leg_writes_stay_private_over_a_large_inline_definition() {
         assert_eq!(mutations.get(&format!("seen_{index}")), Some(&json!(format!("leg-{index}|T"))),
             "leg {index} must read its own write and the authored values, never a sibling's write");
     }
-    let written = darkmatter::markdown::Markdown::try_from(Path::new(&source)).unwrap();
+    let written = darkmatter::markdown::Markdown::try_from(Path::new(&document)).unwrap();
     let on_disk = written.frontmatter().as_map();
     let own = on_disk.get("own").and_then(Value::as_str).unwrap_or_default();
     assert!(own.starts_with("leg-"), "a leg's write reached the file: {own:?}");
-    assert_eq!(on_disk.get("sequence"), Some(&sequence), "the authored definition is untouched");
+    assert_eq!(fs::read_to_string(&source).unwrap(), authored, "the authored definition is untouched");
 }

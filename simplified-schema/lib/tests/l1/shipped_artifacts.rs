@@ -264,7 +264,7 @@ refused! {
     null_wire_version: edited(|value| set(value, "/header/wire_version", Value::Null)) => MalformedArtifact at Some("/header/wire_version");
     string_wire_version: edited(|value| set(value, "/header/wire_version", json!("1"))) => MalformedArtifact at Some("/header/wire_version");
     negative_wire_version: edited(|value| set(value, "/header/wire_version", json!(-1))) => MalformedArtifact at Some("/header/wire_version");
-    another_wire_version: edited(|value| set(value, "/header/wire_version", json!(2))) => UnsupportedWireVersion at Some("/header/wire_version");
+    another_wire_version: edited(|value| set(value, "/header/wire_version", json!(1))) => UnsupportedWireVersion at Some("/header/wire_version");
 
     // `owner`: a required non-empty string naming this owner.
     absent_owner: edited(|value| remove(value, "/header/owner")) => MalformedArtifact at Some("/header");
@@ -600,16 +600,134 @@ fn a_named_type_table_round_trips_in_authored_order() {
     assert!(encoded.contains("\"LiteralValue\":1}"), "{encoded}");
 }
 
+// ── The compact atom wire form ─────────────────────────────────────────────
+//
+// A `PropertyAtom` omits each field at its default: `is_array: false`, empty
+// `constraints` / `array_constraints`, and `description: None`. Default
+// outcome for an invalid shape: decoding fails. Listed exceptions: an
+// omitted field restores its default, an explicit default (`false`, `[]`)
+// restores it too, and `description: null` is `None` (an empty string is an
+// explicit description). `ty` stays required.
+
+/// An authored atom with every field at a non-default value, as its
+/// canonical wire value.
+fn full_atom() -> Value {
+    let yaml = serde_yaml_ng::Value::String("string(min(2); max(4))[](max(3)) -> names".into());
+    let def = simplified_schema::parse_property_definition("names", &yaml).expect("the control parses");
+    let PropertyDef::Single(_) = &def else { panic!("a single atom") };
+    serde_json::to_value(&def).unwrap()["Single"].clone()
+}
+
+/// `full_atom` with the member at `key` replaced (`Some`) or removed (`None`).
+fn atom_with(key: &str, member: Option<Value>) -> Value {
+    let mut atom = full_atom();
+    let object = atom.as_object_mut().unwrap();
+    match member {
+        Some(value) => {
+            object.insert(key.to_string(), value);
+        }
+        None => {
+            object.shift_remove(key);
+        }
+    }
+    atom
+}
+
+fn decode_atom(atom: Value) -> Result<simplified_schema::PropertyAtom, serde_json::Error> {
+    match serde_json::from_value::<PropertyDef>(json!({ "Single": atom }))? {
+        PropertyDef::Single(atom) => Ok(atom),
+        PropertyDef::Union(_) => panic!("a single atom"),
+    }
+}
+
+/// The decoded atom and its re-encoding, which must decode to the same atom.
+fn round_trip(atom: Value) -> (simplified_schema::PropertyAtom, Value) {
+    let decoded = decode_atom(atom).expect("the atom decodes");
+    let encoded = serde_json::to_value(&decoded).unwrap();
+    assert_eq!(decode_atom(encoded.clone()).unwrap(), decoded, "re-encoding decodes to the same atom");
+    (decoded, encoded)
+}
+
 #[test]
-fn an_absent_optional_member_is_an_error_and_null_is_none() {
-    let atom = json!({"ty": {"Primitive": "String"}, "is_array": false, "constraints": [], "array_constraints": []});
-    let absent = serde_json::from_value::<PropertyDef>(json!({ "Single": atom.clone() }));
-    assert!(absent.is_err_and(|error| error.to_string().contains("description")));
-    let mut with_null = atom;
-    with_null["description"] = Value::Null;
-    let decoded: PropertyDef = serde_json::from_value(json!({ "Single": with_null })).unwrap();
-    let PropertyDef::Single(atom) = decoded else { panic!("a single atom") };
-    assert_eq!(atom.description, None);
+fn compact_atom_control_keeps_every_non_default_field() {
+    let atom = full_atom();
+    let keys: Vec<&str> = atom.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, ["ty", "is_array", "constraints", "array_constraints", "description"]);
+    let (decoded, encoded) = round_trip(atom.clone());
+    assert!(decoded.is_array);
+    assert_eq!(decoded.constraints.len(), 2);
+    assert_eq!(decoded.array_constraints.len(), 1);
+    assert_eq!(decoded.description.as_deref(), Some("names"));
+    assert_eq!(encoded, atom, "nothing at a non-default value is omitted");
+}
+
+#[test]
+fn compact_atom_with_every_default_is_only_its_type() {
+    let decoded = decode_atom(json!({ "ty": full_atom()["ty"].clone() })).expect("only `ty` is required");
+    assert!(!decoded.is_array && decoded.constraints.is_empty() && decoded.array_constraints.is_empty());
+    assert_eq!(decoded.description, None);
+    let encoded = serde_json::to_string(&decoded).unwrap();
+    assert_eq!(encoded, format!("{{\"ty\":{}}}", full_atom()["ty"]));
+}
+
+/// Each row edits one member of the control atom. `=> |atom| …` checks the
+/// decoded atom and the member's re-encoding (`None` = omitted);
+/// `=> refused` expects the decode to fail.
+macro_rules! compact_atom {
+    ($($name:ident: $key:literal = $member:expr => $outcome:tt;)*) => {$(
+        #[test]
+        fn $name() {
+            let member: Option<Value> = $member;
+            compact_atom!(@check $key, member, $outcome);
+        }
+    )*};
+    (@check $key:literal, $member:ident, refused) => {
+        let error = decode_atom(atom_with($key, $member)).expect_err("the shape is refused");
+        assert!(!error.to_string().is_empty());
+    };
+    (@check $key:literal, $member:ident, ($check:expr, $written:expr)) => {
+        let (decoded, encoded) = round_trip(atom_with($key, $member));
+        let check: fn(&simplified_schema::PropertyAtom) -> bool = $check;
+        assert!(check(&decoded), "{decoded:?}");
+        let written: Option<Value> = $written;
+        assert_eq!(encoded.get($key).cloned(), written, "{encoded}");
+    };
+}
+
+compact_atom! {
+    // `ty`: required.
+    compact_atom_absent_type: "ty" = None => refused;
+    compact_atom_null_type: "ty" = Some(Value::Null) => refused;
+    compact_atom_wrong_type_type: "ty" = Some(json!("string")) => refused;
+
+    // `is_array`: omitted or `false` is `false`.
+    compact_atom_absent_is_array: "is_array" = None => (|atom| !atom.is_array, None);
+    compact_atom_false_is_array: "is_array" = Some(json!(false)) => (|atom| !atom.is_array, None);
+    compact_atom_true_is_array: "is_array" = Some(json!(true)) => (|atom| atom.is_array, Some(json!(true)));
+    compact_atom_null_is_array: "is_array" = Some(Value::Null) => refused;
+    compact_atom_wrong_type_is_array: "is_array" = Some(json!("yes")) => refused;
+
+    // `constraints`: omitted or `[]` is empty.
+    compact_atom_absent_constraints: "constraints" = None => (|atom| atom.constraints.is_empty(), None);
+    compact_atom_empty_constraints: "constraints" = Some(json!([])) => (|atom| atom.constraints.is_empty(), None);
+    compact_atom_one_constraint: "constraints" = Some(json!([full_atom()["constraints"][0].clone()])) => (|atom| atom.constraints.len() == 1, Some(json!([full_atom()["constraints"][0].clone()])));
+    compact_atom_null_constraints: "constraints" = Some(Value::Null) => refused;
+    compact_atom_wrong_type_constraints: "constraints" = Some(json!({})) => refused;
+    compact_atom_one_invalid_constraint: "constraints" = Some(json!([full_atom()["constraints"][0].clone(), 5])) => refused;
+    compact_atom_every_constraint_invalid: "constraints" = Some(json!([5, "x"])) => refused;
+
+    // `array_constraints`: wired to the same vector rule.
+    compact_atom_absent_array_constraints: "array_constraints" = None => (|atom| atom.array_constraints.is_empty(), None);
+    compact_atom_one_invalid_array_constraint: "array_constraints" = Some(json!([full_atom()["array_constraints"][0].clone(), 5])) => refused;
+
+    // `description`: omitted or `null` is `None`; `""` is a description.
+    compact_atom_absent_description: "description" = None => (|atom| atom.description.is_none(), None);
+    compact_atom_null_description: "description" = Some(Value::Null) => (|atom| atom.description.is_none(), None);
+    compact_atom_empty_description: "description" = Some(json!("")) => (|atom| atom.description.as_deref() == Some(""), Some(json!("")));
+    compact_atom_wrong_type_description: "description" = Some(json!(5)) => refused;
+
+    // Unknown members stay refused.
+    compact_atom_unknown_member: "extra" = Some(json!(1)) => refused;
 }
 
 #[test]
@@ -624,6 +742,8 @@ fn a_definition_table_round_trips_as_ordered_pairs() {
     assert!(encoded.is_array() && encoded[0].is_array(), "{encoded}");
     let decoded: DefinitionTable = serde_json::from_value(encoded.clone()).unwrap();
     assert_eq!(&decoded, resolved.definitions.as_ref());
+    // Table equality ignores the order inside each definition; the encoding does not.
+    assert_eq!(serde_json::to_string(&decoded).unwrap(), encoded.to_string());
     let (key, definition) = decoded.iter().next().unwrap();
     assert_eq!(decoded.key_for_json(&definition.json_key), Some(key));
     // A repeated entry is refused rather than last-wins.

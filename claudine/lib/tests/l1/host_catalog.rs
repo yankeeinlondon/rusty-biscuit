@@ -47,7 +47,7 @@ fn keys(value: &Value) -> BTreeSet<String> {
 #[test]
 fn the_catalog_is_prepared_from_the_namespace_members_and_declares_group_loop_and_seq() {
     let namespaces: Vec<&str> = inventory::members_of(MemberKind::Namespace).map(|member| member.path).collect();
-    assert_eq!(namespaces, ["group.yaml", "loop.yaml", "seq.yaml"]);
+    assert_eq!(namespaces, ["current.yaml", "group.yaml", "loop.yaml", "seq.yaml"]);
     let names: Vec<_> = claudine_globals().globals().map(|global| global.name().to_string()).collect();
     let required: Vec<_> = CLAUDINE_GLOBALS.iter().map(|global| global.name.to_string()).collect();
     assert_eq!(names, ["group", "loop", "seq"]);
@@ -55,7 +55,46 @@ fn the_catalog_is_prepared_from_the_namespace_members_and_declares_group_loop_an
     let prepared = prepare_namespace_catalog().expect("the namespace members prepare");
     assert_eq!(&*prepared.catalog, claudine_globals(), "the shipped entry is the prepared catalog");
     let digested: Vec<&str> = prepared.digests.keys().map(String::as_str).collect();
-    assert_eq!(digested, ["schemas/group.yaml", "schemas/loop.yaml", "schemas/seq.yaml"], "they import nothing");
+    assert_eq!(
+        digested,
+        ["schemas/current.yaml", "schemas/group.yaml", "schemas/loop.yaml", "schemas/seq.yaml"],
+        "they import nothing"
+    );
+}
+
+/// `current.yaml` extends Darkmatter's `current` with the two PID members
+/// and declares no global; Darkmatter's own catalog gains neither member.
+#[test]
+fn current_is_extended_with_the_two_pid_members() {
+    use darkmatter::markdown::schemas::catalog::CurrentMemberOrigin;
+    use simplified_schema::{Constraint, PropertyDef, SimplifiedType, TypeExpr};
+
+    let catalog = claudine_globals();
+    assert!(catalog.global("current").is_none(), "the extension is no global");
+    let extension = catalog.current_extension().expect("`current` is extended");
+    let declared: Vec<&str> = extension.shape().expect("an object").properties.keys().map(String::as_str).collect();
+    assert_eq!(declared, claudine::composition::schema::shipped::CURRENT_EXTENSION_MEMBERS);
+
+    let claudine_pid = catalog.current_member("claudine_pid").expect("declared");
+    assert_eq!(claudine_pid.origin, CurrentMemberOrigin::Extension);
+    let PropertyDef::Single(atom) = claudine_pid.definition else { panic!("one atom: {:?}", claudine_pid.definition) };
+    assert_eq!(atom.ty, TypeExpr::Primitive(SimplifiedType::Number));
+    assert!(atom.constraints.contains(&Constraint::Required), "{:?}", atom.constraints);
+    assert_eq!(atom.description.as_deref(), Some("The Claudine process running the workflow."));
+
+    let agent_pid = catalog.current_member("agent_pid").expect("declared");
+    let PropertyDef::Union(arms) = agent_pid.definition else { panic!("number | null: {:?}", agent_pid.definition) };
+    let types: Vec<&TypeExpr> = arms.iter().map(|arm| &arm.ty).collect();
+    assert_eq!(types, [&TypeExpr::Primitive(SimplifiedType::Number), &TypeExpr::Primitive(SimplifiedType::Null)]);
+
+    // The built-in members still come first and keep their own types.
+    let first = catalog.current_members().next().expect("a base member");
+    assert_eq!(first.origin, CurrentMemberOrigin::Base);
+    assert!(catalog.current_member("cwd").is_some_and(|member| member.origin == CurrentMemberOrigin::Base));
+    for name in ["claudine_pid", "agent_pid"] {
+        assert!(GlobalCatalog::darkmatter().current_member(name).is_none(), "{name} is Claudine's alone");
+        assert!(GlobalCatalog::darkmatter().global("ctx").and_then(|ctx| ctx.member(name)).is_none(), "{name} is not in `ctx`");
+    }
 }
 
 /// Each declared shape has exactly the members of the value Claudine binds;
@@ -244,10 +283,13 @@ mod lifecycle_artifact {
     fn the_committed_lifecycle_artifact_is_fresh() {
         // Spelled for CI's test-input index: the `catalog_hash` is computed
         // from these members by this code.
+        let _ = include_str!("../../../registration/current.yaml");
         let _ = include_str!("../../../registration/group.yaml");
         let _ = include_str!("../../../registration/loop.yaml");
         let _ = include_str!("../../../registration/seq.yaml");
         let _ = include_str!("../../../../darkmatter/lib/src/config/registration/namespaces.rs");
+        // The `errors` section is written from the diagnostic registry.
+        let _ = include_str!("../../src/diagnostics/registry/codes.rs");
         assert!(
             lifecycle_artifact().expect("generates") == COMMITTED,
             "{LIFECYCLE_ARTIFACT_PATH} is stale; run `just shipped-schemas` from the repository root"
@@ -315,6 +357,26 @@ mod lifecycle_artifact {
             let refusal = check_lifecycle_artifact(&text).expect_err(cell);
             assert!(refusal.contains("binds `typo_root`"), "{cell}: {refusal}");
         }
+    }
+
+    /// The published error codes are exactly Claudine's diagnostic registry:
+    /// every code, each with the `detail` field names it declares, so the
+    /// editor completes and checks `err.code` and `err.detail` as the runtime
+    /// classifies.
+    #[test]
+    fn the_artifact_publishes_every_registered_code_with_its_detail() {
+        let published: Vec<(String, Vec<String>)> =
+            profile().error_codes().iter().map(|(code, detail)| (code.clone(), detail.clone())).collect();
+        let mut registered: Vec<(String, Vec<String>)> = claudine::diagnostics::CODES
+            .iter()
+            .map(|spec| (spec.code.to_string(), spec.detail.iter().map(|field| field.to_string()).collect()))
+            .collect();
+        registered.sort();
+        assert_eq!(published, registered);
+        assert_eq!(
+            profile().error_codes().get("composition.unknown_current_member").map(Vec::as_slice),
+            Some(&["path".to_string()][..])
+        );
     }
 
     /// The artifact rebuilds exactly the registry composition uses, rejects

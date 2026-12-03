@@ -170,8 +170,8 @@ fn a_task_file_with_resolves_from_the_task_file_in_another_directory() {
         &fixture.cwd().join("tasks/task.yaml"),
         "kind: task\nprompt: ../prompts/target/target.md\nwith:\n  notes: ./notes.md\n",
     );
-    let sequence = fixture.cwd().join("sequence.md");
-    write(&sequence, "---\nsequence:\n  - name: one\n    task: tasks/task.yaml\n---\nSequence.\n");
+    let sequence = fixture.cwd().join("sequence.yaml");
+    write(&sequence, "kind: sequence\nsequence:\n  - name: one\n    task: tasks/task.yaml\n");
 
     let assertion = fixture
         .command()
@@ -366,8 +366,8 @@ fn a_proxy_from_a_sequence_task_resolves_from_the_router() {
         &fixture.cwd().join("prompts/router/router.md"),
         "---\ninitialize:\n    - {proxy: {target: '../target/target.md', with: {notes: ./notes.md}}}\n---\nRouter.\n",
     );
-    let sequence = fixture.cwd().join("sequence.md");
-    write(&sequence, "---\nsequence:\n  - name: one\n    prompt: prompts/router/router.md\n---\nSequence.\n");
+    let sequence = fixture.cwd().join("sequence.yaml");
+    write(&sequence, "kind: sequence\nsequence:\n  - name: one\n    prompt: prompts/router/router.md\n");
 
     let assertion = fixture
         .command()
@@ -433,6 +433,17 @@ fn assert_with_route(case: &str, notes: Notes, route: usize, expected: &str) {
     let document = write_with_routes(&fixture, &spelled)[route].clone();
     let notes = sequence_notes(&fixture, &document);
     assert!(notes.ends_with(expected), "{}: {notes}", document.display());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_referenced_task_with_file_survives_an_aliased_repository_path() {
+    let fixture = fixture("with-provenance-sequence-alias");
+    write_with_routes(&fixture, "./only-here.md");
+    let alias = fixture.home().join("workspace");
+    std::os::unix::fs::symlink(fixture.cwd(), &alias).unwrap();
+    let notes = sequence_notes(&fixture, &alias.join("root.yaml"));
+    assert!(notes.ends_with("sub/only-here.md"), "{notes}");
 }
 
 macro_rules! with_routes {

@@ -10,8 +10,8 @@ running the host.
 This page covers:
 
 - [registering a host](#registering-a-host) in `.darkmatter.yaml`,
-- [the manifest format](#the-manifest), format 3, which lists every file of
-  the host's bundle with its digest,
+- [the manifest format](#the-manifest), format 3 or 4, which lists every
+  file of the host's bundle with its digest,
 - [the files a bundle holds](#the-files-of-a-bundle): triggers, YAML kinds,
   namespaces, type libraries, and expression catalogs,
 - [which documents belong to the host](#which-documents-belong-to-the-host),
@@ -182,22 +182,25 @@ digests:
 | Field | What it holds |
 | --- | --- |
 | `kind` | always `darkmatter-host` |
-| `format_version` | the integer `3` (not `"3"`, not `3.0`) |
+| `format_version` | the integer `3` or `4` (not `"3"`, not `4.0`); see [format 4](#format-4-list-kinds) |
 | `host` | the host's identifier, a nonempty string; its lifecycle artifact must record the same name |
 | `version` | the host release that wrote the manifest, a nonempty string |
 | `files` | the bundle's schema files and expression catalogs ([below](#the-files-of-a-bundle)); their order has no effect; may be `[]` |
 | `lifecycle` | the host's [lifecycle artifact](./lifecycle/host-artifact.md); always required |
 | `digests` | one entry per `files` item and for `lifecycle`, keyed by the reference exactly as written, plus one for each expression catalog's [facts companion](#expression-catalogs-and-their-facts-companions), keyed by its derived spelling |
 
-These seven fields are all required and no other field is allowed: `files:
-null` is refused (write `[]`), and so is a `functions` field, which format 3
-does not have. A member without a digest, or a digest for no member, refuses
+These seven fields are required. Format 4 also accepts the optional
+`markdown-sequence-states` descriptor. Write `files: []` for a host without
+schema members. Both formats refuse `files: null` and `functions`. A member without a digest, or a digest for no member, refuses
 the manifest at that entry. A digest is the BLAKE3 hash of the file's bytes
 as 64 lowercase hexadecimal digits (`biscuit_hash::blake3_hash_bytes`);
 `ABC…` or a short digest is refused.
 
 Claudine's published manifest has the same shape. It has no expression
-catalogs, so its `digests` list only its `files` and its lifecycle artifact:
+catalogs, so its `digests` list only its `files` and its lifecycle artifact.
+`claudine setup` writes format 3, as below; `claudine registrations publish`
+writes the same files as format 4, where Claudine's `kind: sequence`
+definition also declares `list-rendering`, and setup then keeps format 4:
 
 ```yaml
 # ~/.claudine/registrations/darkmatter/manifest.yaml (written by claudine; do not edit)
@@ -221,9 +224,9 @@ The schema of the envelope ships with Darkmatter
 `darkmatter-host@darkmatter:host`.
 
 **A manifest of another format is refused, not guessed at.** Darkmatter
-reads `format_version` before it checks anything else. Any other integer
-(1, 2, or a later version) refuses the manifest with one
-`dm.host.registration` warning at its `format_version`:
+reads `format_version` before it checks anything else. Any integer other
+than 3 or 4 (1, 2, or a later version such as 5) refuses the manifest with
+one `dm.host.registration` warning at its `format_version`:
 
 ```text
 unsupported host registration format version 2; update Darkmatter and the host tool, then republish the registration
@@ -232,7 +235,7 @@ unsupported host registration format version 2; update Darkmatter and the host t
 A manifest without `format_version` that writes one of the removed format 1
 fields (`identify`, `triggers`, or `globals`) is format 1 and gets the same
 warning at that field. A `format_version` that is not an integer (`"3"`,
-`3.0`) is an ordinary shape error. Nothing else about a refused manifest is
+`3.0`, `4.0`, `null`) is an ordinary shape error. Nothing else about a refused manifest is
 judged, and nothing of it is used, so documents the host would have typed are
 analyzed as `md` documents until it is repaired.
 
@@ -246,8 +249,9 @@ claudine doctor          # reports unsupported format version (e.g. format 2)
 claudine doctor --fix    # or `claudine setup`: republishes format 3 in place, manifest last
 ```
 
-`claudine setup` publishes the format 3 bundle at
-`~/.claudine/registrations/darkmatter/manifest.yaml`, replaces an old
+`claudine setup` publishes the bundle at
+`~/.claudine/registrations/darkmatter/manifest.yaml` in the format already
+installed (format 3 for a new or an unsupported one), replaces an old
 `~/.claudine/darkmatter-host.yaml` entry in `~/.darkmatter.yaml` if one
 exists, preserves unrelated `register` entries and comments, and then removes
 retired files. It asks nothing and changes nothing when run again (see
@@ -278,6 +282,85 @@ case-insensitive file system would merge them. The same checks apply to a
 derived facts companion as to a listed member. A symbolic link, or on
 Windows a junction or other reparse point, anywhere between the bundle root
 and a member is refused; it is never followed.
+
+### Format 4: list kinds
+
+Format 4 lets a `kind: yaml-schema` member declare `list-rendering`. The
+declaration identifies documents of that kind as lists and describes the
+keys of their rows. A format 4 manifest may also declare
+`markdown-sequence-states` with the host's action keys, task-option keys,
+and typed fields for its sequence diagnostics. Darkmatter verifies both
+declarations as part of the registration revision. Format 3 continues to
+load its original manifest fields.
+
+```yaml
+# ./schemas/crew.yaml (a member of a format 4 bundle)
+kind: yaml-schema
+$schema:
+    kind: literal(crew; required)
+    members: "(string | { name: string(required) })[](required)"
+list-rendering:
+    rows-property: members        # the top-level key whose array holds the rows
+    execution-keys: [prompt]      # keys a row may write that the host runs; kept in the row
+    reserved-keys: [run_id]       # keys no row or template may write
+    execution-only-keys: [run_id] # reserved keys only the host's runner supplies
+    reserved-template-keys: []    # further keys a template may not write
+```
+
+Every field is required; write `[]` for an empty key list. The member is
+refused, at the field that breaks the rule, when:
+
+- `list-rendering` is `null`, not a mapping, or has a field not listed above;
+- `rows-property` is blank or not a string, names a key the member's
+  `$schema` does not declare, or names one declared without a list arm
+  (`members: string` is refused; `members: "string | string[]"` is not);
+- a key list is not a list of nonblank strings, or lists one key twice;
+- an `execution-only-keys` entry is missing from `reserved-keys`, or a key is
+  in both `execution-keys` and `reserved-keys` (a row may write an execution
+  key; it may also be a reserved template key);
+- the member's `$schema` claims more than one kind (`enum(crew, team)`).
+
+`list-rendering` in a format 3 bundle is refused with `` `list-rendering`
+needs registration format 4 ``, and on any other member kind with
+`` only a `yaml-schema` declares list metadata ``. A member file outside a
+registration (a `kind: yaml-schema` in a schema root) cannot declare it.
+
+**Rolling out format 4.** What happens depends on which side is newer:
+
+| Installed bundle | Darkmatter or DMLS that reads format 3 only | Darkmatter or DMLS that reads format 4 |
+| --- | --- | --- |
+| format 3 | loads it | loads it: triggers, schemas, and whole-YAML validation work as before; it declares no list kinds, so `load_data` returns its kinds' files as data |
+| format 4 | refuses the manifest as an unsupported format version (`dm.host.registration`), and analyzes the host's documents as `md` documents until the reader is updated | loads it, and `load_data` renders its list kinds |
+
+So update every reader first, then republish the host's bundle. For
+Claudine:
+
+1. Install the new `md` and `dmls` (from `darkmatter/`, `just install` and
+   `just install-dmls`), and restart the editor's language server.
+2. Run `claudine registrations publish`, which installs Claudine's
+   registration in format 4 whatever format is installed (Claudine's own
+   `just install` runs it too). `claudine setup` and
+   `claudine doctor --fix` keep the format already installed, so they never
+   move a format 3 installation forward on their own. Nor do they move one
+   back: an older Claudine finding a manifest newer than it publishes
+   refuses and leaves it as it is.
+
+Until step 2, the format 3 bundle keeps working; a `kind: sequence` file is
+validated as before and read by `load_data` as plain data.
+
+From Rust, `VerifiedSnapshot::format_version()` is the admitted format,
+which is also part of the bundle's revision. Each loaded profile lists its
+list kinds (`RegisteredHostProfile::list_kinds()`, one `RegisteredList`
+with the claimed `kind`, its `RegisteredSource`, and the `ListRendering`).
+The request's `RegisteredHosts` indexes them: `list_kind_names()` is the
+set of kinds any registered member declares as a list, and
+`list_kind(&source)` is the metadata of the definition
+[whole-YAML kind selection](#whole-yaml-documents) chose for a document. A
+definition from a higher tier (a built-in kind, or one in a schema root)
+that claims the same kind has no list metadata, so the document is not a
+registered list. `load_data` renders a registered list document's rows the
+way it renders a `kind: list` file; see
+[Host list kinds](./list-documents.md#host-list-kinds).
 
 ### Expression catalogs and their facts companions
 
@@ -351,9 +434,9 @@ once its catalog is known to be one, and only verified bytes decide that:
 
 ```mermaid
 flowchart TD
-    M[read the manifest] --> V{format_version is 3?}
+    M[read the manifest] --> V{format_version is 3 or 4?}
     V -- no --> U[refuse: unsupported format version]
-    V -- yes --> C{closed format 3 shape?}
+    V -- yes --> C{closed manifest shape?}
     C -- no --> R[refuse]
     C -- yes --> E[verify each files item and<br/>lifecycle against its digest]
     E --> K[classify each files item by its kind]
@@ -372,7 +455,7 @@ reads the manifest once more:
 
 ```mermaid
 flowchart TD
-    A[read manifest] --> B{valid format 3?}
+    A[read manifest] --> B{valid format 3 or 4?}
     B -- no --> R[refuse]
     B -- yes --> C[read and hash every member<br/>and companion, in the order above]
     C --> D{all present and matching?}
@@ -464,8 +547,8 @@ context)` instead. It applies the same rules but resolves each member the
 way `load_snapshot` does: from the manifest's folder, and confined to it.
 For a bundle installed in `host/`, `../host/schemas/b.yaml` is admitted as
 `schemas/b.yaml`, and `../schemas/b.yaml`, which ends outside `host/`, is
-refused. It admits a format 3 manifest only, since an installed manifest of
-any other format is one the loader refuses. It reads no member and checks no
+refused. It admits a format 3 or 4 manifest only, since an installed
+manifest of any other format is one the loader refuses. It reads no member and checks no
 link, so the caller still decides how each `members()` entry is read. `claudine doctor` uses it this way before
 reading the bundle without following links.
 
@@ -531,7 +614,7 @@ Each `files` member is classified by its own `kind`:
 | --- | --- |
 | `schema-trigger` | selects the host's Markdown documents (its `match:`) and types them (its `$schema`, when it has one) |
 | `yaml-schema` | defines a YAML document kind, such as `kind: sequence` |
-| `namespace-schema` | declares one of the host's expression globals |
+| `namespace-schema` | declares one of the host's expression globals, or [adds members to `current`](#extending-current) |
 | `schema` with a nonempty `types` table and no `$schema` | a library of reusable types the other files import |
 | `expression-schema` | declares functions the host's documents call, read with its [facts companion](#expression-catalogs-and-their-facts-companions) (see [Expression catalogs](#expression-catalogs)) |
 
@@ -549,8 +632,8 @@ when it builds, so a file the build accepts is one registration accepts:
 | `kind` | Allowed keys | Rules |
 | --- | --- | --- |
 | `schema-trigger` | `kind`, `name`, `description`, `match`, `$schema`, `types` | `match` is required; a missing or `null` `$schema` makes a matcher-only trigger |
-| `yaml-schema` | `kind`, `description`, `categories`, `$schema`, `types` | `$schema` is a required mapping |
-| `namespace-schema` | `kind`, `namespace`, `description`, `$schema`, `types` | `namespace` is a required string; `$schema` a required mapping, `{}` allowed |
+| `yaml-schema` | `kind`, `description`, `categories`, `$schema`, `types`, and in a format 4 bundle `list-rendering` | `$schema` is a required mapping; `list-rendering` follows [format 4](#format-4-list-kinds) |
+| `namespace-schema` | `kind`, `namespace`, `extend`, `description`, `$schema`, `types` | `namespace` is a required string; `$schema` a required mapping, `{}` allowed; `extend`, when written, a YAML boolean |
 | `schema` (types-only) | `kind`, `name`, `description`, `categories`, `$schema`, `types` | `types` is a required nonempty mapping; `$schema` absent or `null` |
 | `expression-schema` | `kind`, `description`, `categories`, `types` | `categories` is a required nonempty list and `types` a required nonempty mapping; `description` may be left out or empty, but not `null` |
 
@@ -623,8 +706,10 @@ one refuses the registration at that member.
 
 **Display names are unique.** A trigger or library may declare a `name`
 (`name: widget-schema`); two files of one registration with the same name
-refuse it, with a warning at each file's `name`. The name is only a label:
-diagnostics show it beside the file's path (see
+refuse it, with a warning at each file's `name`. A trigger refused for a
+problem of its own (a payload that does not resolve, say) still declares
+its `name`, so the shared name is reported beside that problem. The name is
+only a label: diagnostics show it beside the file's path (see
 [Diagnostics](#diagnostics)).
 
 ### Namespace schemas
@@ -651,14 +736,19 @@ location in that file. `$schema: {}` declares a global with no members.
 - The name must be an expression identifier (`run`, `seq`, `loop`), and it
   may not be one Darkmatter already owns: a reserved root, `null`, or one of
   Darkmatter's globals (`fm`, `ctx`, `current`, `env`, `err`, `timing`). A
-  reserved name is refused at its `namespace:`.
-- Two files declaring one namespace are refused at both declarations.
+  reserved name is refused at its `namespace:`. `current` is the one owned
+  name a host can add to, with `extend: true` (see
+  [Extending `current`](#extending-current)).
+- Two files declaring one namespace are refused at both declarations, even
+  when one of them is also refused for a problem of its own, such as a
+  `$schema` that does not resolve.
 - A namespace file is never a document's `$schema` target and never selects
   a YAML document kind.
 - Checking the file itself (`md schema validate ./schemas/run.yaml`, or the
   file open in an editor running DMLS) runs the same preparation, so it
   reports what registering it would refuse, at the field; only the reserved
-  names above are registration's alone.
+  names above and the [extension rules](#extending-current) are
+  registration's alone.
 
 The lifecycle artifact is versioned against this catalog: its
 `catalog_hash` is the digest of a canonical JSON object that maps each
@@ -669,6 +759,94 @@ that map in one pass, and `namespace_catalog_hash` gives the hash; a host
 generates its artifact with the same two functions. Editing a namespace file,
 or a library one imports, without regenerating the artifact refuses the host
 as stale. See [the lifecycle artifact](./lifecycle/host-artifact.md).
+
+#### Extending `current`
+
+A host can give its documents facts that only the running host knows, such
+as its own process ID, by adding members to Darkmatter's lazy `current` root
+(see [Context Variables](./state-management/context-variables.md#host-members-of-current)).
+It does this with one namespace file that writes `extend: true`. Claudine's
+`claudine/registration/current.yaml` is a complete example:
+
+```yaml
+kind: namespace-schema
+namespace: current
+extend: true
+description: "Claudine's additions to `current`: the wrapper's and the attempt's provider process IDs."
+$schema:
+    claudine_pid: "number(integer; min(1); required) -> The Claudine process running the workflow."
+    agent_pid: "number(integer; min(1)) | null -> The immediate provider child for this attempt, after a successful spawn."
+```
+
+An extension declares no global. Its members join `current` beside
+Darkmatter's built-in members (the `ctx` keys), only for documents
+[selected](#selecting-a-documents-host) for this host, and only the host's
+running program supplies their values. Each member is typed as declared: a
+`required` member that does not admit `null` is always present.
+
+The registration refuses an extension that does not follow these rules,
+each at the line and column that breaks it. A member is located at its key
+whether `$schema` is written as a block or inline
+(`$schema: { cwd: string }` is refused at `cwd`, not at `string`), and
+every member that breaks a rule is reported in the same load:
+
+| Rule | Refused example | Located at |
+| --- | --- | --- |
+| Only `current` can be extended | `namespace: run` with `extend: true` | `extend` |
+| `current` can only be extended; it is never declared | `namespace: current` without `extend: true` | `namespace` |
+| A host extends `current` once | two files with `namespace: current` and `extend: true` | every file's `namespace`, and each member written by more than one file, at its key in each file |
+| Members are named one by one | a root spread (`...base`), `$extends`, or a pattern key such as `<name>: string` | that declaration |
+| A member is new | `branch: string`, which `current` already has | that member's key; each such member at its own key |
+
+The rules are judged independently, so fixing one never uncovers another.
+An extension refused for its own rule (a built-in member, a pattern key, a
+`$schema` that does not resolve) still counts as an extension of `current`
+with the members it names. For example, with both files below installed,
+the load reports `time` as built in, both `namespace` values, and
+`agent_pid` in both files; `time` is reported only as built in:
+
+```yaml
+# ./schemas/current.yaml          # ./schemas/telemetry.yaml
+kind: namespace-schema            kind: namespace-schema
+namespace: current                namespace: current
+extend: true                      extend: true
+$schema:                          $schema:
+    claudine_pid: number              agent_pid: number
+    agent_pid: number
+    time: string
+```
+
+A member's type may still import a bundled library
+(`owner: person@./library.yaml`); only the list of member names must be
+written out in the file. An extension is versioned like any namespace file:
+it is part of the `catalog_hash`, so editing it without regenerating the
+lifecycle artifact refuses the host as stale.
+
+**Where a member comes from.** The registration keeps each member's
+location (the member's key, block or inline), so the editor can show where
+it was declared. In DMLS, completion and hover offer `current.agent_pid`
+only in the host's documents, and go-to-definition lands on the `agent_pid`
+key of the installed namespace file. Completion, hover, and
+go-to-definition work the same on a read in the body and on one in a
+frontmatter expression: an expression-typed value, a lifecycle or `loop`
+guard (`when`, `while`, `until`), or a `{{ … }}` span in any string value,
+such as `title`, `prompt`, or an `info` action. The value may be quoted,
+plain, or a literal (`|`) or folded (`>-`) block, and when one value holds
+several `{{ … }}` spans, only the span under the cursor answers:
+
+```yaml
+title: >-
+  Run {{ current.claudine_pid }} /
+  {{ current.agent_pid }}    # hover here names agent_pid, not claudine_pid
+```
+
+A host global's member
+(`seq.index`) lands on its key in that global's namespace file, and a bare
+global (`seq`) on the file's `namespace` value. Hover on a built-in member
+such as `current.branch` names
+`darkmatter/schemas/partials/context-variables.yaml`, and go-to-definition
+opens that file only when the document's repository contains it (a checkout
+of this repository). None of this observes a value or starts the host.
 
 ### Expression catalogs
 
@@ -697,7 +875,8 @@ types:
   `HostFunctionCatalog::load` and its facts with
   `HostFunctions::analysis_only_at`, once per installed revision. A catalog
   that does not load, or a function whose facts are incomplete, refuses the
-  whole registration.
+  whole registration. A catalog refused only for incomplete facts still
+  claims its names in the name check below.
 - **Analysis only.** A registered function has a signature and facts but no
   implementation. It is visible only while a document selected for that
   host is analyzed: completion, binding diagnostics, and `md compose`'s
@@ -779,7 +958,7 @@ flowchart TD
     R -- no --> W[dm.host.registration warning]
     R -- yes --> D{same canonical manifest<br/>already loaded?}
     D -- yes --> J[add the entry to that profile]
-    D -- no --> V{format 3, every member and<br/>companion matches its digest?}
+    D -- no --> V{format 3 or 4, every member and<br/>companion matches its digest?}
     V -- no --> W
     V -- yes --> K[classify and prepare every file<br/>from the verified bytes]
     K --> I{every trigger admitted?}
@@ -1115,6 +1294,29 @@ document) keeps them: its documents select `Md`, and no registered layer is
 added. Registration supplies type information only; when the host itself runs
 a document, its own in-process definitions stay authoritative.
 
+A host that only needs its list kinds read, without selecting a host or
+adding a schema layer, attaches them with `ComposeOptions::with_list_hosts`
+instead. It takes a `darkmatter::markdown::lists::ListHosts`, which loads
+the hosts only when `load_data` meets a YAML file whose `kind` might be a
+host list kind, so a document that reads no such file never pays for
+preparing the registration:
+
+```rust
+use std::sync::Arc;
+use darkmatter::markdown::compose::ComposeOptions;
+use darkmatter::markdown::lists::ListHosts;
+
+fn with_my_lists(options: ComposeOptions) -> ComposeOptions {
+    // `my_compiled_hosts()` returns the host's own registration; the first
+    // argument names it in the composition's identity.
+    options.with_list_hosts(ListHosts::deferred("my-host:compiled", || Arc::clone(my_compiled_hosts())))
+}
+```
+
+Claudine attaches its compiled registration this way to every composition,
+so `load_data` of a `kind: sequence` file returns rendered rows inside a
+Claudine run, whatever registration is installed.
+
 ### Whole YAML documents
 
 A whole `.yaml`/`.yml` document whose `kind` a registered host's
@@ -1151,6 +1353,14 @@ A YAML document gets no trigger layer: registered triggers apply only to
 Markdown frontmatter. `RegisteredHosts::yaml_kinds()` is the index, and
 `YamlContract::registered()` names the host, bundle path, and file of the
 definition that judged a document.
+
+In DMLS, that selected registered definition also supplies the host's globals
+and lifecycle views for expression fields. For example, `when:` guards in a
+Claudine `kind: sequence` YAML file complete, hover, and navigate
+`current.claudine_pid` and check incompatible function arguments just as
+Markdown lifecycle guards do. A built-in or local definition that overrides
+the kind supplies no registered host globals. This adds no trigger layer or
+Markdown body processing to YAML documents.
 
 ### A registration compiled into its host
 
@@ -1545,6 +1755,11 @@ flowchart TD
   reading one, in a shared event, the frontmatter, or the body, fails as any
   unavailable global does, with the reason `dm.host.runtime_only`. `md` never
   makes up a value.
+- **Host members of `current`.** A member the host
+  [adds to `current`](#extending-current) is admitted and typed, but `md`
+  cannot observe it: `{{ current.claudine_pid }}` reads as `null` and adds a
+  partial-capture warning. In an `md` document the same reference is an
+  unknown `current` member and fails.
 - **Host functions.** The functions of the host's
   [expression catalogs](#expression-catalogs) are entered for this document
   only, so a call is checked against its signature and its static problems
@@ -1583,7 +1798,8 @@ the one host [selection](#selecting-a-documents-host) chooses for it, and
 every editor feature reads that same choice: schema validation (with the
 registered host's triggers [layered](#layering) in), completion and hover of
 the host's globals, the host's lifecycle stacks (its events, renames, and
-verbs), and the completion, typing, and binding diagnostics of calls to the
+verbs), the host's [members of `current`](#extending-current), and the
+completion, typing, and binding diagnostics of calls to the
 functions of the host's [expression catalogs](#expression-catalogs). No
 feature looks for host catalogs or registrations on its own, so a document
 that selects no host, or another host, is offered none of them.
@@ -1602,6 +1818,26 @@ start:
 ---
 {{ seq.name }}                     # completes and hovers from the relay's catalog
 ```
+
+A format 4 host can declare `markdown-sequence-states` to describe the
+keys reserved for its executable YAML tasks. With Claudine registered,
+`sequence: [{name: draft, shell: null}]` in Markdown flags `shell`
+even though its value is null. Put an action in a YAML task and keep
+the Markdown row's state beside `name`. The editor completes declared
+and observed state fields under `seq`. A lifecycle guard such as
+`err.code == 'composition.markdown_row_action'` exposes that error's
+detail fields, including the optional numeric `err.detail.row`.
+
+For a literal reference such as `sequence: ./rows.yaml`, the editor checks
+the current open buffer or the permitted local file and links the referring
+key to the exact source token. Data selections retain this check, including
+`sequence: './rows.yaml -> list::template(name)'`: the editor observes the
+selected row fields and checks the owner's prompt source without evaluating
+the name expression. A computed row name stays unavailable in diagnostic
+details. Expressions that supply the entire source, shell sources, and files
+whose contents depend on initialization stay unavailable until execution.
+A whole-YAML task that dispatches a `kind: list` file gets
+`composition.list_not_runnable`.
 
 - **Registrations load once per configuration.** DMLS reads the home's and
   the repository's configuration files read-only, the way `md` does, and

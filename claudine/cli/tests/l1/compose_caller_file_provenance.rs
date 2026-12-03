@@ -442,10 +442,10 @@ fn a_sequence_prompt_task_proxy_reads_the_invocation_wide_caller_file() {
         &package.join("cases/original/spec.md"),
         "---\nmarker: caller\n---\n",
     );
-    let sequence = package.join("sequence.md");
+    let sequence = package.join("sequence.yaml");
     write(
         &sequence,
-        "---\nsequence:\n  - name: routed\n    prompt: task-router.md\n---\nSequence.\n",
+        "kind: sequence\nsequence:\n  - name: routed\n    prompt: task-router.md\n",
     );
     write(
         &package.join("task-router.md"),
@@ -491,10 +491,10 @@ fn sequence_task_with_and_cli_file_inputs_keep_distinct_authoring_origins() {
         "---\nmarker: caller\n---\n",
     );
     write(&package.join("task/spec.md"), "---\nmarker: task\n---\n");
-    let sequence = package.join("sequence.md");
+    let sequence = package.join("sequence.yaml");
     write(
         &sequence,
-        "---\nsequence:\n  - name: mixed\n    prompt: prompts/router.md\n    with:\n      task_spec: task/spec.md\n---\nSequence.\n",
+        "kind: sequence\nsequence:\n  - name: mixed\n    prompt: prompts/router.md\n    with:\n      task_spec: task/spec.md\n",
     );
     write(
         &package.join("prompts/router.md"),
@@ -528,7 +528,7 @@ fn sequence_task_with_and_cli_file_inputs_keep_distinct_authoring_origins() {
 }
 
 #[test]
-fn a_sequence_cli_setter_shadows_the_same_named_task_file_param() {
+fn a_task_file_input_shadows_the_same_named_sequence_cli_setter() {
     let fixture = CliProcessFixture::named("caller-file-sequence-cli-winner");
     fixture.initialize_repository();
     fixture.seed_user_config();
@@ -542,10 +542,10 @@ fn a_sequence_cli_setter_shadows_the_same_named_task_file_param() {
         &fixture.cwd().join("cli/spec.md"),
         "---\nmarker: cli\n---\n",
     );
-    let sequence = fixture.cwd().join("sequence.md");
+    let sequence = fixture.cwd().join("sequence.yaml");
     write(
         &sequence,
-        "---\nsequence:\n  - name: consume\n    prompt: router.md\n    with:\n      spec: task/spec.md\n---\nSequence.\n",
+        "kind: sequence\nsequence:\n  - name: consume\n    prompt: router.md\n    with:\n      spec: task/spec.md\n",
     );
     write(
         &fixture.cwd().join("router.md"),
@@ -569,13 +569,13 @@ fn a_sequence_cli_setter_shadows_the_same_named_task_file_param() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&assertion.get_output().stderr));
     let events = std::fs::read_to_string(fixture.cwd().join("events.log")).unwrap();
     assert!(
-        events.contains("winner=cli"),
+        events.contains("winner=task"),
         "events:\n{events}\nstderr:\n{stderr}"
     );
 }
 
 #[test]
-fn a_sequence_runtime_mutation_shadows_the_same_named_task_file_param() {
+fn a_task_file_input_shadows_the_same_named_runtime_write() {
     let fixture = CliProcessFixture::named("caller-file-sequence-runtime-winner");
     fixture.initialize_repository();
     fixture.seed_user_config();
@@ -589,10 +589,10 @@ fn a_sequence_runtime_mutation_shadows_the_same_named_task_file_param() {
         &fixture.cwd().join("runtime/spec.md"),
         "---\nmarker: runtime\n---\n",
     );
-    let sequence = fixture.cwd().join("sequence.md");
+    let sequence = fixture.cwd().join("sequence.yaml");
     write(
         &sequence,
-        "---\nsequence:\n  - name: mutate\n    prompt: mutator.md\n  - name: consume\n    prompt: router.md\n    with:\n      spec: task/spec.md\n---\nSequence.\n",
+        "kind: sequence\nsequence:\n  - name: mutate\n    prompt: mutator.md\n  - name: consume\n    prompt: router.md\n    with:\n      spec: task/spec.md\n",
     );
     write(
         &fixture.cwd().join("mutator.md"),
@@ -615,7 +615,7 @@ fn a_sequence_runtime_mutation_shadows_the_same_named_task_file_param() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&assertion.get_output().stderr));
     let events = std::fs::read_to_string(fixture.cwd().join("events.log")).unwrap();
     assert!(
-        events.contains("winner=runtime"),
+        events.contains("winner=task"),
         "events:\n{events}\nstderr:\n{stderr}"
     );
 }
@@ -631,10 +631,10 @@ fn a_sequence_reserved_overlay_shadows_a_same_named_caller_file_input() {
         &fixture.cwd().join("task/spec.md"),
         "---\nmarker: task\n---\n",
     );
-    let sequence = fixture.cwd().join("sequence.md");
+    let sequence = fixture.cwd().join("sequence.yaml");
     write(
         &sequence,
-        "---\nsequence:\n  - name: consume\n    prompt: router.md\n---\nSequence.\n",
+        "kind: sequence\nsequence:\n  - name: consume\n    prompt: router.md\n",
     );
     write(
         &fixture.cwd().join("router.md"),
@@ -1272,8 +1272,8 @@ mod nested_supplied_file {
             "launch",
             &format!("---\n$schema:\n  author:\n    avatar: file(eager)\n---\n{BODY}"),
         );
-        let sequence = launch.directory.join("sub/sequence.md");
-        write(&sequence, "---\nsequence:\n  - name: step\n    prompt: doc.md\n---\nSequence.\n");
+        let sequence = launch.directory.join("sub/sequence.yaml");
+        write(&sequence, "kind: sequence\nsequence:\n  - name: step\n    prompt: doc.md\n");
         // Escape: a caller's relative file resolves from this launch directory.
         launch
             .fixture

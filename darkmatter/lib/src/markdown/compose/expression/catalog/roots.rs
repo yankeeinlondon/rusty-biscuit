@@ -1,9 +1,11 @@
 //! Descriptors for the reserved expression roots.
 //!
 //! A reserved root is a top-level name no frontmatter key or injected global
-//! may shadow. `current` is the lazy mirror of `ctx` (spec R30–R32): same keys
-//! and value types, observed when a reference is evaluated instead of at
-//! launch. The evaluator resolves it through the request's refresh authority
+//! may shadow. `current` is the lazy counterpart of `ctx` (spec R30–R32): every
+//! `ctx` key with the same value type, observed when a reference is evaluated
+//! instead of at launch. A registered host may add members of its own (its
+//! `current` extension), which have no `ctx` counterpart; those are not part
+//! of this descriptor. The evaluator resolves it through the request's refresh authority
 //! ([`CurrentAuthority`](crate::markdown::compose::CurrentAuthority)); this
 //! catalog is the descriptor projection the roots publish, and enumerating it
 //! observes nothing.
@@ -44,7 +46,9 @@ pub struct ReservedRootDescriptor {
     pub name: &'static str,
     /// When members are observed.
     pub evaluation: RootEvaluation,
-    /// The eager root this one mirrors key for key, if any.
+    /// The eager root whose keys this one shares key for key, if any. A host
+    /// extension can add further members to the lazy root, never to the
+    /// eager one.
     pub mirrors: Option<&'static str>,
     /// The key set and value types.
     pub members: RootMembers,
@@ -91,8 +95,8 @@ const RESERVED_ROOTS: &[ReservedRootDescriptor] = &[
         evaluation: RootEvaluation::Lazy,
         mirrors: Some("ctx"),
         members: RootMembers::ContextVariables,
-        description: "The ctx keys, each observed when referenced. Request-owned identity, \
-            source path, and resolution anchors stay fixed; mutable facts such as the branch refresh.",
+        description: "The ctx keys, each observed when referenced, plus any members the selected \
+            host adds. Request-owned identity, source path, and resolution anchors stay fixed; mutable facts such as the branch refresh.",
     },
     ReservedRootDescriptor {
         name: super::super::LOCAL_ROOT,
@@ -118,9 +122,9 @@ mod tests {
         assert_eq!(names, ["fm", "ctx", "env", "current", "local"]);
     }
 
-    /// A lazy root mirrors an eager root with the identical member set, so
-    /// `current.<key>` exists exactly when `ctx.<key>` does, with no nested
-    /// `current.ctx` or `current.env` shape.
+    /// A lazy root shares an eager root's cataloged member set, so every
+    /// `ctx.<key>` has its `current.<key>`, with no nested `current.ctx` or
+    /// `current.env` shape. Host members are added outside this descriptor.
     #[test]
     fn lazy_roots_mirror_an_eager_root_member_for_member() {
         for root in reserved_root_descriptors() {

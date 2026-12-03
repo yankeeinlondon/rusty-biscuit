@@ -20,7 +20,7 @@ expression: envelope
       "actual_type": null,
       "span": null,
       "iteration_path": [],
-      "hint": "add an executable such as `prompt: ./metadata.md`",
+      "hint": "add an executable that names a document: a compose file (`compose: ./metadata.md`), an inline-compose file (`inline-compose: ./metadata.md`), or a prompt file (`prompt: ./metadata.md`)",
       "trail": [
         {
           "kind": "host",
@@ -93,5 +93,6 @@ expression: envelope
     "errors": 1,
     "warnings": 0,
     "info": 2
-  }
+  },
+  "models": []
 }

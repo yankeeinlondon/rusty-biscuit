@@ -271,11 +271,13 @@ fn recovered_source(source: &str, path: Option<&Path>, plan: &RegionPlan, span: 
         reference_details: None,
         data_location: None,
         grants_needed: None,
+        detail: None,
         schema_default: None,
         related: Vec::new(),
         hint: None,
         notes: Vec::new(),
         trail: crate::findings::Trail::default(),
+        identity: Default::default(),
     };
     RecoveredSource { kind: plan.kind, reference, span, diagnostic }
 }

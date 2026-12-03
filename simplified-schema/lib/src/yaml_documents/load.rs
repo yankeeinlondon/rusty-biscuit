@@ -56,13 +56,8 @@ pub fn load_yaml_document(text: &str, path: &Path) -> Result<LoadedYaml, SchemaE
     let offset = if text.starts_with(BYTE_ORDER_MARK) { BYTE_ORDER_MARK.len_utf8() } else { 0 };
     let body = &text[offset..];
     let value = crate::numeric::load_admitted_yaml(body).map_err(|error| {
-        // Only a second document has no parser location; a duplicate key's
-        // is its mapping's start, so the repeated key is found instead.
-        let duplicate = error.to_string().contains("duplicate entry").then(|| marks::duplicate_key_marks(body)).flatten();
-        let start = duplicate
-            .map(|(_, repeated)| repeated)
-            .or_else(|| error.location().map(|location| location.index()))
-            .or_else(|| marks::second_document_start(body));
+        let duplicate = duplicate_marks(body, &error);
+        let start = load_error_start(body, &error, duplicate);
         let span = start.map(|start| {
             let start = (start + offset).min(text.len());
             start..start
@@ -86,6 +81,49 @@ pub fn load_yaml_document(text: &str, path: &Path) -> Result<LoadedYaml, SchemaE
         load_error(path, message, span)
     })?;
     let positions = PositionMap::deferred(std::sync::Arc::from(body));
+    finish_yaml_document(text, path, value, positions, offset)
+}
+
+/// The byte offset in `body` (text after any byte-order mark) that a load
+/// failure of `body` points at, when one is known: the repeated key of a
+/// duplicate entry, else the parser's own mark, else the start of a second
+/// document. `duplicate` is [`duplicate_marks`] of the same failure.
+pub(crate) fn load_error_start(
+    body: &str, error: &serde_yaml_ng::Error, duplicate: Option<(usize, usize)>,
+) -> Option<usize> {
+    // Only a second document has no parser location; a duplicate key's
+    // is its mapping's start, so the repeated key is found instead.
+    duplicate
+        .map(|(_, repeated)| repeated)
+        .or_else(|| error.location().map(|location| location.index()))
+        .or_else(|| marks::second_document_start(body))
+}
+
+/// The first and repeated key offsets of a duplicate-entry failure of
+/// `body`; `None` for every other failure.
+pub(crate) fn duplicate_marks(body: &str, error: &serde_yaml_ng::Error) -> Option<(usize, usize)> {
+    error.to_string().contains("duplicate entry").then(|| marks::duplicate_key_marks(body)).flatten()
+}
+
+pub(super) fn admit_parsed_yaml(
+    text: &str, path: &Path, value: YamlValue, positions: PositionMap,
+) -> Result<LoadedYaml, SchemaError> {
+    let offset = if text.starts_with(BYTE_ORDER_MARK) { BYTE_ORDER_MARK.len_utf8() } else { 0 };
+    crate::numeric::admit_yaml_numbers(&text[offset..], &value)
+        .map_err(|error| {
+            let span = error.location().map(|at| {
+                let start = (at.index() + offset).min(text.len());
+                start..start
+            });
+            load_error(path, error.to_string(), span)
+        })?;
+    finish_yaml_document(text, path, value, positions, offset)
+}
+
+fn finish_yaml_document(
+    text: &str, path: &Path, value: YamlValue, positions: PositionMap, offset: usize,
+) -> Result<LoadedYaml, SchemaError> {
+    let body = &text[offset..];
     if let Some(pointer) = first_non_string_key(&value, &mut Vec::new()) {
         let span = marks::first_offender_start(body, &value, Offender::NonStringKey)
             .map(|start| start + offset..start + offset);
@@ -178,6 +216,7 @@ pub fn locating_problem(segments: &[String]) -> ValidationProblem {
         offending_properties: Vec::new(),
         file_reference: None,
         caller_file: None,
+        evidence: None,
         default: None,
     }
 }

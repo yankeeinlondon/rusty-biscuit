@@ -54,6 +54,11 @@ pub trait ProviderBehavior: Send + Sync + std::fmt::Debug + 'static {
     ) -> Box<dyn SemanticStreamParser> {
         crate::stream::providers::for_provider(super::Provider::Claude, sink, config)
     }
+
+    /// Where this provider keeps a configured default model, read by
+    /// [`get_default_model`](super::get_default_model). Every provider
+    /// declares one, so a new provider cannot silently have no lookup.
+    fn default_model_spec(&self) -> &'static super::DefaultModelSpec;
 }
 
 /// MCP import / state / injection / export behavior.

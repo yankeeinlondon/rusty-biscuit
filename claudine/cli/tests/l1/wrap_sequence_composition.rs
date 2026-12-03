@@ -460,9 +460,9 @@ fn sequence_live_shell_only_no_agent_runs_headless() {
 
     let sentinel = fixture.cwd().join("shell-ran.flag");
     fs::write(
-        fixture.cwd().join("compose.md"),
+        fixture.cwd().join("compose.yaml"),
         format!(
-            "---\nsequence:\n  - name: stage\n    shell: \": > '{}'\"\n---\nSEQ_BODY_MARKER\n",
+            "kind: sequence\nsequence:\n  - name: stage\n    shell: \": > '{}'\"\n",
             sentinel.display()
         ),
     )
@@ -474,7 +474,7 @@ fn sequence_live_shell_only_no_agent_runs_headless() {
         .command()
         .pipe_stdin(&stdin_file)
         .unwrap()
-        .args(["sequence", "compose.md", "--yolo"])
+        .args(["sequence", "compose.yaml", "--yolo"])
         .output()
         .unwrap();
 

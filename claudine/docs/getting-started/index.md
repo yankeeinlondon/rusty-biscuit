@@ -787,14 +787,29 @@ start:
 
 ## Orchestration
 
-Run ordered work with `claudine sequence workflow.md`. Each task may run a
-prompt, shell command, side effect, nested sequence, or concurrent group:
+Use a Markdown sequence to run the same prompt for each state.
+
+```markdown
+---
+sequence: [api, cli]
+---
+Review the {{ seq.name }} changes.
+```
+
+Save that as `review.md` and run it with `claudine sequence review.md`. You
+can also use `sequence: ./areas.yaml` if the file is a
+[Darkmatter list document](darkmatter/docs/topics/list-documents.md).
+
+Use an executable YAML sequence to combine different tasks. Save the
+following as `workflow.yaml` and run `claudine sequence workflow.yaml`.
 
 ```yaml
----
+kind: sequence
 sequence:
   - name: inspect
     shell: git status --short
+  - name: review
+    prompt: ./review.md
   - name: checks
     group:
       name: checks
@@ -805,7 +820,6 @@ sequence:
           shell: just test
 finalize:
   - info: Workflow settled
----
 ```
 
 Groups run concurrently and default to `fail_fast: true`: an unhandled leg
@@ -827,7 +841,7 @@ task and previews each prompt without running anything: no `shell:` or
 `side_effect:` task, `$( … )` expansion, `::shell` line, lifecycle event, or
 provider. See
 [Sequences](../topics/flow-control/sequences.md) for the complete grammar and
-[the executable example](../examples/sequence-containers.md) for nesting.
+[the executable example](claudine/docs/examples/sequence-containers.yaml) for nesting.
 
 ## Communication
 

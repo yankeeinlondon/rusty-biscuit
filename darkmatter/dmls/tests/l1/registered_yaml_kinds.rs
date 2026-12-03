@@ -12,7 +12,7 @@ use crate::common::LspWorkspace;
 use crate::host_fixtures::{Bundle, MANIFEST_NAME, RUN_NAMESPACE, lifecycle_artifact_for};
 use crate::host_registration_watches::{CHANGED, report, start};
 use crate::registered_host_views::{repository, write};
-use crate::union_item_editor::open_text;
+use crate::union_item_editor::{open_text, request};
 
 /// A registered definition of `kind: roster`.
 pub(crate) const ROSTER: &str = "kind: yaml-schema\n$schema:\n    kind: literal(roster; required)\n    platforms: string[](required)\n";
@@ -73,5 +73,49 @@ fn a_registered_kind_judges_the_document_and_a_competing_definition_refuses_it_u
     let found = errors(&diagnostics);
     assert_eq!(found.len(), 1, "{diagnostics:#?}");
     assert_eq!(found[0]["range"]["start"]["line"], 1, "{diagnostics:#?}");
+    fixture.shutdown();
+}
+
+/// A registered `kind: team` definition whose `platform` object is used
+/// once and whose `contact` object is used twice.
+const TEAM_DEFINITION: &str = "\
+kind: yaml-schema
+types:
+    platform:
+        name: string(required) -> the platform's name
+    contact:
+        email: string -> where to write
+$schema:
+    kind: literal(team; required)
+    platform: platform(required) -> the supported platform
+    lead: contact -> who leads
+    deputy: contact
+";
+
+/// The registered definition's single-use object hovers inline, as it did
+/// before every named object was stored, while the shared one keeps its
+/// name.
+#[test]
+fn a_registered_kinds_single_use_object_hovers_inline() {
+    let workspace = LspWorkspace::new();
+    let root = workspace.path();
+    repository(root, &[".acme"]);
+    bundle("acme", TEAM_DEFINITION).write_to(&root.join("home/.acme"));
+    let mut fixture = start(&workspace);
+
+    let text = "kind: team\nplatform:\n    name: slack\nlead:\n    email: a@b.c\n";
+    let (document, diagnostics) = open_text(&mut fixture, &workspace, "notes/team.yaml", text);
+    assert!(errors(&diagnostics).is_empty(), "{diagnostics:#?}");
+    let hover = |fixture: &mut _, needle: &str| {
+        let hover = request(fixture, "textDocument/hover", &document, text.find(needle).unwrap() + 1);
+        hover["contents"]["value"].as_str().unwrap_or_else(|| panic!("no hover at {needle}: {hover}")).to_string()
+    };
+    assert_eq!(
+        hover(&mut fixture, "platform:"),
+        "**`platform`**\n\nType: **object**\n\nRequired\n\n\n\nthe supported platform",
+        "the single use is presented as written"
+    );
+    let lead = hover(&mut fixture, "lead:");
+    assert!(lead.contains("contact"), "the shared type keeps its name: {lead}");
     fixture.shutdown();
 }

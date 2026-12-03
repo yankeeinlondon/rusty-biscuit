@@ -464,6 +464,9 @@ pub(crate) fn route_stabilized_failure(
     guard: &mut LifecycleRunGuard<'_>,
     document: &StagedDocument<'_>,
     error: CompositionError,
+    // Keys layered over the document beyond its caller layers (a
+    // `proxy.with` overlay), whose lines no excerpt shows.
+    overlaid: &std::collections::BTreeSet<String>,
 ) -> CompositionError {
     if cancel_staged_before_start(guard, document) {
         return error;
@@ -483,7 +486,9 @@ pub(crate) fn route_stabilized_failure(
                 std::io::stderr().is_terminal() || std::env::var_os("FORCE_COLOR").is_some();
             let text = std::fs::read_to_string(&document.bootstrap.resolved_path)
                 .unwrap_or_default();
-            error.enrich_frontmatter_text(&text, stderr_is_tty)
+            let mut supplied = document.bootstrap.input_layers.supplied_keys();
+            supplied.extend(overlaid.iter().cloned());
+            error.enrich_supplied_frontmatter(&text, &supplied, stderr_is_tty)
         }
     }
 }

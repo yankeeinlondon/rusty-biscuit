@@ -83,7 +83,7 @@ fn each_group_records_its_authoring_document_and_its_own_file() {
     for (index, group) in groups(&fixture).into_iter().enumerate() {
         let names: Vec<String> = group.sources.iter()
             .map(|path| path.file_name().unwrap().to_string_lossy().into_owned()).collect();
-        assert_eq!(names, vec!["seq.md".to_string(), format!("g{index}.yaml")], "group {index}");
+        assert_eq!(names, vec!["seq.yaml".to_string(), format!("g{index}.yaml")], "group {index}");
         assert!(fixture.graph.sources_unchanged(&group.sources), "group {index}'s files are as audited");
     }
 }

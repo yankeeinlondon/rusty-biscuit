@@ -279,10 +279,10 @@ fn cygwin_registry_roots() -> Vec<PathBuf> {
             let Ok(key) = RegKey::predef(hive).open_subkey_with_flags(r"SOFTWARE\Cygwin\setup", KEY_READ | view) else {
                 continue;
             };
-            if let Ok(root) = key.get_value::<String, _>("rootdir") {
-                if !root.is_empty() {
-                    roots.push(PathBuf::from(root));
-                }
+            if let Ok(root) = key.get_value::<String, _>("rootdir")
+                && !root.is_empty()
+            {
+                roots.push(PathBuf::from(root));
             }
         }
     }

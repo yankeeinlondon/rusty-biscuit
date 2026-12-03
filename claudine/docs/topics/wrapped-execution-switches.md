@@ -30,4 +30,6 @@ When a launch needs a provider overlay (`--repo`, Codex/Gemini `--mcp`, or Codex
 ### PID Distinction
 
 - **`CLAUDINE_PID`** — Claudine's own process ID, available to the provider environment before spawn.
-- **`AGENT_PID`** — The immediate child PID returned by the spawn operation. This is **not** injected into the provider environment; it is only available to Claudine-controlled contexts (logs, reports, hooks) after a successful spawn.
+- **`agent_pid`** — The immediate child PID returned by the spawn operation. There is no `AGENT_PID` variable: the value is **not** injected into the provider environment, and is only available to Claudine-controlled contexts after a successful spawn, as the `agent_pid` field of log and report records (see [Traces and Logging](./traces-and-logging.md#pid-fields-in-jsonl-logs)).
+
+A composition document's expressions read neither variable. They use `current.claudine_pid` (always the running Claudine process, whatever `CLAUDINE_PID` says) and `current.agent_pid` (the current attempt's provider, or `null` before it starts); see [Context Variables — Process IDs in `current`](./state-management/context-variables.md#process-ids-in-current).

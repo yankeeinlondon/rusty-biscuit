@@ -435,7 +435,7 @@ on disk:
 - the baseline is not prepared at run time: it is loaded, already resolved
   and lowered to JSON Schema, from Darkmatter's
   [shipped artifact](#the-shipped-artifact) and shared by every caller;
-- a structured type the baseline uses at two or more sites is
+- every structured type the baseline reaches, even from one site, is
   [stored once](../../../../simplified-schema/docs/topics/language/objects-and-named-types.md#shared-named-types) under the lowered schema's root
   `$defs`. When a document schema or trigger payload is merged over the
   baseline, those definitions join the merged root, with
@@ -464,7 +464,7 @@ of preparing the text. It holds:
 | the global catalog, `fm` included | `GlobalCatalog::darkmatter()` and the runtime baseline |
 | the baseline lowered to JSON Schema with its [validator-cache digest](#validator-cache), and its definition-free form | `darkmatter_base_json_schema()`, `darkmatter_base_schema()`, and every `with_darkmatter_baseline_json_schema()` |
 | the named types of each schema partial under `schemas/partials/` (not the callable catalogs `functions.yaml` and `mutations.yaml`) | `Name@darkmatter:<stem>` references |
-| the YAML document-kind definitions (Simplified Schema's `schema.yaml`, `yaml-schema.yaml`, and `schema-trigger.yaml`), prepared with Darkmatter's shipped sources | `shipped_kind_registry()`, and the shipped definitions `kind_host()` seeds every kind registry with |
+| the YAML document-kind definitions (Simplified Schema's `ENVELOPE_DEFINITIONS`, then Darkmatter's own `list.yaml`), prepared with Darkmatter's shipped sources | `shipped_kind_registry()`, and the shipped definitions `kind_host()` seeds every kind registry with |
 | the expression-function catalog (`functions.yaml`, with its file-form examples) | `expression_function_catalog()` |
 | the side-effect catalog (`mutations.yaml`) | `effect_function_catalog()` |
 
@@ -478,8 +478,10 @@ way, only startup is slower.
 Each entry is decoded only when something first reads it, so a process pays
 for what it uses: composing a plain document decodes the catalog and the
 baseline, not the function catalog or the named types. An entry whose
-stored data turns out to be damaged when it is first read is refused on its
-own, and only that item is prepared from its text. The baseline check (the baseline must be a
+stored data turns out to be damaged when it is first read is refused, and so
+is any entry built on it: the baseline is typed by the catalog, so a damaged
+catalog makes both prepare from their text. Entries that do not read the
+damaged one are still used. The baseline check (the baseline must be a
 simple object schema) runs when the artifact is generated; a baseline from a
 refused artifact is checked again when it is attached.
 
@@ -1151,7 +1153,7 @@ let schemas = DarkmatterSchemas::new(context).with_kind_registry(registry);
 | `YamlValidation` | `route` (`Route::Kind(kind)`, `Route::RootSchema`, or `Route::Configuration`), `report` (a `ValidationReport`), `definition` (what validated it: a definition file's path, `built-in <path>` for a shipped definition, the `$schema` reference, or the text "the inline `$schema`"), and `byte_range(&problem)`, the byte range of a problem's token in the validated text. |
 | `KindRegistry` | The kinds one context can select (in `simplified_schema::yaml_documents`). `from_filesystem(context, scope, host)` reads the schema roots from disk; `build(context, source, scope, host)` reads them through a `SchemaRootSource`, so an editor can supply unsaved buffers, also in a root whose folder does not exist yet (`absent_root_files`; run it inside `simplified_schema::resolve::buffers::with` for definitions' imports to read them too); `shipped_from(definitions)` holds the given shipped definitions alone, and Darkmatter's `shipped_kind_registry()` is that registry over its own, built once per process. `claim(kind)` and `claims()` read it; `incomplete()` and `root_failures()` list what it could not read; `dependencies()` and `searched_locations()` say which files and folders to watch before reusing it. |
 | `KindHost` | What a host hands every registry it builds: its `ShippedSources` (so a definition's `Name@darkmatter:<stem>` import resolves) and its prepared shipped definitions. Darkmatter's is `kind_host()`, whose definitions come from its [shipped artifact](#the-shipped-artifact). |
-| `LoadedYamlDocument` | A document `load(text, path)` admitted (in `simplified_schema::yaml_documents`), for `validate_loaded_yaml_document`; `validate_yaml_document` is the two in one. `declaration_key()` hashes its `kind` and root `$schema`, the parts a contract is prepared from. |
+| `LoadedYamlDocument` | A document admitted with `load(text, path)` or `admit_parsed` (in `simplified_schema::yaml_documents`), for `validate_loaded_yaml_document`; `validate_yaml_document` is the two in one. `declaration_key()` hashes its `kind` and root `$schema`, the parts a contract is prepared from. |
 | `YamlContract` | The selected schema, resolved and compiled: `prepare_yaml_contract(&document)` (`None` when no schema is selected). `validate(&document)` judges any text of the document with the same `declaration_key()`, without resolving or compiling again; it is passive unless `checks_read_files()` (a `schema` or `yaml-schema` document's checks resolve its own imports). `validate_loaded_yaml_document` is the two in one. A caller that knows a document is a configuration file prepares its contract with `prepare_configuration_contract(resolved, definition, path)` instead (`Route::Configuration`): `resolved` is a configuration type from `config::schema::resolve_host_config_type(source, path, name)`, no `kind` or `$schema` is consulted, and an empty document is judged as an empty mapping. DMLS does this for the [configuration files](./dmls-schema-support.md#configuration-files). |
 | `RegistryScope` | In `simplified_schema::yaml_documents`. `WithRoots` (shipped definitions plus the schema roots) or `ShippedOnly`. `for_context` chooses `WithRoots` inside a repository and `ShippedOnly` outside one, as `md` does. |
 | `Claim`, `DefinitionSource`, `Incomplete` | In `simplified_schema::yaml_documents`: a kind's claim (`Healthy`, `Duplicate`, `Reserved`), where a definition came from (`Shipped(path)` or `File(path)`), and a failure that leaves the registry unable to rule a kind out. |
@@ -1239,6 +1241,13 @@ md schema validate schemas/roster.yaml data/platforms.yaml
 - **Kind checks.** A problem from the checks Darkmatter's own kinds carry
   beyond their definitions (for example a category used in `types` that
   `categories` does not declare) has `"kind": "kind_check"` in JSON.
+- **List checks.** A [list document](../list-documents.md) (`kind: list`,
+  or a registered host's list kind) also gets the structural list checks,
+  without rendering it: each finding is reported under its `dm.list.*`
+  code at the token it is about, and in JSON carries that `code` and its
+  `detail`. The definition's own problem at the same pointer is not
+  repeated. See
+  [Checking a list without rendering it](../list-documents.md#checking-a-list-without-rendering-it).
 
 ```text
 $ md schema validate service.yaml
@@ -1412,7 +1421,7 @@ The `layers` object says which schema layers judged the document, so a consumer 
 
 The terminal output names the same layers; see [Behavior Without `$schema`](#behavior-without-schema).
 
-A file that could not be judged has a record with an `error` key (`"file_reference"`, `"frontmatter_parse"`, `"yaml_parse"`, `"schema"`, or `"slots"`), a `message`, and an empty `problems` array; a `slots` record (a [schema template](./schema-slots.md) whose slots did not resolve for the run) also has the slots' own records in `diagnostics` and, for a read nobody approved, the `grants_needed` that would allow it; a `yaml_parse` record also has the failure's `line` and `column`, a `schema` record for a registered host whose matched triggers conflict has `code` `dm.host.trigger_conflict` and `related`, the two trigger files (see [When two triggers declare one property](../host-registration.md#when-two-triggers-declare-one-property)), a `schema` record for a callable catalog that fails the catalog reader has `code` `dm.schema.callable_catalog`, the failing declaration's `line`, `column` (in characters), and byte `span`, and `related`, one `{"message", "file", "line", "column", "span"}` object for each other location the failure involves (a built-in function's declaration names `darkmatter/schemas/partials/functions.yaml`, with coordinates from the embedded catalog and a local file path when the checkout source matches), and a `file_reference` record has the [`failure` class](../../errors/file-reference-failures.md). A baseline that could not be loaded leaves `files` empty and reports a `dm.schema.baseline` entry in `diagnostics`. A YAML file's problem from one of its kind's own checks has `kind` `"kind_check"` (see [YAML Documents on the Command Line](#yaml-documents-on-the-command-line)).
+A file that could not be judged has a record with an `error` key (`"file_reference"`, `"frontmatter_parse"`, `"yaml_parse"`, `"schema"`, or `"slots"`), a `message`, and an empty `problems` array; a `slots` record (a [schema template](./schema-slots.md) whose slots did not resolve for the run) also has the slots' own records in `diagnostics` and, for a read nobody approved, the `grants_needed` that would allow it; a `yaml_parse` record also has the failure's `line` and `column`, a `schema` record for a registered host whose matched triggers conflict has `code` `dm.host.trigger_conflict` and `related`, the two trigger files (see [When two triggers declare one property](../host-registration.md#when-two-triggers-declare-one-property)), a `schema` record for a callable catalog that fails the catalog reader has `code` `dm.schema.callable_catalog`, the failing declaration's `line`, `column` (in characters), and byte `span`, and `related`, one `{"message", "file", "line", "column", "span"}` object for each other location the failure involves (a built-in function's declaration names `darkmatter/schemas/partials/functions.yaml`, with coordinates from the embedded catalog and a local file path when the checkout source matches), and a `file_reference` record has the [`failure` class](../../errors/file-reference-failures.md). A baseline that could not be loaded leaves `files` empty and reports a `dm.schema.baseline` entry in `diagnostics`. A YAML file's problem from one of its kind's own checks has `kind` `"kind_check"` (see [YAML Documents on the Command Line](#yaml-documents-on-the-command-line)). A list document's structural finding also has `code` (`dm.list.*`) and `detail` (the record a `load_data` failure carries in `err.detail`), and its `path` is the finding's own pointer, so a missing value's `path` is that value's (`/list`), while its `line` and `column` still point at the mapping that lacks it.
 
 ### Problem Locations
 
@@ -1739,7 +1748,7 @@ From `darkmatter::markdown::schemas`:
 Detection is passive: it derives the supplied context to each document and never discovers a repository. A reference that does not resolve is a `string`, and so is every value when that derivation is invalid, so pass a context that admits the document: the request's for a document inside its tree, otherwise the one prepared for that document (in another repository, in none, or opened through another spelling of its path). `md schema detect` passes each argument's document context.
 - `schema_to_yaml(&SchemaRoot)` — serialize a schema back to SimplifiedSchema YAML (used by `md schema detect --output yaml`).
 - `darkmatter_base_schema()` — the Darkmatter base frontmatter schema (the global catalog's `fm`, authored in `schemas/partials/fm.yaml` and compiled in with the schemas it imports; see [The Built-in Baseline](#the-built-in-baseline)) as a `SchemaRoot` with no definition table: every acyclic type is expanded at each use.
-- `darkmatter_base_json_schema()` — the same base schema compiled to an independently owned Draft 2020-12 JSON Schema value, each repeated structured type stored once under its root `$defs`.
+- `darkmatter_base_json_schema()` — the same base schema compiled to an independently owned Draft 2020-12 JSON Schema value, each structured type it reaches stored once under its root `$defs`.
 - `GlobalCatalog::baseline()` — a catalog's `fm` as a `SchemaRoot` with the definition table its references point into; lower the pair with `to_json_schema_with_definitions`.
 - `darkmatter_base_json_schema_ref()` — a read-only borrow of the process-cached JSON Schema, avoiding a deep clone.
 

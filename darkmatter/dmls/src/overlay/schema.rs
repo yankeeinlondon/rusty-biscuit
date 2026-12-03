@@ -956,14 +956,15 @@ fn alternatives<'a>(definition: &'a PropertyDef, definitions: &'a dyn Definition
 /// so diagnostics never re-parse).
 #[derive(Clone)]
 pub struct SchemaBundle {
-    /// The layered effective schema (base + extensions + matching trigger
-    /// payloads + document `$schema`).
+    /// The document kind's contract, or the layered Markdown schema.
     pub effective: EffectiveSchema,
     /// Non-fatal findings discovered while resolving referenced schemas.
     pub advisories: Vec<SchemaAdvisory>,
-    /// The document's frontmatter as JSON, with the `$schema` control key
-    /// stripped (it is not document data).
+    /// The document's frontmatter as JSON. On the ordinary Markdown route,
+    /// `$schema` is a control key and is stripped.
     pub frontmatter_json: Value,
+    /// Whether the kind's schema validates the frontmatter as data.
+    pub(crate) standalone_kind: bool,
     /// The SimplifiedSchema shapes of the matched extension baselines.
     ///
     /// `effective.simplified` carries only the document's own `$schema`, and
@@ -992,6 +993,23 @@ pub struct SchemaBundle {
     /// Whether a layer of the effective schema is a template whose slots
     /// were resolved (served from the slot worker's pinned snapshot).
     pub templated: bool,
+    /// The same document assembled under the editor's compatibility
+    /// projection, which stores only named types used at two or more
+    /// authored sites: what hover presents
+    /// ([`DocumentOverlay::presentation`](super::DocumentOverlay::presentation)).
+    /// Completion labels, validation, and diagnostics read this bundle;
+    /// completion's type details read the projection. `None` when
+    /// this bundle stores no definition (the projection would equal it) or
+    /// the projection failed.
+    pub presentation: Option<Arc<SchemaBundle>>,
+}
+
+impl SchemaBundle {
+    /// Whether any layer stores a definition, so the compatibility
+    /// projection of the same inputs can differ from this bundle.
+    pub(crate) fn stores_definitions(&self) -> bool {
+        !self.effective.layered_definitions().is_empty() || !self.extension_definitions.is_empty()
+    }
 }
 
 /// How [`assemble`] treats a template layer.
@@ -1032,7 +1050,8 @@ impl DefinitionLookup for NoDefinitions {
 /// Why [`assemble`] produced no bundle.
 #[derive(Debug)]
 pub(crate) struct AssemblyError {
-    pub(crate) error: SchemaError,
+    /// The cause shares the representation used by the overlay and slot cache.
+    pub(crate) error: Arc<SchemaError>,
     /// The document layer of a schema whose slots are unresolved
     /// ([`SchemaError::UnresolvedSlots`]), which types expression sites
     /// until a snapshot is served; `None` for every other failure and for a
@@ -1042,7 +1061,7 @@ pub(crate) struct AssemblyError {
 
 impl From<SchemaError> for AssemblyError {
     fn from(error: SchemaError) -> Self {
-        Self { error, template: None }
+        Self { error: Arc::new(error), template: None }
     }
 }
 
@@ -1071,15 +1090,34 @@ pub(crate) fn assemble(
     file_context: &FileResolutionContext,
     slots: SlotUse<'_>,
 ) -> Result<Option<SchemaBundle>, AssemblyError> {
-    let combined =
-        ValidationStage::Resolve.time(|| combined_baseline(doc_path, config, workspace_roots, file_context))?;
-
     let md: Markdown = document_text.into();
     let md = md.with_source(ComposeSource::File(doc_path.to_path_buf()));
     if md.frontmatter().as_map().is_empty() && md.frontmatter().raw_source().is_none() {
         return Ok(None);
     }
 
+    let schemas = DarkmatterSchemas::new(file_context.clone());
+    let schemas = match registered_hosts {
+        Some(hosts) => schemas.with_registered_hosts(Arc::clone(hosts)),
+        None => schemas,
+    };
+    if let Some(effective) = schemas.prepare_registered_frontmatter_kind(&md)? {
+        return Ok(Some(SchemaBundle {
+            advisories: effective.advisories().to_vec(),
+            effective,
+            frontmatter_json: Value::Object(md.frontmatter().as_map().iter()
+                .map(|(key, value)| (key.clone(), value.clone())).collect()),
+            standalone_kind: true,
+            extension_shapes: Vec::new(),
+            extension_dependencies: Vec::new(),
+            extension_definitions: Vec::new(),
+            templated: false,
+            presentation: None,
+        }));
+    }
+
+    let combined =
+        ValidationStage::Resolve.time(|| combined_baseline(doc_path, config, workspace_roots, file_context))?;
     let CombinedBaseline {
         baseline,
         extension_shapes,
@@ -1089,18 +1127,12 @@ pub(crate) fn assemble(
     // File values and `$schema` references resolve through the document's
     // repository context, as `md compose` from the repository root resolves
     // them.
-    let schemas = DarkmatterSchemas::new(file_context.clone());
     let mut schemas = ValidationStage::Resolve.time(|| match baseline {
         Some(baseline) => schemas.with_baseline_json_schema(baseline),
         None => schemas.with_darkmatter_baseline_json_schema(),
     })?;
     if let Some(registry) = trigger_registry {
         schemas = schemas.with_trigger_registry(registry);
-    }
-    // The registered host that identifies the document layers its triggers
-    // over the baseline and under the schema roots' triggers.
-    if let Some(hosts) = registered_hosts {
-        schemas = schemas.with_registered_hosts(Arc::clone(hosts));
     }
     schemas = match slots {
         SlotUse::None => schemas,
@@ -1112,7 +1144,7 @@ pub(crate) fn assemble(
         SiteSchema::Effective(effective) => effective,
         SiteSchema::Template { template, unresolved } => {
             return Err(AssemblyError {
-                error: SchemaError::UnresolvedSlots(unresolved),
+                error: Arc::new(SchemaError::UnresolvedSlots(unresolved)),
                 template: template.map(Arc::new),
             });
         }
@@ -1122,11 +1154,13 @@ pub(crate) fn assemble(
             advisories: effective.advisories().to_vec(),
             effective,
             frontmatter_json: frontmatter_json(&md),
+            standalone_kind: false,
             extension_shapes,
             extension_dependencies: dependencies,
             extension_definitions,
             // Only a served snapshot can make a template assemble.
             templated: !matches!(slots, SlotUse::None) && !schemas.pending_templates_for(&md).is_empty(),
+            presentation: None,
         })),
         None => Ok(None),
     }
@@ -1284,6 +1318,11 @@ fn frontmatter_json(md: &Markdown) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assembly_error_fits_the_result_size_budget() {
+        assert!(std::mem::size_of::<AssemblyError>() <= 136);
+    }
 
     fn config_with_extension(globs: &[&str], path: &str) -> DmlsConfig {
         let mut config = DmlsConfig::default();

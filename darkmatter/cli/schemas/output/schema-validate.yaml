@@ -32,6 +32,8 @@ types:
         description: string
         default: applied-default -> the schema default that supplied the value, whose line and column are then null; absent for an authored value
         hint: string -> the next step that fixes the problem, e.g. a removed key's replacement or the declared keys an unknown key could be; absent when the schema proves none
+        code: string -> a list document's structural finding, its dm.list.* code, e.g. dm.list.invalid_row; absent for a schema problem
+        detail: object -> with code, the finding's typed detail (source, property, and the code's own fields such as row, key, and reason)
     applied-default:
         path: string(required) -> dotted property path from the document root
         value: unknown -> the default the property stands in for

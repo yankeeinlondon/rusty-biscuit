@@ -7,10 +7,11 @@ last_updated: 2026-11-06
 <img src="../assets/darkmatter.png" style="width: 250px" />
 
 - [Compose](./docs/topics/what-is-composition.md) documents together dynamically
-    - Export readable Markdown with portable file links; see [compose output](./docs/cli/compose.md)
+    - Export readable Markdown with portable file links and locate [composition warnings and errors](./docs/errors/composition-problems.md)
     - List documents with [`::file-links`](./docs/inline/file-links.md), using directory context labels and terminal-aware icons
 - Transform expression collections with [inline callbacks](./docs/topics/darkmatter-expressions.md#inline-collection-callbacks), such as `map(people, p => p.name)` and `filter(people, p -> p.active)`
 - [Load data files](./docs/topics/loading-data.md) (YAML, JSON, JSON Lines, CSV, TSV, TOML, JSON5) into an expression, checked against a type in the call (`load_data("hosts.csv", "{ name: string, port: number }[]")`) or by the schema of the frontmatter property that receives it (`hosts: "{{ load_data('hosts.csv') }}"`)
+    - Write rosters as [list documents](./docs/topics/list-documents.md) (`kind: list`): `load_data` returns their rows with template defaults, generated IDs, and per-row `$state` checks applied
 - Render to [multiple output formats](./docs/topics/output-formats.md)
     - Render [focused terminal code excerpts](./docs/topics/code-blocks.md) with source line numbers and gap markers in one panel
 - Run [lifecycle events](./docs/topics/lifecycle/index.md) (`initialize`, `composed`, `failed`, `cancelled`, `finalize`) from a document's frontmatter around `md compose`, including an [`edit`](./docs/topics/lifecycle/index.md#editing-a-file-edit) action that pauses the run while you write a file in your editor
@@ -18,18 +19,24 @@ last_updated: 2026-11-06
 - [Shell approval](./docs/inline/preflight-checks.md) supports exact commands and
   reusable typed shapes such as `template ls {{ string }}/build`. Shape-approved
   commands validate each value and pass its containing word as one argument
-  directly to the program; missing values stop composition.
+  directly to the program; missing values stop composition. Section targets
+  must be known before approval.
 - YAML frontmatter rejects duplicate keys at every mapping depth; explicit
   document merges continue to use their selected conflict strategy
 - [Frontmatter](./docs/topics/frontmatter.md) keeps the key order you wrote at
   every depth, through edits, merges, and [transclusion](./docs/topics/frontmatter-recursion.md);
   the semantic `md hash` ignores key order
+- Keep selected frontmatter local with `isolated`. For example,
+  `audience: string(isolated)` lets a parent retain its own audience
+  when it [includes a child document](./docs/transclusion/fm-transclusion.md#which-values-an-included-document-inherits).
 - Validate frontmatter against a [schema](./docs/topics/schemas/definition.md); each problem points at the [offending YAML node](./docs/topics/schemas/definition.md#problem-locations), however deeply nested, as a line and column in the complete file:
 
   ```text
   - ✗ the document plan.md failed schema validation:
       - start/0/then/1 Additional properties are not allowed ('sya' was unexpected) (at line 5, column 9)
   ```
+
+  Spelling hints use the authored object's available fields. See [Schema validation](./docs/cli/schema.md).
 
   Schemas are written in the compact [SimplifiedSchema](../simplified-schema/docs/topics/language/types.md#types) grammar. Its types cover text (`string`, `email`, `url`, dates and times), numbers and booleans, files, `enum` and `literal` values, objects, tuples, and unions (`string | number`), content formats (`yaml`, `json`, `expression`, and `shell` for a shell command that is never run), `alphanumeric` for ASCII identifiers with options such as `allow-dashes`, and `unknown` (alias `any`) and `null` for values that may be anything or must be absent. `md schema about` prints the full vocabulary.
 
@@ -40,11 +47,13 @@ last_updated: 2026-11-06
 - Validate whole `.yaml`/`.yml` documents too: a document is judged by the `kind: yaml-schema` definition that claims its `kind` (including `kind: expression-schema` and `kind: mutation-schema` callable catalogs, which share Darkmatter's catalog checks), or else by its root `$schema`, with `md schema validate` and in the editor. Expression catalog keys must work as call names. Overload sequences support YAML anchors and aliases, and conflicts report both declarations. See [YAML documents](./docs/topics/schemas/definition.md#yaml-documents)
 
 - One set of [policy verbs](./docs/cli/policy.md) on every command: `--allow <id|all>` to recover from a known problem, `--deny <id|all>` to make diagnostics blocking (for example `md compose doc.md --deny all` in CI), and `--disable <id>` to turn a feature off
+- Recover a missing inclusion with `md compose doc.md --allow missing-transclusions`. The report keeps one finding per inclusion. [Compose reporting](./docs/cli/compose.md#reporting)
+- An empty composed document warns and suggests where to supply text. [Empty body diagnostics](./docs/errors/composition-problems.md#an-empty-body-warns)
 - One [`--output` and `--width`](./docs/cli/output-and-width.md) on every command: print for a person (`terminal`, `plain`, `markdown`, `markdown-plus`, `html`) or as [data](./docs/cli/data-contracts.md) (`json`, `json5`, `yaml`, `toml`). For example, `md compose --output json` prints one value with the outcome, every diagnostic (with the same codes and positions the editor shows), and the composed document
 
 - Keep file-read, shell, and network [permissions](./docs/topics/permissions.md) in one [configuration file](./docs/topics/configuration.md); `md init` writes `~/.darkmatter.yaml` with every default ([`md init`](./docs/cli/init.md))
 - Report on [differences/changes](./docs/topics/delta.md), TOC, graph dependencies, and more
-- Provides shell auto-completions in the terminal (bash, elvish, fish, powershell, zsh) and the [DMLS language server](./dmls/README.md) in an editor.
+- Provides shell auto-completions in the terminal (bash, elvish, fish, powershell, zsh) and the [DMLS language server](./dmls/README.md) in an editor, with [schema validation for Markdown and registered data documents](./docs/topics/schemas/dmls-schema-support.md).
 
 ## Packages
 
@@ -97,11 +106,12 @@ host OS input and take focus.
     - [What is Composition?](./docs/topics/what-is-composition.md)
     - [Transclusion](./docs/topics/transclusion.md)
     - [Loading Data](./docs/topics/loading-data.md) — `load_data(file, as?, options?)`: formats, optional contracts and destination typing, read options (format, delimiter, CSV column names), CSV rows, optional files, and failures that point into the data file
+    - [List Documents](./docs/topics/list-documents.md) — `kind: list` files whose rows `load_data` renders: templates, generated fields, caller requirements, host list kinds, and typed `dm.list.*` failures
     - [Frontmatter](./docs/topics/frontmatter.md) and [Frontmatter and Recursion](./docs/topics/frontmatter-recursion.md) — parsing, key order, merges, and what a transcluded child inherits
     - [Editing Plain YAML Files](./docs/topics/yaml-editing.md) — the library's in-place, comment-preserving edits of a whole `.yaml` file
     - [Configuration Files](./docs/topics/configuration.md) — `~/.darkmatter.yaml` and the repository's `.darkmatter.yaml`: settings, schema defaults, and loading a `ConfigSnapshot`
     - [Permissions](./docs/topics/permissions.md) — the `file-read`, `shell-commands`, and `network` policies, how the user and repository scopes combine, and current-run approvals
-    - [Host Registration](./docs/topics/host-registration.md) — how a host such as Claudine publishes a digest-checked format 3 `darkmatter-host` bundle (triggers, namespaces, expression catalogs with derived `.facts.json` companions, and its lifecycle artifact) so `md` and DMLS can type its documents and merge compatible trigger rules, including narrower list item types
+    - [Host Registration](./docs/topics/host-registration.md) — how a host such as Claudine publishes a digest-checked format 3 or 4 `darkmatter-host` bundle (triggers, namespaces, expression catalogs with derived `.facts.json` companions, and its lifecycle artifact) so `md` and DMLS can type its documents, render its list kinds, and merge compatible trigger rules, including narrower list item types
     - [Writing Configuration Files Safely](./docs/topics/config-writes.md) — locked, validated, atomic configuration saves shared by every writer, and the receipts that let a migration finish its cleanup
     - [Lifecycle Events](./docs/topics/lifecycle/index.md) and [Lifecycle Error Handling](./docs/topics/lifecycle/error-handling.md) — the frontmatter stacks `md compose` runs before and after composition, and how failures, cleanup, and Ctrl-C route
     - [Rendering Output Formats](./docs/topics/output-formats.md)

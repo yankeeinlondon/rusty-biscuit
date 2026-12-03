@@ -7,7 +7,7 @@
 //! host records its prepared form in its own artifact (Darkmatter's
 //! `kind_definitions`). The checked-in artifact
 //! (`simplified-schema/lib/generated/shipped.json`) is loaded once per
-//! process on first admission ([`envelopes`]); a refused artifact falls back
+//! process on first admission ([`registry`]); a refused artifact falls back
 //! to the bootstrap that parses and lowers the definitions from their text.
 //! Validators are compiled lazily either way.
 
@@ -27,7 +27,7 @@ pub const OWNER: &str = "simplified-schema";
 /// This library's preparation revision. Increment it whenever lowering or
 /// admission changes what the envelope definitions prepare to, then run
 /// `just shipped-schemas`.
-pub const PREPARATION_REVISION: u32 = 5;
+pub const PREPARATION_REVISION: u32 = 6;
 
 /// The artifact's repository-relative path.
 pub const ARTIFACT_PATH: &str = "simplified-schema/lib/generated/shipped.json";

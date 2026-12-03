@@ -13,21 +13,22 @@ use tempfile::TempDir;
 
 use super::providers::{HintState, LaunchDecision};
 use super::*;
+use crate::composition::sequence::preflight::runtime_fixture::load_sequence_fixture;
 use crate::composition::sequence::resolve_sequence_plan;
 
-/// Write `seq.md` with `extra` frontmatter lines above `sequence: steps`.
+/// Write `seq.yaml` with `extra` frontmatter lines above `sequence: steps`.
 fn sequence_document(dir: &Path, extra: &str, steps: &[Value]) -> String {
-    let path = dir.join("seq.md");
+    let path = dir.join("seq.yaml");
     fs::write(
         &path,
-        format!("---\n{extra}sequence: {}\n---\n\nBody.\n", serde_json::to_string(steps).unwrap()),
+        format!("kind: sequence\n{extra}sequence: {}\n", serde_json::to_string(steps).unwrap()),
     )
     .unwrap();
     path.display().to_string()
 }
 
 fn graph(path: &str) -> PreflightGraph {
-    let source = crate::composition::resolve_fixture_source(path).unwrap();
+    let source = load_sequence_fixture(path).unwrap();
     let resolution = crate::test_support::context_for(&source.resolved_path);
     let plan = resolve_sequence_plan(&source, &resolution).unwrap().expect("a sequence");
     build_preflight_graph(&plan, &source, &resolution).unwrap()
@@ -297,15 +298,14 @@ mod counted {
         sequence_document(dir, "flag: true\n", &steps)
     }
 
-    /// The step state a conditional assignment's branches read is the step
-    /// view, never a copy of the other steps' definitions: the nodes copied
-    /// grow linearly with the step count (each step copies only its own `seq`
-    /// position, which is a few nodes smaller at the first and last step), and
-    /// both branches of every step stay in the approval inventory.
+    /// A conditional assignment in an inline child shares its folded scope.
+    /// Group events still clone the step view's owned overlay. Work grows
+    /// linearly in both cases, and each branch stays in the approval inventory.
     #[test]
     fn a_conditional_shell_set_value_copies_bounded_state_per_step() {
         for group in [false, true] {
             let mut copied = Vec::new();
+            let mut prepared = Vec::new();
             for steps in [10, 55, 100] {
                 let dir = TempDir::new().unwrap();
                 let path = assignment_steps(dir.path(), steps, group, "$( flag ? echo yes : echo no )");
@@ -318,10 +318,17 @@ mod counted {
                     assert_eq!(commands.len() - assignments.len(), steps, "every leg's command is recorded");
                 }
                 copied.push(claudine.get(Work::ShellValueStateNodes));
+                prepared.push(claudine.get(Work::PreflightStepFrontmatterNodes));
             }
             let [small, middle, large] = copied[..] else { unreachable!() };
-            assert!(small > 0, "group={group}: the ternary's branches read no state");
-            assert_eq!(middle - small, large - middle, "group={group}: {small} → {middle} → {large}");
+            if group {
+                assert!(small > 0, "group approval clones the step overlay");
+                assert_eq!(middle - small, large - middle, "group shell state: {small} → {middle} → {large}");
+            } else {
+                assert_eq!(copied, [0, 0, 0], "inline child approval shares the prepared scope");
+            }
+            let [small, middle, large] = prepared[..] else { unreachable!() };
+            assert_eq!(middle - small, large - middle, "prepared state, group={group}: {small} → {middle} → {large}");
         }
     }
 
@@ -394,7 +401,7 @@ mod counted {
 fn every_root_step_state_shares_the_preparation_seed() {
     let dir = TempDir::new().unwrap();
     let path = ten_hole_steps(dir.path(), 5);
-    let source = crate::composition::resolve_fixture_source(&path).unwrap();
+    let source = load_sequence_fixture(&path).unwrap();
     let resolution = crate::test_support::context_for(&source.resolved_path);
     let plan = resolve_sequence_plan(&source, &resolution).unwrap().unwrap();
     let context = darkmatter::markdown::compose::ComposeContext::capture_for_content(dir.path(), "");

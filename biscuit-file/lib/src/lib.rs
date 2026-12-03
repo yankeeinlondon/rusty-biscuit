@@ -192,9 +192,9 @@ pub use self::data_locations::{locate_json, locate_jsonl};
 pub use self::data_locations::locate_toml;
 
 #[cfg(feature = "json5")]
-pub use self::data_locations::{json5_parse_error_offset, locate_json5};
+pub use self::data_locations::{JsonLocations, json5_parse_error_offset, locate_json5, locate_json5_key, locate_jsonl_key};
 
-pub use self::source_position::source_position;
+pub use self::source_position::{SourcePositions, source_position};
 
 #[cfg(feature = "delimited")]
 pub use self::delimited::{

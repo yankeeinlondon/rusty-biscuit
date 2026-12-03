@@ -100,9 +100,13 @@ fn constant_paths_and_indices_are_subjects_and_computed_ones_are_not() {
     assert!(!type_at(&scope, "a.c").proves_present());
     // No schema types the path, so its declaration is `unknown`.
     assert!(matches!(type_at(&scope, "a.b").declared(), DeclaredType::NoProjection));
-    for unstable in ["c[i]", "length(x)", "fm", "current.today", "null"] {
+    for unstable in ["c[i]", "length(x)", "fm", "null"] {
         assert!(scope.type_of_expr(&expr(unstable)).is_none(), "{unstable}");
     }
+    // A `current` member is typed from the catalog, and no guard refines it.
+    assert!(matches!(type_at(&scope, "current.today").declared(), DeclaredType::Namespace));
+    let guarded = TypeScope::unguarded(&declared).assume(&expr("!current.agent"), Polarity::True);
+    assert_eq!(shape_text(&type_at(&guarded, "current.agent")), shape_text(&type_at(&scope, "current.agent")));
     let unstable = TypeScope::unguarded(&declared).assume(&expr("is_number(length(x))"), Polarity::True);
     assert!(!type_at(&unstable, "x").proves_present(), "a function result proves nothing about its argument");
 }

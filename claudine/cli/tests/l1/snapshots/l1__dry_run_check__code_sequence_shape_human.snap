@@ -5,9 +5,11 @@ expression: human.stderr
 Dry run of seq.yaml (no commands run)
 
 seq.yaml
-  ✗ `sequence` is a number, not a list of tasks or a file reference
+  ✗ invalid `sequence:` source: expected a list, a file reference, an
+    expression, or a shell expansion, got number
       at seq.yaml:1:11
-      hint: write `sequence:` as a list of tasks
-  ℹ not checked: tasks (`sequence` is not a list)
+      hint: Write `sequence:` as a list of tasks, or give it a reference,
+            expression, or shell expansion that produces a list.
+  ℹ not checked: tasks (`sequence` could not be read)
 
 Dry run found 1 error and 0 warnings; 1 check not run. Previewed 0 of 0 tasks.

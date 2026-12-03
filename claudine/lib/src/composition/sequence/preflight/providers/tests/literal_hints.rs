@@ -174,25 +174,22 @@ fn precedence_holds_between_literals_and_expressions_at_every_layer() {
         ),
         "{state:?}"
     );
-    // A caller setter's literal over a `with` expression and a document
-    // expression, both late.
+    // An explicit runtime-dependent value clears a static prediction from
+    // a lower caller layer.
     let state = run(
         "late.md",
         json!({ "agent": "{{ seq.outputs[0] }}" }),
         "",
         json!({ "agent": "gemini" }),
     );
-    assert_eq!(
-        (agent(&state), layer(&state)),
-        (json!("gemini"), HintLayer::CallerSetter)
-    );
+    assert!(matches!(state, HintState::DecidedAtLaunch { reason: LaunchDecision::LateValue, .. }), "{state:?}");
     let state = run("late.md", json!({}), "", json!({ "agent": "gemini" }));
     assert_eq!(
         (agent(&state), layer(&state)),
         (json!("gemini"), HintLayer::CallerSetter)
     );
     // A document expression over the literal a caller setter and a `with`
-    // supply for the key it reads: the setter wins that key, so the
+    // supply for the key it reads: the task wins that key, so the
     // expression reads its value.
     let state = run(
         "reads.md",
@@ -202,7 +199,7 @@ fn precedence_holds_between_literals_and_expressions_at_every_layer() {
     );
     assert_eq!(
         (agent(&state), layer(&state)),
-        (json!("gemini"), HintLayer::Document)
+        (json!("codex"), HintLayer::Document)
     );
     let state = run("reads.md", json!({ "pick": "codex" }), "", json!({}));
     assert_eq!(
@@ -318,18 +315,10 @@ fn document(hints: Value, filler: usize) -> FrontmatterMap {
 
 /// The evaluator `predict` calls for an evaluable document value: it answers
 /// `codex` and counts its calls.
-fn evaluator(
-    calls: &mut usize,
-) -> impl FnMut(
-    &Value,
-    &Map<String, Value>,
-) -> Result<
-    Result<Value, crate::composition::lifecycle_context::LifecycleCause>,
-    crate::composition::CompositionError,
-> + '_ {
+fn evaluator(calls: &mut usize) -> impl FnMut(&Value, &Map<String, Value>) -> super::super::EvaluatedHint + '_ {
     move |_, _| {
         *calls += 1;
-        Ok(Ok(json!("codex")))
+        Ok(Ok(Some(json!("codex"))))
     }
 }
 
@@ -414,12 +403,16 @@ mod counted {
             .as_object()
             .cloned()
             .unwrap();
-        let (prediction, work) = counted(&layers(&large, &with, &setters), &mut calls);
+        let (prediction, work) = counted(&layers(&large, &empty, &setters), &mut calls);
         assert_eq!(
             sources(&prediction)[0],
             (HintLayer::CallerSetter, "agent".into())
         );
         assert_no_state(&work, "caller setter");
+
+        let (prediction, work) = counted(&layers(&large, &with, &setters), &mut calls);
+        assert_eq!(sources(&prediction)[0], (HintLayer::With, "tasks[0].with.agent".into()));
+        assert_no_state(&work, "with over setter");
 
         // A literal over an expression in a lower layer reads nothing below it.
         let expression = document(

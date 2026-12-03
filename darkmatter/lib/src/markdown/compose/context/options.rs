@@ -27,6 +27,7 @@ const FRONTMATTER_SURFACE_OPERATIONS: [ComposeOperation; 2] = [
 pub struct CallerInputRecord {
     raw: serde_json::Value,
     origin: biscuit_file::FileResolutionContext,
+    explicit: bool,
 }
 
 impl CallerInputRecord {
@@ -35,7 +36,19 @@ impl CallerInputRecord {
         raw: serde_json::Value,
         origin: biscuit_file::FileResolutionContext,
     ) -> Self {
-        Self { raw, origin }
+        Self { raw, origin, explicit: false }
+    }
+
+    /// Marks a value supplied explicitly for this call, independent of the
+    /// effective value a later runtime write places in frontmatter.
+    pub fn explicit(mut self) -> Self {
+        self.explicit = true;
+        self
+    }
+
+    /// Whether the caller explicitly set this input.
+    pub fn is_explicit(&self) -> bool {
+        self.explicit
     }
 
     /// The unmodified value supplied by the caller.
@@ -173,7 +186,7 @@ pub(crate) fn source_file_context(
 /// repository once for the whole request. Otherwise `TrustedExternal` when
 /// only that derivation of `context` admits the source (it lies outside the
 /// request's tree), else `Ordinary`.
-fn source_derivation_for(
+pub(crate) fn source_derivation_for(
     context: &biscuit_file::FileResolutionContext,
     path: &Path,
     opening: Option<&SourceOpening>,
@@ -279,6 +292,11 @@ pub struct ComposeOptions {
     /// is data.
     pub(crate) data_overrides: Option<serde_json::Value>,
 
+    /// Who supplied each override key, when the caller names it
+    /// ([`with_value_suppliers`](Self::with_value_suppliers)). Diagnostic
+    /// only: it changes no composed value, so no cache key holds it.
+    pub(crate) value_suppliers: std::collections::HashMap<String, super::super::value_origin::Supplier>,
+
     /// Origin of the values this document receives from the document that
     /// transcludes it. Never propagated to grandchildren.
     pub(crate) inherited_origin: InheritedOrigin,
@@ -293,6 +311,15 @@ pub struct ComposeOptions {
 
     /// Raw caller overrides and their per-property authoring contexts.
     pub(crate) caller_input_records: CallerInputRecords,
+
+    /// Fallback values for top-level keys, each with the context that
+    /// authored it ([`ComposeOptions::with_data_defaults`]).
+    pub(crate) data_defaults: CallerInputRecords,
+
+    /// The [`Self::data_defaults`] the current document took: the keys it
+    /// left absent or `null` after every defined input applied. Derived per
+    /// document, as `setter_bindings` is, so no cache key holds it.
+    pub(crate) data_default_winners: CallerInputRecords,
 
     /// Schema-selected property/array occurrences mapped back to caller provenance.
     pub(crate) caller_file_provenance:
@@ -539,6 +566,10 @@ pub struct ComposeOptions {
     /// required string) must still fail fast here. Default: `false`.
     pub(crate) defer_shell_pending_schema_problems: bool,
 
+    /// Pending shell values inherited by a reference or approval walk.
+    /// An empty set opts the current document into dependency tracking.
+    pub(crate) pending_shell_inputs: Option<std::collections::HashSet<String>>,
+
     /// When `true`, the schema-validation stage still coerces frontmatter to
     /// the declared types but reports no problems: this pass is not the one
     /// that owns the document's schema verdict.
@@ -759,6 +790,23 @@ pub struct ComposeOptions {
     /// triggers into the document's schema; without them (Claudine's
     /// embedded runtime) composition analyzes no registered host.
     pub(crate) registered_hosts: Option<Arc<crate::config::registration::RegisteredHosts>>,
+    /// Registered hosts whose list kinds `load_data` renders, loaded on
+    /// first need and taking no part in host selection
+    /// ([`Self::with_list_hosts`]). When absent, [`Self::registered_hosts`]
+    /// supply the list kinds.
+    pub(crate) list_hosts: Option<crate::markdown::lists::ListHosts>,
+    /// The top-level keys the document's effective schema isolates, once
+    /// its schemas are prepared: a list its expressions read never inherits
+    /// them. Derived from the document, so it is no identity input.
+    pub(crate) list_isolated_keys: Option<crate::markdown::lists::IsolatedKeys>,
+    /// Declaration facts a caller already holds for the document's
+    /// uncontracted `load_data` reads of lists ([`Self::with_list_facts`]).
+    pub(crate) list_facts: Option<Arc<crate::markdown::lists::ListFacts>>,
+    /// The request's source-admission memo
+    /// ([`super::request::SourceRepositories`]), installed when a request is
+    /// assembled, so a list its expressions read is admitted in its own
+    /// checkout as a transcluded child is.
+    pub(crate) source_repositories: Option<Arc<super::request::SourceRepositories>>,
     /// The registered host the root document belongs to, when a caller that
     /// is not that host composes it ([`Self::with_selected_host`]). Its
     /// analysis globals are [`Self::host_globals`]; unlike a caller's own
@@ -778,6 +826,7 @@ impl std::fmt::Debug for ComposeOptions {
             .field("inherited_origin", &self.inherited_origin)
             .field("setters", &self.setters)
             .field("caller_input_records", &self.caller_input_records)
+            .field("data_defaults", &self.data_defaults)
             .field("max_transclusion_depth", &self.max_transclusion_depth)
             .field("allow_remote_transclusion", &self.allow_remote_transclusion)
             .field("allow_local_markdown", &self.allow_local_markdown)
@@ -1107,10 +1156,13 @@ impl ComposeOptions {
             external_state: None,
             set_overrides: None,
             data_overrides: None,
+            value_suppliers: std::collections::HashMap::new(),
             inherited_origin: InheritedOrigin::default(),
             setters: crate::markdown::compose::setters::SetterPlan::default(),
             setter_bindings: crate::markdown::compose::setters::SetterBindings::default(),
             caller_input_records: CallerInputRecords::new(),
+            data_defaults: CallerInputRecords::new(),
+            data_default_winners: CallerInputRecords::new(),
             caller_file_provenance: std::collections::HashMap::new(),
             max_transclusion_depth: 16,
             allow_remote_transclusion: false,
@@ -1158,6 +1210,7 @@ impl ComposeOptions {
             trigger_schemas: false,
             remote_read_config: RemoteReadConfig::default(),
             defer_shell_pending_schema_problems: false,
+            pending_shell_inputs: None,
             defer_schema_verdict: false,
             caller_owns_post_shell_verdict: false,
             defer_missing_runtime_context: false,
@@ -1178,6 +1231,10 @@ impl ComposeOptions {
             slot_session: None,
             config_snapshot: None,
             registered_hosts: None,
+            list_hosts: None,
+            list_isolated_keys: None,
+            list_facts: None,
+            source_repositories: None,
             selected_host: None,
             exclude_keys: std::collections::HashSet::new(),
             host_globals: None,
@@ -1265,6 +1322,9 @@ impl ComposeOptions {
     #[must_use]
     pub fn for_reference_check(mut self) -> Self {
         self.enabled_operations.remove(ComposeOperation::ShellExpansion);
+        if self.is_enabled(ComposeOperation::FrontmatterShellExpansion) {
+            self.pending_shell_inputs = Some(std::collections::HashSet::new());
+        }
         self.defer_shell_pending_schema_problems = true;
         self.defer_missing_runtime_context = true;
         self.defer_expression_failures = true;
@@ -1455,6 +1515,16 @@ impl ComposeOptions {
         self
     }
 
+    /// The value the override layers give top-level `key`, if they set it: a
+    /// data override wins over a set override.
+    #[must_use]
+    pub fn override_value(&self, key: &str) -> Option<&serde_json::Value> {
+        [&self.data_overrides, &self.set_overrides]
+            .into_iter()
+            .flatten()
+            .find_map(|overrides| overrides.get(key))
+    }
+
     /// Sets top-level overrides from ordered, origin-tagged layers.
     ///
     /// A later layer's key replaces an earlier layer's key, and each key takes
@@ -1504,6 +1574,21 @@ impl ComposeOptions {
         self
     }
 
+    /// Names who supplied each top-level override key, so a finding about the
+    /// key's value names that supplier instead of the document's displaced
+    /// value. A key with no entry gets the default for its layer
+    /// (``a command-line override (`--set`)`` for an authored override, a
+    /// caller's data for a data override). A named key that no override
+    /// sets names nothing.
+    #[must_use]
+    pub fn with_value_suppliers(
+        mut self,
+        suppliers: impl IntoIterator<Item = (String, super::super::value_origin::Supplier)>,
+    ) -> Self {
+        self.value_suppliers.extend(suppliers);
+        self
+    }
+
     /// Installs immutable raw caller values with their per-property origins.
     #[must_use]
     pub fn with_caller_input_records(mut self, records: CallerInputRecords) -> Self {
@@ -1514,6 +1599,29 @@ impl ComposeOptions {
     /// Immutable caller values retained independently from effective overrides.
     pub fn caller_input_records(&self) -> &CallerInputRecords {
         &self.caller_input_records
+    }
+
+    /// Installs fallback values for top-level keys: a document takes a
+    /// default only for a key it, and every defined input of the request
+    /// (external state, overrides, setters), leaves absent or `null`, and
+    /// before its schema's own defaults apply.
+    ///
+    /// A default is the caller's data, never the document's text: a taken
+    /// value is not interpolated, and a file reference the schema selects in
+    /// it resolves from the record's context, the file that authored the
+    /// default, while a value the document wrote itself still resolves from
+    /// the document. Defaults are not passed to an included child; the
+    /// child inherits the value its parent took, as it inherits any other
+    /// state.
+    #[must_use]
+    pub fn with_data_defaults(mut self, defaults: CallerInputRecords) -> Self {
+        self.data_defaults = defaults;
+        self
+    }
+
+    /// The fallback values [`Self::with_data_defaults`] installed.
+    pub fn data_defaults(&self) -> &CallerInputRecords {
+        &self.data_defaults
     }
 
     /// Sets the cleanup stage's `list-item-padding`.
@@ -2072,6 +2180,8 @@ impl ComposeOptions {
         context.host_globals = self.host_globals.clone();
         context.iteration = self.expression_iteration_budget();
         context.passive = self.passive.clone();
+        context.lists = self.list_authority();
+        context.slot_session = self.slot_session.clone();
         context
     }
 
@@ -2121,7 +2231,36 @@ impl ComposeOptions {
         context.host_globals = self.host_globals.clone();
         context.iteration = self.expression_iteration_budget();
         context.passive = self.passive.clone();
+        context.lists = self.list_authority();
+        context.slot_session = self.slot_session.clone();
         context
+    }
+
+    /// Types the document's uncontracted `load_data` reads of lists by
+    /// `facts` in the passive call check, as an editor that already observed
+    /// their declarations does. The check reads `facts` as supplied and opens
+    /// nothing; composition still renders and validates every list it reads.
+    #[must_use]
+    pub fn with_list_facts(mut self, facts: Arc<crate::markdown::lists::ListFacts>) -> Self {
+        self.list_facts = Some(facts);
+        self
+    }
+
+    /// The declaration facts [`Self::with_list_facts`] supplied.
+    pub(crate) fn list_facts(&self) -> Option<&crate::markdown::lists::ListFacts> {
+        self.list_facts.as_deref()
+    }
+
+    /// The list authority every expression context of this request starts
+    /// with: the request's list hosts, else its registered hosts, whichever
+    /// host (if any) the document belongs to, so a host's list kind is
+    /// recognized under any trigger selection.
+    pub(crate) fn list_authority(&self) -> crate::markdown::lists::ListAuthority {
+        crate::markdown::lists::ListAuthority::default()
+            .with_registered_hosts(self.registered_hosts.clone().filter(|_| self.list_hosts.is_none()))
+            .with_list_hosts(self.list_hosts.clone())
+            .with_isolated_keys(self.list_isolated_keys.clone())
+            .with_source_repositories(self.source_repositories.clone())
     }
 
     fn expression_iteration_budget(&self) -> super::super::expression::iteration::IterationBudget {
@@ -2319,16 +2458,51 @@ impl ComposeOptions {
     /// so its unsupplied capabilities fail closed (decision D5).
     ///
     /// [`DarkmatterOwned`]: super::authority::ContextAuthority::DarkmatterOwned
+    ///
+    /// The authority admits the members the selected catalog adds to
+    /// `current` ([`Self::global_catalog`]).
     pub(crate) fn current_authority(&self) -> crate::markdown::compose::context::CurrentAuthority {
-        if self.current.has_provider() {
-            return self.current.clone();
+        let authority = match self.selected_catalog() {
+            Some(catalog) => self.current.with_catalog(catalog),
+            None => self.current.clone(),
+        };
+        if authority.has_provider() {
+            return authority;
         }
         match self.context_authority {
-            super::authority::ContextAuthority::DarkmatterOwned => {
-                self.current.with_ambient_refresh(&self.context)
-            }
-            _ => self.current.clone(),
+            super::authority::ContextAuthority::DarkmatterOwned => authority.with_ambient_refresh(&self.context),
+            _ => authority,
         }
+    }
+
+    /// Selects `catalog` as the host catalog of this composition and every
+    /// transcluded child: the catalog that types the host's globals for the
+    /// call check and whose extension of the reserved `current` root
+    /// ([`GlobalCatalog::current_extension`](crate::markdown::schemas::catalog::GlobalCatalog::current_extension))
+    /// the runtime admits and the checker types. An executable host
+    /// (Claudine) selects its compiled catalog here; a registered host chosen
+    /// with [`Self::with_selected_host`] supplies its own, which wins.
+    ///
+    /// Default: none, so `current` has only Darkmatter's built-in members.
+    #[must_use]
+    pub fn with_global_catalog(mut self, catalog: crate::markdown::schemas::catalog::CatalogHandle) -> Self {
+        self.current = self.current.with_catalog(catalog);
+        self
+    }
+
+    /// The host catalog this composition is analyzed and evaluated under:
+    /// the selected registered host's ([`Self::with_selected_host`]), else
+    /// the one [`Self::with_global_catalog`] selected.
+    pub fn global_catalog(&self) -> Option<&crate::markdown::schemas::catalog::GlobalCatalog> {
+        match &self.selected_host {
+            Some(profile) => Some(profile.globals().as_ref()),
+            None => self.current.catalog(),
+        }
+    }
+
+    /// [`Self::global_catalog`] as a handle the request's authority holds.
+    fn selected_catalog(&self) -> Option<crate::markdown::schemas::catalog::CatalogHandle> {
+        self.selected_host.as_ref().map(|profile| Arc::clone(profile.globals()).into())
     }
 
     /// Adds a single allowed host for remote URL reads.
@@ -2753,6 +2927,21 @@ impl ComposeOptions {
         self
     }
 
+    /// Attaches registered hosts for their list kinds alone: `load_data`
+    /// renders a file of a kind they declare list metadata for, while
+    /// host selection, schema layering, and [`Self::registered_hosts`] are
+    /// unchanged. They load only when a read meets a candidate kind, and
+    /// their identity, not their content, enters the composition identity.
+    /// An executable host whose own registration is compiled in (Claudine)
+    /// passes it here, so its compositions read its list kinds as `md`
+    /// reads the installed registration. Takes precedence over
+    /// [`Self::with_registered_hosts`] for list kinds.
+    #[must_use]
+    pub fn with_list_hosts(mut self, hosts: crate::markdown::lists::ListHosts) -> Self {
+        self.list_hosts = Some(hosts);
+        self
+    }
+
     /// The attached registered hosts.
     pub fn registered_hosts(&self) -> Option<&Arc<crate::config::registration::RegisteredHosts>> {
         self.registered_hosts.as_ref()
@@ -3116,6 +3305,9 @@ fn graph_context_fingerprint(ctx: &ComposeContext) -> u64 {
 
     let values_canonical = crate::markdown::compose::cache::hashing::ordered_canonical(&Value::Object(ctx.values().clone()));
     let mut parts = vec![GRAPH_CONTEXT_DOMAIN.to_string(), values_canonical];
+    if let Some(model) = ctx.model_identity() {
+        parts.push(serde_json::json!({"model_identity": model}).to_string());
+    }
 
     let mut env_pairs: Vec<_> = ctx.env().iter().collect();
     env_pairs.sort_by_key(|(k, _)| *k);
@@ -3560,10 +3752,14 @@ impl ComposeOptions {
             external_state,
             set_overrides,
             data_overrides,
+            value_suppliers: _,
             inherited_origin,
             setters,
             setter_bindings: _,
             caller_input_records,
+            data_defaults,
+            // Derived per document from `data_defaults`.
+            data_default_winners: _,
             caller_file_provenance,
             max_transclusion_depth,
             allow_remote_transclusion,
@@ -3610,6 +3806,7 @@ impl ComposeOptions {
             trigger_schemas,
             remote_read_config,
             defer_shell_pending_schema_problems,
+            pending_shell_inputs,
             defer_schema_verdict,
             caller_owns_post_shell_verdict,
             defer_missing_runtime_context,
@@ -3644,6 +3841,13 @@ impl ComposeOptions {
             // Grants and pinned snapshots: they decide whether a template
             // resolves, and the resolved schema is judged by its content.
             slot_session: _,
+            list_isolated_keys: _,
+            // Passive typing facts: they change which advisory warnings the
+            // call check finds, never a composed result.
+            list_facts: _,
+            // A lookup memo: it changes how often a checkout is discovered,
+            // never which one a source belongs to.
+            source_repositories: _,
             // Its `network` decision and its `shell-commands` rules shape a
             // composed result (encoded as `network_permission` and
             // `shell_permissions` below): one decides which URLs a run
@@ -3651,6 +3855,7 @@ impl ComposeOptions {
             // Permission enforcement must add each further policy it reads.
             config_snapshot,
             registered_hosts,
+            list_hosts,
             selected_host,
             file_ref_fallback_dir,
         } = self;
@@ -3743,6 +3948,13 @@ impl ComposeOptions {
         enc.field("caller_input_records");
         enc.count(caller_input_records.len());
         for (property, record) in caller_input_records {
+            enc.str(property);
+            enc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(record.raw()));
+            encode_file_resolution_context(&mut enc, record.origin());
+        }
+        enc.field("data_defaults");
+        enc.count(data_defaults.len());
+        for (property, record) in data_defaults {
             enc.str(property);
             enc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(record.raw()));
             encode_file_resolution_context(&mut enc, record.origin());
@@ -4016,6 +4228,12 @@ impl ComposeOptions {
         encode_network_permission(&mut enc, &network_permission);
         enc.field("registered_hosts");
         encode_registered_hosts(&mut enc, registered_hosts.as_deref());
+        // Encoded only when present, so an option set without them keeps
+        // its historical fingerprint.
+        if let Some(hosts) = list_hosts {
+            enc.field("list_hosts");
+            enc.str(hosts.identity());
+        }
         // Encoded only when present, so an option set without one keeps its
         // historical fingerprint.
         if let Some(profile) = selected_host {
@@ -4026,6 +4244,15 @@ impl ComposeOptions {
 
         enc.field("defer_shell_pending_schema_problems");
         enc.bool(*defer_shell_pending_schema_problems);
+        if let Some(pending) = pending_shell_inputs {
+            let mut keys: Vec<_> = pending.iter().collect();
+            keys.sort_unstable();
+            enc.field("pending_shell_inputs");
+            enc.count(keys.len());
+            for key in keys {
+                enc.str(key);
+            }
+        }
         enc.field("defer_schema_verdict");
         enc.bool(*defer_schema_verdict);
         enc.field("caller_owns_post_shell_verdict");
@@ -4066,6 +4293,15 @@ impl ComposeOptions {
         // whether a refresh capability exists can change a composed result.
         enc.field("current_provider");
         enc.bool(current.has_provider());
+        // Encoded only when present, so an option set without one keeps its
+        // historical fingerprint. The members it adds change what a
+        // `current.*` read admits.
+        if let Some(extension) = current.catalog().and_then(|catalog| catalog.current_extension()) {
+            enc.field("current_extension");
+            for member in extension.shape().into_iter().flat_map(|shape| shape.properties.keys()) {
+                enc.str(member);
+            }
+        }
         enc.field("schema_phase");
         enc.tag(schema_phase_tag(*schema_phase));
 
@@ -4139,6 +4375,10 @@ impl ComposeOptions {
         //    are preserved (equal options still share a key); only the encoding
         //    and value changed.
         let mut cenc = GraphIdentityEncoder::new(CACHE_OPTIONS_DOMAIN);
+        if let Some(model) = context.model_identity() {
+            cenc.field("model_identity");
+            cenc.str(model);
+        }
 
         cenc.field("enabled_operations");
         let cache_op_indices: Vec<usize> = enabled_operations.iter().map(|op| op.index()).collect();
@@ -4157,6 +4397,10 @@ impl ComposeOptions {
         encode_network_permission(&mut cenc, &network_permission);
         cenc.field("registered_hosts");
         encode_registered_hosts(&mut cenc, registered_hosts.as_deref());
+        if let Some(hosts) = list_hosts {
+            cenc.field("list_hosts");
+            cenc.str(hosts.identity());
+        }
         if let Some(profile) = selected_host {
             cenc.field("selected_host");
             cenc.str(profile.host());
@@ -4264,6 +4508,13 @@ impl ComposeOptions {
         cenc.field("caller_input_records");
         cenc.count(caller_input_records.len());
         for (property, record) in caller_input_records {
+            cenc.str(property);
+            cenc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(record.raw()));
+            encode_file_resolution_context(&mut cenc, record.origin());
+        }
+        cenc.field("data_defaults");
+        cenc.count(data_defaults.len());
+        for (property, record) in data_defaults {
             cenc.str(property);
             cenc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(record.raw()));
             encode_file_resolution_context(&mut cenc, record.origin());
@@ -4916,6 +5167,37 @@ mod tests {
             a.caller_input_records()["spec"].raw(),
             &serde_json::json!("fixes/case/spec.md")
         );
+    }
+
+    #[test]
+    fn data_default_origin_participates_in_graph_and_cache_identity() {
+        let defaults = |base: &str| {
+            [(
+                "spec".to_string(),
+                CallerInputRecord::new(
+                    serde_json::json!("fixes/case/spec.md"),
+                    biscuit_file::FileResolutionContext::from_snapshot(
+                        fixture_root(base),
+                        None,
+                        std::collections::HashMap::new(),
+                    ),
+                ),
+            )]
+            .into_iter()
+            .collect::<CallerInputRecords>()
+        };
+        let a = fixed_opts().with_data_defaults(defaults("repo/one"));
+        let b = fixed_opts().with_data_defaults(defaults("repo/two"));
+        assert_ne!(id(&a), id(&b));
+        assert_ne!(fp(&a), fp(&b));
+        assert_ne!(id(&a), id(&fixed_opts()));
+        assert_eq!(id(&a), id(&a.clone()));
+        assert_eq!(fp(&a), fp(&a.clone()));
+        // A default is not a defined input: the same record as one is
+        // another request.
+        let defined = fixed_opts().with_caller_input_records(defaults("repo/one"));
+        assert_ne!(id(&a), id(&defined));
+        assert_ne!(fp(&a), fp(&defined));
     }
 
     /// A bare source context for the identity fixtures below.

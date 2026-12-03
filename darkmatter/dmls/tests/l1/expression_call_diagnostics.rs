@@ -710,11 +710,13 @@ mod shared_fields {
             reference_details: None,
             data_location: None,
             grants_needed: None,
+            detail: None,
             schema_default: None,
             related: Vec::new(),
             hint: None,
             notes: Vec::new(),
             trail: darkmatter::findings::Trail::default(),
+            identity: Default::default(),
         }
     }
 

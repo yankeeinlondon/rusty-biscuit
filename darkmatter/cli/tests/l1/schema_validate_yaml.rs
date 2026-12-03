@@ -92,6 +92,121 @@ fn a_kind_semantic_check_failure_exits_1_as_a_kind_check_record() {
     assert_eq!((problems[0]["line"].as_u64(), problems[0]["column"].as_u64()), (Some(4), Some(12)));
 }
 
+// ── List documents: structural findings beside the definition ────────────
+
+#[test]
+fn control_a_valid_list_document_validates() {
+    let process = CliProcessFixture::new();
+    let doc = write(&process, "roster.yaml", "kind: list\ntemplate:\n    url: null\nlist:\n    - WezTerm\n    - name: Kitty\n");
+
+    process
+        .command()
+        .args(["schema", "validate"])
+        .arg(&doc)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("is valid based on its definition built-in darkmatter/schemas/list.yaml"));
+}
+
+#[test]
+fn a_bad_list_row_exits_1_as_a_coded_located_record() {
+    let process = CliProcessFixture::new();
+    let doc = write(&process, "roster.yaml", "kind: list\nlist:\n    - ada\n    - 5\n");
+
+    let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&doc).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stdout_of(&output));
+    let record = json_record(&output);
+    assert_eq!(record["valid"], false);
+    let problems = record["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{record}");
+    assert_eq!(problems[0]["code"], "dm.list.invalid_row");
+    assert_eq!(problems[0]["path"], "/list/1");
+    assert_eq!(problems[0]["kind"], "type");
+    assert_eq!((problems[0]["line"].as_u64(), problems[0]["column"].as_u64()), (Some(4), Some(7)));
+    assert_eq!(problems[0]["detail"]["row"], 2);
+    assert_eq!(problems[0]["detail"]["reason"], "wrong_type");
+}
+
+/// A malformed inline declaration field, and a bad `$state` union arm, are
+/// each one coded record at the authored place, with no generic problem on
+/// the carrier beside them.
+#[test]
+fn a_malformed_list_declaration_is_one_coded_record_at_the_authored_field() {
+    let process = CliProcessFixture::new();
+    for (text, path, line, column) in [
+        ("kind: list\n$state:\n    name: \"number(min(\"\nlist: []\n", "/$state/name", 3, 11),
+        ("kind: list\n$state: [{name: string}, 12]\nlist: [ada]\n", "/$state/1", 2, 26),
+    ] {
+        let doc = write(&process, "roster.yaml", text);
+        let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&doc).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{}", stdout_of(&output));
+        let record = json_record(&output);
+        let problems = record["problems"].as_array().unwrap();
+        assert_eq!(problems.len(), 1, "{text}: {record}");
+        assert_eq!(problems[0]["code"], "dm.list.invalid_declaration");
+        assert_eq!(problems[0]["path"], path);
+        assert_eq!((problems[0]["line"].as_u64(), problems[0]["column"].as_u64()), (Some(line), Some(column)), "{record}");
+        assert_eq!(problems[0]["detail"]["key"], "$state");
+    }
+}
+
+#[test]
+fn an_unknown_list_root_key_is_reported_once_at_its_key() {
+    let process = CliProcessFixture::new();
+    let doc = write(&process, "roster.yaml", "kind: list\ncolour: red\nlist: []\n");
+
+    let output = process.command().args(["schema", "validate"]).arg(&doc).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = stdout_of(&output);
+    assert!(stdout.contains("[dm.list.invalid_root]"), "{stdout}");
+    assert!(stdout.contains("(at line 2, column 1)"), "{stdout}");
+    // The closed definition's own unknown-key problem is the finding's.
+    assert_eq!(stdout.matches("colour").count(), 2, "the bullet's pointer and message name it once each: {stdout}");
+}
+
+/// A format 4 `acme` registration in the fixture home whose `crew` kind is
+/// a list keeping its rows under `members`.
+fn register_crew_list(fixture: &CliProcessFixture) {
+    let crew = "\
+kind: yaml-schema
+$schema:
+    kind: literal(crew; required)
+    members: string[](required)
+list-rendering:
+    rows-property: members
+    execution-keys: []
+    reserved-keys: []
+    execution-only-keys: []
+    reserved-template-keys: []
+";
+    let bundle = crate::host_fixtures::Bundle::acme().with_format(4).with_file("schemas/crew.yaml", crew);
+    for (file, text) in bundle.files_with_manifest() {
+        fixture.write_file(format!("home/.acme/{file}"), &text);
+    }
+    fixture.write_file("home/.darkmatter.yaml", "register:\n  - ./.acme/darkmatter-host.yaml\n");
+}
+
+/// A registered list written with the built-in `list:` rows key: one record
+/// at that key with both edits, and no generic missing-`members` problem.
+#[test]
+fn rows_under_list_in_a_registered_list_kind_are_one_record_at_the_key() {
+    let process = CliProcessFixture::new();
+    register_crew_list(&process);
+    let doc = write(&process, "team.yaml", "kind: crew\nlist: [ada]\n");
+
+    let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&doc).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stdout_of(&output));
+    let record = json_record(&output);
+    let problems = record["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{record}");
+    assert_eq!(problems[0]["code"], "dm.list.invalid_root");
+    assert_eq!(problems[0]["path"], "/list");
+    assert_eq!(problems[0]["detail"]["reason"], "wrong_rows_key");
+    assert_eq!((problems[0]["line"].as_u64(), problems[0]["column"].as_u64()), (Some(2), Some(1)), "{record}");
+    let message = problems[0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("Rename `list:` to `members:`") && message.contains("set `kind: list`"), "{record}");
+}
+
 // ── Namespace files: checked as a host's registration prepares them ────────
 
 /// Claudine's published `loop` namespace, unedited.
@@ -169,6 +284,38 @@ fn a_failure_inside_a_union_arm_exits_1_at_that_arm() {
             "{record}"
         );
     }
+}
+
+/// R1-F1.1: a raw root-union arm whose Boolean property is reached through
+/// an anchor keeps the root's reference scope when it is compiled alone.
+#[test]
+fn a_raw_root_union_arm_reaching_its_target_by_anchor_validates_a_yaml_document() {
+    let process = CliProcessFixture::new();
+    write(
+        &process,
+        "raw.schema.json",
+        r##"{
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {"flagged": {"$anchor": "flag", "type": "boolean"}, "other": {"type": "string"}},
+            "anyOf": [
+                {"type": "object", "properties": {"variant": {"const": "a"}, "anchored": {"$ref": "#flag"}}, "required": ["variant"]},
+                {"type": "object", "properties": {"variant": {"const": "b"}}, "required": ["variant"]}
+            ]
+        }"##,
+    );
+    let valid = write(&process, "valid.yaml", "$schema: ./raw.schema.json\nvariant: a\nanchored: true\n");
+    let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&valid).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stdout_of(&output));
+
+    let invalid = write(&process, "invalid.yaml", "$schema: ./raw.schema.json\nvariant: a\nanchored: [1]\n");
+    let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&invalid).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stdout_of(&output));
+    let record = json_record(&output);
+    let problems = record["problems"].as_array().unwrap();
+    assert!(
+        problems.iter().any(|problem| problem["path"] == "/anchored" && problem["kind"] == "type"),
+        "{record}"
+    );
 }
 
 #[test]

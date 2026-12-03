@@ -18,6 +18,7 @@ pub mod analysis;
 pub mod collections;
 pub mod directives;
 pub mod doc_links;
+pub mod error_codes;
 pub mod event_views;
 pub mod expressions;
 pub mod frontmatter;
@@ -27,6 +28,7 @@ pub mod named_types;
 pub mod references;
 pub mod registry;
 pub mod schema;
+pub(crate) mod sequence_states;
 pub mod shell;
 pub mod suggestions;
 pub mod yaml_document;
@@ -52,6 +54,7 @@ use simplified_schema::{
     parse_selected_standalone_schema_document, parse_standalone_schema_document,
 };
 use simplified_schema::resolve::{buffers, observed};
+use simplified_schema::resolve::presentation::with_legacy_sharing;
 use lsp_types::Uri;
 
 use crate::config::DmlsConfig;
@@ -196,6 +199,7 @@ fn selected_standalone_document(
 }
 
 /// The per-request overlay snapshot for one open document.
+#[derive(Clone)]
 pub struct DocumentOverlay {
     /// The frontmatter tree. `None` when the current buffer failed to parse and
     /// no previous good tree exists.
@@ -283,6 +287,32 @@ impl DocumentOverlay {
         }
     }
 
+    /// This overlay as hover presents it: its bundle and analysis replaced
+    /// by their compatibility projections ([`SchemaBundle::presentation`]),
+    /// and its host view by the view's
+    /// ([`HostView::presentation`](hosts::HostView::presentation)), where a
+    /// named type used at one authored site shows inline as it is written.
+    /// Everything else is this overlay's. `None` when neither the bundle nor
+    /// the host view has a projection, so hover reads this overlay.
+    pub fn presentation(&self) -> Option<DocumentOverlay> {
+        let projected = self
+            .bundle()
+            .and_then(|bundle| bundle.presentation.as_ref())
+            .zip(self.analysis.presentation());
+        let host = self.host.as_ref().map(hosts::HostView::presentation);
+        let host_projected = matches!((&host, &self.host), (Some(projected), Some(own)) if !Arc::ptr_eq(projected, own));
+        if projected.is_none() && !host_projected {
+            return None;
+        }
+        let mut overlay = self.clone();
+        if let Some((bundle, analysis)) = projected {
+            overlay.schema = SchemaOutcome::Ready(Some(Arc::clone(bundle)));
+            overlay.analysis = Arc::clone(analysis);
+        }
+        overlay.host = host;
+        Some(overlay)
+    }
+
     /// This overlay, built by a schema-envelope path, serving the whole YAML
     /// document `yaml` too: its tree, bundle, and analysis replace the
     /// envelope path's, whose authoring state and envelope findings stay.
@@ -291,6 +321,7 @@ impl DocumentOverlay {
         self.stale = yaml.stale;
         self.schema = SchemaOutcome::Ready(yaml.bundle.clone());
         self.analysis = Arc::clone(&yaml.analysis);
+        self.host = yaml.host.clone();
         self.schema_references = Arc::clone(&yaml.schema_references);
         if !yaml.file_failures.is_empty() {
             self.file_failures = Arc::clone(&yaml.file_failures);
@@ -1130,8 +1161,9 @@ impl OverlayState {
     /// same selection a document with frontmatter gets, over an empty
     /// frontmatter, under its configuration's installed registrations. Until
     /// those registrations are installed it is `md`; the install refreshes
-    /// it. A whole YAML document has no body for a host to apply to, and
-    /// gets `md`. A lookup that never waits: cached per path until the
+    /// it. A whole YAML document gets its host from its registered kind
+    /// overlay, with `md` as this body-host fallback. A lookup that never
+    /// waits: cached per path until the
     /// context or the registrations change.
     ///
     /// ## Returns
@@ -1384,7 +1416,6 @@ impl OverlayState {
                 return true;
             };
             let OverlayCache { triggers, contracts, .. } = &mut *cache;
-            let hosts = hosts.map(|installed| installed.hosts);
             contracts.begin(path, Arc::clone(&yaml.text), key, context, kinds, hosts, workspace_roots, triggers.source_buffers())
         };
         let Some(job) = job else {
@@ -1519,7 +1550,10 @@ impl OverlayCache {
             }
         };
         let registry_key = registry.as_ref().map_or(0, |installed| installed.version);
-        let registry = registry.map(|installed| installed.registry);
+        let (registry, presentation_registry) = match registry {
+            Some(installed) => (Some(installed.registry), installed.presentation),
+            None => (None, None),
+        };
         // File values, `$schema` references, schema roots, and `$path`
         // verdicts all depend on the context, so the key carries its full
         // identity (repository, `cwd`, tree root and origin, home,
@@ -1576,13 +1610,53 @@ impl OverlayCache {
             .filter(|hosts| !hosts.is_empty());
         // Open buffers stand in for their files, as they do for a schema
         // document's own resolution (`standalone_named_types`).
-        let (assembled, observed) = buffers::with(&sources, || {
-            observed::collect(|| {
-                validation_timing::part(|| {
-                    schema::assemble(path, text, config, workspace_roots, registry, registered, context, slot_use)
-                })
-            })
+        //
+        // Hover presents the compatibility projection of the same inputs,
+        // assembled with the projected registry and registrations, in the
+        // same cache entry. WHY one retained-read scope around both: the
+        // projection must describe the bytes diagnostics judged, so it reads
+        // the texts the ordinary assembly read (a save between the two never
+        // reaches it) and records no observation of its own; the ordinary
+        // observations invalidate both, hashed from the texts the views were
+        // built from (`read_sources`), never from a later read that a save
+        // could already have changed. A template is served by replaying the
+        // pinned slot values in the projection's shape.
+        let ((assembled, observed), read, selections) = buffers::with(&sources, || {
+            buffers::with_reads_retained(|| buffers::recording_with_selections(|| {
+                let (assembled, observed) = observed::collect(|| {
+                    validation_timing::part(|| {
+                        schema::assemble(path, text, config, workspace_roots, registry, registered, context, slot_use)
+                    })
+                });
+                let assembled = assembled.map(|bundle| {
+                    bundle.map(|mut bundle| {
+                        if bundle.stores_definitions() {
+                            let registry = presentation_registry.or_else(|| job_registry.clone());
+                            let hosts =
+                                installed_hosts.as_ref().and_then(|installed| installed.presentation.as_ref()).or(registered);
+                            bundle.presentation = with_legacy_sharing(|| {
+                                schema::assemble(path, text, config, workspace_roots, registry, hosts, context, slot_use)
+                            })
+                            .ok()
+                            .flatten()
+                            .map(Arc::new);
+                        }
+                        bundle
+                    })
+                });
+                (assembled, observed)
+            }))
         });
+        let mut read_sources = sources.clone();
+        for (path, text) in read {
+            read_sources.insert(&path, text);
+        }
+        // WHY every later reader of this document's schema references (the
+        // passive template assembly, the `$schema` facts, the named-type
+        // catalog, and the suggestion lint) runs under these: each must
+        // describe the files and texts the assembly selected, never a
+        // closer match created since.
+        read_sources.insert_selections(&selections);
         let (outcome, pins_missed, template_shape, template) = match assembled {
             Ok(bundle) => (SchemaOutcome::Ready(bundle.map(Arc::new)), false, None, None),
             Err(schema::AssemblyError { error, template }) => match crate::slot_jobs::find_unresolved(&error) {
@@ -1593,7 +1667,7 @@ impl OverlayCache {
                     let shape = crate::slot_jobs::template_shape(unresolved);
                     let outcome = match &view.error {
                         Some(installed) => SchemaOutcome::Failed(Arc::clone(installed)),
-                        None => SchemaOutcome::Failed(Arc::new(error)),
+                        None => SchemaOutcome::Failed(error),
                     };
                     (outcome, true, shape, template)
                 }
@@ -1601,8 +1675,10 @@ impl OverlayCache {
                 // the template's literal parts are still offered, read from
                 // a passive assembly that evaluates nothing.
                 None if crate::slot_jobs::is_slot_failure(&error) => {
-                    let passive = validation_timing::part(|| {
-                        schema::assemble(path, text, config, workspace_roots, job_registry.clone(), registered, context, schema::SlotUse::None)
+                    let passive = buffers::with(&read_sources, || {
+                        validation_timing::part(|| {
+                            schema::assemble(path, text, config, workspace_roots, job_registry.clone(), registered, context, schema::SlotUse::None)
+                        })
                     });
                     let (shape, template) = match passive {
                         Err(schema::AssemblyError { error: passive, template }) => {
@@ -1610,9 +1686,9 @@ impl OverlayCache {
                         }
                         Ok(_) => (None, None),
                     };
-                    (SchemaOutcome::Failed(Arc::new(error)), false, shape, template)
+                    (SchemaOutcome::Failed(error), false, shape, template)
                 }
-                None => (SchemaOutcome::Failed(Arc::new(error)), false, None, None),
+                None => (SchemaOutcome::Failed(error), false, None, None),
             },
         };
         let templated = pins_missed
@@ -1624,8 +1700,15 @@ impl OverlayCache {
         let mut key = key;
         // Eligible whole-value properties are observed by the slot worker
         // too, so a document whose schema is no template still gets a job.
-        let property_sites = properties::sites_to_observe(text);
-        let observes = !property_sites.is_empty();
+        let mut property_sites = properties::sites_to_observe(text);
+        let host = select_host(text, path, context, installed_hosts.as_ref());
+        let registered_sequence = host.markdown_sequence_states().is_some();
+        if registered_sequence {
+            property_sites.retain(|site| site.key != "sequence");
+        }
+        let observes_sequence = registered_sequence
+            && matches!(&outcome, SchemaOutcome::Ready(Some(bundle)) if sequence_states::has_literal_source(&bundle.frontmatter_json));
+        let observes = !property_sites.is_empty() || observes_sequence;
         let demanded = (templated || observes)
             && slots.demand_with(path, base_key, pins_missed, observes, || crate::slot_jobs::JobInputs {
                 uri: uri.clone(),
@@ -1653,8 +1736,26 @@ impl OverlayCache {
             template_shape,
             template,
         });
-        let named_types =
-            Arc::new(buffers::with(&sources, || frontmatter_named_types(text, path, &schema_roots, context)));
+        let (named_types, schema_references, reference_suggestions) = buffers::with(&read_sources, || {
+            let named_types = Arc::new(frontmatter_named_types(text, path, &schema_roots, context));
+            let schema_references = Arc::new(SchemaReferenceFacts::select(
+                text,
+                path,
+                Ok(&schema_roots),
+                context,
+                matches!(outcome, SchemaOutcome::Ready(_)),
+            ));
+            let reference_suggestions = Arc::new(
+                FrontmatterAst::parse(text)
+                    .and_then(|parse| parse.ast)
+                    .and_then(|ast| suggestions::inline_schema(text, Some(&ast)))
+                    .map_or_else(Vec::new, |schema| {
+                        let base_dir = path.parent().unwrap_or(path);
+                        suggestions::reference_lints(&schema, None, base_dir, None, &schema_roots, context)
+                    }),
+            );
+            (named_types, schema_references, reference_suggestions)
+        });
         let searched = observed
             .searched
             .into_iter()
@@ -1663,32 +1764,14 @@ impl OverlayCache {
                 (probe, present)
             })
             .collect();
-        let schema_references =
-            Arc::new(SchemaReferenceFacts::select(
-                text,
-                path,
-                Ok(&schema_roots),
-                context,
-                matches!(outcome, SchemaOutcome::Ready(_)),
-            ));
-        let host = select_host(text, path, context, installed_hosts.as_ref());
         let probes = schema_references.probes();
-        let reference_suggestions = Arc::new(
-            FrontmatterAst::parse(text)
-                .and_then(|parse| parse.ast)
-                .and_then(|ast| suggestions::inline_schema(text, Some(&ast)))
-                .map_or_else(Vec::new, |schema| {
-                    let base_dir = path.parent().unwrap_or(path);
-                    suggestions::reference_lints(&schema, None, base_dir, None, &schema_roots, context)
-                }),
-        );
         // The registry tracks its envelopes and payload files, and a change to
         // one installs a new registry version, so this cache does not re-read
         // them.
         let registry_files: std::collections::HashSet<&Path> =
             registry_files.iter().map(PathBuf::as_path).collect();
         let deps =
-            collect_dep_hashes(&outcome, &named_types, &schema_references, &observed.read, &registry_files, &sources);
+            collect_dep_hashes(&outcome, &named_types, &schema_references, &observed.read, &registry_files, &read_sources);
         let file_failures = match &outcome {
             SchemaOutcome::Failed(error) => file_failures(error),
             SchemaOutcome::Ready(_) => FileFailures::default(),
@@ -1775,8 +1858,18 @@ impl OverlayCache {
     }
 
     /// [`Self::standalone_named_types`]'s resolution, with every file it
-    /// read.
+    /// read. The catalog, the check, and the suggestion lint run in one
+    /// retained-read scope (joining the caller's), so each reference selects
+    /// one file for all three, whatever appears on the disk meanwhile.
     fn resolve_standalone(
+        model: &StandaloneSchemaDocument,
+        workspace_roots: &[PathBuf],
+        context: &FileResolutionContext,
+    ) -> (StandaloneNamedTypes, Vec<PathBuf>) {
+        buffers::with_reads_retained(|| Self::resolve_standalone_retained(model, workspace_roots, context))
+    }
+
+    fn resolve_standalone_retained(
         model: &StandaloneSchemaDocument,
         workspace_roots: &[PathBuf],
         context: &FileResolutionContext,
@@ -1977,8 +2070,9 @@ fn schema_cache_key(text: &str, config: &DmlsConfig) -> u64 {
 /// files, the files the named-type catalog read, and each file a `$schema`
 /// reference selects (so editing, deleting, or repairing it refreshes a cached
 /// failure too), and each schema source the resolver `read`, which may name
-/// the same file — dedup by path so each file is hashed once, from its open
-/// buffer in `sources` when it has one. The trigger envelopes and
+/// the same file — dedup by path so each file is hashed once, from its text
+/// in `sources` when it has one (an open buffer, or the text the assembly
+/// read, so a save after the read invalidates the entry). The trigger envelopes and
 /// payload files in `registry_files` are left out: the registry cache tracks
 /// them. A failed assembly has no
 /// bundle, so its edges come from the files its error names: without them a
@@ -2142,7 +2236,7 @@ pub(crate) fn resolve_slot_templates(
     registered_hosts: Option<&Arc<darkmatter::config::registration::RegisteredHosts>>,
     context: &FileResolutionContext,
     slots: schema::SlotUse<'_>,
-) -> Result<Option<SchemaBundle>, SchemaError> {
+) -> Result<Option<SchemaBundle>, Arc<SchemaError>> {
     schema::assemble(path, text, config, workspace_roots, registry, registered_hosts, context, slots)
         .map_err(|failure| failure.error)
 }

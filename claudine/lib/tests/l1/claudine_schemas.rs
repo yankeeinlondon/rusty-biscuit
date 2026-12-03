@@ -103,7 +103,7 @@ impl SchemaRepo {
     ///
     /// The registration's refusals, as text, when the bundle does not load.
     pub(crate) fn discover(&self) -> Result<Discovered, String> {
-        self.discovered(registered_hosts_of(&self.files)?)
+        self.discover_with_hosts(registered_hosts_of(&self.files)?)
     }
 
     /// The bundle published into the fixture home by Claudine's publisher
@@ -114,9 +114,13 @@ impl SchemaRepo {
     ///
     /// The registration's warnings, as text, when the bundle does not load.
     pub(crate) fn discover_installed(&self) -> Result<Discovered, String> {
+        self.discover_installed_inventory(&inventory_of(&self.files))
+    }
+
+    /// Publishes the specified inventory so both readers can judge the same bundle format.
+    pub(crate) fn discover_installed_inventory(&self, inventory: &RegistrationInventory) -> Result<Discovered, String> {
         use darkmatter::config::load::{ConfigRevision, Registration};
-        let inventory = inventory_of(&self.files);
-        claudine::composition::registration::publish(&self.home, &inventory).map_err(|error| error.to_string())?;
+        claudine::composition::registration::publish(&self.home, inventory).map_err(|error| error.to_string())?;
         let entry = Registration {
             reference: claudine::composition::registration::MANIFEST_REFERENCE.to_string(),
             index: 0,
@@ -133,10 +137,10 @@ impl SchemaRepo {
             let messages: Vec<&str> = loaded.diagnostics.iter().map(|diagnostic| diagnostic.message.as_str()).collect();
             return Err(messages.join("\n"));
         }
-        self.discovered(Arc::new(RegisteredHosts::new(Arc::new(loaded))))
+        self.discover_with_hosts(Arc::new(RegisteredHosts::new(Arc::new(loaded))))
     }
 
-    fn discovered(&self, hosts: Arc<RegisteredHosts>) -> Result<Discovered, String> {
+    pub(crate) fn discover_with_hosts(&self, hosts: Arc<RegisteredHosts>) -> Result<Discovered, String> {
         let context = self.context();
         let profile = match hosts.claims() {
             [darkmatter::config::registration::HostClaim::Agreed { profile, .. }] => Arc::clone(profile),
@@ -155,8 +159,14 @@ impl SchemaRepo {
 /// the compiled namespace members it does not replace, which the host
 /// catalog and the lifecycle artifact need, and the compiled lifecycle
 /// artifact.
+///
+/// The compiled members are read from the compiled table, not from
+/// [`RegistrationInventory::claudine`], whose first use verifies the whole
+/// compiled registration (about 0.35 s of every matrix cell);
+/// [`inventory_of_the_compiled_members_is_the_compiled_inventory`] keeps the
+/// two equal.
 pub(crate) fn inventory_of(files: &[BundleFile]) -> RegistrationInventory {
-    let compiled = RegistrationInventory::claudine();
+    use claudine::composition::inventory::{self, MemberKind};
     let mut members: Vec<PublishedFile> = files
         .iter()
         .map(|(name, text)| {
@@ -165,13 +175,35 @@ pub(crate) fn inventory_of(files: &[BundleFile]) -> RegistrationInventory {
             PublishedFile::new(format!("schemas/{name}"), kind, member.and_then(|member| member.name), text.clone().into_bytes())
         })
         .collect();
-    for file in compiled.members() {
-        let kept = matches!(file.kind(), FileKind::Namespace | FileKind::Lifecycle);
-        if kept && !members.iter().any(|member| member.path() == file.path()) {
-            members.push(file.clone());
+    for member in inventory::members_of(MemberKind::Namespace) {
+        let path = member.bundle_path();
+        if !members.iter().any(|kept| kept.path() == path) {
+            members.push(PublishedFile::new(path, FileKind::Namespace, member.name, member.bytes()));
         }
     }
-    RegistrationInventory::from_members(compiled.version().to_string(), members)
+    if !members.iter().any(|kept| kept.path() == inventory::LIFECYCLE_BUNDLE_PATH) {
+        members.push(PublishedFile::new(
+            inventory::LIFECYCLE_BUNDLE_PATH,
+            FileKind::Lifecycle,
+            None::<&'static str>,
+            inventory::LIFECYCLE_ARTIFACT,
+        ));
+    }
+    // The compiled inventory's version is this package's: the test crate
+    // belongs to the same package.
+    RegistrationInventory::from_members(env!("CARGO_PKG_VERSION"), members)
+}
+
+/// `inventory_of` agrees with the verified compiled inventory, which
+/// [`registered_hosts_of`] serves prepared when it is given exactly the
+/// compiled files.
+#[test]
+fn inventory_of_the_compiled_members_is_the_compiled_inventory() {
+    let files: Vec<BundleFile> = claudine::composition::inventory::members()
+        .iter()
+        .map(|member| (member.path, member.text.to_string()))
+        .collect();
+    assert!(inventory_of(&files) == *RegistrationInventory::claudine(), "the compiled members' inventory");
 }
 
 /// The registered hosts of `files` ([`inventory_of`]): the process's
@@ -183,7 +215,10 @@ pub(crate) fn inventory_of(files: &[BundleFile]) -> RegistrationInventory {
 /// The registration's refusals, as text, each naming its file.
 pub(crate) fn registered_hosts_of(files: &[BundleFile]) -> Result<Arc<RegisteredHosts>, String> {
     let inventory = inventory_of(files);
-    if inventory == *RegistrationInventory::claudine() {
+    // Compared only when the member counts agree: the first use of the
+    // compiled inventory verifies it, which costs more than most cells.
+    let compiled_count = claudine::composition::inventory::members().len() + 1;
+    if inventory.members().count() == compiled_count && inventory == *RegistrationInventory::claudine() {
         return Ok(Arc::clone(claudine::composition::schema::bundle::claudine_hosts()));
     }
     let profile = claudine::composition::schema::bundle::profile_of(&inventory).map_err(|refusals| {
@@ -214,6 +249,15 @@ pub(crate) struct Judged {
     /// The frontmatter as the validated document holds it: converted by the
     /// one conversion engine, as Claudine's preparation reads it.
     pub(crate) held: Value,
+    /// The effective schema's isolated keys ([`EffectiveSchema::isolated_keys`]).
+    ///
+    /// [`EffectiveSchema::isolated_keys`]: darkmatter::markdown::schemas::EffectiveSchema::isolated_keys
+    pub(crate) isolated: BTreeSet<String>,
+    /// The same keys found without assembling the schema
+    /// ([`DarkmatterSchemas::isolated_keys_for`]).
+    ///
+    /// [`DarkmatterSchemas::isolated_keys_for`]: darkmatter::markdown::schemas::DarkmatterSchemas::isolated_keys_for
+    pub(crate) isolated_unassembled: BTreeSet<String>,
 }
 
 impl Discovered {
@@ -291,12 +335,16 @@ impl Discovered {
             Some(effective) => effective.coerce_frontmatter_with_pending(&data, &Default::default()).value,
             None => data,
         };
+        let isolated = effective.as_ref().map(|effective| effective.isolated_keys().clone()).unwrap_or_default();
+        let isolated_unassembled = self.schemas.isolated_keys_for(&markdown).as_ref().clone();
         Ok(Judged {
             claudine,
             inline,
             properties,
             report,
             held,
+            isolated,
+            isolated_unassembled,
         })
     }
 }
@@ -391,9 +439,9 @@ fn assert_references_resolve(file: &str, export: &str, fragment: &Value, defs: &
 
 /// `fragment` with every acyclic local `$ref` replaced by the definition it
 /// names, so a test reads an export the same way whether the resolver stored a
-/// repeated type once or inlined it. A reference back into a definition being
+/// type once or inlined it. A reference back into a definition being
 /// replaced stays a reference.
-fn dereferenced(fragment: &Value, defs: &Value, open: &mut Vec<String>) -> Value {
+pub(crate) fn dereferenced(fragment: &Value, defs: &Value, open: &mut Vec<String>) -> Value {
     match fragment {
         Value::Object(map) => {
             if let Some(key) = map.get("$ref").and_then(Value::as_str).and_then(|r| r.strip_prefix("#/$defs/"))
@@ -608,8 +656,12 @@ macro_rules! shipped_bundle {
             ("linking.yaml", include_str!("../../../registration/linking.yaml").to_string()),
             ("document.yaml", include_str!("../../../registration/document.yaml").to_string()),
             ("composition.yaml", include_str!("../../../registration/composition.yaml").to_string()),
+            ("group-catalog-document.yaml", include_str!("../../../registration/group-catalog-document.yaml").to_string()),
+            ("group-document.yaml", include_str!("../../../registration/group-document.yaml").to_string()),
+            ("task-document.yaml", include_str!("../../../registration/task-document.yaml").to_string()),
             ("inline-composition.yaml", include_str!("../../../registration/inline-composition.yaml").to_string()),
             ("sequence.yaml", include_str!("../../../registration/sequence.yaml").to_string()),
+            ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml").to_string()),
             ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml").to_string()),
             ("shared.yaml", include_str!("../../../registration/shared.yaml").to_string()),
             ("content-policy.yaml", include_str!("../../../registration/content-policy.yaml").to_string()),
@@ -617,6 +669,7 @@ macro_rules! shipped_bundle {
             ("formal-sequence-file.yaml", include_str!("../../../registration/formal-sequence-file.yaml").to_string()),
             ("group.yaml", include_str!("../../../registration/group.yaml").to_string()),
             ("loop.yaml", include_str!("../../../registration/loop.yaml").to_string()),
+            ("current.yaml", include_str!("../../../registration/current.yaml").to_string()),
             ("seq.yaml", include_str!("../../../registration/seq.yaml").to_string()),
         ]
     };
@@ -957,11 +1010,11 @@ fn every_file_loads_and_every_export_resolves() {
         }
     }
 
-    // The three triggers load, and each payload resolves: an inline
+    // The six triggers load, and each payload resolves: an inline
     // composition gets every common attribute, and a sequence document gets
     // composition.yaml's and sequence-document.yaml's properties.
     let discovered = repo.discover().expect("the shipped bundle loads");
-    assert_eq!(discovered.profile.triggers().len(), 3);
+    assert_eq!(discovered.profile.triggers().len(), 6);
     assert!(discovered.schemas.trigger_registry().expect("registry").triggers.is_empty(), "no schema-root trigger");
     let path = repo.write_document("both.md", "---\nprompt: hi\n---\n");
     let judged = discovered
@@ -2166,36 +2219,60 @@ fn sequence_container_schema_contract() {
         ("task-fields", "cancelled: []\nsequence: [{name: review, prompt: './step.md', operation: review, flow: audit, topic: parsing, with: {x: 1}}]", true),
         ("nested", "cancelled: []\nsequence: [{name: child, sequence: [], cancelled: []}, {group: {tasks: [{name: leg, shell: 'echo done'}], fail_fast: false, cancelled: []}}]", true),
     ] {
-        let path = repo.write_document(&format!("container-{name}.md"), &format!("---\n{CLAUDINE_SELECTOR}\n{yaml}\n---\n"));
-        let judged = discovered.judge(&path, trigger, inline).unwrap();
-        assert!(judged.claudine, "{name}: selects shipped trigger");
-        assert_eq!(judged.report.valid, valid, "{name}: {:?}", judged.report);
+        let (report, properties) = if yaml.contains("\nsequence:") {
+            let text = format!("kind: sequence\n{yaml}\n");
+            let path = repo.write_document(&format!("container-{name}.yaml"), &text);
+            let validation = crate::sequence_schema::yaml_contract(&discovered, &path, &text);
+            let properties = validation.effective().origins.keys().cloned().collect::<BTreeSet<_>>();
+            (validation.report, properties)
+        } else {
+            let path = repo.write_document(&format!("container-{name}.md"), &format!("---\n{CLAUDINE_SELECTOR}\n{yaml}\n---\n"));
+            let judged = discovered.judge(&path, trigger, inline).unwrap();
+            assert!(judged.claudine, "{name}: selects shipped trigger");
+            (judged.report, judged.properties)
+        };
+        assert_eq!(report.valid, valid, "{name}: {report:?}");
         for retired in ["state", "previous", "next", "outputs", "sequence_id"] {
-            assert!(!judged.properties.contains(retired), "retired catalog property {retired}");
+            assert!(!properties.contains(retired), "retired catalog property {retired}");
         }
-        // Root `fail_fast` is declared only by sequence-document.yaml, as `null`, so
-        // a value is rejected by name (see `sequence_schema.rs`).
-        assert_eq!(judged.properties.contains("fail_fast"), yaml.contains("sequence:"), "{name}: fail_fast");
+        assert_eq!(properties.contains("fail_fast"), yaml.contains("\nsequence:"), "{name}: fail_fast");
     }
 }
 
-/// A task guard is typed by shape only: non-empty text. A container's loop
-/// (on a group object, or beside an inline nested sequence) uses the shared
-/// `loop` type at every depth. The task and loop parsers judge the rest.
-#[test]
-fn task_when_and_container_loop_schema_shapes() {
-    let files = shipped_bundle!();
-    let repo = SchemaRepo::new(&files);
-    let discovered = repo.discover().expect("shipped schema corpus loads");
-    let trigger = include_str!("../../../registration/composition.yaml");
-    let inline = include_str!("../../../registration/inline-composition.yaml");
-    for (name, yaml, valid) in [
+// Bound each batch of schema evaluations so the L1 test stays below the time limit.
+macro_rules! sequence_schema_shape_tests {
+    ($test:ident, [$(($name:literal, $yaml:literal, $valid:literal)),+ $(,)?]) => {
+        #[test]
+        fn $test() {
+            let files = shipped_bundle!();
+            let repo = SchemaRepo::new(&files);
+            let discovered = repo.discover().expect("shipped schema corpus loads");
+            let cases = [$(($name, $yaml, $valid)),+];
+            assert!(cases.len() <= 8, "split this group before adding another case");
+            for (name, yaml, valid) in cases {
+                let text = format!("kind: sequence\n{yaml}\n");
+                let path = repo.write_document(&format!("shape-{name}.yaml"), &text);
+                let report = crate::sequence_schema::yaml_contract(&discovered, &path, &text).report;
+                assert_eq!(report.valid, valid, "{name}: {report:?}");
+            }
+        }
+    };
+}
+
+sequence_schema_shape_tests!(task_when_schema_shapes, [
         ("task-when", "cancelled: []\nsequence: [{name: a, shell: x, when: 'ready && n > 1'}]", true),
-        // A scalar such as `when: 5` passes as text here; the task parser
-        // rejects every non-string guard.
+        ("task-when-unparsable", "cancelled: []\nsequence: [{name: a, shell: x, when: 'n >='}]", false),
+        ("leg-when-unparsable", "cancelled: []\nsequence: [{group: {tasks: [{name: leg, shell: x, when: 'n >='}]}}]", false),
+        ("nested-when-unparsable", "cancelled: []\nsequence: [{name: a, sequence: [{name: b, shell: x, when: 'n >='}]}]", false),
+        // A scalar such as `when: 5` converts to expression text here, as a
+        // lifecycle `when` does; the task parser rejects every non-string guard.
+        ("task-when-number", "cancelled: []\nsequence: [{name: a, shell: x, when: 5}]", true),
         ("task-when-list", "cancelled: []\nsequence: [{name: a, shell: x, when: [ready]}]", false),
         ("task-when-empty", "cancelled: []\nsequence: [{name: a, shell: x, when: ''}]", false),
         ("leg-when-map", "cancelled: []\nsequence: [{group: {tasks: [{name: leg, shell: x, when: {a: 1}}]}}]", false),
+]);
+
+sequence_schema_shape_tests!(container_loop_schema_shapes, [
         ("group-loop", "cancelled: []\nsequence: [{group: {tasks: [{name: leg, shell: x}], loop: {until: 'true'}}}]", true),
         ("group-loop-scalar", "cancelled: []\nsequence: [{group: {tasks: [{name: leg, shell: x}], loop: 5}}]", false),
         ("nested-loop-list", "cancelled: []\nsequence: [{name: child, sequence: [], loop: [until]}]", false),
@@ -2204,13 +2281,7 @@ fn task_when_and_container_loop_schema_shapes() {
         ("deeper-loop-max-zero", "cancelled: []\nsequence: [{name: a, sequence: [{name: b, sequence: [], loop: {until: 'true', max: 0}}]}]", false),
         ("deeper-group-loop-gate", "cancelled: []\nsequence: [{name: a, sequence: [{group: {tasks: [{name: leg, shell: x}], loop: {until: 'true', gate: [{inf0: hi}]}}}]}]", false),
         ("root-loop", "loop: {until: 'true'}\nsequence: [{name: a, shell: x, when: ready}]", true),
-    ] {
-        let path = repo.write_document(&format!("shape-{name}.md"), &format!("---\n{CLAUDINE_SELECTOR}\n{yaml}\n---\n"));
-        let judged = discovered.judge(&path, trigger, inline).unwrap();
-        assert!(judged.claudine, "{name}: selects shipped trigger");
-        assert_eq!(judged.report.valid, valid, "{name}: {:?}", judged.report);
-    }
-}
+]);
 
 // ── Forbidden cancellation actions at every container boundary ─────────────
 
@@ -2228,12 +2299,23 @@ const FORBIDDEN_IN_CANCELLED: [(&str, &str); 8] = [
     ("defer", "{ defer: 5m }"),
 ];
 
-/// One cancellation site: the frontmatter, with `ITEMS` standing for the
-/// stack's items, and the instance path of its first item.
+/// One cancellation site and the instance path of its first item.
 struct CancelledSite {
     name: &'static str,
     frontmatter: &'static str,
     pointer: &'static str,
+}
+
+fn judge_cancelled(
+    repo: &SchemaRepo, discovered: &Discovered, name: &str, values: &str, claudine: &str, inline: &str,
+) -> ValidationReport {
+    if values.starts_with("kind: sequence\n") {
+        let path = repo.write_document(&format!("{name}.yaml"), values);
+        crate::sequence_schema::yaml_contract(discovered, &path, values).report
+    } else {
+        let path = repo.write_document(&format!("{name}.md"), &format!("---\n{values}\n---\n"));
+        discovered.judge(&path, claudine, inline).expect("judged").report
+    }
 }
 
 /// Judges `site` against the discovered `bundle`: each `forbidden` item is
@@ -2249,9 +2331,7 @@ fn assert_cancelled_restricted_at(
     let repo = SchemaRepo::new(bundle);
     let discovered = repo.discover().expect("the shipped bundle loads");
     let judge = |name: &str, items: &str| {
-        let text = format!("---\n{}\n---\n", site.frontmatter.replace("ITEMS", items));
-        let path = repo.write_document(&format!("{name}.md"), &text);
-        discovered.judge(&path, claudine, inline).expect("judged").report
+        judge_cancelled(&repo, &discovered, name, &site.frontmatter.replace("ITEMS", items), claudine, inline)
     };
     let CancelledSite { name: site_name, pointer, .. } = site;
     for (verb, item) in forbidden {
@@ -2363,7 +2443,7 @@ fn task_cancelled_rejects_forbidden_actions() {
         include_str!("../../../registration/inline-composition.yaml"),
         CancelledSite {
             name: "task",
-            frontmatter: "agent: claude\nsequence:\n  - name: child\n    sequence: []\n    cancelled: ITEMS",
+            frontmatter: "kind: sequence\nagent: claude\nsequence:\n  - name: child\n    sequence: []\n    cancelled: ITEMS",
             pointer: "/sequence/0/cancelled/0",
         },
         &FORBIDDEN_IN_CANCELLED,
@@ -2378,7 +2458,7 @@ fn group_cancelled_rejects_forbidden_actions() {
         include_str!("../../../registration/inline-composition.yaml"),
         CancelledSite {
             name: "group",
-            frontmatter: "agent: claude\nsequence:\n  - group:\n      tasks: [{ name: leg, shell: 'echo done' }]\n      cancelled: ITEMS",
+            frontmatter: "kind: sequence\nagent: claude\nsequence:\n  - group:\n      tasks: [{ name: leg, shell: 'echo done' }]\n      cancelled: ITEMS",
             pointer: "/sequence/0/group/cancelled/0",
         },
         &FORBIDDEN_IN_CANCELLED,
@@ -2393,7 +2473,7 @@ fn nested_sequence_child_cancelled_rejects_forbidden_actions() {
         include_str!("../../../registration/inline-composition.yaml"),
         CancelledSite {
             name: "nested sequence child",
-            frontmatter: "agent: claude\nsequence:\n  - name: outer\n    sequence:\n      - name: inner\n        sequence: []\n        cancelled: ITEMS",
+            frontmatter: "kind: sequence\nagent: claude\nsequence:\n  - name: outer\n    sequence:\n      - name: inner\n        sequence: []\n        cancelled: ITEMS",
             pointer: "/sequence/0/sequence/0/cancelled/0",
         },
         &FORBIDDEN_IN_CANCELLED,
@@ -2408,7 +2488,7 @@ fn group_leg_sequence_cancelled_rejects_forbidden_actions() {
         include_str!("../../../registration/inline-composition.yaml"),
         CancelledSite {
             name: "group leg",
-            frontmatter: "agent: claude\nsequence:\n  - group:\n      tasks:\n        - name: leg\n          sequence: []\n          cancelled: ITEMS",
+            frontmatter: "kind: sequence\nagent: claude\nsequence:\n  - group:\n      tasks:\n        - name: leg\n          sequence: []\n          cancelled: ITEMS",
             pointer: "/sequence/0/group/tasks/0/cancelled/0",
         },
         &FORBIDDEN_IN_CANCELLED,
@@ -2418,7 +2498,7 @@ fn group_leg_sequence_cancelled_rejects_forbidden_actions() {
 /// A task or group imported as an authored parameter type gets the same
 /// restriction as one reached through a document's `sequence:`. Each document
 /// compiles its own `$schema`, so one verb stands for the eight already judged
-/// through the trigger at the same named types.
+/// through the whole YAML sequence contract.
 #[test]
 fn imported_task_cancelled_rejects_forbidden_actions() {
     assert_cancelled_restricted_at(
@@ -2485,22 +2565,22 @@ const DOCUMENT_CANCELLED: StackSite = StackSite {
 };
 const TASK_CANCELLED: StackSite = StackSite {
     name: "task cancelled",
-    frontmatter: "agent: claude\nsequence:\n  - name: child\n    sequence: []\n    cancelled: ITEMS",
+    frontmatter: "kind: sequence\nagent: claude\nsequence:\n  - name: child\n    sequence: []\n    cancelled: ITEMS",
     stack: "/sequence/0/cancelled",
 };
 const GROUP_CANCELLED: StackSite = StackSite {
     name: "group cancelled",
-    frontmatter: "agent: claude\nsequence:\n  - group:\n      tasks: [{ name: leg, shell: 'echo done' }]\n      cancelled: ITEMS",
+    frontmatter: "kind: sequence\nagent: claude\nsequence:\n  - group:\n      tasks: [{ name: leg, shell: 'echo done' }]\n      cancelled: ITEMS",
     stack: "/sequence/0/group/cancelled",
 };
 const TASK_2_CANCELLED: StackSite = StackSite {
     name: "nested task cancelled",
-    frontmatter: "agent: claude\nsequence:\n  - name: outer\n    sequence:\n      - name: inner\n        sequence: []\n        cancelled: ITEMS",
+    frontmatter: "kind: sequence\nagent: claude\nsequence:\n  - name: outer\n    sequence:\n      - name: inner\n        sequence: []\n        cancelled: ITEMS",
     stack: "/sequence/0/sequence/0/cancelled",
 };
 const GROUP_2_CANCELLED: StackSite = StackSite {
     name: "nested group cancelled",
-    frontmatter: "agent: claude\nsequence:\n  - group:\n      tasks:\n        - name: leg\n          group:\n            tasks: [{ name: inner, shell: 'echo done' }]\n            cancelled: ITEMS",
+    frontmatter: "kind: sequence\nagent: claude\nsequence:\n  - group:\n      tasks:\n        - name: leg\n          group:\n            tasks: [{ name: inner, shell: 'echo done' }]\n            cancelled: ITEMS",
     stack: "/sequence/0/group/tasks/0/group/cancelled",
 };
 
@@ -2523,19 +2603,30 @@ fn in_conditional(level: usize, branch: &str, leaf: &str) -> (String, String) {
 /// conditional `level` levels deep: each is rejected at its exact instance
 /// path, and `stop` in the same places, `[stop]`, and `[]` are valid.
 fn assert_cancelled_restricted_in_conditionals(site: &StackSite, level: usize, forbidden: &[(&str, &str)]) {
+    use simplified_schema::yaml_documents::LoadedYamlDocument;
+
     let repo = SchemaRepo::new(&shipped_bundle!());
     let discovered = repo.discover().expect("the shipped bundle loads");
+    // Each cell edits only a stack, so the same kind contract applies.
+    let sequence_contract = site.frontmatter.starts_with("kind: sequence\n").then(|| {
+        let control = site.frontmatter.replace("ITEMS", "[]");
+        let path = repo.write_document("sequence.yaml", &control);
+        let document = LoadedYamlDocument::load(&control, &path).expect("the control parses");
+        let contract = discovered.schemas.prepare_yaml_contract(&document).expect("the schema loads")
+            .expect("the sequence kind is registered");
+        (path, contract)
+    });
     let judge = |name: &str, items: &str| {
-        let text = format!("---\n{}\n---\n", site.frontmatter.replace("ITEMS", items));
-        let path = repo.write_document(&format!("{name}.md"), &text);
-        discovered
-            .judge(
-                &path,
-                include_str!("../../../registration/composition.yaml"),
-                include_str!("../../../registration/inline-composition.yaml"),
-            )
-            .expect("judged")
-            .report
+        let values = site.frontmatter.replace("ITEMS", items);
+        if let Some((path, contract)) = &sequence_contract {
+            let document = LoadedYamlDocument::load(&values, path).expect("the fixture parses");
+            return contract.validate(&document).report;
+        }
+        judge_cancelled(
+            &repo, &discovered, name, &values,
+            include_str!("../../../registration/composition.yaml"),
+            include_str!("../../../registration/inline-composition.yaml"),
+        )
     };
     let StackSite { name: site_name, stack: base, .. } = site;
     for branch in ["then", "else"] {
@@ -2601,16 +2692,11 @@ fn cancelled_conditional_depth_is_the_parsers_alone_to_limit() {
     let discovered = repo.discover().expect("the shipped bundle loads");
     let level = PARSER_MAX_CONDITIONAL_DEPTH + 1;
     let judge = |site: &StackSite, items: &str| {
-        let text = format!("---\n{}\n---\n", site.frontmatter.replace("ITEMS", items));
-        let path = repo.write_document("too-deep.md", &text);
-        discovered
-            .judge(
-                &path,
-                include_str!("../../../registration/composition.yaml"),
-                include_str!("../../../registration/inline-composition.yaml"),
-            )
-            .expect("judged")
-            .report
+        judge_cancelled(
+            &repo, &discovered, "too-deep", &site.frontmatter.replace("ITEMS", items),
+            include_str!("../../../registration/composition.yaml"),
+            include_str!("../../../registration/inline-composition.yaml"),
+        )
     };
     for site in [DOCUMENT_CANCELLED, TASK_2_CANCELLED] {
         let (items, _) = in_conditional(level, "then", "stop");
@@ -2674,18 +2760,9 @@ fn cancelled_dictionaries_reject_forbidden_actions() {
 fn grandchild_cancelled_is_typed() {
     let repo = SchemaRepo::new(&shipped_bundle!());
     let discovered = repo.discover().expect("the shipped bundle loads");
-    let path = repo.write_document(
-        "grandchild.md",
-        "---\nagent: claude\nsequence:\n  - name: a\n    sequence:\n      - name: b\n        sequence:\n          - name: c\n            sequence: []\n            cancelled: [{ retry: 2 }]\n---\n",
-    );
-    let report = discovered
-        .judge(
-            &path,
-            include_str!("../../../registration/composition.yaml"),
-            include_str!("../../../registration/inline-composition.yaml"),
-        )
-        .expect("judged")
-        .report;
+    let text = "kind: sequence\nsequence:\n  - name: a\n    sequence:\n      - name: b\n        sequence:\n          - name: c\n            sequence: []\n            cancelled: [{ retry: 2 }]\n";
+    let path = repo.write_document("grandchild.yaml", text);
+    let report = crate::sequence_schema::yaml_contract(&discovered, &path, text).report;
     let found = problems(&report);
     assert!(
         found.iter().any(|(path, _)| path == "/sequence/0/sequence/0/sequence/0/cancelled/0"),

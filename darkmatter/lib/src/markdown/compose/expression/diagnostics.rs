@@ -48,6 +48,13 @@ pub const UNCERTAIN_CALL_CODE: &str = "dm.expression.uncertain_call";
 /// read does not handle its absence. Always a warning.
 pub const UNDECLARED_MEMBER_CODE: &str = "dm.expression.undeclared_member";
 
+/// A dotted `current` read whose first member the selected catalog does not
+/// have (`current.claudine_pidd`, or a read through the removed `ctx`
+/// nesting), so
+/// evaluating it fails. Always an error; the editor's static twin of the
+/// lazy root's `ReservedRootPathUnknown`.
+pub const UNKNOWN_CURRENT_MEMBER_CODE: &str = "dm.expression.unknown_current_member";
+
 /// How serious a diagnostic is, independent of any blocking policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -112,10 +119,12 @@ impl ExpressionDiagnostic {
             data_location: None,
             grants_needed: None,
             schema_default: None,
+            detail: None,
             related: Vec::new(),
             hint: None,
             notes: Vec::new(),
             trail: crate::findings::Trail::default(),
+            identity: Default::default(),
         }
     }
 
@@ -159,6 +168,8 @@ pub struct Diagnostic {
     /// document without a line or column. `None` (and not serialized) for
     /// every other record.
     pub schema_default: Option<SchemaDefaultOrigin>,
+    /// Structured detail supplied by the registered diagnostic's producer.
+    pub detail: Option<serde_json::Value>,
     /// Other locations involved in the finding: the other declarations of a
     /// conflict, or the finding that blocked a check (`dm.check.not_checked`).
     pub related: Vec<DiagnosticRelated>,
@@ -179,6 +190,11 @@ pub struct Diagnostic {
     /// `trail` only when it holds a host frame, for the outputs that
     /// published the record before trails existed.
     pub trail: crate::findings::Trail,
+    /// Which occurrence and cause the record reports, when its producer
+    /// identified it ([`crate::findings::FindingKey`]): what a
+    /// [`FindingSink`](crate::findings::FindingSink) deduplicates on. Never
+    /// serialized and not part of the record's equality.
+    pub identity: crate::findings::FindingIdentity,
 }
 
 impl Diagnostic {
@@ -213,10 +229,12 @@ impl Diagnostic {
             data_location: None,
             grants_needed: None,
             schema_default: None,
+            detail: None,
             related: Vec::new(),
             hint,
             notes: Vec::new(),
             trail: crate::findings::Trail::default(),
+            identity: Default::default(),
         }
     }
 
@@ -285,6 +303,25 @@ impl Diagnostic {
     #[must_use]
     pub fn with_note(mut self, note: impl Into<String>) -> Self {
         self.notes.push(note.into());
+        self
+    }
+
+    /// This finding identified as `key`.
+    #[must_use]
+    pub fn with_identity(mut self, key: crate::findings::FindingKey) -> Self {
+        self.identity = key.into();
+        self
+    }
+
+    /// This finding, once located, identified by its located reference
+    /// ([`FindingKey::of_reference`](crate::findings::FindingKey::of_reference))
+    /// unless its producer already identified it: for a reference record a
+    /// host builds and locates itself (a missing document it names).
+    #[must_use]
+    pub fn identified_by_reference(mut self) -> Self {
+        if !self.identity.is_some() {
+            self.identity = crate::findings::FindingKey::of_reference(&self).into();
+        }
         self
     }
 
@@ -484,6 +521,8 @@ struct DiagnosticWire<'a> {
     grants_needed: Option<&'a [GrantNeeded]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     schema_default: Option<&'a SchemaDefaultOrigin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<&'a serde_json::Value>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     related: &'a [DiagnosticRelated],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -562,6 +601,7 @@ impl Diagnostic {
             data_location: self.data_location.as_ref(),
             grants_needed: self.grants_needed.as_deref(),
             schema_default: self.schema_default.as_ref(),
+            detail: self.detail.as_ref(),
             related: &self.related,
             hint: self.hint.as_deref(),
             notes: &self.notes,

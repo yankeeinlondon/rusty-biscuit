@@ -50,9 +50,9 @@ fn select_in(
     steps: Value,
     extra: &str,
     installed: &[Provider],
-    explicit: Option<Provider>,
+    fallback: Option<Provider>,
 ) -> Result<TaskSelections, CompositionError> {
-    select_with_model(dir, steps, extra, installed, explicit, None, &DocumentEnvironment::default())
+    select_with_model(dir, steps, extra, installed, fallback, None, &DocumentEnvironment::default())
 }
 
 /// [`select_in`] under `--model` `cli_model` and the captured `environment`.
@@ -62,18 +62,19 @@ fn select_with_model(
     steps: Value,
     extra: &str,
     installed: &[Provider],
-    explicit: Option<Provider>,
+    fallback: Option<Provider>,
     cli_model: Option<&str>,
     environment: &DocumentEnvironment,
 ) -> Result<TaskSelections, CompositionError> {
+    let fallback = fallback.map_or_else(String::new, |provider| format!("default-values: {{agent: {}}}\n", provider.as_slug()));
     write(
         dir,
-        "seq.md",
-        &format!("---\n{extra}sequence: {}\n---\n\nBody.\n", serde_json::to_string(&steps).unwrap()),
+        "seq.yaml",
+        &format!("{extra}{fallback}sequence: {}\n", serde_json::to_string(&steps).unwrap()),
     );
     let context = crate::request::test_context_at(dir);
-    let path = dir.join("seq.md").display().to_string();
-    let source = claudine::composition::resolve_composition_source_in_context(&path, &context).unwrap();
+    let path = dir.join("seq.yaml").display().to_string();
+    let source = crate::commands::sequence::resolve_sequence_source(&path, &context).unwrap().document;
     let plan = claudine::composition::resolve_sequence_plan(&source, &context).unwrap().unwrap();
     let graph = claudine::composition::build_preflight_graph(&plan, &source, &context).unwrap();
     let root_hints = claudine::composition::parse_selection_hints_from_frontmatter(source.markdown.frontmatter()).unwrap();
@@ -86,7 +87,6 @@ fn select_with_model(
             snapshot: &snapshot,
             catalog: &catalog,
             cli_model,
-            explicit_provider: explicit,
             favorite: None,
             environment,
             silent: true,
@@ -159,24 +159,23 @@ fn tasks_that_name_their_providers_need_no_document_agent() {
 }
 
 #[test]
-fn a_task_without_a_hint_takes_the_nearest_enclosing_sequence_agent() {
+fn a_task_without_a_hint_reads_the_nearest_sequence_default() {
     let dir = TempDir::new().unwrap();
     write(dir.path(), "plain.md", "---\ntitle: p\n---\n\nPlain.\n");
-    write(dir.path(), "nested/inner.md", "---\nagent: gemini\nsequence:\n  - name: deep\n    prompt: ../plain.md\n---\n");
+    write(dir.path(), "nested/inner.yaml", "kind: sequence\ndefault-values: {agent: gemini}\nsequence:\n  - name: deep\n    prompt: ../plain.md\n");
     let selections = select_in(
         dir.path(),
         json!([
             { "name": "outer", "prompt": "plain.md" },
-            { "name": "inner", "sequence": "nested/inner.md" }
+            { "name": "inner", "sequence": "nested/inner.yaml" }
         ]),
-        "agent: claude\n",
+        "default-values: {agent: claude}\n",
         ALL,
         None,
     )
     .unwrap();
-    assert!(matches!(target(&selections, "tasks[0]"), TaskTarget::Fallback(t) if t.provider == Provider::Claude));
-    // The nested file's own `agent` applies to its tasks ahead of the root's.
-    assert!(matches!(target(&selections, "tasks[1].sequence[0]"), TaskTarget::Fallback(t) if t.provider == Provider::Gemini));
+    assert_eq!(provider_of(target(&selections, "tasks[0]")), Some(Provider::Claude));
+    assert_eq!(provider_of(target(&selections, "tasks[1].sequence[0]")), Some(Provider::Gemini));
 }
 
 #[test]
@@ -193,7 +192,7 @@ fn a_task_missing_a_provider_with_no_enclosing_agent_is_unresolved() {
 }
 
 #[test]
-fn a_hint_decided_at_launch_keeps_the_enclosing_agent_only_as_a_fallback() {
+fn a_late_explicit_agent_defers_selection_over_a_defined_caller_agent() {
     let dir = TempDir::new().unwrap();
     write(dir.path(), "plain.md", "---\ntitle: p\n---\n\nPlain.\n");
     let selections = select_in(
@@ -207,12 +206,12 @@ fn a_hint_decided_at_launch_keeps_the_enclosing_agent_only_as_a_fallback() {
         None,
     )
     .unwrap();
-    assert!(matches!(target(&selections, "tasks[1]"), TaskTarget::AtLaunch(Some(t)) if t.provider == Provider::Claude));
+    assert!(matches!(target(&selections, "tasks[1]"), TaskTarget::AtLaunch(None)));
     assert!(selections.first_unresolved().is_none(), "a dynamic hint never gates the run");
 }
 
 #[test]
-fn an_explicit_provider_flag_decides_every_task() {
+fn a_data_provider_fallback_yields_to_a_document_agent() {
     let dir = TempDir::new().unwrap();
     write(dir.path(), "review.md", "---\nagent: opencode\n---\n\nReview.\n");
     write(dir.path(), "plain.md", "---\ntitle: p\n---\n\nPlain.\n");
@@ -224,12 +223,8 @@ fn an_explicit_provider_flag_decides_every_task() {
         Some(Provider::Gemini),
     )
     .unwrap();
-    for at in ["tasks[0]", "tasks[1]"] {
-        assert!(matches!(
-            target(&selections, at),
-            TaskTarget::Own(t) if t.provider == Provider::Gemini && t.provider_reason == ProviderResolutionReason::ExplicitFlag
-        ));
-    }
+    assert!(matches!(target(&selections, "tasks[0]"), TaskTarget::Own(t) if t.provider == Provider::OpenCode));
+    assert!(matches!(target(&selections, "tasks[1]"), TaskTarget::Own(t) if t.provider == Provider::Gemini));
 }
 
 #[test]
@@ -335,21 +330,15 @@ fn a_hint_reading_its_own_identity_fails_as_circular() {
     assert_eq!(problem, SequenceTaskProviderProblem::Circular("env.AGENT".into()));
 }
 
-/// A provider flag decides the provider above every `agent` hint, so a
-/// circular one, in the document or in `with`, no longer blocks.
 #[test]
-fn a_provider_flag_makes_a_circular_agent_irrelevant() {
+fn a_data_provider_fallback_leaves_a_circular_with_agent_visible() {
     let dir = TempDir::new().unwrap();
-    write(dir.path(), "self.md", "---\nagent: \"{{ env.AGENT }}\"\n---\n\nSelf.\n");
     write(dir.path(), "plain.md", "Plain.\n");
-    let steps = json!([
-        { "name": "a", "prompt": "self.md" },
-        { "name": "b", "prompt": "plain.md", "with": { "agent": "{{ ctx.agent }}" } },
-    ]);
-    let selections = select_in(dir.path(), steps, "", ALL, Some(Provider::Claude)).unwrap();
-    for at in ["tasks[0]", "tasks[1]"] {
-        assert!(matches!(target(&selections, at), TaskTarget::Own(t) if t.provider == Provider::Claude), "{at}");
-    }
+    let steps = json!([{ "name": "a", "prompt": "plain.md", "with": { "agent": "{{ ctx.agent }}" } }]);
+    let error = select_in(dir.path(), steps, "", ALL, Some(Provider::Claude)).unwrap_err();
+    let (_, property, _, problem) = selection_failure(error);
+    assert!(property.ends_with("with.agent"), "{property}");
+    assert_eq!(problem, SequenceTaskProviderProblem::Circular("ctx.agent".into()));
 }
 
 /// A circular `model` is irrelevant once `--model`, a provider-specific model
@@ -377,9 +366,7 @@ fn a_higher_model_source_makes_a_circular_model_irrelevant() {
     for (cli_model, environment, reason) in deciding {
         let selections =
             select_with_model(dir.path(), steps(), "agent: claude\n", ALL, None, cli_model, &environment).unwrap();
-        let TaskTarget::Fallback(target) = target(&selections, "tasks[0]") else {
-            panic!("{reason:?}: {:?}", target(&selections, "tasks[0]"));
-        };
+        let target = target(&selections, "tasks[0]").planned().expect("the defined agent resolves");
         assert_eq!((target.provider, target.model.as_deref()), (Provider::Claude, Some("explicit-model")));
         assert_eq!(target.model_reason, reason);
     }
@@ -485,8 +472,8 @@ fn a_body_step_uses_the_sequence_documents_agent() {
 }
 
 /// A task whose own `agent` is `null` (in its document or its `with`) has no
-/// provider of its own: it takes the enclosing sequence's, and with none it is
-/// an editable review row, never a selection failure before the rows exist.
+/// provider of its own. A sequence default resolves the task. Without one,
+/// the task enters review with an editable row.
 #[test]
 fn a_null_agent_hint_is_missing_a_provider_and_reviewable() {
     let dir = TempDir::new().unwrap();
@@ -496,9 +483,9 @@ fn a_null_agent_hint_is_missing_a_provider_and_reviewable() {
         { "name": "document", "prompt": "empty.md" },
         { "name": "with", "prompt": "named.md", "with": { "agent": null } }
     ]);
-    let selections = select_in(dir.path(), steps.clone(), "agent: claude\n", ALL, None).unwrap();
+    let selections = select_in(dir.path(), steps.clone(), "default-values: {agent: claude}\n", ALL, None).unwrap();
     for at in ["tasks[0]", "tasks[1]"] {
-        assert!(matches!(target(&selections, at), TaskTarget::Fallback(t) if t.provider == Provider::Claude), "{at}");
+        assert_eq!(provider_of(target(&selections, at)), Some(Provider::Claude), "{at}");
     }
     let mut selections = select_in(dir.path(), steps, "", ALL, None).unwrap();
     for at in ["tasks[0]", "tasks[1]"] {
@@ -518,8 +505,7 @@ fn a_null_agent_hint_is_missing_a_provider_and_reviewable() {
 }
 
 /// A task whose own `agent` is `[]` (in its document or its `with`) fails
-/// selection at the layer that wrote it, with or without an enclosing
-/// `agent`: no review row is built for a hint the launch schema rejects.
+/// selection at its source, even when the sequence supplies a default.
 #[test]
 fn an_empty_agent_list_fails_selection_where_it_was_written() {
     let dir = TempDir::new().unwrap();
@@ -529,7 +515,7 @@ fn an_empty_agent_list_fails_selection_where_it_was_written() {
         (json!({ "name": "document", "prompt": "empty.md" }), "agent"),
         (json!({ "name": "with", "prompt": "named.md", "with": { "agent": [] } }), "tasks[0].with.agent"),
     ] {
-        for sequence_frontmatter in ["agent: claude\n", ""] {
+        for sequence_frontmatter in ["default-values: {agent: claude}\n", ""] {
             let error = select_in(dir.path(), json!([step.clone()]), sequence_frontmatter, ALL, None).unwrap_err();
             let (_, found, _, problem) = selection_failure(error);
             assert_eq!(found, property, "{step}");

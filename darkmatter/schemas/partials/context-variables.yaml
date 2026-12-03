@@ -113,4 +113,4 @@ types:
         gateway: "string(generated) -> Primary IPv4 gateway address, or null without a default route or when the default route has no gateway address."
         gateway_v6: "string(generated) -> Primary IPv6 gateway address, with a %scope suffix for link-local gateways, or null without a default route or when the default route has no gateway address."
         agent: "string(generated; required) -> The agentic CLI provider being used in the current session."
-        model: 'string(generated; required) -> Active model identifier, trimmed from the MODEL env var; defaults to "default".'
+        model: 'string(generated; required) -> Active model identifier. A composing host can set its resolved model on `ComposeContext`. Otherwise the value comes from the trimmed `MODEL` environment variable, with `default` as the fallback.'

@@ -391,7 +391,22 @@ the document lookup first, and refuses to register a global under one
   through the provider.
 - A key the provider does not hold is `null` plus one `PartialRuntimeCapture`
   diagnostic — never the stale `ctx` value and never ambient discovery.
-- Bare `current` enumerates the descriptor names with null values.
+- A key no `ContextGroup` owns is admitted only when the authority's catalog
+  (`CurrentAuthority::with_catalog`, set by
+  `ComposeOptions::with_global_catalog` or, winning, the
+  `with_selected_host` profile's globals) lists it as an extension member
+  (`CurrentScope::extends`); it always goes to the provider, and
+  `AnchoredRefresh` answers it `Unsupported`. Without that catalog it is
+  `ReservedRootPathUnknown`. The call checker types it from the same catalog
+  (`DeclaredTypes::with_global_catalog`, declared nullability, no guard
+  refinement of `current` paths).
+- Bare `current` enumerates the descriptor names, then the catalog's
+  extension members (`current_enumeration`), with null values. A member or
+  bracket step on it (`current['x']`, `(current).x`) selects from that
+  listing, so it is `null`: only a dotted `Variable` path reaches
+  `CurrentScope`. The checker agrees through `scope/projection.rs::listing_step`
+  (`BindingId::CurrentListing`, always typed `null`); keep the two in step if
+  `current` ever gains a `resolve_index` answer.
 - Any other path (`current.ctx.x`, `current.env.x`, `current.<typo>`) raises
   the authoring-fatal `ExpressionError::ReservedRootPathUnknown`.
 - `current_env` is not reserved: it is an ordinary frontmatter property
@@ -914,7 +929,22 @@ strings to numbers.
   (resolved) frontmatter; only `::toc-linking` targets and fragment targets
   outside the graph use `accepted_child_options`, which inherits no state and
   clears the inclusion's replacement inputs. A child path that bypasses these
-  helpers disagrees with composition. A `::toc-linking` target's prepared
+  helpers disagrees with composition. `inherited_child_options` drops
+  every key in the parent's isolated set (`schemas/isolated.rs`): the
+  sticky union of the baseline's (`darkmatter_baseline_isolated_keys()`,
+  always unioned, even without a configured baseline), each matched
+  trigger's (read before the merge prunes it), and the document
+  `$schema`'s, memoized per document by `PreparedSchemas::isolated_keys_for`
+  (a non-assembling path: `DarkmatterSchemas::isolated_keys_for`). The
+  execution path passes it directly (`phases.rs`, `nested.rs` caller
+  state); preflight and the reference graph read
+  `ComposeReport.isolated_keys`, set only on inline-pre passes beside
+  `body_data`, falling back to the baseline set. Data defaults
+  (`ComposeOptions::with_data_defaults`) are applied by
+  `util::apply_data_defaults` after setters and before the caller
+  projection (all three preparation sites), their winners displace the
+  caller records (`schema_validation::caller_input_records`), and
+  `directive_child_request` clears them for every child. A `::toc-linking` target's prepared
   headings are never the authority for the anchors it generates: like
   composition, `graph.rs::generate_toc_link_references` links raw headings,
   and records those slugs per generated reference id and target (copies of

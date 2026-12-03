@@ -147,14 +147,26 @@ claudine compose @prompts/review.md review="review.md" count=3 draft=true
 
 All three commands share a wrapper-grade execution pipeline with full support for environment setup, system prompt resolution, harness detection, structured streaming, and lifecycle-stack recovery.
 
-**Check before you run.** `--dry-run` on any of the three commands is a passive check: it runs no command, provider, or lifecycle event, asks nothing, and writes nothing. It reports every problem it finds (a missing `prompt:` file, a task with no provider, a missing input, a misplaced key) on stderr, grouped by task, and prints each composed prompt on stdout. It exits `2` when it finds any error or warning, else `0`; add `--json` for one machine-readable report. A real `sequence` run that stops before its first task prints the same report. See [Composition → Dry Run](docs/topics/composition.md#dry-run) and [`claudine sequence` → Dry run](docs/cli/sequence.md#dry-run).
+**Check before you run.** `--dry-run` on any of the three commands is a passive check: it runs no command, provider, or lifecycle event, asks nothing, and writes nothing. It reports every problem it finds (a missing `prompt:` file, a task with no provider, a missing input, a misplaced key) on stderr, grouped by task, and prints each composed prompt on stdout, including prompts supplied entirely by a `prologue:` or `epilogue:`. A top-level body step previews the invocation's prompt even when its row comes from another file. A lifecycle write that can add a section before the prompt is read leaves that section unchecked. A section target that depends on a frontmatter command is also unchecked, and approval discovery explains which static reference the section needs. When a source is unreadable, the report names the checks it blocked and continues with independent work. It exits `2` for errors, `1` for warnings alone, and `0` when the check has only informational findings or is clean. Add `--json` for one machine-readable report. A real `sequence` run that stops before its first task prints the same report. Sequence key hints point to the authored key, including keys inside child tasks supplied by a mapped data field. See [Composition → Dry Run](docs/topics/composition.md#dry-run) and [`claudine sequence` → Dry run](docs/cli/sequence.md#dry-run).
+
+When a prompt composes to nothing, dry and live diagnostics suggest where to supply text.
+Repeated inclusions get a diagnostic row for each failed occurrence.
+
+Non-interactive OpenCode requires a model. Claudine can read a
+[configured provider default](docs/topics/default-models.md) when the
+[model selection tiers](docs/topics/composition.md#model-resolution)
+leave it unset. Blank or relative configuration path overrides produce
+informational findings and leave the provider's fallback rules in effect.
 
 ```sh
 claudine sequence renderers/_fleet.yaml --dry-run           # report on stderr, previews on stdout
 claudine sequence renderers/_fleet.yaml --dry-run --json    # one JSON report for CI
 ```
 
-**Lifecycle events.** A document's frontmatter can react to its own run (`initialize`, `start`, `success`, `failure`, `finalize`, …). The lifecycle grammar and engine are [Darkmatter's](../darkmatter/docs/topics/lifecycle/index.md); Claudine is a host that adds `success`, `failure`, and `loop` and calls Darkmatter's `composed` and `failed` events `start` and `blocked`. See [Lifecycle](docs/topics/flow-control/lifecycle.md).
+An interactive document can report both a malformed duration and a conflict
+with a separate, valid hard timeout. See [Timeouts](docs/topics/timeouts.md#what-is-refused-before-launch).
+
+**Lifecycle events.** A document's frontmatter can react to its own run (`initialize`, `start`, `success`, `failure`, `finalize`, …). The lifecycle grammar and engine are [Darkmatter's](../darkmatter/docs/topics/lifecycle/index.md); Claudine is a host that adds `success`, `failure`, and `loop` and calls Darkmatter's `composed` and `failed` events `start` and `blocked`. An event can also read which processes ran the work: `current.claudine_pid` (Claudine itself) and `current.agent_pid` (the agent it started, `null` until then). See [Lifecycle](docs/topics/flow-control/lifecycle.md) and [context variables](docs/topics/state-management/context-variables.md#process-ids-in-current).
 
 Shell approval can fix an exact command or authorize a typed command shape,
 such as `template just clean --out {{ string }}/build`. Shape-approved commands
@@ -199,6 +211,16 @@ For eager file parameters with a schema `match(...)` glob, a partial path trigge
 Sequence prompts read their current row and prior results through the
 read-only `seq` root (`seq.name`, `seq.outputs`). Runtime roots are separate
 from saved frontmatter. See [sequence bindings](docs/topics/flow-control/sequences.md#the-seq-runtime-root).
+
+A Markdown sequence runs the document prompt for each state row. Put the
+rows inline or read a shared Darkmatter `kind: list` file with
+`sequence: ./roster.yaml`. YAML and JSON-family sequence files dispatch tasks
+and can call Markdown sequences. YAML roots can also select executable rows
+from a data file. A nested call can supply values with `with:` and
+fallbacks with `default-values:`. For example, on a YAML sequence
+`--claude` supplies a provider fallback and `agent=claude` defines
+an inherited value. See [Sequences](docs/topics/flow-control/sequences.md#run-one-markdown-action-for-each-state)
+and the [runnable YAML example](docs/examples/sequence-containers.yaml).
 
 ### Performance Reporting
 
@@ -269,10 +291,13 @@ just install_claudine
 claudine hooks
 ```
 
-Setup also registers Claudine's format 3 schema bundle with Darkmatter (upgrading
-any older format 1 or format 2 installation in place), so `md` and the DMLS editor
+Setup also registers Claudine's schema bundle with Darkmatter (format 3, or the
+format 4 bundle `claudine registrations publish` installed; an older format 1 or
+format 2 installation is upgraded in place), so `md` and the DMLS editor
 integration recognize and check Claudine documents in any folder; see
 [The published host registration](./docs/topics/schemas.md#the-published-host-registration).
+Upgrade `md` and DMLS before you publish format 4; see
+[Upgrading an installation to format 4](./docs/cli/registrations.md#upgrading-an-installation-to-format-4).
 
 Prebuilt `claudine` binaries for macOS and Linux (archives, a shell installer, Homebrew, and cargo-binstall) are **planned**; see [Distributing prebuilt binaries](../docs/distribution.md), which also covers the ALSA library `claudine` needs on Linux.
 

@@ -83,7 +83,13 @@ impl Fixture {
             name: Some("external".to_string()),
             label: "external".to_string(),
             action: PreflightAction::Shell { commands: vec!["true".to_string()] },
+            data_defaults: Default::default(),
+            caller_layers: None,
+            isolated_call_keys: Default::default(),
+            caller_isolation: Default::default(),
+            caller_defined: Default::default(),
             with: Map::new(),
+            prewarm_prompt_call: None,
             timeout: None,
             when: None,
             operation: None,
@@ -92,7 +98,8 @@ impl Fixture {
             teardown: None,
             origin_dir: self.task_dir.clone(),
             origin_path: self.origin_path(),
-            authored: claudine::composition::AuthoredOrder::default(),
+            caller_owner: self.origin_path(),
+            authored: Default::default(),
             diagnostic: claudine::composition::sequence::preflight::TaskDiagnosticProvenance {
                 source_path: self.origin_path(),
                 action_property: "shell".to_string(),
@@ -105,6 +112,7 @@ impl Fixture {
             approved_set_values: Vec::new(),
             identity: Default::default(),
             provider: None,
+            agent_advisory: None,
         }
     }
 }

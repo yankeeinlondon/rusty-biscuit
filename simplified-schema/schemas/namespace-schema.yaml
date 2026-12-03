@@ -7,6 +7,7 @@ description: |-
 $schema:
     kind: literal(namespace-schema; required) -> the document kind that claims this definition
     namespace: string(required) -> the global the namespace declares; case-sensitive
+    extend: boolean -> `true` adds the `$schema` members to an existing reserved root instead of declaring a new global; only a host's extension of `current` is accepted. Omitted or `false` is an ordinary declaration
     description: string -> what the namespace is for
     $schema: schema(required) -> the namespace's value, written as one mapping (an object schema, not a table); `{}` declares no properties
     types: schema(mapping) -> named types local to this file; its `$schema` can name them, other files cannot import them

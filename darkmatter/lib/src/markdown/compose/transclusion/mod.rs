@@ -9,6 +9,7 @@ mod conditions;
 mod engine;
 mod parser;
 mod resolver;
+mod section_site;
 mod types;
 mod wrappers;
 
@@ -21,12 +22,13 @@ pub(crate) use engine::{
 };
 pub use parser::{parse_directives, parse_frontmatter_refs};
 pub use resolver::frontmatter_value_is_inline;
-pub(crate) use parser::parse_directives_deferring;
+pub(crate) use parser::{parse_directives_deferring, parse_frontmatter_refs_observing};
 pub(crate) use resolver::{
     FrontmatterReference, admit_local_target, admit_url_target, classify_frontmatter_reference, resolve_parsed_target, resolve_path,
     resolve_target, source_opening,
 };
-pub(crate) use types::{at_line, frontmatter_value_range, read_failure_at, target_failure_at};
+pub(crate) use section_site::{SectionOrigin, section_origin, section_supplier};
+pub(crate) use types::{at_line, read_failure_at, target_failure_at};
 pub use types::{
     BlockDirective, BlockOptions, DeferredSetError, DependencyNode, DirectiveKind, FrontmatterRefs,
     InclusionSite, ReplaceOption, ResolvedTarget, TransclusionError, TransclusionRuntime, TransclusionSource,

@@ -485,7 +485,7 @@ fn an_unsupported_integer_format_is_refused_before_anything_else() {
     let valid = bundle.manifest_on_disk();
     // Members that are not there prove nothing was probed.
     std::fs::remove_file(bundle.host().join("schemas/a.yaml")).unwrap();
-    for version in [1, 2, 4] {
+    for version in [1, 2, 5] {
         let text = valid.replace("format_version: 3\n", &format!("format_version: {version}\n"));
         bundle.write_manifest(&text);
         let refusal = bundle.refused();
@@ -495,6 +495,27 @@ fn an_unsupported_integer_format_is_refused_before_anything_else() {
         assert_eq!(refusal.unsupported_format, Some(version), "{version}");
         assert_eq!(refusal.candidates, [bundle.manifest()], "{version}: no member was looked for");
     }
+}
+
+#[test]
+fn formats_3_and_4_load_the_same_members_and_record_their_own_format() {
+    let bundle = Bundle::new();
+    let three = bundle.loaded();
+    assert_eq!(three.format_version(), 3);
+    let valid = bundle.manifest_on_disk();
+    bundle.write_manifest(&valid.replace("format_version: 3\n", "format_version: 4\n"));
+    let four = bundle.loaded();
+    assert_eq!(four.format_version(), 4);
+    assert_eq!((four.sorted_files(), four.companions()), (three.sorted_files(), three.companions()));
+    // The admitted format is part of the content revision.
+    assert_ne!(four.revision(), three.revision());
+    // Every reader admits it: lexical, installed, and embedded.
+    assert_eq!(bundle.admit().expect("admitted").format_version(), 4);
+    let bytes = std::fs::read(bundle.manifest()).unwrap();
+    let installed = admit_installed_manifest(&bundle.manifest(), &bytes, &bundle.context()).expect("admitted");
+    assert_eq!(installed.format_version(), 4);
+    let embedded = bundle.embedded().expect("the embedded bundle verifies");
+    assert_eq!((embedded.format_version(), embedded.revision()), (4, four.revision()));
 }
 
 #[test]
@@ -526,7 +547,7 @@ fn a_format_1_manifest_is_unsupported() {
 fn a_wrong_typed_format_version_is_judged_by_the_contract() {
     let bundle = Bundle::new();
     let valid = bundle.manifest_on_disk();
-    for value in ["\"3\"", "3.0"] {
+    for value in ["\"3\"", "3.0", "4.0", "null", "\"4\""] {
         let text = valid.replace("format_version: 3\n", &format!("format_version: {value}\n"));
         bundle.write_manifest(&text);
         let refusal = bundle.refused();
@@ -1243,7 +1264,7 @@ fn admission_refuses_what_the_verifying_reader_refuses() {
         ("version empty", valid.replace("version: \"1.2.0\"", "version: \"\"")),
         ("version omitted", replace_field(&valid, "version", "")),
         ("format 1", valid.replace("format_version: 3", "format_version: 1")),
-        ("format 4", valid.replace("format_version: 3", "format_version: 4")),
+        ("format 5", valid.replace("format_version: 3", "format_version: 5")),
         ("format string", valid.replace("format_version: 3", "format_version: \"3\"")),
         ("format absent", replace_field(&valid, "format_version", "")),
         ("functions empty", replace_field(&valid, "lifecycle", &format!("lifecycle: '{LIFECYCLE}'\nfunctions: []\n"))),

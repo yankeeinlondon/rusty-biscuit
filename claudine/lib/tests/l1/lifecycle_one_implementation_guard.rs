@@ -103,7 +103,7 @@ const ALLOWED: &[Allowed] = &[
     allowed(
         Rule::ParserTwin,
         "lib/src/composition/lifecycle/bindings/rename.rs",
-        "reject: RemovedGrammar",
+        "removed_read: RemovedGrammar",
         "Claudine's renamed binding roots",
     ),
     allowed(
@@ -115,7 +115,7 @@ const ALLOWED: &[Allowed] = &[
     allowed(
         Rule::ParserTwin,
         "lib/src/composition/sequence/removed.rs",
-        "removed_key: RemovedGrammar",
+        "removed_key_at: RemovedGrammar",
         "Claudine's sequence grammar refuses the keys its shipped schemas declare `removed(…)`",
     ),
     // -- Seams: Claudine's adapters to Darkmatter's host traits. --

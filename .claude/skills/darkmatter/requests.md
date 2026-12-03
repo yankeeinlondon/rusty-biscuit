@@ -193,8 +193,20 @@ and `SlotSession::for_request` (or `with_passive_observations`) fetches slot
 URLs through the held runtime for the grants' policy. A host checking one
 invocation in several passes gives each `session.sharing_observations()`
 (fresh deferrals, same observations); Claudine's `document_check::Check::session`
-and `SequenceCheckRequest::session` do. Authorization is per read: the
+and `SequenceCheckRequest::session` do. The session's `deferrals()` list
+holds each deferral once (the report), so whether one evaluation deferred is
+read from a `PassiveSession::recording_scope()` (`DeferralScope`: every
+deferral recorded while open, repeats included, from any handle sharing the
+session, scopes nesting) opened around it, never from the list's growth
+(`frontmatter_interpolation.rs` per key; Claudine's `record_prompt_reference`,
+provider prediction, and `prepare.rs::preparation_record`). There is no
+`mark`/`deferrals_since`. Authorization is per read: the
 runtime's own policy check and the slot gate run before any memo is consulted.
+`PassiveSession::forking_declarations` keeps those shared reads with a
+separate set of lifecycle write declarations. A host can declare rewritten
+frontmatter by resolved file or by a `WritePattern`. The section parser
+applies the same deferral to composition, preflight, and reference analysis,
+including a section missing from the cached frontmatter.
 Local readers in a dry run read through `local_reads()`: `RunLocalCache`
 (`with_shared_reads`, set from the session by the root pipeline and
 `graph.rs::make_cache`) for document and heading loads, `passive::read_local_source`

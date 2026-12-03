@@ -331,6 +331,17 @@ lowered schema, `arm_index` the root-union arm it was raised under, and
 `code` a `ValidationProblemCode` whose `diagnostic_code()` is a stable string
 such as `dm.schema.constraint`. A file-value failure also carries a typed
 `FileReferenceDiagnostic` (malformed syntax, unresolvable, or no such file).
+The optional `evidence` field carries specific validator facts for
+reconciling overlapping findings. It records the declared bound for
+`minimum` and `minItems`, and the expression for a `pattern` check. A
+failed union can identify a type mismatch across all arms, or a missing
+key when that key accounts for every type-compatible arm's failure. For
+`anyOf`, `UnionScalarRejections` keeps the expected types, minimums, and
+patterns in their authored alternatives when those rules account for all
+of the errors at the value. Hosts can distinguish `number(min(1))` from
+`number(min(5))` even when both produce the same union message.
+An interrupted default pass records that effective values could not be
+prepared.
 
 `ValidationProblemCode::KindCheck` (`dm.schema.kind_check`,
 `SCHEMA_KIND_CHECK_CODE`) is never produced by the library's own validators.
@@ -346,8 +357,12 @@ definition.
 | Code | `hint` |
 |---|---|
 | `dm.schema.removed_key` (`RemovedKey`) | the key's `removed(<replacement>)` advice; `path` is the owning object and `offending_property` the key |
-| `dm.schema.unknown_key` (`UnknownKey`) | `` did you mean `name`? `` when one declared key of the object is near the offending key; otherwise ``remove `zzz`, or use one of `name`, `tags` ``, naming the object's declared keys (removed keys and patterns left out) in declaration order, at most eight and then `…` |
+| `dm.schema.unknown_key` (`UnknownKey`) | `` did you mean `name`? `` for an available close spelling. A removal hint can list up to eight available declared keys in order. Scoped objects use their placement rules to decide which edit to suggest. |
 | `dm.schema.near_miss_key` (`NearMissKey`) | `` did you mean `prompt`? ``; advice on an opted-in open object, never a failure (see [`$advise-unknown-keys`](language/objects-and-named-types.md#advice-on-near-miss-keys-advise-unknown-keys)) |
+
+For a near miss, `ValidationEvidence::NearMissKey { candidate }` gives the
+declared field the advice points to. For example, when `promt` gets a
+suggestion, `offending_property` is `promt` and `candidate` is `prompt`.
 
 Every suggestion comes from one ranker, `validation::suggest`: lengths under
 three never match, case and `-`/`_` variants always do, otherwise one edit
@@ -355,7 +370,12 @@ three never match, case and `-`/`_` variants always do, otherwise one edit
 counts as one edit. A closed object's tie goes to the first declared key; an
 open object's advice requires a unique closest key. The candidates are the
 declared keys of the object schemas the location reaches, through references
-and the union arms the value can select; a removed key is never one.
+and the union arms the value can select. A removed key is never a candidate,
+and a rename cannot use a key already written on the object. With
+[`$key-advice-scope`](language/objects-and-named-types.md#restrict-spelling-advice-by-selection-key-advice-scope),
+the nearest spelling is also checked against authored selectors, inline
+lists, and the owning list's template if the scope names one. Validation
+still uses the effective value after defaults and conversion.
 
 `validate_strict` and `validate_soft` judge a `serde_json::Value`, which has
 no source text, so their problems carry no `line` or `column`. A caller that
@@ -377,6 +397,11 @@ is reported at (the node at its instance path, or the offending key of an
 unknown-key problem), for a caller that underlines text rather than printing
 a line and column. It is `None` when the map holds no authored tree.
 
+Use `PositionMap::exact_offset(&segments, None)` when an edit must target
+the value at that exact path. For the key token in `{prompt: example}`, pass
+the containing mapping’s segments and `Some("prompt")`. An absent key or a
+descendant supplied by a YAML alias returns `None`.
+
 A caller that may never need a position can hold the text instead of a built
 map. `PositionMap::deferred(Arc<str>)` keeps the text exactly as given (CRLF
 lines and a byte-order mark included) and builds the same map
@@ -394,6 +419,12 @@ positions.locate_all(&mut []);           // builds nothing
 positions.locate_all(&mut problems);     // builds once, here
 assert_eq!(problems[0].line, Some(2));
 ```
+
+When you already hold the parsed mapping order, use
+`PositionMap::deferred_projection` with the original text and the YAML
+byte range. It uses that parsed structure to locate problems without
+parsing the YAML again. For example, pass the frontmatter's byte range
+when line numbers must include the Markdown delimiters.
 
 Envelope admission returns a deferred map, so admitting a valid envelope
 builds none.

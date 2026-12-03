@@ -1010,7 +1010,10 @@ recorded too, at any depth of import. A preparation that fails keeps every
 schema file it read before stopping: an import that made the contract fail
 because it is not a schema or does not export the type `as` names, and every
 import read before it. An import file that does not exist is recorded at
-every location it was looked for. The full list, including the path and skill
+every location it was looked for. A YAML file whose `kind` a registered host
+declares a list kind adds what decided whether it is a list: each schema
+root listed and each definition read there (see
+[Host list kinds](./list-documents.md#host-list-kinds)). The full list, including the path and skill
 functions, is in
 [Compose Requests](./compose-requests.md#reading-the-read-set).
 
@@ -1023,6 +1026,113 @@ fails, and the failed run's read set lists both `good.yaml` and `bad.yaml`
 see [Read set](../cli/data-contracts.md#read-set). A library caller reads it
 from the compose report; see
 [Compose Requests](./compose-requests.md#one-data-runtime-per-command).
+
+## Lists
+
+A local YAML file whose `kind` is `list` is a
+[list document](./list-documents.md): `load_data` returns its rendered rows
+instead of the mapping as written. Given `terminal-roster.yaml`:
+
+```yaml
+kind: list
+$state:
+    name: string(required)
+    url: url
+template:
+    slug: "{{ dasherize(name) }}"
+    file: "{{ slug }}.md"
+list:
+    - name: WezTerm
+      url: https://wezterm.org/
+    - Ghostty
+```
+
+`load_data('./terminal-roster.yaml')` returns:
+
+```json5
+[
+    { name: "WezTerm", url: "https://wezterm.org/", slug: "wezterm", file: "wezterm.md",
+      id: "wezterm", index: 1, count: 2, is_first: true, is_last: false },
+    { name: "Ghostty", slug: "ghostty", file: "ghostty.md",
+      id: "ghostty", index: 2, count: 2, is_first: false, is_last: true },
+]
+```
+
+How the rows are rendered (shorthand, ordered `template` defaults, the
+generated fields, `$state` on a copy), what a template may read, how a
+list's `$schema` states what the caller must supply, and how a list is
+checked without rendering it are on [List Documents](./list-documents.md).
+What matters for the call itself:
+
+- **The `kind` alone decides.** A YAML file with no `kind`, a `null` or
+  non-string `kind`, or any other kind is ordinary data. A `format: "yaml"`
+  option makes a file of any extension a candidate. A URL is never
+  rendered, whatever its `kind`, so a fetched file cannot run templates. A
+  registered host's list kind, such as Claudine's `kind: sequence`, renders
+  the same way when kind selection picks the host's definition (see
+  [Host list kinds](./list-documents.md#host-list-kinds)).
+- **Templates read with the call's authority.** A template reads the
+  calling document's values (less its `isolated` keys) and only the files
+  and URLs the call itself may read; every read lands in the
+  [read set](#the-read-set), even when rendering fails.
+- **`as` converts the rendered rows.** A mismatch is
+  `dm.data.contract_mismatch` and its `data_location` points at what
+  produced the value: the row field as written (`/list/0/url`), the
+  template key (`/template/slug`), or the row for a generated field. A
+  destination schema failure is located the same way. An inline object in
+  `as` is closed, so it must also allow the generated fields (`id`,
+  `index`, `count`, `is_first`, `is_last`) and every template key, for
+  example with a `<string>: unknown` entry.
+- **`try` recovers only a row failure** (a row of the wrong type, a bad
+  name, a reserved key in a row, or a row that fails `$state`). A broken
+  declaration, an unmet `$schema` requirement, a failed template, a cycle,
+  or the nesting limit always stops the composition.
+- **Parsed once, rendered per call.** A list is parsed once per command,
+  like any data file, but rendered at every call, because each call can
+  supply different values.
+
+### Typing a list read in the editor
+
+An explicit `as` always decides the type of a call. Without one, DMLS can
+still type `load_data('./terminal-roster.yaml')` from the list's
+declaration, so in
+
+```yaml
+apps: "{{ load_data('./terminal-roster.yaml') }}"
+names: "{{ map(load_data('./terminal-roster.yaml'), app => app.slug) }}"
+```
+
+typing `app.` offers `slug`, `file`, `name`, `url`, and the generated fields.
+The editor reads and parses the list in the background, with the same read
+permissions as any editor read, but never renders it: no template runs, no
+`$state` reference or import is resolved, and the property that holds the
+call shows no value and gets no schema verdict until the document is
+composed. Only a call that names its file as a string literal and has no
+`as` (or `as: null`) is typed this way; a computed path or a URL stays
+untyped.
+
+The type is conservative, because a row may override any template default
+and `$state` only validates a copy:
+
+| Field | Type in the editor |
+| --- | --- |
+| `name`, `id` | `string` |
+| `index`, `count` | `number` |
+| `is_first`, `is_last` | `boolean` |
+| a `template` key, a field an inline `$state` declares, a host's execution key | `unknown`, possibly absent |
+
+A misspelled member (`app.slugg`) is reported as
+`dm.expression.undeclared_member` only when the row is closed: `$state` is
+an inline mapping with `$constraints: { closed: true }` (and no pattern key
+or `$extends`), or, for a `$state` that is a list of alternatives, every
+alternative is such a mapping and none declares the name. A `$state` that
+names a file, or a list with no `$state`, leaves the row open.
+
+The type is withdrawn while the list file, an open buffer of it, a
+permission, or the installed registrations change, and comes back when the
+editor has read the new version. A list the editor may not read, cannot
+find, or has not read yet adds no warning; the call is simply untyped. When
+the document is composed, the list is rendered and checked as usual.
 
 ## When loading fails
 
@@ -1080,6 +1190,61 @@ up to 20 records, then one record counting the rest. A destination schema
 failure on a directly loaded value carries the same `data_location`. The record fields are
 on [Data Contracts](../cli/data-contracts.md#data-errors) and
 [Data location](../cli/data-contracts.md#data-location).
+
+### List errors
+
+A [list](#lists) that cannot be rendered fails the call with one of these
+codes. `md compose --deny` accepts each code (they are always errors), and
+a lifecycle `failed` handler (`blocked` under Claudine) reads a list
+failure's code and detail; see
+[Handling a list failure](./list-documents.md#handling-a-list-failure). The
+record's `source` is the `load_data` call; its `data_location` names the
+list file and the `property` pointer, with a line and column when the
+pointer names a value written in that file, and a note gives the row
+number of a row failure. A failure inside a schema file the list's `$state`
+or `$schema` names is located in that file instead, with the list's
+reference as a `related` location (see
+[Where a failure points](./list-documents.md#where-a-failure-points)).
+
+| Code | What it identifies | `err.detail` fields |
+| --- | --- | --- |
+| `dm.list.invalid_root` | an unknown root key, or a missing, null, or wrong-shaped rows property | `source`, `property`, `key`, `reason` |
+| `dm.list.invalid_declaration` | a malformed `template` or schema declaration, or a schema reference that does not resolve | `source`, `property`, `key`, `reason` |
+| `dm.list.invalid_row` | a row of the wrong type | `source`, `property`, `row`, `id`, `key`, `reason` |
+| `dm.list.invalid_name` | a missing, blank, or non-string row `name` | `source`, `property`, `row`, `id`, `key`, `reason` |
+| `dm.list.reserved_field` | a reserved key written in a row or `template` | `source`, `property`, `row`, `id`, `key`, `reason` |
+| `dm.list.requirement` | a caller value that does not satisfy the list's `$schema` | `source`, `property`, `document`, `key`, `reason` |
+| `dm.list.state` | a finished row that does not satisfy `$state` | `source`, `property`, `row`, `id`, `key`, `reason` |
+| `dm.list.template_shell` | shell expansion (`$( … )`) written in a string template | `source`, `property`, `key`, `reason` |
+| `dm.list.template_expression` | a template expression that failed | `source`, `property`, `row`, `id`, `key`, `reason` |
+| `dm.list.cycle` | a list that reads itself, directly or through other lists | `source`, `property`, `key`, `trail` |
+| `dm.list.depth` | nested list reads deeper than the nesting limit | `source`, `property`, `key`, `trail`, `limit` |
+
+What each field holds:
+
+- `source` is the list file; `property` the
+  [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) of the authored
+  value (`/list/1/name`, `/template/slug`).
+- `row` is the one-based row number as written, and `id` the row's
+  generated ID once it has one.
+- `key` is the field the problem is about, and `reason` why it was
+  refused: `missing`, `null`, `wrong_type`, `blank`, `unknown_key`,
+  `reserved`, `generated`, `execution_only`, `unresolved`, `invalid`, or
+  `wrong_rows_key` (a host list's rows written under `list:`).
+- `document` is the calling document whose values a requirement judged.
+- `trail` lists the list files from the outermost read to the one
+  attempted, and `limit` is the nesting limit.
+
+Every field a code lists is always present; one that is not known is
+`null` (`trail` is then `[]`). A handler can therefore test a field without
+checking that it exists:
+
+```yaml
+failed:
+    - when: "err.code == 'dm.list.requirement'"
+      then:
+          - warn: "the roster needs `{{ err.detail.key }}`; set it before composing"
+```
 
 ### How positions are counted
 
@@ -1169,6 +1334,8 @@ is reported at the slot. The full rules are in
   catalog examples, including the three-argument forms
 - [Darkmatter Expressions](./darkmatter-expressions.md): the expression
   language and the other read-side functions
+- [List Documents](./list-documents.md): writing a `kind: list` file, how
+  its rows render, and handling its failures
 - [Container types](schemas/definition.md#container-types): which type
   definitions `as` accepts
 - [Schema Validation](../inline/schema-validation.md): the frontmatter stage

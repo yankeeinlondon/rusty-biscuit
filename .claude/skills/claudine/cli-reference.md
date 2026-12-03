@@ -332,8 +332,11 @@ first child. Just-in-time composition rereads each source at its turn, using its
 captured environment and the closed approval membership; a reread cannot grant
 new shell authority.
 
-**One executable per task.** Choose at most one of `prompt` (a file reference),
-`shell`, `side_effect`, `group`, `task`, or `sequence`. A step with none composes
+**One executable per task.** Choose at most one of `compose`, `inline-compose`,
+`prompt` (each a file reference), `shell`, `side_effect`, `group`, `task`, or
+`sequence`; each accepts only its own options (`ExecutableField`, `reserved.rs`
+`allowed_task_options_for`, the `$key-advice-scope` table in
+`registration/sequence.yaml`). A step with none composes
 the source body without repeating its root lifecycle. Nested sequences have their
 own `seq.outputs`; successful children publish one string, nested array, or named
 group dictionary after finalization. `{{ last(seq.outputs) }}` reads the previous
@@ -373,7 +376,8 @@ migration, cache, or `inline-compose` edit.
   constructs marked `[not evaluated in a dry run]`.
 - `--json` (requires `--dry-run`) = one envelope (`file`, `outcome`,
   `diagnostics`, `summary`) on stdout and nothing on stderr.
-- Exit `2` when any finding is an error or warning, else `0`; never `1`.
+- Exit `0` for a clean or informational report, `1` for warnings only, and
+  `2` for errors or invalid CLI usage.
 - The provider is chosen by the real selectors and must be on `PATH`; with
   no terminal, a choice the run would ask for is an error, on a terminal a
   warning. The finding lists each source consulted.

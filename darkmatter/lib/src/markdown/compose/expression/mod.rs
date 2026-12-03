@@ -87,6 +87,7 @@ pub mod iteration;
 pub mod lexer;
 pub mod lint;
 pub mod member_check;
+pub mod current_member_check;
 pub(crate) mod path_projection;
 pub mod prepared;
 pub mod read_gate;
@@ -134,10 +135,14 @@ pub use functions::test_hooks as function_test_hooks;
 pub use ctx::CtxLookup;
 pub use diagnostics::{
     DataLocation, Diagnostic, DiagnosticRelated, DiagnosticSource, ExpressionDiagnostic, GrantNeeded, INCOMPATIBLE_CALL_CODE, LegacyTrailProjection, ReferenceDetails, SchemaDefaultOrigin, Severity,
-    UNCERTAIN_CALL_CODE, UNDECLARED_MEMBER_CODE,
+    UNCERTAIN_CALL_CODE, UNDECLARED_MEMBER_CODE, UNKNOWN_CURRENT_MEMBER_CODE,
     call_severity, expression_call_diagnostics, one_based_position,
 };
 pub use member_check::{MemberFinding, expression_member_diagnostics, expression_member_findings};
+pub use current_member_check::{
+    CurrentMemberFinding, unknown_current_member_at, unknown_current_member_diagnostics, unknown_current_member_findings,
+    unknown_current_member_in,
+};
 pub use host::{
     FactsArtifact, HostCatalogError, HostFunctionCatalog, HostFunctionError, HostFunctionScope, HostFunctions,
     HostFunctionsBuilder, HostHandler, INCOMPLETE_ANALYSIS_CODE, IncompleteHostCall, incomplete_host_calls,
@@ -148,14 +153,14 @@ pub use fm_namespace::{
     FRONTMATTER_ROOT, FmPath, fm_namespace_path, resolve_fm_namespace_in_object,
 };
 pub use error::{
-    CallerFileDiagnosticProvenance, ExpressionError, FileRefFailure,
+    CallerFileDiagnosticProvenance, ExpressionError, FileRefFailure, ListLoadError,
     FileReferenceDiagnostic, ProviderFailureKind, RemoteReadKind,
 };
 pub use file_suggestions::{collect_sibling_candidates, suggest_sibling_files};
 pub(crate) use path_projection::{
     make_portable_relative_in_context,
 };
-pub use resolve_ctx::ResolutionContext;
+pub use resolve_ctx::{CallerFileOrigins, ResolutionContext};
 pub use spread::{SpreadSite, spread_operand_span};
 pub use scope::{
     BindingId, DeclaredType, DeclaredTypes, GuardOrigin, Member, Polarity, PresenceEvidence, RawDeclarations,
@@ -652,6 +657,18 @@ fn lookup_index<L: EvaluationLookup>(base: &Expr, index: &Expr, lookup: &L) -> O
     }
 }
 
+/// Whether the `load_data` call `expr` may be typed by the declaration of
+/// the list it reads: its file is a string literal and its contract is
+/// omitted or a literal `null`. A dynamic file or contract stays
+/// provisional.
+fn declaration_typed_call(expr: &Expr) -> bool {
+    let Expr::FunctionCall { args, .. } = expr else {
+        return false;
+    };
+    let literal_null = |contract: &Expr| matches!(contract, Expr::Variable(name) if name == binding::NULL_ROOT);
+    matches!(args.first(), Some(Expr::StringLiteral(_))) && args.get(1).is_none_or(literal_null)
+}
+
 /// Recursive evaluation inside one already-open expression scope. `scope`
 /// says whether this position handles absence; see [`absence`].
 ///
@@ -679,6 +696,13 @@ fn evaluate_expr<L: EvaluationLookup, O: MissingRootObserver>(
         let headerless = editor_reads::take_read_mode();
         if let Ok(returned) = &value {
             editor_reads::note_call(expr, returned, headerless);
+        }
+        // A recognized list stops the call; its declaration types the call
+        // only when the call names a literal file and binds no contract.
+        if let Some(rows) = editor_reads::take_list_rows()
+            && declaration_typed_call(expr)
+        {
+            editor_reads::note_list_call(expr, rows);
         }
     }
     if trace::is_active() {
@@ -1128,6 +1152,7 @@ fn evaluate_function<L: EvaluationLookup, O: MissingRootObserver>(
     };
     let name = name.to_ascii_lowercase();
     admit_editor_call(&name, lookup)?;
+    admit_list_call(&name, lookup)?;
     if let Some((registration, kind)) = functions::lazy_function(&name) {
         return match kind {
             functions::LazyKind::All | functions::LazyKind::Any => {
@@ -1160,7 +1185,7 @@ fn evaluate_function<L: EvaluationLookup, O: MissingRootObserver>(
     // dispatched here does not deep-clone the lookup's context.
     let owned_ctx = owned_call_context(lookup, caller_occurrence);
     let ctx = owned_ctx.as_deref().or_else(|| lookup.resolution_context_ref());
-    match functions::call_function(&name, &evaluated, ctx) {
+    match functions::call_function_with_caller(&name, &evaluated, ctx, Some(lookup)) {
         Some(result) => result,
         None => Err(unknown_function_error(&name)),
     }
@@ -1172,6 +1197,26 @@ fn evaluate_function<L: EvaluationLookup, O: MissingRootObserver>(
 fn admit_editor_call<L: EvaluationLookup>(name: &str, lookup: &L) -> Result<(), ExpressionError> {
     match lookup.resolution_context_ref() {
         Some(context) if context.editor.is_some() => editor_reads::admit_call(name),
+        _ => Ok(()),
+    }
+}
+
+/// While a list renders ([`ListAuthority::is_rendering`]), refuses a call
+/// with an effect (nested composition, a login shell, a provider API, a
+/// network probe: [`functions::SlotClass::Rejected`]) before any argument or
+/// callback is evaluated. Every other surface is unaffected.
+///
+/// [`ListAuthority::is_rendering`]: crate::markdown::lists::ListAuthority::is_rendering
+fn admit_list_call<L: EvaluationLookup>(name: &str, lookup: &L) -> Result<(), ExpressionError> {
+    match lookup.resolution_context_ref() {
+        Some(context)
+            if context.lists.is_rendering() && functions::slot_class(name) == Some(functions::SlotClass::Rejected) =>
+        {
+            Err(ExpressionError::ContractViolation {
+                function: name.to_string(),
+                message: "a list template may not call a function with an effect".to_string(),
+            })
+        }
         _ => Ok(()),
     }
 }

@@ -50,10 +50,10 @@ use serde_json::{Map, Value};
 use crate::args::policy::ResolvedPolicy;
 
 use super::{
-    combined, ComposedDocument, PendingTriggerWarnings, ReferenceCheck, blocked_diagnostics, check_references, compose_error,
+    combined, ComposedDocument, Initialized, PendingTriggerWarnings, ReferenceCheck, blocked_diagnostics, check_references, compose_error,
     deliver_check_failure_warnings, deliver_refused_check_warnings,
     open_output_artifact, preflight_approval_error, render_reference_report, render_reference_warnings,
-    report_compose_diagnostics,
+    report_compose_diagnostics, report_compose_failure, report_deferred_references,
 };
 use crate::output::report::{ClassifiedFailure, ReportSink, ReportedExit};
 use crate::output::stderr_terminal;
@@ -370,7 +370,12 @@ impl CommandOutput for TerminalEffects<'_> {
 /// The work of one `md compose` lifecycle run.
 struct ComposeHost<'a> {
     md: &'a Markdown,
-    request: ComposeRequest,
+    /// The request before `initialize`: the bootstrap's, which only the
+    /// events before preparation read.
+    bootstrap: ComposeRequest,
+    /// The state after `initialize`, from preparation on: every check,
+    /// composition, and later event reads it.
+    initialized: Option<Initialized>,
     config: LifecycleConfig,
     source_path: PathBuf,
     launch_dir: PathBuf,
@@ -416,7 +421,8 @@ impl<'a> ComposeHost<'a> {
         let frontmatter = darkmatter::markdown::compose::SharedFrontmatter::from(bootstrap);
         Self {
             md: compose.md,
-            request: compose.request,
+            bootstrap: compose.request,
+            initialized: None,
             config: compose.config,
             source_path: compose.source_path,
             launch_dir: compose.launch_dir,
@@ -441,24 +447,30 @@ impl<'a> ComposeHost<'a> {
         }
     }
 
-    /// Renders `report` in full and returns the error the run selects.
+    /// Renders `report` in full and returns the error the run selects: the
+    /// typed diagnostic `md` registers when one is in the report's chain (a
+    /// `dm.list.*` failure), else an action failure labeled `verb`.
     fn fail(&mut self, verb: &str, report: Report) -> LifecycleErrorInfo {
         match self.document.sink {
             Some(sink) => sink.failure(&report),
             None => eprintln!("{}", render_report(&report)),
         }
-        let error = LifecycleErrorInfo::from_action_failure_with(&md_host::MdDiagnostics, verb, report.to_string());
+        let chain: &(dyn std::error::Error + 'static) = report.as_ref();
+        let error = LifecycleErrorInfo::from_error_or_action_with(&md_host::MdDiagnostics, verb, chain);
         self.reported = Some(error.msg.clone());
         error
     }
 
-    fn try_prepare(&mut self) -> std::result::Result<(), (&'static str, Report)> {
+    /// Every check and composition after `initialize`, all judging `state`,
+    /// which [`Initialized::after_initialize`] formed once; the approvals and
+    /// the slot session are added to it for composition and the later events.
+    fn try_prepare(&mut self, state: &mut Initialized) -> std::result::Result<(), (&'static str, Report)> {
         if let Some(allow) = self.check_references {
-            let check = check_references(self.md, &self.request, allow).map_err(|error| {
+            let check = check_references(self.md, state, allow).map_err(|error| {
                 let term_cell = OnceCell::new();
                 let _ = term_cell.set(self.effects.term.clone());
-                deliver_check_failure_warnings(&error, &self.request, &mut self.pending_triggers, self.document.sink, &term_cell);
-                match combined::after_check_failure(self.md, &self.request, allow, &error, &self.launch_dir) {
+                deliver_check_failure_warnings(&error, state.request(), &mut self.pending_triggers, self.document.sink, &term_cell);
+                match combined::after_check_failure(self.md, state, allow, &error, &self.launch_dir) {
                     Some(combined) => {
                         combined.deliver(self.document.sink, &self.launch_dir);
                         ("references", unresolved_references())
@@ -472,10 +484,12 @@ impl<'a> ComposeHost<'a> {
                         sink.summary(summary);
                     }
                 }
-                ReferenceCheck::Report(report) => {
+                ReferenceCheck::Report(mut report) => {
                     self.pending_triggers.hold(&report.trigger_warnings);
                     if let Some(sink) = self.document.sink {
                         sink.references(&report);
+                    } else {
+                        super::add_recovered_reference_hints(&mut report);
                     }
                     self.deferred_report = Some(report);
                 }
@@ -483,7 +497,7 @@ impl<'a> ComposeHost<'a> {
                     let term_cell = OnceCell::new();
                     let _ = term_cell.set(self.effects.term.clone());
                     deliver_refused_check_warnings(&report, &mut self.pending_triggers, self.document.sink, &term_cell);
-                    let combined = combined::after_refusal(self.md, &self.request, &report, &self.launch_dir);
+                    let combined = combined::after_refusal(self.md, state, &report, &self.launch_dir);
                     match (self.document.sink, combined) {
                         (Some(sink), Some(combined)) => {
                             sink.summary(darkmatter::markdown::output::command::ReferenceSummary::from_report(&report));
@@ -502,18 +516,11 @@ impl<'a> ComposeHost<'a> {
         }
 
         let effective = Value::Object(self.live.lock().expect("live frontmatter lock").to_map());
-        md_host::stamp_lifecycle_shells(&mut self.config, &effective, self.md, &self.request, &self.source_path)
+        md_host::stamp_lifecycle_shells(&mut self.config, &effective, self.md, state.request(), &self.source_path)
             .map_err(|error| ("shell", Report::new(error)))?;
 
-        // `set` values from `initialize` are data to the first composition.
-        let mutations = self.state.snapshot();
-        if !mutations.is_empty() {
-            let data: Map<String, Value> = mutations.into_iter().collect();
-            self.request = self.request.clone().map_options(|options| options.with_data_overrides(Value::Object(data)));
-        }
-
         let extra = md_host::lifecycle_shell_sources(&self.config, &self.source_path);
-        let options = self.request.options();
+        let options = state.request().options();
         let body_shells = options.is_enabled(ComposeOperation::ShellExpansion)
             || options.is_enabled(ComposeOperation::ShellBlocks)
             || options.is_enabled(ComposeOperation::FrontmatterShellExpansion);
@@ -522,9 +529,9 @@ impl<'a> ComposeHost<'a> {
         let slot_grants = if body_shells || !extra.entries.is_empty() || !extra.candidates.is_empty() {
             let approvals = self
                 .md
-                .compose_preflight_approvals_with(&self.request, self.approval_handler.clone(), extra)
+                .compose_preflight_approvals_with(state.request(), self.approval_handler.clone(), extra)
                 .map_err(|error| {
-                    let mut warnings = self.request.options().take_preflight_failure_warnings();
+                    let mut warnings = state.request().options().take_preflight_failure_warnings();
                     self.pending_triggers.merge_into(&mut warnings);
                     match self.document.sink {
                         Some(sink) => sink.warnings(&warnings),
@@ -538,9 +545,13 @@ impl<'a> ComposeHost<'a> {
                     // The condition-blind walk can stop at an inclusion the
                     // reference check left out with its block.
                     match self.check_references.and_then(|policy| {
-                        combined::after_inclusion_stop(self.md, &self.request, policy, &error, &self.launch_dir, self.document.sink.is_some())
+                        combined::after_inclusion_stop(self.md, state, policy, &error, &self.launch_dir, self.document.sink.is_some())
                     }) {
                         Some(combined) => {
+                            if self.document.sink.is_none() && let Some(report) = self.deferred_report.take() {
+                                // The combined stop already lists the reference warnings.
+                                eprint!("{}", render_reference_report(&report, &self.launch_dir));
+                            }
                             combined.deliver(self.document.sink, &self.launch_dir);
                             ("references", unresolved_references())
                         }
@@ -558,7 +569,7 @@ impl<'a> ComposeHost<'a> {
             }
             md_host::settle_lifecycle_shells(&self.config, &approvals.pre_approved_commands);
             self.approved = approvals.pre_approved_commands.clone();
-            self.request = self.request.clone().map_options(|options| {
+            *state = state.map_options(|options| {
                 options
                     .with_pre_approved_commands(approvals.pre_approved_commands)
                     .with_preflight_graph(approvals.preflight_graph)
@@ -566,30 +577,25 @@ impl<'a> ComposeHost<'a> {
             approvals.slot_grants
         } else {
             self.md
-                .compose_slot_approvals(&self.request, self.approval_handler.clone())
+                .compose_slot_approvals(state.request(), self.approval_handler.clone())
                 .map_err(|error| ("shell", preflight_approval_error(error)))?
         };
-        self.request = super::with_command_slot_session(self.request.clone(), slot_grants, self.approval_handler.clone());
+        *state = state.map_request(|request| super::with_command_slot_session(request, slot_grants, self.approval_handler.clone()));
 
         let (composed, mut report) =
-            self.md.compose_with_warnings(&self.request).map_err(|mut failure| {
-                self.pending_triggers.merge_into(&mut failure.warnings);
-                match self.document.sink {
-                    Some(sink) => sink.warnings(&failure.warnings),
-                    None => super::report_failure_trigger_warnings(
-                        &failure.warnings,
-                        failure.error.blocked_diagnostics(),
-                        &OnceCell::new(),
-                    ),
-                }
-                ("compose", compose_error(failure.error))
+            self.md.compose_with_warnings(state.request()).map_err(|failure| {
+                let error = report_compose_failure(
+                    *failure, self.deferred_report.as_ref(), &mut self.pending_triggers,
+                    self.document.sink, &OnceCell::new(),
+                );
+                ("compose", error)
             })?;
         self.pending_triggers.merge_into(&mut report.warnings);
         if let Some(warning) = combined::empty_body_warning(self.md, composed.content(), &report) {
             report.add_warning(warning);
         }
         if let Some(checked) = &self.deferred_report {
-            report.warnings.retain(|warning| !super::reference_check_reported(warning, checked));
+            super::drop_held_by_references(&mut report.warnings, checked);
         }
         if let Some(sink) = self.document.sink {
             sink.warnings(&report.warnings);
@@ -600,7 +606,7 @@ impl<'a> ComposeHost<'a> {
         report.warnings.splice(0..0, self.call_warnings.iter().cloned());
         // Composition stops at a blocking warning before its next effect; one
         // reported by its last stages stops the run here, before `write`.
-        blocked_diagnostics(self.request.options().blocking_policy(), &report.warnings, &[])
+        blocked_diagnostics(state.request().options().blocking_policy(), &report.warnings, &[])
             .map_err(|error| ("compose", error))?;
         self.frontmatter =
             composed.frontmatter().as_map().iter().map(|(key, value)| (key.clone(), value.clone())).collect();
@@ -648,7 +654,7 @@ impl MdRunHost for ComposeHost<'_> {
             stdin_reserved: self.stdin_is_input,
         });
         let context = MdStackContext {
-            request: &self.request,
+            request: self.initialized.as_ref().map_or(&self.bootstrap, Initialized::request),
             source_path: &self.source_path,
             frontmatter: &self.frontmatter,
             live_frontmatter: &self.live,
@@ -665,7 +671,12 @@ impl MdRunHost for ComposeHost<'_> {
     }
 
     fn prepare(&mut self) -> std::result::Result<ApprovalEpoch, LifecycleErrorInfo> {
-        match self.try_prepare() {
+        // The one post-`initialize` state: what the stack assigned is data
+        // over the document as loaded, which composition composes.
+        let mut state = Initialized::after_initialize(self.bootstrap.clone(), &self.state);
+        let prepared = self.try_prepare(&mut state);
+        self.initialized = Some(state);
+        match prepared {
             Ok(()) => Ok(ApprovalEpoch(1)),
             Err((verb, report)) => {
                 // A preparation that stopped before composing (a lifecycle
@@ -675,6 +686,9 @@ impl MdRunHost for ComposeHost<'_> {
                 let term_cell = OnceCell::new();
                 let _ = term_cell.set(self.effects.term.clone());
                 self.pending_triggers.deliver(self.document.sink, None, &term_cell);
+                if self.document.sink.is_none() {
+                    report_deferred_references(self.deferred_report.as_ref(), &self.launch_dir, &term_cell);
+                }
                 Err(self.fail(verb, report))
             }
         }
@@ -690,6 +704,7 @@ impl MdRunHost for ComposeHost<'_> {
                 let term_cell = OnceCell::new();
                 let _ = term_cell.set(self.effects.term.clone());
                 super::report_failure_trigger_warnings(&composed_report.warnings, None, &term_cell);
+                report_deferred_references(self.deferred_report.as_ref(), &self.launch_dir, &term_cell);
             }
             LifecycleErrorInfo::from_action_failure_with(&md_host::MdDiagnostics, "write", report.to_string())
         })

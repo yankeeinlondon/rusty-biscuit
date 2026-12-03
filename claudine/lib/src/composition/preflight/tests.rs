@@ -1274,6 +1274,8 @@ fn each_choice_at_a_resolved_site_saves_its_row() {
 fn each_choice_at_a_template_site_saves_its_row() {
     let chain = "::shell git --version {{ last(seq.outputs) }} && just build {{ last(seq.outputs) }}\n";
     let rule = "template git --version {{ string }} && just build {{ string }}";
+    let candidates = late_candidates(chain);
+    let [candidate] = candidates.as_slice() else { panic!("expected one chain site") };
     // (decision, saved rules, approved)
     let cases: [(ShellApprovalDecision, &[&str], bool); 5] = [
         (ShellApprovalDecision::AllowTemplatePersist, &[rule], true),
@@ -1285,20 +1287,20 @@ fn each_choice_at_a_template_site_saves_its_row() {
     ];
     for (decision, saved, approved) in cases {
         let dir = tempfile::TempDir::new().unwrap();
-        let candidates = late_candidates(chain);
         let handler = recording(decision.clone());
         let options = template_options(&dir, Some(handler.clone()));
 
-        let result = crate::harness::shell::validate_and_approve_template_site(&candidates[0], &options);
+        let result = crate::harness::shell::validate_and_approve_template_site(candidate, &options);
 
-        let request = &handler.requests.lock().unwrap()[0];
+        let requests = handler.requests.lock().unwrap();
+        let [request] = requests.as_slice() else { panic!("expected one prompt for {decision:?}") };
         assert!(!request.offered.exact && request.offered.shape && request.offered.prefix);
         assert_eq!(request.chain_executables, ["git", "just"], "every program of the chain is listed");
         assert_eq!(saved_rules(dir.path()), saved, "{decision:?}");
         assert_eq!(result.is_ok(), approved, "{decision:?}: {result:?}");
         if decision == ShellApprovalDecision::AllowOnce {
             // Once approves the shape for this session only.
-            let key = candidates[0].template_key().unwrap();
+            let key = candidate.template_key().unwrap();
             assert_eq!(
                 options.approval_cache.lock().unwrap().get(&key),
                 Some(&crate::harness::shell::CachedApprovalDecision::Allowed)
@@ -1460,4 +1462,50 @@ fn a_property_source_projects_its_property_and_a_null_line() {
         assert!(error.to_string().contains("frontmatter `prompt`"), "{error}");
         assert!(!error.to_string().contains("line 0"), "{error}");
     }
+}
+
+/// The approval family's mapping, shared by pre-flight's audit and a
+/// `$( … )` sequence source: a decline is `denied` only when a handler
+/// could ask, else `no_handler`; a blacklist hit is `blacklisted`; any other
+/// gate error is outside the family.
+#[test]
+fn shell_approval_refusal_maps_each_reason_and_nothing_else() {
+    use crate::harness::HarnessError;
+    let denied = || HarnessError::ShellCommandDenied { command: "echo a".to_string() };
+    let with_handler = ShellApprovalOptions {
+        approval_handler: Some(Arc::new(CapturingHandler::new())),
+        ..Default::default()
+    };
+    let headless = ShellApprovalOptions::default();
+    let blacklisted = HarnessError::ShellCommandBlacklisted { command: "dd".to_string(), reason: "dangerous".to_string() };
+    let cases = [
+        (denied(), &with_handler, Some("denied")),
+        (denied(), &headless, Some("no_handler")),
+        (blacklisted, &headless, Some("blacklisted")),
+        (HarnessError::RepoRootRequired { path: "/tmp/x".to_string() }, &headless, None),
+    ];
+    for (error, options, reason) in cases {
+        let refusal = shell_approval_refusal(&error, "echo a", Path::new("seq.md"), 0, Some("sequence".to_string()), options);
+        assert_eq!(refusal.as_ref().map(Diagnostic::code), reason.map(|_| "composition.shell_approval"), "{error:?}");
+        if let (Some(refusal), Some(reason)) = (refusal, reason) {
+            let detail = refusal.detail();
+            assert_eq!(
+                (&detail["reason"], &detail["command"], &detail["source_path"], &detail["property"], &detail["line"]),
+                (&serde_json::json!(reason), &serde_json::json!("echo a"), &serde_json::json!("seq.md"), &serde_json::json!("sequence"), &serde_json::Value::Null),
+            );
+        }
+    }
+}
+
+/// A `$( … )` list the built-in blacklist refuses is the error the real
+/// expansion raises, judged without running it; an allowed command, and one
+/// the gate could not even read as words, are no refusal.
+#[test]
+fn a_blacklisted_shell_source_is_refused_as_the_run_refuses_it() {
+    let refusal = shell_source_blacklist_refusal("dd if=a of=b", Path::new("seq.md")).expect("`dd` is blacklisted");
+    assert_eq!(refusal.code(), "composition.shell_approval");
+    assert_eq!(refusal.detail()["reason"], serde_json::json!("blacklisted"));
+    assert!(refusal.to_string().starts_with("sequence shell source `$(dd if=a of=b)` failed: "), "{refusal}");
+    assert!(shell_source_blacklist_refusal("echo a", Path::new("seq.md")).is_none());
+    assert!(shell_source_blacklist_refusal("dd if=a | cat", Path::new("seq.md")).is_none());
 }

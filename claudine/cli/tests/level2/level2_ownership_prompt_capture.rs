@@ -112,10 +112,10 @@ fn stage_documents(fixture: &CliProcessFixture, entrypoint: Entrypoint) -> PathB
             doc
         }
         Entrypoint::Sequence => {
-            let seq = fixture.cwd().join("seq.md");
+            let seq = fixture.cwd().join("seq.yaml");
             write(
                 &seq,
-                "---\nagent: [claude, codex]\nsequence:\n  - name: plan\n    prompt: plan.md\n---\nBody\n",
+                "kind: sequence\nagent: [claude, codex]\nsequence:\n  - name: plan\n    prompt: plan.md\n",
             );
             seq
         }

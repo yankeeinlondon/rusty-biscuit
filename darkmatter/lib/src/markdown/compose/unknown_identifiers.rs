@@ -19,7 +19,7 @@
 
 use super::context::report::{CandidateLocus, UnknownRootCandidate};
 use super::schema_validation::PreparedSchemas;
-use super::shell_expansion::types::frontmatter_key_line;
+use super::shell_expansion::types::authored_key_line;
 use super::util::abbreviate_path;
 use super::{ComposeReport, ComposeSource, ComposeWarning, EffectiveState};
 use crate::markdown::Markdown;
@@ -111,7 +111,7 @@ pub(crate) fn undeclared_warnings(
         let (line, key) = match &candidate.locus {
             CandidateLocus::Line(line) => (Some(*line), None),
             CandidateLocus::FrontmatterKey(key) => {
-                (frontmatter_key_line(&source, key), Some(key.as_str()))
+                (authored_key_line(markdown, &source, key), Some(key.as_str()))
             }
             CandidateLocus::BodyLine(_) | CandidateLocus::Document => (None, None),
         };

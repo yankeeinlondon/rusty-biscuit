@@ -187,6 +187,10 @@ impl Rehearsal {
     }
 
     fn run(&self) -> Outcome {
+        self.run_with_args(&["--use-defaults"])
+    }
+
+    fn run_with_args(&self, args: &[&str]) -> Outcome {
         write(
             &self.fixture.workspace_path().join("scenario.json"),
             &serde_json::to_string(&self.scenario).expect("serialize scenario"),
@@ -198,7 +202,8 @@ impl Rehearsal {
         let mut command = Command::new(&self.just);
         command
             .args(["--justfile", &format!("{repo}/justfile"), "--working-directory", &repo])
-            .args(["fix", &portable(spec), "--use-defaults"]);
+            .args(["fix", &portable(spec)])
+            .args(args);
         // `claudine` is a grandchild here (just → bash → claudine), so the
         // fixture's environment policy is applied to the outermost process.
         self.fixture.command_builder().apply_policy_to(&mut command);
@@ -290,6 +295,26 @@ fn portable(path: &Path) -> String {
 }
 
 // ── Routes ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn just_codex_runs_both_roles_on_codex_without_prompts() {
+    let rehearsal = Rehearsal::new("review-fix-just-codex", vec![Review::ready(&[], &[])]);
+
+    let outcome = rehearsal.run_with_args(&["--just-codex"]);
+
+    assert_eq!(outcome.code, Some(0), "{}", outcome.output);
+    assert_eq!(outcome.trail, ["review"], "{}", outcome.output);
+    assert!(
+        outcome.output.contains("review:         \u{1b}[33mcodex\u{1b}[0m/\u{1b}[32mgpt-6.1-sol"),
+        "{}",
+        outcome.output
+    );
+    assert!(
+        outcome.output.contains("implementation: \u{1b}[33mcodex\u{1b}[0m/\u{1b}[32mgpt-6.2-sol"),
+        "{}",
+        outcome.output
+    );
+}
 
 #[test]
 fn a_ready_review_gets_one_follow_up_pass_and_no_further_review() {

@@ -159,7 +159,7 @@ A standalone YAML file can be a SimplifiedSchema authoring document, recognized 
 | [informal](#informal-envelope) (`StandaloneSchemaEnvelope::Pure`) | a mapping with `$schema` and no key other than `$schema`, `types`, `description`, `categories` | `$schema`, and optionally `types`, `description`, `categories` | `schema.yaml`, judged as if it declared `kind: schema` | yes |
 | [`kind: schema`](#kind-schema) (`Tagged`) | `kind: schema` | `$schema`, `types`, or both, and optionally `description`, `categories`; a `types`-only file may also carry a `name` | `schema.yaml` | yes; a `types`-only file is an import source only |
 | [`kind: yaml-schema`](#kind-yaml-schema) (`YamlSchema`) | `kind: yaml-schema` | `$schema` (required), and optionally `types`, `description`, `categories` | `yaml-schema.yaml` | no: [selected by `kind`](#a-yaml-schema-is-selected-by-kind-never-referenced) |
-| [`kind: namespace-schema`](#kind-namespace-schema) (`NamespaceSchema`) | `kind: namespace-schema` | `namespace` and `$schema` (required), and optionally `description`, `types` | `namespace-schema.yaml` | no: [a host's catalog input](#kind-namespace-schema) |
+| [`kind: namespace-schema`](#kind-namespace-schema) (`NamespaceSchema`) | `kind: namespace-schema` | `namespace` and `$schema` (required), and optionally `extend`, `description`, `types` | `namespace-schema.yaml` | no: [a host's catalog input](#kind-namespace-schema) |
 | [`kind: expression-schema`](#callable-catalogs-kind-expression-schema-and-kind-mutation-schema) (`ExpressionSchema`) | `kind: expression-schema` | `categories` and `types` (required), and optionally `description` | `expression-schema.yaml` | no: a callable catalog |
 | [`kind: mutation-schema`](#callable-catalogs-kind-expression-schema-and-kind-mutation-schema) (`MutationSchema`) | `kind: mutation-schema` | `categories` and `types` (required), and optionally `description` | `mutation-schema.yaml` | no: a callable catalog |
 
@@ -531,12 +531,47 @@ types:
 | `kind` | `namespace-schema` |
 | `namespace` | required string, compared exactly and case-sensitively |
 | `$schema` | required, written as one mapping (an object schema, so `$extends` and `$constraints` compose as usual); `$schema: {}` declares a namespace with no properties. A reference string or a root-union list is refused |
+| `extend` | optional YAML boolean; `true` [adds members to an existing root](#extending-an-existing-root) instead of declaring a new one. Omitted or `false` is an ordinary declaration |
 | `description` | optional string |
 | `types` | optional mapping of named types, `{}` included; private to this file |
 
 No other key is allowed, and neither `description` nor `types` may be written
 as `null`: omit the key instead. Which names a host reserves (its own
 globals, expression roots) is the host's check, not this library's.
+
+#### Extending an existing root
+
+`extend: true` says the file does not declare a new global: its `$schema`
+members are added to a root that already exists. Darkmatter uses it to let a
+registered host add members to its reserved `current` root:
+
+```yaml
+kind: namespace-schema
+namespace: current
+extend: true
+$schema:
+    claudine_pid: "number(integer; min(1); required) -> The Claudine process running the workflow."
+```
+
+This library only reads the flag. Which roots may be extended, and what an
+extension may declare, is the host's rule: Darkmatter accepts an extension
+of `current` alone (see
+[Extending `current`](darkmatter/docs/topics/host-registration.md#extending-current)).
+
+The mode is read exactly, so only a written YAML boolean is one. Every other
+value is refused at `extend`, with
+`` `extend`: must be `true` or `false`, got null; omit it for an ordinary declaration ``
+(naming the kind it got):
+
+| `extend` written as | Result |
+|---|---|
+| left out, or `false` | an ordinary declaration |
+| `true` | an extension |
+| `null` or a bare `extend:` | refused at `extend`; omit the key instead |
+| `"true"` (quoted), `1`, `""`, a list, or a mapping | refused at `extend` |
+
+`extend` belongs to the namespace envelope only; on any other kind it is an
+unknown top-level key and is refused like one.
 
 Opened as a whole YAML document (`md schema validate loop.yaml`, or the file
 open in the editor), a namespace file is first judged by
@@ -559,7 +594,7 @@ refused (see below).
 
 Read one with `parse_namespace_schema_document(text, path)`, which admits it
 against `namespace-schema.yaml` and returns a `NamespaceSchemaDocument`:
-`namespace`, `description`, the `$schema` object as `schema` with its
+`namespace`, `extend`, `description`, the `$schema` object as `schema` with its
 `source_map`, the private `local_types`, and `path`, the file the host
 resolves its imports from and reports against. It reads no file and resolves
 nothing; `Ok(None)` means the text claims another kind.
@@ -795,7 +830,10 @@ trigger file when that file is opened as a YAML document, while trigger
 discovery (`simplified_schema::triggers`) reads triggers with its own parser.
 A host prepares all six for its registry with its own `ShippedSources`
 (`yaml_documents::prepare_shipped_definitions`) and may record the prepared
-form in its own shipped artifact; Darkmatter does. This is the definition
+form in its own shipped artifact; Darkmatter does. A host that ships kind
+definitions of its own appends them to the six and prepares the whole table
+with `yaml_documents::prepare_shipped_definitions_from` (Darkmatter ships
+`darkmatter/schemas/list.yaml` this way). This is the definition
 of a `yaml-schema`:
 
 ```yaml
@@ -836,7 +874,7 @@ required; not-empty)`, and an optional `name` with the kebab-case pattern.
 An optional property always admits `null`, so a definition cannot refuse an
 explicit `null`. The few fields the library reads exactly refuse it in the
 parser instead: `name` on a `kind: schema` document, a namespace schema's
-`description` and `types`, and a trigger's `name`, `description`, and
+`extend`, `description`, and `types`, and a trigger's `name`, `description`, and
 `types`.
 
 #### `null` and Empty Carriers
@@ -858,6 +896,7 @@ a `$schema` target, and whole-YAML loading) reaches the same verdict:
 | `name: null` on `kind: schema` | rejected at `name`: a label is a written string |
 | `kind: namespace-schema` with `description: null` or `types: null` | rejected at that key by `parse_namespace_schema_document` (whole-YAML loading: see [`kind: namespace-schema`](#kind-namespace-schema)) |
 | `kind: namespace-schema` with `$schema: {}` or `types: {}` | accepted: an empty namespace, an empty table |
+| `kind: namespace-schema` with `extend: null` | rejected at `extend` by `parse_namespace_schema_document`: the mode is a written boolean |
 
 A `null` *inside* a payload is a declaration, not an absent carrier:
 `$schema: { n: null }` declares a property `n` of the `null` type.

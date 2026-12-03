@@ -89,7 +89,7 @@ fn a_condition_reading_a_retired_loop_name_is_removed_grammar() {
         ),
     ] {
         let error = evaluate_condition(&condition, &lookup).unwrap_err();
-        let CompositionError::RemovedGrammar { source_path, path: authored, removed: got, replacement: hint } = &error else {
+        let CompositionError::RemovedGrammar { source_path, path: authored, removed: got, replacement: hint, .. } = &error else {
             panic!("expected RemovedGrammar, got {error:?}");
         };
         assert_eq!(source_path, path);
@@ -338,4 +338,51 @@ fn evaluate_errors_carry_the_typed_evaluate_cause() {
     assert_eq!(kind, "until");
     assert!(matches!(source, LoopExpressionCause::Evaluate(_)));
     assert!(err.to_string().contains("failed to evaluate loop.until"));
+}
+
+/// A condition reads `current` through the attempt's authority: the wrapper
+/// and the attempt's child are observed values, an empty cell is `null`, and
+/// an unknown member is an error rather than a silent miss.
+#[test]
+fn a_condition_reads_the_attempts_current_members() {
+    use crate::invocation_context::{AttemptPid, claudine_current_authority};
+
+    let fm = map(json!({}));
+    let ambient = ambient();
+    let attempt = AttemptPid::default();
+    let state = loop_current_state(claudine_current_authority(None, Some(&attempt)).memoized(), None);
+    let lookup = LoopExpressionLookup::new(&fm, &ambient, crate::test_support::process_context(), std::path::Path::new("prompt.md"))
+        .with_current(Some(&state));
+    assert!(evaluate_condition(&LoopCondition::While("current.agent_pid == null".into()), &lookup).unwrap());
+    assert!(
+        evaluate_condition(&LoopCondition::While(format!("current.claudine_pid == {}", std::process::id())), &lookup).unwrap()
+    );
+    assert!(evaluate_condition(&LoopCondition::While("current.no_such_member == 1".into()), &lookup).is_err());
+
+    attempt.set(Some(4242));
+    let state = loop_current_state(claudine_current_authority(None, Some(&attempt)).memoized(), None);
+    let lookup = LoopExpressionLookup::new(&fm, &ambient, crate::test_support::process_context(), std::path::Path::new("prompt.md"))
+        .with_current(Some(&state));
+    assert!(evaluate_condition(&LoopCondition::While("current.agent_pid == 4242".into()), &lookup).unwrap());
+}
+
+/// A member or bracket step on bare `current` reads the key listing's `null`
+/// placeholder in a loop condition, as the checker types it; only the dotted
+/// read, parenthesized or not, observes the wrapper PID.
+#[test]
+fn a_condition_reads_a_placeholder_through_a_step_on_bare_current() {
+    use crate::invocation_context::{AttemptPid, claudine_current_authority};
+
+    let fm = map(json!({}));
+    let ambient = ambient();
+    let attempt = AttemptPid::default();
+    let state = loop_current_state(claudine_current_authority(None, Some(&attempt)).memoized(), None);
+    let lookup = LoopExpressionLookup::new(&fm, &ambient, crate::test_support::process_context(), std::path::Path::new("prompt.md"))
+        .with_current(Some(&state));
+    for live in ["current.claudine_pid != null", "(current.claudine_pid) != null"] {
+        assert!(evaluate_condition(&LoopCondition::While(live.into()), &lookup).unwrap(), "{live}");
+    }
+    for placeholder in ["current['claudine_pid'] == null", "(current).claudine_pid == null"] {
+        assert!(evaluate_condition(&LoopCondition::While(placeholder.into()), &lookup).unwrap(), "{placeholder}");
+    }
 }

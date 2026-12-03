@@ -1,0 +1,16 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: human.stderr
+---
+Dry run of seq.yaml (no commands run)
+
+task choose (sequence[0])
+  ℹ not checked: side effect (a dry run dispatches no side effects)
+
+task run (sequence[1])
+  ⚠ This task relies on a runtime set to supply its agent.
+      hint: Supply an agent in the caller or target document.
+  ℹ not checked: provider, model requirement (known only at launch: the task's
+    `agent` reads a value a lifecycle `set` may write before it runs)
+
+Dry run found 0 errors and 1 warning; 3 checks not run. Previewed 1 of 2 tasks.

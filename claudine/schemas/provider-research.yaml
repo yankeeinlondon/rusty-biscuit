@@ -10,4 +10,8 @@ $provider:
             "agent-models",
             "agent-permissions",
             "hooks",
+            "mcp",
+            "memory",
+            "model-config",
+            "non-interactive-sessions",
         ]

@@ -86,6 +86,15 @@ pub(crate) const SHIPPED: &[EmbeddedDocument<'static>] = &[
     },
 ];
 
+/// Virtual path of Darkmatter's `kind: list` definition.
+pub(crate) const LIST_SCHEMA_PATH: &str = "darkmatter/schemas/list.yaml";
+
+/// Darkmatter's own `kind: yaml-schema` definitions, shipped after the
+/// library's `ENVELOPE_DEFINITIONS` ([`super::shipped::kind_definition_documents`]).
+/// They claim kinds; they are not served through the reserved namespace.
+pub(crate) const KIND_DEFINITIONS: &[EmbeddedDocument<'static>] =
+    &[EmbeddedDocument { path: LIST_SCHEMA_PATH, text: include_str!("../../../../schemas/list.yaml") }];
+
 /// Stems of the reserved namespace that name a shipped document outside the
 /// partials folder: `permissions@darkmatter:config` names `permissions` in
 /// the configuration schema, `darkmatter-host@darkmatter:host` the manifest
@@ -174,5 +183,13 @@ mod tests {
         );
         assert_eq!(find(SHIPPED, CONTENT_POLICY_PATH).map(|d| d.text), Some(content_policy::EDITOR_SCHEMA));
         assert!(find(SHIPPED, "darkmatter/docs/schemas/darkmatter.yaml").is_none());
+    }
+
+    #[test]
+    fn the_kind_definition_table_holds_the_list_definition_outside_the_reserved_namespace() {
+        let paths: Vec<_> = KIND_DEFINITIONS.iter().map(|document| document.path).collect();
+        assert_eq!(paths, [LIST_SCHEMA_PATH]);
+        assert!(find(SHIPPED, LIST_SCHEMA_PATH).is_none());
+        assert!(shipped_partial("list").is_none());
     }
 }

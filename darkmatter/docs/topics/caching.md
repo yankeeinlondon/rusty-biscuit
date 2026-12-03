@@ -49,7 +49,8 @@ does not make it persistable without a new ruling.
 For compose results and operation results:
 
 - The first caller inserts an `InFlight` slot and computes.
-- Concurrent callers wait on the same slot.
+- Concurrent callers wait on the same slot. Other cache lookups, including
+  nested inclusions of the computing child, can proceed during that wait.
 - Successful results are promoted to the slot, and waiters receive the shared
   result.
 - A timeout falls back to duplicate computation to reduce Rayon deadlock risk.

@@ -1,8 +1,8 @@
-//! A referenced sequence document is a document: its events and rows read
-//! its own prepared values (its properties, defaulted and converted by its
-//! `$schema`), whether it runs directly or from a caller. Invocation setters
-//! and runtime mutations layer above them, as they do for a directly run
-//! document; the caller's frontmatter does not reach it.
+//! A referenced child sequence starts with its authored frontmatter. The
+//! caller's live values override it unless either schema isolates the key,
+//! and explicit `with:` takes precedence even for isolated keys. Its events
+//! and rows read the resulting prepared state. At a root `sequence:` file
+//! reference, the referenced file supplies the roster and its authored inputs.
 
 use std::fs;
 
@@ -13,6 +13,10 @@ use crate::common::{CliProcessFixture, strip_ansi};
 /// stdout, stderr, and the exit code.
 fn run_sequence(root: &str, files: &[(&str, &str)], extra: &[&str]) -> (String, String, i32) {
     let fixture = CliProcessFixture::named("sequence-referenced-state");
+    run_sequence_in(&fixture, root, files, extra)
+}
+
+fn run_sequence_in(fixture: &CliProcessFixture, root: &str, files: &[(&str, &str)], extra: &[&str]) -> (String, String, i32) {
     // Rows run a templated `echo`, which Windows has no program for.
     #[cfg(feature = "test-fixtures")]
     fixture.install_echo();
@@ -21,7 +25,8 @@ fn run_sequence(root: &str, files: &[(&str, &str)], extra: &[&str]) -> (String, 
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, contents).unwrap();
     }
-    let output = fixture.command().args(["sequence", "--goose", "--yolo", "--silent"]).args(extra)
+    let output = fixture.command().env("FAKE_DIR", fixture.cwd().join("launches"))
+        .args(["sequence", "--goose", "--yolo", "--silent"]).args(extra)
         .arg(fixture.cwd().join(root)).assert().get_output().clone();
     assert!(!fixture.audio_spool().exists());
     (strip_ansi(&String::from_utf8_lossy(&output.stdout)),
@@ -39,195 +44,439 @@ macro_rules! referenced_state {
     };
 }
 
-/// The reviewer's `child.md`: a property beside the event that reads it.
-const CHILD_MD: &str = "---\nlocal_value: child-value\nstart: [{ stdout: \"{{ local_value }}\" }]\nsequence: []\n---\n";
+/// The reviewer's `child.yaml`: a property beside the event that reads it.
+const EMPTY_CHILD: &str = "kind: sequence\nlocal_value: child-value\nstart: [{ stdout: \"{{ local_value }}\" }]\nsequence: []\n";
 
 referenced_state!(direct_root_sequence_reads_its_own_property,
-    root: "child.md",
-    files: [("child.md", CHILD_MD)],
+    root: "child.yaml",
+    files: [("child.yaml", EMPTY_CHILD)],
     expected: "child-value");
 
 referenced_state!(inline_nested_sequence_reads_its_authoring_root_property,
-    root: "root.md",
-    files: [("root.md", "---\nlocal_value: root-value\nsequence:\n  - name: nested\n    sequence: []\n    start: [{ stdout: \"{{ local_value }}\" }]\n---\n")],
+    root: "root.yaml",
+    files: [("root.yaml", "kind: sequence\nlocal_value: root-value\nsequence:\n  - name: nested\n    sequence: []\n    start: [{ stdout: \"{{ local_value }}\" }]\n")],
     expected: "root-value");
 
-referenced_state!(referenced_markdown_sequence_reads_a_target_only_property,
-    root: "root.md",
+referenced_state!(referenced_yaml_sequence_reads_a_target_only_property,
+    root: "root.yaml",
     files: [
-        ("root.md", "---\nsequence: [{ name: child, sequence: child.md }]\n---\n"),
-        ("child.md", CHILD_MD),
+        ("root.yaml", "kind: sequence\nsequence: [{ name: child, sequence: child.yaml }]\n"),
+        ("child.yaml", EMPTY_CHILD),
     ],
     expected: "child-value");
 
-referenced_state!(referenced_markdown_sequence_keeps_its_value_over_the_caller,
-    root: "root.md",
+referenced_state!(referenced_markdown_sequence_keeps_its_isolated_value,
+    root: "root.yaml",
     files: [
-        ("root.md", "---\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.md }]\n---\n"),
-        ("child.md", CHILD_MD),
+        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.md }]\n"),
+        ("child.md", "---\n$schema: { local_value: 'string(isolated)' }\nlocal_value: child-value\nstart: [{ stdout: \"{{ local_value }}\" }]\nsequence: []\n---\nReview {{ seq.name }}.\n"),
     ],
     expected: "child-value");
 
-referenced_state!(referenced_yaml_sequence_keeps_its_value_over_the_caller,
-    root: "root.md",
+referenced_state!(referenced_yaml_sequence_reads_the_callers_value,
+    root: "root.yaml",
     files: [
-        ("root.md", "---\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n---\n"),
+        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n"),
         ("child.yaml", "kind: sequence\nlocal_value: child-value\nstart: [{ stdout: \"{{ local_value }}\" }]\nsequence: []\n"),
     ],
-    expected: "child-value");
+    expected: "caller-value");
 
-referenced_state!(referenced_json_sequence_keeps_its_value_over_the_caller,
-    root: "root.md",
+referenced_state!(referenced_json_sequence_reads_the_callers_value,
+    root: "root.yaml",
     files: [
-        ("root.md", "---\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.json }]\n---\n"),
+        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.json }]\n"),
         ("child.json", r#"{"kind":"sequence","local_value":"child-value","start":[{"stdout":"{{ local_value }}"}],"sequence":[]}"#),
     ],
-    expected: "child-value");
+    expected: "caller-value");
 
-referenced_state!(referenced_json5_sequence_keeps_its_value_over_the_caller,
-    root: "root.md",
+referenced_state!(referenced_json5_sequence_reads_the_callers_value,
+    root: "root.yaml",
     files: [
-        ("root.md", "---\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.json5 }]\n---\n"),
+        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.json5 }]\n"),
         ("child.json5", "{ kind: 'sequence', local_value: 'child-value', start: [{ stdout: '{{ local_value }}' }], sequence: [] }"),
     ],
-    expected: "child-value");
+    expected: "caller-value");
 
-referenced_state!(referenced_sequence_in_a_group_leg_keeps_its_value_over_the_caller,
-    root: "root.md",
+referenced_state!(referenced_sequence_in_a_group_leg_reads_the_callers_value,
+    root: "root.yaml",
     files: [
-        ("root.md", "---\nlocal_value: caller-value\nsequence:\n  - name: checks\n    group:\n      name: checks\n      tasks: [{ name: leg, sequence: child.md }]\n---\n"),
-        ("child.md", CHILD_MD),
+        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence:\n  - name: checks\n    group:\n      name: checks\n      tasks: [{ name: leg, sequence: child.yaml }]\n"),
+        ("child.yaml", EMPTY_CHILD),
     ],
-    expected: "child-value");
+    expected: "caller-value");
 
-referenced_state!(external_task_sequence_keeps_its_value_over_the_caller,
-    root: "root.md",
+referenced_state!(external_task_sequence_reads_the_callers_value,
+    root: "root.yaml",
     files: [
-        ("root.md", "---\nlocal_value: caller-value\nsequence: [{ name: child, task: task.yaml }]\n---\n"),
-        ("task.yaml", "kind: task\nsequence: child.md\n"),
-        ("child.md", CHILD_MD),
+        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, task: task.yaml }]\n"),
+        ("task.yaml", "kind: task\nsequence: child.yaml\n"),
+        ("child.yaml", EMPTY_CHILD),
     ],
-    expected: "child-value");
+    expected: "caller-value");
 
-referenced_state!(referenced_sequence_initialize_reads_its_own_property,
-    root: "root.md",
+referenced_state!(referenced_sequence_initialize_reads_the_callers_property,
+    root: "root.yaml",
     files: [
-        ("root.md", "---\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.md }]\n---\n"),
-        ("child.md", "---\nlocal_value: child-value\ninitialize: [{ stdout: \"{{ local_value }}\" }]\nsequence: []\n---\n"),
+        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n"),
+        ("child.yaml", "kind: sequence\nlocal_value: child-value\ninitialize: [{ stdout: \"{{ local_value }}\" }]\nsequence: []\n"),
     ],
-    expected: "child-value");
+    expected: "caller-value");
 
-referenced_state!(referenced_sequence_finalize_reads_its_own_property,
-    root: "root.md",
+referenced_state!(referenced_sequence_finalize_reads_the_callers_property,
+    root: "root.yaml",
     files: [
-        ("root.md", "---\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.md }]\n---\n"),
-        ("child.md", "---\nlocal_value: child-value\nfinalize: [{ stdout: \"{{ local_value }}\" }]\nsequence: []\n---\n"),
+        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n"),
+        ("child.yaml", "kind: sequence\nlocal_value: child-value\nfinalize: [{ stdout: \"{{ local_value }}\" }]\nsequence: []\n"),
     ],
-    expected: "child-value");
+    expected: "caller-value");
 
-referenced_state!(referenced_sequence_condition_reads_its_own_property,
-    root: "root.md",
+referenced_state!(referenced_sequence_condition_reads_the_callers_property,
+    root: "root.yaml",
     files: [
-        ("root.md", "---\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.md }]\n---\n"),
-        ("child.md", "---\nlocal_value: child-value\nstart:\n  - when: \"local_value == 'child-value'\"\n    then: [{ stdout: true-branch }]\n    else: [{ stdout: false-branch }]\nsequence: []\n---\n"),
+        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n"),
+        ("child.yaml", "kind: sequence\nlocal_value: child-value\nstart:\n  - when: \"local_value == 'caller-value'\"\n    then: [{ stdout: true-branch }]\n    else: [{ stdout: false-branch }]\nsequence: []\n"),
     ],
     expected: "true-branch");
 
-referenced_state!(referenced_sequence_runtime_set_copies_its_own_property,
-    root: "root.md",
+referenced_state!(referenced_sequence_runtime_set_copies_the_callers_property,
+    root: "root.yaml",
     files: [
-        ("root.md", "---\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.md }]\n---\n"),
-        ("child.md", "---\nlocal_value: child-value\nstart:\n  - set: { copied: \"{{ local_value }}\" }\n  - stdout: \"{{ copied }}\"\nsequence: []\n---\n"),
+        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n"),
+        ("child.yaml", "kind: sequence\nlocal_value: child-value\nstart:\n  - set: { copied: \"{{ local_value }}\" }\n  - stdout: \"{{ copied }}\"\nsequence: []\n"),
     ],
-    expected: "child-value");
+    expected: "caller-value");
 
-referenced_state!(referenced_sequence_children_read_its_own_property,
-    root: "root.md",
+referenced_state!(referenced_sequence_children_read_the_callers_property,
+    root: "root.yaml",
     files: [
-        ("root.md", "---\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.md }]\nsuccess: [{ stdout: \"{{ seq.outputs }}\" }]\n---\n"),
-        ("child.md", "---\nlocal_value: child-value\nsequence:\n  - { name: leaf, shell: \"echo {{ local_value }}\" }\n---\n"),
+        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\nsuccess: [{ stdout: \"{{ seq.outputs }}\" }]\n"),
+        ("child.yaml", "kind: sequence\nlocal_value: child-value\nsequence:\n  - { name: leaf, shell: \"echo {{ local_value }}\" }\n"),
     ],
-    expected: r#"[["child-value"]]"#);
+    expected: r#"[["caller-value"]]"#);
 
-referenced_state!(inline_sequence_inside_a_referenced_document_reads_that_document,
-    root: "root.md",
+referenced_state!(inline_sequence_inside_a_called_document_inherits_the_folded_value,
+    root: "root.yaml",
     files: [
-        ("root.md", "---\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.md }]\n---\n"),
-        ("child.md", "---\nlocal_value: child-value\nsequence:\n  - name: inner\n    sequence: []\n    start: [{ stdout: \"{{ local_value }}\" }]\n---\n"),
+        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n"),
+        ("child.yaml", "kind: sequence\nlocal_value: child-value\nsequence:\n  - name: inner\n    sequence: []\n    start: [{ stdout: \"{{ local_value }}\" }]\n"),
     ],
-    expected: "child-value");
+    expected: "caller-value");
 
-referenced_state!(referenced_sequence_does_not_read_caller_only_properties,
-    root: "root.md",
+referenced_state!(called_sequence_reads_caller_only_properties,
+    root: "root.yaml",
     files: [
-        ("root.md", "---\ncaller_only: caller-value\nsequence: [{ name: child, sequence: child.md }]\n---\n"),
-        ("child.md", "---\nstart: [{ stdout: \"[{{ caller_only }}]\" }]\nsequence: []\n---\n"),
+        ("root.yaml", "kind: sequence\ncaller_only: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n"),
+        ("child.yaml", "kind: sequence\nstart: [{ stdout: \"[{{ caller_only }}]\" }]\nsequence: []\n"),
     ],
-    expected: "[]");
+    expected: "[caller-value]");
 
 referenced_state!(invocation_setter_outranks_the_referenced_property,
-    root: "root.md",
+    root: "root.yaml",
     files: [
-        ("root.md", "---\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.md }]\n---\n"),
-        ("child.md", CHILD_MD),
+        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n"),
+        ("child.yaml", EMPTY_CHILD),
     ],
     args: ["--set", r#"{"local_value":"setter-value"}"#],
     expected: "setter-value");
 
 referenced_state!(caller_runtime_mutation_outranks_the_referenced_property,
-    root: "root.md",
+    root: "root.yaml",
     files: [
-        ("root.md", "---\nsequence:\n  - { name: change, side_effect: { set: { local_value: mutated-value } } }\n  - { name: child, sequence: child.md }\n---\n"),
-        ("child.md", CHILD_MD),
+        ("root.yaml", "kind: sequence\nsequence:\n  - { name: change, side_effect: { set: { local_value: mutated-value } } }\n  - { name: child, sequence: child.yaml }\n"),
+        ("child.yaml", EMPTY_CHILD),
     ],
     expected: "mutated-value");
 
 referenced_state!(referenced_sequence_mutation_reaches_the_caller,
-    root: "root.md",
+    root: "root.yaml",
     files: [
-        ("root.md", "---\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.md }]\nsuccess: [{ stdout: \"{{ copied }}\" }]\n---\n"),
-        ("child.md", "---\nlocal_value: child-value\nstart: [{ set: { copied: \"{{ local_value }}\" } }]\nsequence: []\n---\n"),
+        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\nsuccess: [{ stdout: \"{{ copied }}\" }]\n"),
+        ("child.yaml", "kind: sequence\nlocal_value: child-value\nstart: [{ set: { copied: \"{{ local_value }}\" } }]\nsequence: []\n"),
     ],
-    expected: "child-value");
+    expected: "caller-value");
+
+mod child_scope {
+    use super::*;
+
+    const ROOT: &str = "kind: sequence\n$schema: { guarded: 'string(isolated)' }\nguarded: parent\ntopic: parent\n";
+    const EVENTS: &str = "initialize: [{ stdout: 'INIT [{{ guarded }}] {{ topic }}' }]\nstart: [{ stdout: 'START [{{ guarded }}] {{ topic }}' }]\nsuccess: [{ stdout: 'SUCCESS [{{ guarded }}] {{ topic }}' }]\nfinalize: [{ stdout: 'FINAL [{{ guarded }}] {{ topic }}' }]\nsequence: []\n";
+
+    fn indent(block: &str, prefix: &str) -> String {
+        block.lines().map(|line| format!("{prefix}{line}\n")).collect()
+    }
+
+    fn child_options(referenced: bool, body: &str) -> &str {
+        if referenced { "sequence: child.yaml\n" } else { body }
+    }
+
+    fn run_events(referenced: bool, route: &str, root_setup: &str, explicit: bool, args: &[&str]) {
+        let with = if explicit { "with: { topic: inner, guarded: explicit }" } else { "with: { topic: inner }" };
+        let child = format!("{with}\n{}", child_options(referenced, EVENTS));
+        let (rows, outer) = match route {
+            "root" => (format!("  - name: child\n{}", indent(&child, "    ")), String::new()),
+            "group" => (format!("  - name: group\n    group:\n      tasks:\n        - name: child\n{}", indent(&child, "          ")), String::new()),
+            "task" => ("  - name: task\n    task: outer.yaml\n".into(), format!("kind: task\n{child}")),
+            "inline" => (format!("  - name: outer\n    sequence:\n      - name: child\n{}", indent(&child, "        ")), String::new()),
+            "referenced" => ("  - name: outer\n    sequence: outer.yaml\n".into(), format!("kind: sequence\nsequence:\n  - name: child\n{}", indent(&child, "    "))),
+            _ => unreachable!(),
+        };
+        let root = format!("{ROOT}{root_setup}sequence:\n{rows}finalize: [{{ stdout: 'ROOT {{{{ topic }}}}' }}]\n");
+        let (stdout, stderr, code) = run_sequence("root.yaml", &[
+            ("root.yaml", &root), ("child.yaml", &format!("kind: sequence\n{EVENTS}")), ("outer.yaml", &outer),
+        ], args);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        let expected_guarded = if explicit { "explicit" } else { "" };
+        let expected = format!("INIT [{expected_guarded}] inner\nSTART [{expected_guarded}] inner\nSUCCESS [{expected_guarded}] inner\nFINAL [{expected_guarded}] inner\nROOT parent");
+        assert_eq!(stdout.trim(), expected, "{stderr}");
+    }
+
+    macro_rules! event_route {
+        ($inline:ident, $reference:ident, $route:literal, $setup:expr, $explicit:expr, $args:expr) => {
+            #[test]
+            fn $inline() { run_events(false, $route, $setup, $explicit, $args); }
+            #[test]
+            fn $reference() { run_events(true, $route, $setup, $explicit, $args); }
+        };
+    }
+
+    event_route!(inline_authored, referenced_authored, "root", "", false, &[]);
+    event_route!(inline_cli, referenced_cli, "root", "", false, &["guarded=cli"]);
+    event_route!(inline_runtime, referenced_runtime, "root", "initialize: [{ set: { guarded: runtime } }]\n", false, &[]);
+    event_route!(inline_explicit, referenced_explicit, "root", "", true, &[]);
+    event_route!(inline_group_leg, referenced_group_leg, "group", "", false, &[]);
+    event_route!(inline_task_file, referenced_task_file, "task", "", false, &[]);
+    event_route!(inline_inside_inline, referenced_inside_inline, "inline", "", false, &[]);
+    event_route!(inline_inside_reference, referenced_inside_reference, "referenced", "", false, &[]);
+
+    fn run_child(fixture: &CliProcessFixture, referenced: bool, input: &str, body: &str) -> (String, String, i32) {
+        let task = format!("{input}{}", child_options(referenced, body));
+        let root = format!("{ROOT}sequence:\n  - name: child\n{}finalize: [{{ stdout: 'ROOT {{{{ topic }}}}' }}]\n", indent(&task, "    "));
+        run_sequence_in(fixture, "root.yaml", &[("root.yaml", &root), ("child.yaml", &format!("kind: sequence\n{body}"))], &[])
+    }
+
+    fn guards_and_writes(referenced: bool) {
+        let fixture = CliProcessFixture::named("sequence-child-guards-and-writes");
+        let body = "initialize: [{ set: { copied: '{{ topic }}' } }]\nstart: [{ stdout: 'COPIED {{ copied }}' }]\nsequence:\n  - name: guarded\n    when: guarded != null\n    side_effect: { append_line: [ran.trace, unexpected] }\n  - name: allowed\n    when: topic == 'inner' && copied == 'inner'\n    side_effect: { append_line: [ran.trace, inner] }\n  - name: publish\n    side_effect: { set: { topic: published } }\n";
+        let (stdout, stderr, code) = run_child(&fixture, referenced, "with: { topic: inner }\n", body);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(stdout.trim(), "COPIED inner\nROOT published", "{stderr}");
+        assert_eq!(fs::read_to_string(fixture.cwd().join("ran.trace")).unwrap().trim(), "inner");
+    }
+
+    #[test]
+    fn inline_guards_and_writes() { guards_and_writes(false); }
+
+    #[test]
+    fn referenced_guards_and_writes() { guards_and_writes(true); }
+
+    fn loop_state(referenced: bool) {
+        let fixture = CliProcessFixture::named("sequence-child-loop-state");
+        let body = "loop:\n  max: '{{ passes }}'\n  until: topic == 'inner' && stopped == true\n  gate: [{ stdout: 'GATE {{ topic }} {{ stopped }}' }]\nstart: [{ stdout: 'PASS {{ topic }}' }]\nfinalize: [{ set: { stopped: true } }]\nsequence: []\n";
+        let (stdout, stderr, code) = run_child(&fixture, referenced, "with: { topic: inner, passes: 2 }\n", body);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(stdout.trim(), "PASS inner\nGATE inner true\nROOT parent", "{stderr}");
+    }
+
+    #[test]
+    fn inline_loop_state() { loop_state(false); }
+
+    #[test]
+    fn referenced_loop_state() { loop_state(true); }
+
+    fn guarded_rows(referenced: bool) {
+        let fixture = CliProcessFixture::named("sequence-child-guarded-rows");
+        let body = "sequence:\n  - {name: forbidden, when: 'guarded != null', side_effect: {append_line: [ran.trace, unexpected]}}\n  - {name: allowed, when: 'topic == \"parent\"', side_effect: {append_line: [ran.trace, expected]}}\n";
+        let (stdout, stderr, code) = run_child(&fixture, referenced, "", body);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(stdout.trim(), "ROOT parent", "{stderr}");
+        assert_eq!(fs::read_to_string(fixture.cwd().join("ran.trace")).unwrap().trim(), "expected");
+    }
+
+    #[test]
+    fn inline_guarded_rows() { guarded_rows(false); }
+
+    #[test]
+    fn referenced_guarded_rows() { guarded_rows(true); }
+
+    #[cfg(feature = "test-fixtures")]
+    fn child_shell(referenced: bool, accepts: bool) {
+        let fixture = CliProcessFixture::named("sequence-child-shell");
+        let body = if accepts {
+            "sequence: [{name: work, shell: 'echo CHILD {{ topic }}'}]\nsuccess: [{stdout: '{{ seq.outputs }}'}]\n"
+        } else {
+            "sequence: [{name: work, shell: 'echo CHILD {{ guarded }}'}]\nsuccess: [{stdout: UNEXPECTED}]\n"
+        };
+        let (stdout, stderr, code) = run_child(&fixture, referenced, "with: {topic: inner}\n", body);
+        if accepts {
+            assert_eq!(code, 0, "{stderr}\n{stdout}");
+            assert_eq!(stdout.trim(), "[\"CHILD inner\"]\nROOT parent", "{stderr}");
+        } else {
+            assert_ne!(code, 0, "{stderr}\n{stdout}");
+            assert!(stderr.contains("guarded"), "{stderr}");
+            assert_eq!(stdout.trim(), "ROOT parent", "{stderr}");
+        }
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn inline_shell_uses_explicit_value() { child_shell(false, true); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn referenced_shell_uses_explicit_value() { child_shell(true, true); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn inline_shell_refuses_missing_isolated_value() { child_shell(false, false); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn referenced_shell_refuses_missing_isolated_value() { child_shell(true, false); }
+
+    #[cfg(feature = "test-fixtures")]
+    fn child_prompt(referenced: bool, proxy: Option<bool>) {
+        let fixture = CliProcessFixture::named("sequence-child-prompt");
+        fixture.install_fake_provider("goose");
+        fs::write(fixture.cwd().join("leaf.md"), "---\nagent: goose\n---\nVALUE [{{ guarded }}] / {{ topic }}.\n").unwrap();
+        let body = match proxy {
+            Some(true) => "initialize: [{proxy: {target: leaf.md, with: {guarded: explicit}}}]\nsequence: [{name: approved, when: 'false', compose: leaf.md}]\n",
+            Some(false) => "initialize: [{proxy: leaf.md}]\nsequence: [{name: approved, when: 'false', compose: leaf.md}]\n",
+            None => "sequence: [{name: work, compose: leaf.md}]\n",
+        };
+        let (stdout, stderr, code) = run_child(&fixture, referenced, "with: { topic: inner }\n", body);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        let launches = fixture.cwd().join("launches");
+        let prompt = fs::read_to_string(launches.join("launch-1.txt")).unwrap();
+        let expected = if proxy == Some(true) { "VALUE [explicit] / inner." } else { "VALUE [] / inner." };
+        assert!(prompt.contains(expected), "{prompt}");
+        assert!(!launches.join("launch-2.txt").exists());
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn inline_prompt_has_folded_values() { child_prompt(false, None); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn referenced_prompt_has_folded_values() { child_prompt(true, None); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn inline_proxy_has_folded_values() { child_prompt(false, Some(false)); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn referenced_proxy_has_folded_values() { child_prompt(true, Some(false)); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn inline_proxy_passes_its_explicit_input() { child_prompt(false, Some(true)); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn referenced_proxy_passes_its_explicit_input() { child_prompt(true, Some(true)); }
+
+    fn child_schema(referenced: bool, explicit: bool) {
+        let fixture = CliProcessFixture::named("sequence-child-inline-schema");
+        fs::write(fixture.cwd().join("grandchild.yaml"),
+            "kind: sequence\nstart: [{stdout: 'GRANDCHILD [{{ topic }}]'}]\nsequence: []\n").unwrap();
+        let body = "$schema: { topic: 'string(isolated)' }\nstart: [{stdout: 'CHILD [{{ topic }}]'}]\nsequence: [{name: descend, sequence: grandchild.yaml}]\n";
+        let input = if explicit { "with: {topic: inner}\n" } else { "" };
+        let (stdout, stderr, code) = run_child(&fixture, referenced, input, body);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        let expected = if explicit { "CHILD [inner]" } else { "CHILD []" };
+        assert_eq!(stdout.trim(), format!("{expected}\nGRANDCHILD []\nROOT parent"), "{stderr}");
+    }
+
+    #[test]
+    fn inline_schema_isolates_both_edges() { child_schema(false, false); }
+
+    #[test]
+    fn inline_schema_explicit_input_stays_at_its_edge() { child_schema(false, true); }
+
+    #[test]
+    fn referenced_schema_isolates_both_edges() { child_schema(true, false); }
+
+    #[test]
+    fn referenced_schema_explicit_input_stays_at_its_edge() { child_schema(true, true); }
+
+
+    #[cfg(feature = "test-fixtures")]
+    fn child_template(referenced: bool) {
+        let fixture = CliProcessFixture::named("sequence-child-template");
+        let body = "template: {seen: 'VALUE[{{ guarded }}]/{{ topic }}'}\nsequence: [{name: work, shell: 'echo {{ seq.seen }}'}]\nsuccess: [{stdout: '{{ seq.outputs }}'}]\n";
+        let (stdout, stderr, code) = run_child(&fixture, referenced, "", body);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(stdout.trim(), "[\"VALUE[]/parent\"]\nROOT parent", "{stderr}");
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn inline_template_uses_folded_values_without_task_options() { child_template(false); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn referenced_template_uses_folded_values_without_task_options() { child_template(true); }
+
+
+    #[test]
+    fn initialize_can_isolate_an_inherited_runtime_value_before_start() {
+        let root = "kind: sequence\ninitialize: [{set: {topic: ancestor, owned: kept}}]\nfinalize: [{stdout: 'ROOT {{ topic }}'}]\nsequence:\n  - name: child\n    initialize:\n      - stdout: 'INITIAL {{ topic }}'\n      - set: {owned: kept}\n      - append_line: [root.yaml, '    $schema: {topic: \"string(isolated)\", owned: \"string(isolated)\"}']\n    start: [{stdout: 'START [{{ topic }}] [{{ owned }}]'}]\n    sequence: []\n";
+        let (stdout, stderr, code) = run_sequence("root.yaml", &[("root.yaml", root)], &[]);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(stdout.trim(), "INITIAL ancestor\nSTART [] [kept]\nROOT ancestor", "{stderr}");
+    }
+
+    #[test]
+    fn an_edited_inline_schema_isolates_explicit_inputs_from_frozen_children() {
+        let root = "kind: sequence\ntopic: root\nsequence:\n  - name: edit\n    side_effect: {append_line: [root.yaml, '    $schema: {topic: \"string(isolated)\"}']}\n  - name: child\n    with: {topic: explicit}\n    start: [{stdout: 'CHILD {{ topic }}'}]\n    sequence:\n      - name: grandchild\n        start: [{stdout: 'GRANDCHILD [{{ topic }}]'}]\n        sequence: []\n";
+        let (stdout, stderr, code) = run_sequence("root.yaml", &[("root.yaml", root)], &[]);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(stdout.trim(), "CHILD explicit\nGRANDCHILD []", "{stderr}");
+    }
+
+}
 
 /// Writes the argv recorder and a sequence whose referenced `start` shell
-/// reads the target property, and returns the fixture and its record file.
+/// reads a caller property, and returns the fixture and its record file.
+#[cfg(feature = "test-fixtures")]
 fn shell_fixture(name: &str) -> (CliProcessFixture, std::path::PathBuf) {
     let fixture = CliProcessFixture::named(name);
-    fs::copy(biscuit_test_harness::bin_exe!("claudine-argv-recorder"),
-        fixture.bin_dir().join(format!("argv-recorder{}", std::env::consts::EXE_SUFFIX))).unwrap();
-    fs::write(fixture.cwd().join("root.md"),
-        "---\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.md }]\n---\n").unwrap();
-    fs::write(fixture.cwd().join("child.md"),
-        "---\nlocal_value: child-value\nstart: [{ shell: 'argv-recorder {{ local_value }}' }]\nsequence: []\n---\n").unwrap();
+    fixture.install_argv_recorder("argv-recorder");
+    fs::write(fixture.cwd().join("root.yaml"),
+        "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n").unwrap();
+    fs::write(fixture.cwd().join("child.yaml"),
+        "kind: sequence\nlocal_value: child-value\nstart: [{ shell: 'argv-recorder {{ local_value }}' }]\nsequence: []\n").unwrap();
     let records = fixture.cwd().join("argv.bin");
     (fixture, records)
 }
 
+#[cfg(feature = "test-fixtures")]
 #[test]
-fn referenced_sequence_shell_executes_against_its_own_property() {
+fn referenced_sequence_shell_executes_with_the_callers_property() {
     use test_toolkit::argv_recorder::{ARGV_RECORDER_FILE, read_argv_records};
     let (fixture, records) = shell_fixture("sequence-referenced-shell");
     let output = fixture.command().env(ARGV_RECORDER_FILE, &records)
-        .args(["sequence", "--goose", "--yolo", "--silent"]).arg(fixture.cwd().join("root.md"))
+        .args(["sequence", "--goose", "--yolo", "--silent"]).arg(fixture.cwd().join("root.yaml"))
         .assert().get_output().clone();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(read_argv_records(&records).unwrap(), [vec!["child-value".to_string()]]);
+    assert_eq!(read_argv_records(&records).unwrap(), [vec!["caller-value".to_string()]]);
     assert!(!fixture.audio_spool().exists());
 }
 
 /// Without `--yolo`, preflight discovers the referenced shell with the
-/// target's value: an exact approval of that command is what lets it run.
+/// caller’s folded value and accepts the exact approval for it.
+#[cfg(feature = "test-fixtures")]
 #[test]
-fn referenced_sequence_shell_is_discovered_with_its_own_property() {
+fn referenced_sequence_shell_is_approved_with_the_callers_property() {
     use test_toolkit::argv_recorder::{ARGV_RECORDER_FILE, read_argv_records};
     let (fixture, records) = shell_fixture("sequence-referenced-shell-approval");
-    crate::common::write_shell_permissions(fixture.home(), "exact argv-recorder child-value\n");
+    crate::common::write_shell_permissions(fixture.home(), "exact argv-recorder caller-value\n");
     let output = fixture.command().env(ARGV_RECORDER_FILE, &records)
-        .args(["sequence", "--goose", "--silent"]).arg(fixture.cwd().join("root.md"))
+        .args(["sequence", "--goose", "--silent"]).arg(fixture.cwd().join("root.yaml"))
         .assert().get_output().clone();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(read_argv_records(&records).unwrap(), [vec!["child-value".to_string()]]);
+    assert_eq!(read_argv_records(&records).unwrap(), [vec!["caller-value".to_string()]]);
     assert!(!fixture.audio_spool().exists());
 }
 
@@ -236,8 +485,7 @@ fn referenced_sequence_shell_is_discovered_with_its_own_property() {
 // ============================================================================
 //
 // A referenced YAML sequence's root `$schema` declares that document's inputs.
-// Its own value satisfies them, an invocation setter outranks that value, and
-// the referring document's properties never stand in for them. The two
+// Its own value satisfies them when the caller does not supply one. The two
 // reference routes are separate implementation paths: a root
 // `sequence: child.yaml` keeps its rows as the root's rows (they run under
 // the root's events), and fills its `template:` from the child's values; a
@@ -251,7 +499,7 @@ const SCHEMA_CHILD: &str = "kind: sequence\n$schema:\n  reviewer: string(require
 
 /// The referring roots. Each declares a property the child never declares.
 const ROOT_REFERENCE: &str = "---\nroot_only: root-value\nsuccess: [{ stdout: \"{{ seq.outputs }}\" }]\nsequence: lists/child.yaml\n---\n";
-const NESTED_REFERENCE: &str = "---\nroot_only: root-value\nsequence: [{ name: child, sequence: lists/child.yaml }]\n---\n";
+const NESTED_REFERENCE: &str = "kind: sequence\nroot_only: root-value\nsequence: [{ name: child, sequence: lists/child.yaml }]\n";
 
 referenced_state!(a_root_reference_fills_its_template_from_its_own_input_value,
     root: "root.md",
@@ -264,18 +512,16 @@ referenced_state!(a_setter_outranks_a_root_references_own_input_value,
     args: ["reviewer=setter-value"],
     expected: r#"["setter-value"]"#);
 
-// The child's `start` reads its own input and, as `[]`, the referring
-// document's `root_only`, which never reaches it.
-referenced_state!(a_nested_reference_reads_its_own_input_value_and_no_referrer_property,
-    root: "root.md",
-    files: [("root.md", NESTED_REFERENCE), ("lists/child.yaml", SCHEMA_CHILD)],
-    expected: "own-value []");
+referenced_state!(a_nested_reference_reads_its_own_input_and_the_callers_property,
+    root: "root.yaml",
+    files: [("root.yaml", NESTED_REFERENCE), ("lists/child.yaml", SCHEMA_CHILD)],
+    expected: "own-value [root-value]");
 
 referenced_state!(a_setter_outranks_a_nested_references_own_input_value,
-    root: "root.md",
-    files: [("root.md", NESTED_REFERENCE), ("lists/child.yaml", SCHEMA_CHILD)],
+    root: "root.yaml",
+    files: [("root.yaml", NESTED_REFERENCE), ("lists/child.yaml", SCHEMA_CHILD)],
     args: ["reviewer=setter-value"],
-    expected: "setter-value []");
+    expected: "setter-value [root-value]");
 
 /// A child whose input has no value, with an `append_line` in each of its
 /// events so a run of any of them leaves `lists/events.log`.
@@ -286,20 +532,20 @@ const MISSING_CHILD: &str = "kind: sequence\n$schema:\n  reviewer: string(requir
 /// the `owner` subject, and both inputs, with no event of either document
 /// run.
 fn assert_combined_report(root: &str, owner: &str) {
-    let root_doc = format!("---\n$schema:\n  topic: string(required) -> what is reviewed\nstart: [{{ append_line: [events.log, root-start] }}]\n{root}---\n");
+    let root_doc = format!("$schema:\n  topic: string(required) -> what is reviewed\nstart: [{{ append_line: [events.log, root-start] }}]\n{root}");
     let fixture = CliProcessFixture::named("sequence-referenced-inputs");
     fs::create_dir_all(fixture.cwd().join("lists")).unwrap();
-    fs::write(fixture.cwd().join("root.md"), root_doc).unwrap();
+    fs::write(fixture.cwd().join("root.yaml"), root_doc).unwrap();
     fs::write(fixture.cwd().join("lists/child.yaml"), MISSING_CHILD).unwrap();
 
     let output = fixture.command().args(["sequence", "--goose", "--yolo"])
-        .arg(fixture.cwd().join("root.md")).assert().failure().get_output().clone();
+        .arg(fixture.cwd().join("root.yaml")).assert().failure().get_output().clone();
 
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     let flat = stderr.replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     // One row per missing input (the spec's one finding per input), no aggregate copy.
     assert!(flat.contains("Sequence preflight found 2 errors and 0 warnings; no task ran"), "{flat}");
-    assert!(flat.contains("root.md ✗ `topic` (string — what is reviewed) is required and has no value"), "{flat}");
+    assert!(flat.contains("root.yaml ✗ `topic` (string — what is reviewed) is required and has no value"), "{flat}");
     let child = flat.find(owner).map(|at| &flat[at..]).unwrap_or_else(|| panic!("no `{owner}` subject: {flat}"));
     assert!(child.contains("`reviewer` (string — who signs off) is required and has no value"), "{flat}");
     assert!(child.contains("here in lists/child.yaml"), "{flat}");
@@ -311,7 +557,7 @@ fn assert_combined_report(root: &str, owner: &str) {
 
 #[test]
 fn a_root_references_missing_input_joins_the_roots_in_one_report_and_runs_no_event() {
-    assert_combined_report("sequence: lists/child.yaml\n", "root.md ✗ `topic`");
+    assert_combined_report("sequence: lists/child.yaml\n", "root.yaml ✗ `topic`");
 }
 
 #[test]
@@ -320,13 +566,13 @@ fn a_nested_references_missing_input_joins_the_roots_in_one_report_and_runs_no_e
 }
 
 // ============================================================================
-// A referenced document's `template:` reads no property of its referrer
+// Template inputs for root roster references and child calls
 // ============================================================================
 //
-// The child's row prints the value its template filled. Without `--silent` a
-// shell row's output is the only text on stdout. Every route a whole
-// referenced document takes (root, nested, group leg, task file) leaves a key
-// the child never defines undefined, so the template's fallback applies.
+// Each row prints the value its template filled. A direct run and a root
+// roster reference use the roster's fallback for an unset key. Nested,
+// group-leg, and task-file calls supply live caller values. Setters and root
+// `initialize` writes can supply values to the root roster.
 
 /// Runs `root` like [`run_sequence`] but without `--silent`, so a shell row's
 /// output reaches stdout, and asserts it printed `expected` and nothing else.
@@ -376,30 +622,30 @@ template_fill!(a_root_referenced_template_never_reads_the_referrers_property,
     ],
     expected: "none");
 
-template_fill!(a_nested_referenced_template_never_reads_the_referrers_property,
+template_fill!(a_nested_referenced_template_reads_the_referrers_property,
     root: "root.yaml",
     files: [
         ("root.yaml", "kind: sequence\nreviewer: leaked\nsequence: [{ name: child, sequence: sub/child.yaml }]\n"),
         ("sub/child.yaml", TEMPLATED_CHILD),
     ],
-    expected: "none");
+    expected: "leaked");
 
-template_fill!(a_group_leg_referenced_template_never_reads_the_referrers_property,
+template_fill!(a_group_leg_referenced_template_reads_the_referrers_property,
     root: "root.yaml",
     files: [
         ("root.yaml", "kind: sequence\nreviewer: leaked\nsequence:\n  - name: checks\n    group:\n      name: checks\n      tasks: [{ name: leg, sequence: sub/child.yaml }]\n"),
         ("sub/child.yaml", TEMPLATED_CHILD),
     ],
-    expected: "none");
+    expected: "leaked");
 
-template_fill!(a_task_file_referenced_template_never_reads_the_referrers_property,
+template_fill!(a_task_file_referenced_template_reads_the_referrers_property,
     root: "root.yaml",
     files: [
         ("root.yaml", "kind: sequence\nreviewer: leaked\nsequence: [{ name: child, task: task.yaml }]\n"),
         ("task.yaml", "kind: task\nsequence: sub/child.yaml\n"),
         ("sub/child.yaml", TEMPLATED_CHILD),
     ],
-    expected: "none");
+    expected: "leaked");
 
 template_fill!(a_referenced_template_reads_its_own_property_over_nothing_of_the_referrers,
     root: "root.yaml",
@@ -451,13 +697,13 @@ template_fill!(an_inline_template_reads_a_derived_owner_value,
     files: [("root.yaml", &format!("kind: sequence\nsource: ada\nreviewer: \"{{{{ source }}}}\"\nsequence:\n{READS_REVIEWER}"))],
     expected: "ada");
 
-template_fill!(a_referenced_documents_inline_template_reads_its_own_default,
+template_fill!(a_referenced_inline_template_reads_the_caller_before_the_schema_default,
     root: "root.yaml",
     files: [
         ("root.yaml", "kind: sequence\nreviewer: caller\nsequence:\n  - name: outer\n    sequence: sub/child.yaml\n"),
         ("sub/child.yaml", &format!("kind: sequence\n$schema:\n  reviewer: string(default(ada))\nsequence:\n{READS_REVIEWER}")),
     ],
-    expected: "ada");
+    expected: "caller");
 
 // ============================================================================
 // A referenced document's `$schema` judges the values of its turn
@@ -675,10 +921,10 @@ referenced_state!(a_directly_run_documents_events_read_its_prepared_values,
     files: [("sub/child.yaml", EVENTS_CHILD)],
     expected: "init ada 4\nstart ada 4\nsuccess ada 4");
 
-referenced_state!(a_nested_documents_events_read_its_prepared_values_as_a_direct_run_does,
+referenced_state!(a_nested_documents_events_read_prepared_caller_values,
     root: "root.yaml",
     files: [("root.yaml", RANKED_NESTED_REFERENCE), ("sub/child.yaml", EVENTS_CHILD)],
-    expected: "init ada 4\nstart ada 4\nsuccess ada 4");
+    expected: "init ada 10\nstart ada 10\nsuccess ada 10");
 
 /// A derived value an `initialize` write feeds is prepared again when the
 /// document starts, directly and nested alike.
@@ -694,31 +940,32 @@ referenced_state!(a_nested_documents_start_reads_values_prepared_after_initializ
     files: [("root.yaml", RANKED_NESTED_REFERENCE), ("sub/child.yaml", DERIVED_CHILD)],
     expected: "start red-x");
 
-/// A document whose rows read its own `rank` (over the root's `rank: 9`), a
-/// schema default, and a value one of its rows writes.
+/// A document whose rows read the effective rank, a schema default, and
+/// the runtime value a row writes.
 const ROWS_CHILD: &str = "kind: sequence\n$schema:\n  who: string(default(ada))\nrank: 1\nsequence:\n  - { name: first, shell: \"echo FIRST {{ rank }} {{ who }}\" }\n  - { name: write, side_effect: { set: { rank: 2 } } }\n  - { name: second, shell: \"echo SECOND {{ rank }} {{ who }}\" }\n  - { name: guarded, when: \"rank == 2\", shell: echo GUARDED }\n";
 
-fn assert_rows_read_their_document(root: &str, files: &[(&str, &str)]) {
+fn assert_rows_read_their_document(root: &str, files: &[(&str, &str)], first_rank: u8) {
     let (stdout, stderr, code) = run_observed(root, files);
     assert_eq!(code, 0, "{stderr}\n{stdout}");
     let lines: Vec<&str> = stdout.lines().map(str::trim)
         .filter(|line| line.starts_with("FIRST") || line.starts_with("SECOND") || line.starts_with("GUARDED")).collect();
-    assert_eq!(lines, ["FIRST 1 ada", "SECOND 2 ada", "GUARDED"], "{stdout}\n{stderr}");
+    let first = format!("FIRST {first_rank} ada");
+    assert_eq!(lines, [first.as_str(), "SECOND 2 ada", "GUARDED"], "{stdout}\n{stderr}");
 }
 
 #[test]
 fn a_directly_run_documents_rows_read_its_prepared_values() {
-    assert_rows_read_their_document("sub/child.yaml", &[("sub/child.yaml", ROWS_CHILD)]);
+    assert_rows_read_their_document("sub/child.yaml", &[("sub/child.yaml", ROWS_CHILD)], 1);
 }
 
 #[test]
 fn a_root_reference_rows_read_their_documents_values_not_the_roots() {
-    assert_rows_read_their_document("root.yaml", &[("root.yaml", RANKED_ROOT_REFERENCE), ("sub/child.yaml", ROWS_CHILD)]);
+    assert_rows_read_their_document("root.yaml", &[("root.yaml", RANKED_ROOT_REFERENCE), ("sub/child.yaml", ROWS_CHILD)], 1);
 }
 
 #[test]
-fn a_nested_documents_rows_read_their_documents_values_not_the_roots() {
-    assert_rows_read_their_document("root.yaml", &[("root.yaml", RANKED_NESTED_REFERENCE), ("sub/child.yaml", ROWS_CHILD)]);
+fn a_nested_documents_rows_read_caller_values_then_runtime_writes() {
+    assert_rows_read_their_document("root.yaml", &[("root.yaml", RANKED_NESTED_REFERENCE), ("sub/child.yaml", ROWS_CHILD)], 9);
 }
 
 // ============================================================================
@@ -742,7 +989,7 @@ template_fill!(a_root_initialize_write_supplies_the_yaml_roots_required_input,
 
 template_fill!(a_root_initialize_write_supplies_the_markdown_roots_required_input,
     root: "root.md",
-    files: [("root.md", "---\n$schema:\n  who: string(required)\ninitialize: [{ set: { who: ada } }]\nsequence:\n  - { name: work, shell: \"echo {{ who }}\" }\n---\n")],
+    files: [("root.md", "---\n$schema:\n  who: string(required)\ninitialize: [{ set: { who: ada } }]\nsuccess: [{ stdout: \"{{ who }}\" }]\nsequence: []\n---\nReview.\n")],
     expected: "ada");
 
 template_fill!(a_root_initialize_write_supplies_an_empty_roots_required_input,

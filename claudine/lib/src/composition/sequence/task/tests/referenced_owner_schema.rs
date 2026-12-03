@@ -111,10 +111,10 @@ fn proxied_target(rank: Value) -> (TaskOutcome, Vec<String>, Vec<String>) {
         "start": [{ "info": "target {{ who }} {{ rank + 1 }}" }],
         "sequence": [{ "name": "target", "shell": "target" }],
     }));
-    let source = write_source(dir.path(), "root.md", &[("sequence", json!([
+    let source = write_sequence_fixture(dir.path(), "root.yaml", &[("sequence", json!([
         { "name": "source", "sequence": [{ "name": "bad", "shell": "bad" }], "failure": [{ "proxy": "target.yaml" }] },
         { "name": "preapproved-target", "sequence": "target.yaml" },
-    ]))], "Body.");
+    ]))]);
     let fixture = Fixture::build(dir, &source).unwrap();
     let recorder = Recorder::default();
     let shell = FakeTaskShell::default().stdout_for("bad", "partial").failing("bad");

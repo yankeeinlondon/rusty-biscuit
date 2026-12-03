@@ -208,15 +208,10 @@ pub fn resolve_graph_shell_approvals(
             continue;
         };
         let options = prompt_compose_request(reference)?;
-        // An inline document's run composes its `prompt`, not its body.
-        let mode = if document.inline_compose {
-            super::CompositionMode::InlineFrontmatterPrompt
-        } else {
-            super::CompositionMode::ChainedDocument
-        };
+        let mode = document.mode();
         let original_text = document.markdown.as_string();
         let prompt = PromptOrigin::for_mode(mode, &document.path, &original_text);
-        let preflight = discover_prompt_document(&document.markdown, &document.path, mode, &reference.with, &options)?;
+        let preflight = discover_prompt_document(&document.markdown, &document.path, mode, &options)?;
         publish_discovered(preflight, prompt.as_ref(), &mut all_commands, &mut candidates);
         // Resolve only frontmatter data; discovery never executes document shells.
         let roots = lifecycle_document_roots(&document.markdown, &reference.deferred_shell_roots());
@@ -255,11 +250,11 @@ pub fn resolve_graph_shell_approvals(
 
 /// The approval discovery of one referenced prompt document, which a real
 /// sequence makes of every prompt before any task runs: the document `mode`
-/// composes, with the task's approval-time `with` as data, walked by
-/// Darkmatter's condition-blind [`Markdown::compose_preflight`] under
-/// `request`. No `seq`, `loop`, or `group` value is bound yet, so a value
-/// derived from one reads `null` here. A dry run makes the same walk, under
-/// a passive request, to report what stops the run here.
+/// composes, walked by Darkmatter's condition-blind
+/// [`Markdown::compose_preflight`] under `request`, whose override layers are
+/// the ones the task composes under. An explicit `with:` value that reads
+/// task-time state is deferred even when the caller already has that key.
+/// No `seq`, `loop`, or `group` value is bound here.
 ///
 /// ## Errors
 ///
@@ -270,12 +265,13 @@ pub fn discover_prompt_document(
     markdown: &Markdown,
     path: &Path,
     mode: super::CompositionMode,
-    with: &serde_json::Map<String, serde_json::Value>,
     request: &ComposeRequest,
 ) -> Result<darkmatter::markdown::compose::ComposePreflightReport, CompositionError> {
-    let with = serde_json::Value::Object(with.clone());
+    // An inline document's body is generated from the `prompt` the task
+    // composes with.
+    let prompt_override = request.options().override_value("prompt").map(|prompt| serde_json::json!({ "prompt": prompt }));
     let original_text = markdown.as_string();
-    let generated = super::prepare::document_for_mode(markdown, path, mode, Some(&with))?;
+    let generated = super::prepare::document_for_mode(markdown, path, mode, prompt_override.as_ref(), request.options().passive_session())?;
     let prompt = PromptOrigin::for_mode(mode, path, &original_text);
     generated.compose_preflight(request).map_err(|error| {
         let error = discovery_failed(path, error);
@@ -296,13 +292,20 @@ pub fn discover_prompt_document(
 /// that includes another): a `true` costs one more discovery, never a
 /// missed one. `fm.seq` is authored data, not the namespace.
 pub fn reads_sequence_late_root(markdown: &Markdown) -> bool {
+    reads_root(markdown, &super::sequence::preflight::SEQUENCE_LATE_ROOTS)
+}
+
+/// Whether `markdown` reads one of `roots` (`env`, `ctx`) as a global
+/// anywhere [`discover_prompt_document`] might evaluate it, by the rule of
+/// [`reads_sequence_late_root`]: static, over-inclusive, and `true` for a
+/// document that includes another.
+pub fn reads_root(markdown: &Markdown, roots: &[&str]) -> bool {
     use darkmatter::markdown::compose::collection_blocks::scan_collection_regions_lenient;
     use darkmatter::markdown::compose::expression::{
         ExpressionFinder, parse, parse_callback_spanned, static_access_reads, static_callback_reads,
     };
-    use super::sequence::preflight::SEQUENCE_LATE_ROOTS;
 
-    let late = |root: &str| SEQUENCE_LATE_ROOTS.contains(&root);
+    let late = |root: &str| roots.contains(&root);
     let expression = |text: &str| {
         parse(text.trim()).is_ok_and(|expr| static_access_reads(&expr).iter().any(|read| late(read.root())))
             || parse_callback_spanned(text.trim())
@@ -627,6 +630,141 @@ fn approve_discovered_commands_with(
     })
 }
 
+/// The refusal the built-in blacklist makes of the resolved `command`,
+/// authored in `source_file` at `location`, before any rule, cache, or
+/// handler: the check [`approve_commands`] makes of every command's bytes.
+fn blacklisted_bytes(command: &str, source_file: &Path, location: &CommandLocation) -> Option<CompositionError> {
+    let parts = tokenize_words_strict(command).unwrap_or_else(|_| vec![command.to_string()]);
+    let error = crate::harness::shell::check_command_builtin_blacklist(&parts).err()?;
+    Some(blacklist_failure(error, command.to_string(), source_file, location))
+}
+
+/// The refusal the built-in blacklist makes of `candidate` by its shape,
+/// for a site that may run only as a template: the first check
+/// [`approve_commands`] makes of it. A site that may run as its bytes is
+/// judged by those ([`blacklisted_bytes`]).
+fn blacklisted_shape(candidate: &ShellCandidate) -> Option<CompositionError> {
+    if candidate.requirement != ModeRequirement::TemplateRequired {
+        return None;
+    }
+    let reason = darkmatter::markdown::compose::shell_expansion::policy::check_template_blacklist(&candidate.shape()?)?;
+    let error = crate::harness::HarnessError::ShellCommandBlacklisted { command: candidate.display_command(), reason };
+    Some(blacklist_failure(
+        error,
+        candidate.display_command(),
+        &candidate.site.source_file,
+        &CommandLocation::of(&candidate.site.origin),
+    ))
+}
+
+/// The typed refusal of a blacklisted command, as [`audit_failure`] makes it.
+fn blacklist_failure(
+    error: crate::harness::HarnessError,
+    command: String,
+    source_file: &Path,
+    location: &CommandLocation,
+) -> CompositionError {
+    let crate::harness::HarnessError::ShellCommandBlacklisted { reason, .. } = error else {
+        unreachable!("only a blacklist refusal is mapped here");
+    };
+    CompositionError::ShellApprovalUnavailable {
+        command,
+        source_file: source_file.to_path_buf(),
+        line: location.line(),
+        property: location.property(),
+        failure: ShellApprovalFailure::Blacklisted(reason),
+    }
+}
+
+/// Every refusal the built-in blacklist makes of `commands` and
+/// `candidates`, once per distinct command, in discovery order. No rule,
+/// cache, or handler can approve one, so a dry run reports each without
+/// asking anything or running a command.
+fn blacklist_refusals(commands: &[DiscoveredCommand], candidates: &[ShellCandidate]) -> Vec<CompositionError> {
+    let mut seen = HashSet::new();
+    candidates
+        .iter()
+        .filter_map(blacklisted_shape)
+        .chain(
+            commands
+                .iter()
+                .filter(|(command, _, _)| seen.insert(command.clone()))
+                .filter_map(|(command, file, location)| blacklisted_bytes(command, file, location)),
+        )
+        .collect()
+}
+
+/// The built-in blacklist's refusals of the commands a sequence's walk
+/// discovered: each resolved-byte command and each template-only site, as
+/// [`resolve_graph_shell_approvals`] judges them first.
+pub(crate) fn graph_blacklist_refusals(
+    commands: &[crate::composition::sequence::preflight::DiscoveredCommand],
+    candidates: &[ShellCandidate],
+) -> Vec<CompositionError> {
+    let commands: Vec<DiscoveredCommand> = commands
+        .iter()
+        .map(|command| {
+            let location = CommandLocation(command.property.as_ref().map(|key| ShellCommandOrigin::Frontmatter {
+                key: key.clone(), line: None,
+            }));
+            (command.command.clone(), command.source_file.clone(), location)
+        })
+        .collect();
+    blacklist_refusals(&commands, candidates)
+}
+
+/// The built-in blacklist's refusal of a `$( … )` list authored as
+/// `source_file`'s `sequence`, judged without running it: the error the real
+/// run's expansion raises before the command could run.
+pub(crate) fn shell_source_blacklist_refusal(command: &str, source_file: &Path) -> Option<CompositionError> {
+    let parts = tokenize_words_strict(command).ok()?;
+    let harness = crate::harness::shell::check_command_builtin_blacklist(&parts).err()?;
+    let refusal = shell_approval_refusal(
+        &harness,
+        command,
+        source_file,
+        0,
+        Some("sequence".to_string()),
+        &ShellApprovalOptions::default(),
+    )?;
+    Some(CompositionError::SequenceShellFailed {
+        command: command.to_string(),
+        source: crate::composition::error::SequenceShellCause::Refused { refusal: Box::new(refusal), harness },
+        site: Box::new(crate::composition::SequenceSite::at(source_file, "sequence")),
+    })
+}
+
+/// The built-in blacklist's refusals of the `shell` actions of every
+/// lifecycle event of `lifecycle`, authored in `source_path`, as the real
+/// run's lifecycle shell audit judges them before it asks anything.
+pub fn lifecycle_blacklist_refusals(lifecycle: &LifecycleConfig, source_path: &Path) -> Vec<CompositionError> {
+    let audit = collect_lifecycle_shell_audit(lifecycle, &LifecycleSignal::ALL, source_path);
+    let commands: Vec<DiscoveredCommand> = audit
+        .commands
+        .into_iter()
+        .map(|(command, _)| (command, source_path.to_path_buf(), CommandLocation::default()))
+        .collect();
+    blacklist_refusals(&commands, &audit.candidates)
+}
+
+/// The built-in blacklist's refusals of a discovery report's commands
+/// (frontmatter `$(…)` values aside, which composition itself refuses),
+/// published at `prompt` when they are an inline run's generated body.
+pub(crate) fn report_blacklist_refusals(
+    mut report: darkmatter::markdown::compose::ComposePreflightReport,
+    prompt: Option<&PromptOrigin<'_>>,
+) -> Vec<CompositionError> {
+    // Judged before an inline body's sites are published at its `prompt`,
+    // which reads as a frontmatter origin too.
+    let frontmatter = |origin: &ShellCommandOrigin| matches!(origin, ShellCommandOrigin::Frontmatter { .. });
+    report.entries.retain(|entry| !frontmatter(&entry.origin));
+    report.candidates.retain(|candidate| !frontmatter(&candidate.site.origin));
+    let mut commands = Vec::new();
+    let mut candidates = Vec::new();
+    publish_discovered(report, prompt, &mut commands, &mut candidates);
+    blacklist_refusals(&commands, &candidates)
+}
+
 /// The typed preflight failure for a site or command the shell audit refused.
 fn audit_failure(
     error: crate::harness::error::HarnessError,
@@ -635,33 +773,48 @@ fn audit_failure(
     location: &CommandLocation,
     approval_options: &ShellApprovalOptions,
 ) -> CompositionError {
+    shell_approval_refusal(&error, &command, source_file, location.line(), location.property(), approval_options)
+        .unwrap_or(CompositionError::PreFlightShellAuditFailed { source: error })
+}
+
+/// The approval family's refusal of `command` for `error`: a decline is
+/// [`CompositionError::ShellCommandDenied`] when `approval_options` held a
+/// handler that could ask, else [`CompositionError::ShellApprovalUnavailable`]
+/// (`no_handler`); a built-in blacklist hit is `ShellApprovalUnavailable`
+/// (`blacklisted`). `None` for an error outside the family.
+///
+/// `line` is 1-based, `0` when the source proves none; `property` is the
+/// frontmatter key holding the command, `None` for a body or lifecycle one.
+pub fn shell_approval_refusal(
+    error: &crate::harness::error::HarnessError,
+    command: &str,
+    source_file: &Path,
+    line: usize,
+    property: Option<String>,
+    approval_options: &ShellApprovalOptions,
+) -> Option<CompositionError> {
     use crate::harness::error::HarnessError;
-    let (line, property) = (location.line(), location.property());
-    match error {
+    let (command, source_file) = (command.to_string(), source_file.to_path_buf());
+    Some(match error {
         HarnessError::ShellCommandDenied { .. } if approval_options.approval_handler.is_some() => {
-            CompositionError::ShellCommandDenied {
-                command,
-                source_file: source_file.to_path_buf(),
-                line,
-                property,
-            }
+            CompositionError::ShellCommandDenied { command, source_file, line, property }
         }
         HarnessError::ShellCommandDenied { .. } => CompositionError::ShellApprovalUnavailable {
             command,
-            source_file: source_file.to_path_buf(),
+            source_file,
             line,
             property,
             failure: ShellApprovalFailure::NoHandler,
         },
         HarnessError::ShellCommandBlacklisted { reason, .. } => CompositionError::ShellApprovalUnavailable {
             command,
-            source_file: source_file.to_path_buf(),
+            source_file,
             line,
             property,
-            failure: ShellApprovalFailure::Blacklisted(reason),
+            failure: ShellApprovalFailure::Blacklisted(reason.clone()),
         },
-        other => CompositionError::PreFlightShellAuditFailed { source: other },
-    }
+        _ => return None,
+    })
 }
 
 /// Resolves the `{{ }}` interpolation inside every lifecycle `shell` command

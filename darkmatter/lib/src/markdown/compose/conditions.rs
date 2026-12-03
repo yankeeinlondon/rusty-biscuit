@@ -87,6 +87,15 @@ impl ConditionSite<'_> {
         }
     }
 
+    pub(crate) fn excluded_block(&self, condition: &str) -> crate::findings::ExcludedBlock {
+        let authored = (self.opener)(self.span).map(|(_, span)| span);
+        crate::findings::ExcludedBlock {
+            line: authored.as_ref().map_or(self.body_line, AuthoredSpan::line),
+            authored_column: authored.map(|span| span.column()),
+            condition: condition.to_owned(),
+        }
+    }
+
     /// `warning`, a finding of this condition, at this site.
     pub(crate) fn locate_warning(&self, warning: ComposeWarning) -> ComposeWarning {
         let warning = warning.at_line(self.body_line);
@@ -107,6 +116,17 @@ impl ConditionSite<'_> {
     }
 }
 
+impl ConditionError {
+    /// The one next step for this failure: its status block's hint and its
+    /// diagnostic's.
+    pub fn remedy(&self) -> String {
+        match self {
+            Self::Parse { .. } => "correct the `when=` condition's expression syntax".to_string(),
+            Self::Eval { .. } => "correct the `when=` condition, or supply the values it reads".to_string(),
+        }
+    }
+}
+
 impl biscuit_terminal::errors::BlockError for ConditionError {
     fn status_block(
         &self,
@@ -119,7 +139,8 @@ impl biscuit_terminal::errors::BlockError for ConditionError {
 
         let operator_hint = "Operators: <cyan>&&  ||  !  ==  !=  >  >=  <  <=  +  -  *  /  %  []  .</cyan> | Helpers: <cyan>has_key, contains, length, number, round, min, max, abs, first, last, is_string, is_number, is_array, is_null, is_object, is_empty, starts_with, ends_with, lower, upper, capitalize, kebab_case, snake_case, camel_case, pascal_case, title_case, is_date, is_date_time, is_today, is_yesterday, is_tomorrow, is_this_month, is_this_year</cyan>";
 
-        match self {
+        let hint = crate::markdown::errors::remedy_hint(&self.remedy());
+        let block = match self {
             ConditionError::Parse {
                 ctx,
                 expr,
@@ -140,12 +161,12 @@ impl biscuit_terminal::errors::BlockError for ConditionError {
                         span.start
                     )),
                     Prose::new(format!("<dim>Message:</dim> {message}")),
+                    Prose::new(operator_hint),
                 ];
 
                 StatusBlock::new(StatusState::Error)
                     .error_header(ErrorHeader::new("ConditionError", "parse failed"))
                     .body(body)
-                    .hint(operator_hint)
             }
 
             ConditionError::Eval {
@@ -161,14 +182,15 @@ impl biscuit_terminal::errors::BlockError for ConditionError {
                         expr
                     )),
                     ctx.excerpt_prose(*line, 1, "md"),
+                    Prose::new(crate::markdown::errors::hint_rows(&format!("<dim>Error:</dim> {cause}"))),
                 ];
 
                 StatusBlock::new(StatusState::Error)
                     .error_header(ErrorHeader::new("ConditionError", "evaluation failed"))
                     .body(body)
-                    .hint(crate::markdown::errors::hint_rows(&format!("Error: {cause}")))
             }
-        }
+        };
+        block.hint(hint)
     }
 }
 

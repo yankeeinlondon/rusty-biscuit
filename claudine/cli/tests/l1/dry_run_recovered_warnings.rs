@@ -76,7 +76,7 @@ fn arrange(fixture: &CliProcessFixture, route: Route, state: State) -> Vec<&'sta
     if matches!(state, State::AllCreated) {
         fs::write(cwd.join("other.md"), "Other.\n").unwrap();
     }
-    let task = |prompt: &str| format!("---\nagent: claude\nsequence:\n  - name: write\n    prompt: {prompt}\n---\n");
+    let task = |prompt: &str| format!("kind: sequence\nagent: claude\nsequence:\n  - name: write\n    prompt: {prompt}\n");
     match route {
         Route::Compose => {
             fs::write(cwd.join("doc.md"), direct(BODY)).unwrap();
@@ -88,13 +88,13 @@ fn arrange(fixture: &CliProcessFixture, route: Route, state: State) -> Vec<&'sta
         }
         Route::TaskPrompt => {
             fs::write(cwd.join("doc.md"), direct(BODY)).unwrap();
-            fs::write(cwd.join("seq.md"), task("./doc.md")).unwrap();
-            vec!["sequence", "seq.md"]
+            fs::write(cwd.join("seq.yaml"), task("./doc.md")).unwrap();
+            vec!["sequence", "seq.yaml"]
         }
         Route::TaskInlinePrompt => {
             fs::write(cwd.join("notes.md"), inline(BODY)).unwrap();
-            fs::write(cwd.join("seq.md"), task("./notes.md")).unwrap();
-            vec!["sequence", "seq.md"]
+            fs::write(cwd.join("seq.yaml"), task("./notes.md")).unwrap();
+            vec!["sequence", "seq.yaml"]
         }
         Route::BodyStep => {
             fs::write(cwd.join("seq.md"), format!("---\nagent: claude\nsequence:\n  - name: write\n---\n{BODY}")).unwrap();
@@ -142,8 +142,12 @@ macro_rules! cases {
             let (code, rows) = check(&fixture, &args);
 
             let expected = expected(Route::$route, State::$state);
-            let problems = expected.iter().any(|(_, severity)| severity != "info");
-            assert_eq!(code, Some(if problems { 2 } else { 0 }), "{rows:?}");
+            let status = match State::$state {
+                State::BothMissing => 2,
+                State::FirstCreated => 1,
+                State::AllCreated => 0,
+            };
+            assert_eq!(code, Some(status), "{rows:?}");
             assert_eq!(rows, expected);
         }
     )*};
@@ -165,4 +169,40 @@ cases! {
     body_step_both_missing: BodyStep, BothMissing;
     body_step_first_created: BodyStep, FirstCreated;
     body_step_all_created: BodyStep, AllCreated;
+}
+
+/// A section a task's `with:` supplies has no authored position: a tolerant
+/// prompt reports one warning per occurrence from its composition, a strict
+/// one the walk's error alone.
+fn supplied_section(policy: &str, severity: &str, key: &str) {
+    for entries in [vec!["./gone.md"], vec!["./gone.md", "./gone.md"]] {
+        let fixture = fixture("dry-run-recovered-supplied-section");
+        let prompt = format!("---\nagent: claude\n{policy}---\nDo it.\n");
+        fs::write(fixture.cwd().join("p.md"), prompt).unwrap();
+        let with = serde_json::to_string(&entries).unwrap();
+        let sequence =
+            format!("kind: sequence\nagent: claude\nsequence:\n  - name: write\n    prompt: ./p.md\n    with:\n      {key}: {with}\n");
+        fs::write(fixture.cwd().join("seq.yaml"), sequence).unwrap();
+
+        let (code, rows) = check(&fixture, &["sequence", "seq.yaml"]);
+
+        assert_eq!(code, Some(if severity == "warning" { 1 } else { 2 }), "{key} {with}: {rows:?}");
+        assert_eq!(rows, vec![(REFERENCE.to_string(), severity.to_string()); entries.len()], "{key} {with}");
+    }
+}
+
+macro_rules! supplied_cases {
+    ($($name:ident: $policy:literal, $severity:literal, $key:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            supplied_section($policy, $severity, $key);
+        }
+    )*};
+}
+
+supplied_cases! {
+    tolerant_supplied_prologue_is_one_warning_per_occurrence: "ignore_invalid: true\n", "warning", "prologue";
+    tolerant_supplied_epilogue_is_one_warning_per_occurrence: "ignore_invalid: true\n", "warning", "epilogue";
+    strict_supplied_prologue_is_one_error_per_occurrence: "", "error", "prologue";
+    strict_supplied_epilogue_is_one_error_per_occurrence: "", "error", "epilogue";
 }

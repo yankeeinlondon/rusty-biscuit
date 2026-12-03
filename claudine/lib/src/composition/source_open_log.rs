@@ -1,6 +1,6 @@
 //! The `test-fixtures` record of every local source file opened through
 //! the shared reader (`simplified_schema::resolve::buffers::open_source`),
-//! and of every effective schema prepared rather than reused
+//! of every requested sequence position index, and of every effective schema prepared rather than reused
 //! (`darkmatter::markdown::schemas::observe_preparations`).
 //!
 //! In a `test-fixtures` build, when `CLAUDINE_TEST_SOURCE_OPENS` names a
@@ -29,6 +29,12 @@ pub fn install() {
             append(TEST_SCHEMA_PREPARATIONS_ENV, document.unwrap_or(std::path::Path::new("")));
         });
     }
+}
+
+/// Records a position index requested for a source by a CLI check.
+#[cfg(feature = "test-fixtures")]
+pub fn record_position_preparation(path: &std::path::Path) {
+    append("CLAUDINE_TEST_POSITION_PREPARATIONS", path);
 }
 
 /// Appends `path` as one line to the file `variable` names, when it names

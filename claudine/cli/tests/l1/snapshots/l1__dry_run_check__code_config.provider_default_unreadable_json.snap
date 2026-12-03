@@ -1,0 +1,44 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/doc.md",
+  "outcome": "success",
+  "diagnostics": [
+    {
+      "code": "config.provider_default_unreadable",
+      "severity": "info",
+      "message": "Claude default model: skipped .claude/settings.json (`model` is not text)",
+      "source": {
+        "file": "/work/.claude/settings.json",
+        "line": null,
+        "column": null,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "detail": {
+        "provider": "Claude",
+        "path": "/work/.claude/settings.json",
+        "kind": "invalid_type",
+        "reason": "`model` is not text"
+      }
+    }
+  ],
+  "summary": {
+    "errors": 0,
+    "warnings": 0,
+    "info": 1
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "claude",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

@@ -1,8 +1,9 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
+assertion_line: 746
 expression: "portable(&plain, &root)"
 ---
 doc.md
   ⚠ the document has no body
       in doc.md
-      hint: add the prompt text after the frontmatter
+      hint: add text after the frontmatter

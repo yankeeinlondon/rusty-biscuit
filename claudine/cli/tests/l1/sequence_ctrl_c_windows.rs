@@ -129,7 +129,7 @@ fn sequence_document() -> String {
         .collect();
 
     format!(
-        "---\n\
+        "kind: sequence\n\
          sequence:\n\
          \x20 - name: blocking-group\n\
          \x20   group:\n\
@@ -137,10 +137,7 @@ fn sequence_document() -> String {
          \x20     tasks:\n\
          {task_entries}\
          \x20 - name: must-not-run\n\
-         \x20   shell: \"echo ran > later-step-ran.txt\"\n\
-         ---\n\
-         \n\
-         Body.\n"
+         \x20   shell: \"echo ran > later-step-ran.txt\"\n"
     )
 }
 
@@ -168,8 +165,8 @@ fn sequence_ctrl_c_fans_out_to_parallel_children_on_windows() {
     fixture.seed_user_config();
     write_fake_goose(fixture.bin_dir());
 
-    let md_file = fixture.cwd().join("seq.md");
-    fs::write(&md_file, sequence_document()).unwrap();
+    let sequence_file = fixture.cwd().join("seq.yaml");
+    fs::write(&sequence_file, sequence_document()).unwrap();
 
     // The orchestrator has to stay alive to receive the console event, so this
     // is the builder's raw-command surface. The call site keeps only its
@@ -180,7 +177,7 @@ fn sequence_ctrl_c_fans_out_to_parallel_children_on_windows() {
     let mut claudine = fixture
         .command_std()
         .args(["sequence", "--goose", "--yolo"])
-        .arg(&md_file)
+        .arg(&sequence_file)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

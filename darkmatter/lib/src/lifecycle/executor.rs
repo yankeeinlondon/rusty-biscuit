@@ -457,6 +457,21 @@ impl<'a> StackExecutor<'a> {
     /// `ctx.*`/`env.*` come from [`Self::early_binding_context`]; the event's
     /// globals come separately from the host's bindings; `current.*` is the
     /// reserved root this state's refresh authority serves.
+    /// The invocation's `current` authority, admitting the members of the
+    /// host catalog it was given (a registered host `md` runs a document
+    /// for), else of the catalog the stack's registry types its host's
+    /// globals with.
+    fn current_authority(&self) -> CurrentAuthority {
+        let authority = self.inputs.current.clone().unwrap_or_default();
+        if authority.catalog().is_some() {
+            return authority;
+        }
+        match self.inputs.host.registry().global_catalog_handle() {
+            Some(catalog) => authority.with_catalog(catalog.clone()),
+            None => authority,
+        }
+    }
+
     fn build_state(&self, fm: &SharedFrontmatter, scan_hint: &str) -> EffectiveState {
         let context = self.early_binding_context(scan_hint);
         EffectiveStateBuilder::new()
@@ -466,7 +481,7 @@ impl<'a> StackExecutor<'a> {
             // Every event builds its own state, so every event starts fresh
             // evaluation scopes: a `current.<key>` read in a later event
             // observes the fact as it stands then, not as `ctx` froze it.
-            .with_current_authority(self.inputs.current.clone().unwrap_or_default())
+            .with_current_authority(self.current_authority())
             // A deferred lifecycle subtree never defines `ctx`; downgrade any
             // pathological `ctx` shape to a warning rather than aborting.
             .with_allow_ctx_override(true)

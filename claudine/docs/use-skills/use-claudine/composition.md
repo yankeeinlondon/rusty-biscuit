@@ -68,30 +68,44 @@ Go deep: read every caller.
 
 - **`ctx.*`** is Darkmatter's runtime context: dates, repository, packages,
   git state, OS, and hardware. `claudine context --values` lists every key
-  with its current value. `current.*` reads the same keys live, at the
-  moment of evaluation. `env.*` is the environment captured once per
+  with its current value. `current.*` reads every `ctx` key live, at the
+  moment of evaluation, plus Claudine's two process-ID members below.
+  `env.*` is the environment captured once per
   document.
+- **Process IDs.** Claudine adds `current.claudine_pid` (its own process)
+  and `current.agent_pid` (the agent it started) to `current`. The body is
+  composed before the agent starts, so there, and in a `--dry-run`
+  preview, `agent_pid` is always `null` (empty text):
+  `agent started: {{{ current.agent_pid != null }}}` composes as
+  `agent started: false`. Read the agent's ID from a lifecycle event
+  ([lifecycle.md](lifecycle.md)).
 - **An undeclared name** renders `""` with a warning. Use `||` when the value
   is optional.
 - **`::map` / `::filter`** sources need a type declared in `$schema`, for
   example `items: "{ name: string }[]"`.
+- **A `::file` child** sees eligible parent frontmatter. A parent's
+  `title`, `max_turns`, `prompt`, `prologue` and lifecycle events stay
+  local. Your own keys, `agent` and `model` pass down unless the schema
+  marks them `isolated`.
 - **`claudine context --expressions`** lists every function.
 
 ## Choosing the provider and model
 
-- **Provider:**
-  - An explicit `--provider P`, `--claude`, `--codex`, and so on, always
-    wins.
-  - **On a terminal**, a picker always opens. Frontmatter `agent` and your
-    favorite agent only set its default.
-  - **Without a terminal**, the order is: frontmatter `agent` (one value,
-    or a list where the first installed wins), then the configured favorite
-    agent, then an error.
-  - `--exclude P` drops a provider from automatic choice.
-- **Model:** `--model`, then `<PROVIDER>_MODEL`, then `MODEL`, then
-  frontmatter `model` (a list picks the first known entry), then the
-  provider's default. An unknown model is passed through with a warning.
-  OpenCode needs a model when non-interactive.
+- **Provider.** `--provider claude` and `--claude` both supply `fm.agent` on
+  Markdown. A single installed match is selected automatically. An
+  unresolved choice opens a picker on a terminal, with the configured
+  favorite as its default. A headless or silent run reports the unresolved
+  choice. `--exclude` removes a provider from provider selection.
+- **Model.** The order is an explicit caller model, the provider's model
+  environment variable, `MODEL`, effective frontmatter, data or schema
+  defaults, then native provider configuration. `ctx.model` and the report
+  show the selected model. A task's `with.model` takes precedence over
+  a CLI model, which otherwise keeps its tier in each eligible nested
+  call. `with: {model: null}` clears that pin for one call. The child
+  receives `MODEL` only when the launch forwards a model. OpenCode
+  needs a model when non-interactive.
+- **Conflicts.** Supply each selection key once. `--claude agent=goose` and
+  `--model sonnet model=opus` are usage errors.
 
 ## Claudine's frontmatter keys
 
@@ -168,6 +182,11 @@ missing required values on a terminal.
 
 ## Shell approval
 
+Use a static reference for a `prologue:` or `epilogue:` target that would
+otherwise depend on frontmatter command output. Pre-flight needs the target
+to check the included section's commands.
+
+
 - **What needs approval:** every `::shell`, `::shell-block`, frontmatter
   `$(…)`, and lifecycle `shell:`. Pre-flight asks for them all at once,
   before the run starts, including commands in branches that won't run.
@@ -214,17 +233,30 @@ defines an **inline sequence**. Run it with `claudine sequence`, not `compose`
 or `inline-compose`. Each body step composes the document's `prompt` with its
 own `seq` context and updates the document. Later steps re-read the live file,
 so earlier body and frontmatter edits are available to them. A step-level
-`prompt`, by contrast, is a reference to a separate prompt document.
+`prompt`, by contrast, is a reference to a separate prompt document. The
+rows may be inline or a shared `kind: list` file (`sequence: ./roster.yaml`);
+both render through Darkmatter's list renderer (see
+[sequences.md](sequences.md#reading-rows-from-a-kind-list-file)).
 
 ## Previewing
 
 ```bash
 claudine compose @review.md target=lib --dry-run > composed.md   # composed prompt on stdout; report on stderr
-claudine compose @review.md --dry-run --json                     # one JSON report: file, outcome, diagnostics, summary
+claudine compose @review.md --dry-run --json                     # one JSON report: file, outcome, diagnostics, summary, models
 ```
 
 Nothing runs: no agent, lifecycle event, `$(…)` expansion, `::shell`, or
 question, and nothing is written. What needs a command stays as written,
 marked `[not evaluated in a dry run]`. The provider is chosen as a real run
 chooses it, so name one (`--claude`, `agent:`) for a clean report. Exit `2`
-when any finding is an error or warning, else `0`.
+for errors, `1` for warnings alone, and `0` for a clean or informational report.
+
+Each failed inclusion gets a row in the report. If a prompt includes the
+same child twice and that child has a missing inclusion, both occurrences
+appear.
+
+For `inline-compose`, fix a non-string `prompt:` in frontmatter. If the
+property is absent, add it or supply a string with a caller setter such as
+`prompt='Review this draft.'`. If composition yields an empty inline prompt,
+write text in the value that supplied it. For an empty chained composition,
+add text to the Markdown body, `prologue:`, or `epilogue:`.

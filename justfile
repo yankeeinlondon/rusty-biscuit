@@ -86,7 +86,8 @@ test *args="":
 # Claudine's over both. Run after editing a shipped schema YAML file or the
 # code that prepares one. Claudine's generator also emits its lifecycle
 # artifact. Every output is generated and checked before any file is
-# replaced, so a failure leaves all of them as they were.
+# replaced, so a generation or validation failure leaves all of them as
+# they were; publication then replaces each changed file in turn.
 shipped-schemas:
     @python3 scripts/shipped_schemas.py
 
@@ -1808,20 +1809,7 @@ kache-status:
 
 # ensure cargo-sweep is available for target/ hygiene (just sweep)
 _ensure-cargo-sweep:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    source scripts/cargo-path.sh
-
-    if cargo sweep --version &> /dev/null; then
-        exit 0
-    fi
-
-    if command -v cargo-binstall &> /dev/null; then
-        RUSTC_WRAPPER="" cargo binstall --no-confirm cargo-sweep \
-            || RUSTC_WRAPPER="" cargo install --locked cargo-sweep
-    else
-        RUSTC_WRAPPER="" cargo install --locked cargo-sweep
-    fi
+    @bash scripts/ensure-cargo-sweep.sh
 
 # Prune Cargo build artifacts locally, on an SSH host, or on all build hosts.
 sweep host="":

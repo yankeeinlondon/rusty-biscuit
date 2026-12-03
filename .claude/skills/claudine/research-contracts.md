@@ -23,8 +23,9 @@ relations gate also runs the generator over the document.
 | `docs/research/<topic>/<slug>.md` | One research document per provider |
 
 A fleet's root lifecycle belongs to its container. Its one root hook is the
-`initialize` `set` of `research_prompt`, which the shared roster's
-`template:` reads (a referenced roster never reads the fleet's properties).
+`initialize` `set` of `research_prompt`. The fleet uses the shared roster
+as its root `sequence:` source, and the roster's `template:` reads the
+runtime value supplied by that hook.
 Keep row-dependent hooks on `_research.md`, where `seq` holds the current
 provider or runner. A failed
 row stops the sequence; rerun after correcting it to skip current research.

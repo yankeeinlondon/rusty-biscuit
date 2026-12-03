@@ -47,7 +47,9 @@ Broken references in doc.md
 
 doc.md
   file not found in hyperlink  `./missing-one.md`  doc.md:1:1
+  hint: create missing-one.md, or correct the hyperlink reference
   file not found in hyperlink  `./missing-two.md`  doc.md:2:1
+  hint: create missing-two.md, or correct the hyperlink reference
 
 Checked 2 references across 1 document: 0 ok, 2 broken
 ```
@@ -82,7 +84,7 @@ notes.md
   ✗ file not found in `::file`
       ::file ./missing.md
       at notes.md:6:1
-      hint: create missing.md, or correct the reference
+      hint: create missing.md, or correct the `::file` reference
   ⚠ the body would be empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
       at notes.md:5:1
       hint: pass the values those conditions read, or add body content outside the conditional blocks
@@ -105,8 +107,13 @@ The full output, and the same report in `--output json`, are in
 ### An empty body warns
 
 A document that composes to an empty body is reported with the warning
-`dm.compose.empty_body`, located at the first block that excluded content. The
-run still succeeds; add `--deny dm.compose.empty_body` to make it fail.
+`dm.compose.empty_body`. If false conditions excluded the entire body, the
+warning points to the first excluded block at its authored position. If
+other content also rendered empty, the warning names the file and suggests
+adding text to the body, `prologue:`, or `epilogue:`. For example, when an
+empty body has a prologue that rendered to nothing, write text in the
+prologue or add it to the body. Add `--deny dm.compose.empty_body` to make
+this warning fail the command.
 
 `md validate refs --fail-fast` and the library's `fail_fast` option stop reference
 checking at the first error. `md compose` always collects them.
@@ -252,6 +259,53 @@ conditional whose selected arm is the call. A value built from the data, by
 a callback, a spread, `try`, or `||`, has `source` alone. The record fields
 are in [Destination schema failures](../cli/data-contracts.md#destination-schema-failures).
 
+## Every problem names its fix
+
+Each problem carries a `hint`: one next step, worded for what you wrote.
+It is the same text everywhere the problem appears: the `hint:` line of the
+plain report, the `hint` field of `--output json`, the last line of the
+error block, and the warning a recovered failure becomes (`md compose`
+recovering a missing target, a lifecycle's earlier warnings, a policy stop
+from `--deny`, a host's dry run such as `claudine sequence --dry-run`, and
+the warning `claudine compose` prints during a real run).
+
+A few recoveries make the failure's usual advice pointless, so their warning
+words its own. A shell command that timed out under `--allow shell-timeout`
+keeps running documents working, and its hint says how to give the command
+more time: a `::timeout:<seconds>` suffix on a `::shell` line or `$( … )`
+value, `timeout=<seconds>` on a `::shell-block`, or the run's shell timeout.
+
+The hint names the construct that wrote the failing text, so the same
+failure reads differently in different places:
+
+| You wrote | The target is missing | The target is not Markdown |
+| --- | --- | --- |
+| `::file ./notes.md` (or `./notes.txt`) | create notes.md, or correct the `::file` reference | include a Markdown file (`.md` or `.markdown`) with `::file`, or include ./notes.txt as text with `::code` |
+| `::code ./gone.rs` | create gone.rs, or correct the `::code` reference | (any text file is accepted) |
+| `prologue: ./intro.md` (or `./intro.txt`) | create intro.md, or correct the `prologue:` reference | point `prologue:` at a Markdown file (`.md` or `.markdown`), or write its text inline |
+| a link `[x](./gone.md)` | create gone.md, or correct the hyperlink reference | |
+| Claudine `prompt: ./task.md` | create task.md before a real run, or correct the `prompt:` reference | |
+
+The advice never offers a fix that cannot work:
+
+- `::code` includes only UTF-8 text. For a binary file such as
+  `::file ./logo.png`, the hint asks for a Markdown file and says `::code`
+  cannot include it either; a binary section value is not told to write the
+  text inline.
+- A target that names a directory is not offered for creation:
+  `::file ./parts` says to correct the `::file` reference to name a file,
+  because `parts` is a directory.
+
+A section key that holds neither a string nor a list (`prologue:` with no
+value) is fixed in that key: "write `prologue:` as a string (a file
+reference or inline text) or a list of strings, or write `prologue: []`
+(or remove the key) to include nothing". A body that composes empty asks
+for text after the frontmatter; a Claudine prompt file's empty body names
+the prompt file.
+
+To act on a problem in a script, read its `code`; the `hint` is for the
+person reading the report and its wording can change.
+
 ## How a problem is located
 
 In a data output, a problem's `source` says where to look. Its positions are always
@@ -333,19 +387,20 @@ What each family reports:
 | A schema problem | the file, at its [location](../topics/schemas/definition.md#problem-locations) when it has one; a schema that could not be prepared has the file alone; for a property whose whole value is one `{{ … }}` expression, the expression, with a [`data_location`](#a-loaded-value-that-fails-its-propertys-schema) when the value came straight from a `load_data` call |
 | A `load_data` failure | the start of the `{{ … }}` interpolation that holds the call; its `as` argument for a contract the call check rejects; its options argument for options the call check rejects; a position inside the data file is in [`data_location`](../cli/data-contracts.md#data-location) |
 | A `when=` condition on `::block` or `::file` that fails or warns | the directive's opener, unless a stage rewrote it (then the file alone) |
-| A `$( … )` frontmatter command | the file and the line of its key; the column is `null` |
+| A `$( … )` frontmatter command | the file and the line of its key; the column is `null`. A [supplied](#a-value-the-document-did-not-write) value has the file alone |
 | A `::file`, `::code`, `::url`, or `::shell` directive that does not parse | the directive's opener in the file as written; the file alone when a stage wrote the opener or the body no longer matches the file |
 | A `::shell` command, or a `::shell-block` command, that fails while composing | the `::shell` directive's opener, or the block command's own line; the file alone when its position cannot be proven, and for a command the pre-flight approval check refuses |
 | A malformed `::block`, an `::end-block` with no opener, or a `::block` or `::shell-block` with no `::end-block` | the marker's line in the file as written; the file alone when its position cannot be proven |
-| A `prologue:` or `epilogue:` that is not a string or a list of strings | the file and the line of its key; the column is `null` |
-| A `::file`, `::code`, `::url`, `prologue:`, or `epilogue:` whose target is invalid (a bare `@`), refused by its directive (a `::file`, `prologue:`, or `epilogue:` file that is not Markdown, a `::url` that is not an absolute URL), missing, unreadable, or refused by the network policy | the directive's opener, or the value (each list entry its own), in the file that wrote it, which may be a child rather than the named document; the same from composition, its pre-flight check, `md graph`, and `md validate refs`, on the warning when a `::file` tolerates a child's failure, and on the warning, under the same code, when composition leaves the inclusion out instead (an absent target with `--allow missing-transclusions`, or any of these in a document that sets `ignore_invalid: true`); the file alone when its position cannot be proven |
+| A `prologue:` or `epilogue:` that is not a string or a list of strings (code `dm.directive.parse_failure`, with a hint naming the section's own fix: a string, a list of strings, or `[]`) | the file and the line of its key; the column is `null`. A value a caller supplied (`--set`, a `key=value` setter, a lifecycle `set`, a Claudine task's `with:`) is reported at the file alone, and the message names the supplier. An inline prompt's section is reported in the file that wrote the frontmatter |
+| A `::file`, `::code`, `::url`, `prologue:`, or `epilogue:` whose target is invalid (a bare `@`), refused by its directive (a `::file`, `prologue:`, or `epilogue:` file that is not Markdown, a `::url` that is not an absolute URL), missing, unreadable, or refused by the network policy | the directive's opener, or the value (each list entry its own), in the file that wrote it, which may be a child rather than the named document; when a caller supplied the value instead (`--set`, a `key=value` setter, `--state` filling a key the document left out, a lifecycle `initialize` `set`, a Claudine task's `with:`), never the document's displaced value: the file alone, with the message ending `(the value came from …)` naming the supplier; the same from composition, its pre-flight check, `md graph`, and `md validate refs`, on the warning when a `::file` tolerates a child's failure, and on the warning, under the same code, when composition leaves the inclusion out instead (an absent target with `--allow missing-transclusions`, or any of these in a document that sets `ignore_invalid: true`); the file alone when its position cannot be proven |
 | A `::shell-block` with an invalid option, or a block command that does not parse | the opener's line (an option) or the command's line in the file that holds the block, which may be a child rather than the named document, also when the pre-flight approval check finds it; the file alone when its position cannot be proven |
 | A transclusion cycle | the document holding the directive that closes the cycle, which may be a child rather than the named document |
 | A `::toc-linking` or `::file-links` directive that fails, or whose failure a `::file` tolerated as a warning | the directive's opener in the file that holds it, which may be a child rather than the named document; the file alone when its position cannot be proven. A `::toc-linking` target it selected that cannot be read (`dm.input.read_failure`, a warning when composing) is placed there too, and its message names the selected file |
-| An undeclared property | the file and the line of its first read (for a read in frontmatter, its key's line); the column is `null` |
+| An undeclared property | the file and the line of its first read (for a read in frontmatter, its key's line; the file alone for a read in a [supplied](#a-value-the-document-did-not-write) value); the column is `null` |
 | Another warning | the document that reported it |
 | Any other failure that holds no file, such as a caller's `--set` value that could not bind | the document named on the command line |
-| A schema problem on a value a `key.path=value` setter supplied | the file, with a `null` line and column; the message names the setter, because the value was never at the on-disk scalar |
+| A schema problem, or near-miss key advice, on a value a `key.path=value` setter supplied | the file, with a `null` line and column; the message names the setter, because the value was never at the on-disk scalar |
+| A schema problem, or near-miss key advice, on a value [another supplier](#a-value-the-document-did-not-write) wrote | the file, with a `null` line and column; the message ends `(the value came from …)` |
 | A `dm.setter.invalid` setter that cannot be applied | `null`, whatever the document; the message names the argument, its path, and the document a path could not reach |
 
 A value on the command line was never in a file, so neither form points into one.
@@ -365,6 +420,27 @@ $ md compose doc.md count=abc --output json
 
 Apart from `dm.setter.invalid`, `source` is `null` only when no file is known: input read from stdin or built in
 memory, or a lifecycle `error:` step, whose message is the author's own text.
+
+### A value the document did not write
+
+A caller can replace a frontmatter value the document writes: with `--set`, a
+`key=value` setter, `--state` (which fills only a key the document leaves out
+or sets to `null`), an `initialize` stack's `set` action, or, in Claudine, a
+task's `with:` or a `proxy.with:`. A problem with that value never points at
+the line it replaced. It names the file alone, and its message or error block
+says who supplied the value. Given a `doc.md` with `$schema: { count: number }`
+and `count: 3`:
+
+```text
+$ md compose doc.md --set '{"count":"abc"}' --output json
+"code": "dm.schema.type_mismatch",
+"message": "\"abc\" is not of type \"number\" (the value came from a command-line override (`--set`))",
+"source": { "file": "doc.md", "line": null, "column": null, "inserted": false }
+```
+
+Without the override, the same value written in `doc.md` is reported at its
+line and column. A failure of a supplied frontmatter command or expression is
+likewise reported without a line.
 
 ### Telling directive failures apart
 
@@ -474,23 +550,60 @@ A `prologue: "@"` on line 3 is reported at its value, `line: 3` and
 `column: 11`. A target that does not exist keeps
 `dm.reference.missing_transclusion`, at the same place.
 
+When a caller supplies the value, the document's own line no longer holds it.
+`md compose doc.md --set '{"prologue":"./clip.md"}'` over a document that
+writes `prologue: ./old.md` reports the missing `./clip.md` at the file alone,
+never at the `./old.md` it replaced, and names who supplied it:
+
+```json
+{
+  "code": "dm.reference.missing_transclusion",
+  "message": "Missing local target: ./clip.md (the value came from a command-line override (`--set`))",
+  "source": { "file": "/work/repo/doc.md", "line": null, "column": null, "inserted": false }
+}
+```
+
+Remove the override and the same missing target is the document's again,
+reported at its value. Other suppliers are named the same way: a `key=value`
+setter, the `initialize` stack's `set` action, the composition state
+(`--state`, when it fills a value the document left out), the including
+document (for a value a `::file` child inherits), and, in Claudine, the
+task's `with.prologue`.
+
+This holds for a value filled inside a mapping the document wrote, too. With
+`meta: {label: x}` in the document,
+`md compose doc.md --state '{"meta":{"qty":"abc"}}'` reports a wrong
+`meta.qty` at the file alone and names `--state`; a wrong `meta.qty` the
+document writes is reported at its line. A warning about a value read anywhere
+under such a mapping gives no line.
+
 When composition leaves such an inclusion out instead of failing (a missing
 `::code ./gone.rs` on line 6 under `--allow missing-transclusions`, or a
 `::file ./notes.txt` in a document that sets `ignore_invalid: true`), its
-warning has the code and the place the failure would have had:
+warning has the code and the place the failure would have had, and keeps the
+failure's `hint`. A missing target's warning also keeps what the reference
+check knows about it:
 
 ```json
 {
   "code": "dm.reference.missing_transclusion",
   "severity": "warning",
-  "message": "Transclusion error: /work/repo/doc.md:6:1: I/O error: File not found: ./gone.rs",
-  "source": { "file": "/work/repo/doc.md", "line": 6, "column": 1, "inserted": false }
+  "message": "file not found in `::code`",
+  "source": { "file": "/work/repo/doc.md", "line": 6, "column": 1, "inserted": false },
+  "reason": "file not found",
+  "construct": "::code",
+  "reference": "./gone.rs",
+  "failure": "no-match",
+  "base": "/work/repo",
+  "resolved": "/work/repo/gone.rs",
+  "hint": "create gone.rs, or correct the `::code` reference"
 }
 ```
 
-`md compose` also reports the same miss from its reference check, at the same
-place; that record has a `construct` field, and the composition warning has
-none.
+`md compose` checks references before it composes, so for a named file it
+reports that miss once, as its reference-check record. You see the
+composition warning above where only composition can report the miss, such as
+a document read from stdin (with a `null` `source`) or a host's dry run.
 
 In a terminal, the error block for such a failure starts with the place,
 one row each for the file and, when it is known, the line:

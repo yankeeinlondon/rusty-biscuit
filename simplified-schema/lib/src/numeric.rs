@@ -23,6 +23,7 @@ use std::fmt;
 mod ingress;
 
 pub use ingress::reject_non_finite_json5;
+pub(crate) use ingress::admit_yaml_numbers;
 pub use ingress::{
     JsonNumberError, admit_json5_text_numbers, admit_json_text_numbers, is_yaml_admission_error, load_admitted_yaml,
 };

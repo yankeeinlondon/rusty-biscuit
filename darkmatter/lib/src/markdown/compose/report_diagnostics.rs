@@ -16,8 +16,8 @@
 //! a file for those. A reference issue always has a `source`. A failure inside
 //! a repeated `::map` / `::filter` copy also carries the typed `span` and
 //! `iteration_path` its error holds, so every host reports the same
-//! provenance. Classification reads only the error and warning values: it
-//! evaluates nothing and reads no file.
+//! provenance. Classification uses the error and warning values. Matching
+//! findings across traversals also resolves local path aliases in their keys.
 //!
 //! A failure caused by a read-side function's file reference keeps
 //! `dm.expression.evaluation_failure` and its message, and gains the
@@ -37,7 +37,7 @@ use super::ShellExpansionError;
 use super::TransclusionError;
 use super::conditions::ConditionError;
 use super::context::report::ComposeWarning;
-use super::expression::data::locate::SourceLocator;
+use super::expression::data::locate::{SourceLocator, rendered_source_path};
 use super::expression::data::{DataError, DataSourceLocation, TabularSource};
 use super::expression::{
     DataLocation, Diagnostic, DiagnosticRelated, DiagnosticSource, ExpressionError, FileRefFailure, FileReferenceDiagnostic,
@@ -86,6 +86,9 @@ pub const TRANSCLUSION_FAILURE_CODE: &str = "dm.transclusion.failure";
 /// A remote transclusion was not fetched: its host needs an approval
 /// (`permissions.network: ask`) the run did not give.
 pub const TRANSCLUSION_REMOTE_NEEDS_APPROVAL_CODE: &str = "dm.transclusion.remote_needs_approval";
+
+/// A section cannot supply a target before a frontmatter command runs.
+pub const PENDING_SECTION_TARGET_CODE: &str = "dm.transclusion.pending_section_target";
 /// A file reference failed to resolve.
 pub const REFERENCE_FAILURE_CODE: &str = "dm.reference.failure";
 /// A caller-supplied value did not bind to its parameter.
@@ -110,7 +113,32 @@ const UNION_DETAIL_LINES: usize = 6;
 /// `warning` as a shared record: its own record when it carries one,
 /// otherwise its code (or [`UNCODED_WARNING_CODE`]) and message, with its
 /// document and proven authored position as `source`.
+///
+/// A warning about an inclusion composition removed carries its identity
+/// ([`recovered_inclusion_key`]); its ordinal is numbered over the report
+/// ([`warning_diagnostics`]).
+///
+/// A warning reporting a tolerated failure ([`ComposeWarning::from_failure`])
+/// keeps that failure's remedy, notes, and reference evidence, so no route
+/// (allowed, denied, prospective, a lifecycle's earlier warnings, a host's
+/// dry run) publishes it without its fix.
 pub fn warning_diagnostic(warning: &ComposeWarning) -> Diagnostic {
+    let mut record = unidentified_warning_diagnostic(warning);
+    if !record.identity.is_some() {
+        record.identity = recovered_inclusion_key(warning, &record.code).into();
+    }
+    debug_assert!(
+        warning.failure.as_deref().is_none_or(|failure| {
+            matches!(failure.remedy, crate::markdown::errors::Remedy::None(_))
+                || record.hint.as_deref().is_some_and(|hint| !hint.is_empty())
+        }),
+        "a tolerated failure's warning lost its remedy: {}",
+        record.message
+    );
+    record
+}
+
+fn unidentified_warning_diagnostic(warning: &ComposeWarning) -> Diagnostic {
     if let Some(diagnostic) = warning.diagnostic.as_deref() {
         return diagnostic.clone();
     }
@@ -126,6 +154,20 @@ pub fn warning_diagnostic(warning: &ComposeWarning) -> Diagnostic {
         column: warning.location.as_ref().and_then(|location| location.column),
         ..DiagnosticSource::file_only(Some(file))
     });
+    if let Some(trail) = warning.recovered_inclusion.as_ref().and_then(|recovery| recovery.enclosing.as_ref()) {
+        record.trail = crate::findings::Trail::included(trail.iter().rev());
+    }
+    // A tolerated failure: its own record's fix and evidence, at the
+    // warning's grade, place, and identity. The missing-target builder words
+    // the message of a reference it proved missing.
+    if let Some(failure) = warning.failure.as_deref().map(|failure| &failure.record) {
+        if failure.reference_details.is_some() {
+            record.message = failure.message.clone();
+            record.reference_details = failure.reference_details.clone();
+        }
+        record.hint = failure.hint.clone();
+        record.notes = failure.notes.clone();
+    }
     record
 }
 
@@ -161,7 +203,7 @@ pub fn reference_issue_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
     if issue.code != ReferenceIssueCode::MissingLocalTarget {
         return record;
     }
-    let construct = issue.origin.syntax.construct_phrase().trim_start_matches("in ");
+    let construct = crate::findings::AuthoredConstruct::Reference(issue.origin.syntax);
     let built = issue.resolution.as_deref().and_then(|resolution| {
         let mut memo = crate::findings::reference::ListingMemo::new();
         crate::findings::reference::missing_target(&record.code, construct, resolution, &mut memo)
@@ -177,9 +219,30 @@ pub fn reference_issue_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
             record.hint = built.hint;
             record.notes = built.notes;
         }
-        None => {
-            let target = issue.reference_display.strip_prefix("./").unwrap_or(&issue.reference_display);
-            record.hint = Some(format!("create {target}, or correct the reference"));
+        // A literal glob's fix is the resolver's glob hint, as the built
+        // record's is.
+        None => match issue.resolution_failure().and_then(|failure| failure.glob_hint(&issue.reference_display)) {
+            Some(glob) => record.hint = Some(glob.to_string()),
+            None => {
+                let target = issue.reference_display.strip_prefix("./").unwrap_or(&issue.reference_display);
+                record.hint = Some(format!("create {target}, or correct the {} reference", construct.edit_token()));
+            }
+        },
+    }
+    record
+}
+
+/// [`reference_issue_diagnostic`] worded as a combined report words its row
+/// (``file not found in `::file` ``), naming the supplier of a section value
+/// the document did not write, whose row has no position in it.
+pub fn reference_issue_row(issue: &ReferenceIssue) -> Diagnostic {
+    let mut record = reference_issue_diagnostic(issue);
+    if let Some(details) = &record.reference_details
+        && let (Some(reason), Some(construct)) = (&details.reason, &details.construct)
+    {
+        record.message = crate::findings::reference::reference_message(reason, construct);
+        if let Some(supplier) = &issue.supplier {
+            record.message = format!("{} (the value came from {supplier})", record.message);
         }
     }
     record
@@ -229,12 +292,82 @@ pub fn reference_issue_legacy_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
         }),
         data_location: None,
         grants_needed: None,
+        detail: None,
         schema_default: None,
         related: Vec::new(),
         hint: None,
         notes: Vec::new(),
         trail: crate::findings::Trail::included(&issue.included_via),
+        identity: reference_issue_key(issue, code).into(),
     }
+}
+
+/// The identity of a reference-validation `issue` reported as `code`: the
+/// reference's slot in its document (its authored position, an inserted
+/// construct's, or a `prologue:`/`epilogue:` key a supplied value fills)
+/// under the slots of the inclusions that reached it, and the reference it
+/// names. Composition's warning about the same recovered inclusion has the
+/// same key ([`recovered_inclusion_key`]).
+fn reference_issue_key(issue: &ReferenceIssue, code: &str) -> crate::findings::FindingKey {
+    use crate::findings::{FindingKey, Slot};
+    let slot = match issue.origin.authored.as_ref() {
+        Some(location) if location.inserted => Slot::Inserted(location.span.start),
+        Some(location) => Slot::Authored(location.span.start),
+        None => issue.origin.syntax.section_key().map_or(Slot::Unplaced, Slot::Section),
+    };
+    FindingKey::for_reference(
+        issue.origin.source.clone(),
+        slot,
+        issue.included_via.iter().map(crate::markdown::reference::ReferenceTrailStep::enclosing_slot).collect(),
+        code, Some(issue.reference_display.clone()),
+    )
+}
+
+/// The identity of a warning about an inclusion composition removed: the
+/// inclusion's slot (a supplied section's key in the document it fills,
+/// else its authored opener, else its section key in the document that wrote
+/// it), under the slots of the inclusions that reached that document, and the
+/// target it could not find. `None` for any other warning. An enclosing
+/// inclusion no slot places is one unplaced site.
+fn recovered_inclusion_key(warning: &ComposeWarning, code: &str) -> Option<crate::findings::FindingKey> {
+    use crate::findings::{EnclosingSlot, FindingKey, Slot};
+    let recovery = warning.recovered_inclusion.as_deref()?;
+    let slot = match (&recovery.supplied_slot, warning.location.as_ref()) {
+        (Some((_, section)), _) => Slot::Section(*section),
+        (None, Some(location)) => location.span.as_ref().map_or(Slot::Unplaced, |span| Slot::Authored(span.start)),
+        (None, None) => recovery.section.map_or(Slot::Unplaced, Slot::Section),
+    };
+    let enclosing = match &recovery.enclosing {
+        Some(steps) => steps.iter().rev().map(crate::markdown::reference::ReferenceTrailStep::enclosing_slot).collect(),
+        None => vec![EnclosingSlot { file: super::ComposeSource::Unknown, slot: Slot::Unplaced }],
+    };
+    let document = match recovery.supplied_slot.as_ref().map(|(document, _)| document.as_path()).or(warning.document()) {
+        Some(file) => super::ComposeSource::File(file.to_path_buf()),
+        None => super::ComposeSource::Unknown,
+    };
+    Some(FindingKey::for_reference(
+        document,
+        slot,
+        enclosing,
+        code, recovery.missing_reference.clone(),
+    ))
+}
+
+/// [`warning_diagnostic`] for each of one report's `warnings`, in order, with
+/// their identities numbered ([`number_occurrences`](crate::findings::number_occurrences)):
+/// the form a host publishes a report's warnings in.
+pub fn warning_diagnostics<'w>(warnings: impl IntoIterator<Item = &'w ComposeWarning>) -> Vec<Diagnostic> {
+    let mut records: Vec<Diagnostic> = warnings.into_iter().map(warning_diagnostic).collect();
+    crate::findings::number_occurrences(records.iter_mut());
+    records
+}
+
+/// [`reference_issue_diagnostic`] for each of one validation's `issues`, in
+/// order, with their identities numbered.
+pub fn reference_issue_diagnostics<'i>(issues: impl IntoIterator<Item = &'i ReferenceIssue>) -> Vec<Diagnostic> {
+    let mut records: Vec<Diagnostic> = issues.into_iter().map(reference_issue_diagnostic).collect();
+    crate::findings::number_occurrences(records.iter_mut());
+    records
 }
 
 /// The diagnostics a failed composition reports for `error`, found anywhere
@@ -265,7 +398,24 @@ pub fn reference_issue_legacy_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
 ///
 /// A record's `source` comes only from `error`; see [`with_document_fallback`]
 /// for one that names no file.
+///
+/// Every reference-family record (`dm.reference.*`) carries an identity: a
+/// recovered inclusion's warning its own, any other its located reference
+/// ([`FindingKey::of_reference`](crate::findings::FindingKey::of_reference)).
 pub fn error_diagnostics(error: &(dyn Error + 'static)) -> Vec<Diagnostic> {
+    let mut records = projected_error_diagnostics(error);
+    for record in records.iter_mut().filter(|record| record.code.starts_with(REFERENCE_CODE_PREFIX) && !record.identity.is_some()) {
+        record.identity = crate::findings::FindingKey::of_reference(record).into();
+    }
+    crate::findings::number_occurrences(records.iter_mut());
+    records
+}
+
+/// The code family every reference record belongs to, which always carries
+/// an identity.
+pub const REFERENCE_CODE_PREFIX: &str = "dm.reference.";
+
+fn projected_error_diagnostics(error: &(dyn Error + 'static)) -> Vec<Diagnostic> {
     let top = error;
     let mut current = Some(error);
     while let Some(error) = current {
@@ -294,7 +444,10 @@ pub fn error_diagnostics(error: &(dyn Error + 'static)) -> Vec<Diagnostic> {
             return vec![reference_diagnostic(reference, top.to_string())];
         }
         if let Some(normalization) = error.downcast_ref::<crate::markdown::normalize::NormalizationError>() {
-            return vec![unlocated(normalization_code(normalization), Severity::Error, top.to_string())];
+            return vec![with_remedy(
+                unlocated(normalization_code(normalization), Severity::Error, top.to_string()),
+                normalization.remedy(),
+            )];
         }
         if let Some(lifecycle) = error.downcast_ref::<crate::lifecycle::error::LifecycleError>()
             && let Some(diagnostic) = lifecycle.call_diagnostic()
@@ -403,7 +556,7 @@ pub fn lifecycle_failure_diagnostics(failure: &crate::lifecycle::LifecycleErrorI
 
 fn markdown_error_diagnostics(error: &MarkdownError) -> Vec<Diagnostic> {
     if let Some((blocking, earlier)) = blocked(error) {
-        return earlier.iter().chain(blocking).map(warning_diagnostic).collect();
+        return warning_diagnostics(earlier.iter().chain(blocking));
     }
     let mut diagnostics = match error.call_diagnostic() {
         Some(diagnostic) => vec![diagnostic],
@@ -511,13 +664,19 @@ fn failure_diagnostics(leaf: &MarkdownError) -> Vec<Diagnostic> {
                         data_location: expression.and_then(|expression| expression.data),
                         grants_needed: None,
                         related: Vec::new(),
+                        detail: None,
                         schema_default: problem
                             .default
                             .as_ref()
                             .map(crate::markdown::compose::expression::SchemaDefaultOrigin::from),
-                        hint: problem.hint.clone(),
+                        // A problem with no advice of its own keeps its line
+                        // of the failure's remedy.
+                        hint: Some(problem.hint.clone().unwrap_or_else(|| {
+                            crate::markdown::errors::blocks::schema_problem_remedy(problem)
+                        })),
                         notes: Vec::new(),
                         trail: crate::findings::Trail::default(),
+                        identity: Default::default(),
                     }
                 })
                 .collect()
@@ -616,6 +775,7 @@ fn with_expression_cause(record: Diagnostic, cause: Option<&ExpressionError>) ->
         };
     }
     match cause {
+        Some(ExpressionError::List(list)) => vec![list_record(record, list)],
         Some(ExpressionError::FileReference(diagnostic)) => vec![with_file_reference(record, diagnostic)],
         Some(ExpressionError::RemoteRead { function, reference, .. }) => {
             vec![with_failed_fetch(record, function, reference)]
@@ -700,6 +860,55 @@ fn file_reference_details(diagnostic: &FileReferenceDiagnostic) -> ReferenceDeta
     }
 }
 
+/// `record`, a `load_data` call whose list did not render, with the list
+/// failure's code and its authored place as the `data_location`: the list
+/// source, or the schema file a list declaration names when the failure is
+/// there, whose list reference is kept as a related location. A place is
+/// positioned only where a position is proven: the one the failure carries,
+/// or the pointer's value in the list's text the call held.
+fn list_record(record: Diagnostic, list: &crate::markdown::compose::expression::ListLoadError) -> Diagnostic {
+    let error = &list.error;
+    // The call's text is the list's: the referring file when the failure is
+    // in a file the list names, else the failure's own source.
+    let list_file = error.reference().map(|(file, _)| file).or(error.source_file());
+    let in_list = |file: &std::path::Path, pointer: &str| -> Option<(usize, usize)> {
+        if Some(file) != list_file {
+            return None;
+        }
+        let text = list.text.as_deref()?;
+        let segments: Vec<String> = pointer.split('/').skip(1).map(|token| token.replace("~1", "/").replace("~0", "~")).collect();
+        let loaded = simplified_schema::yaml_documents::load_yaml_document(text, file).ok()?;
+        let range = loaded.positions.byte_range(&simplified_schema::yaml_documents::locating_problem(&segments))?;
+        biscuit_file::source_position(text, range.start)
+    };
+    let data_location = error.source_file().map(|file| {
+        let position = error.position().or_else(|| in_list(file, error.property()));
+        DataLocation {
+            file: biscuit_file::to_forward_slash_string(file),
+            pointer: Some(error.property().to_string()),
+            line: position.map(|(line, _)| line),
+            column: position.map(|(_, column)| column),
+            byte_offset: None,
+        }
+    });
+    let mut related = record.related.clone();
+    if let Some((file, pointer)) = error.reference() {
+        let position = in_list(file, pointer);
+        related.push(DiagnosticRelated {
+            message: format!("the list names the schema file at `{pointer}`"),
+            source: DiagnosticSource {
+                file: Some(file.to_path_buf()),
+                line: position.map(|(line, _)| line),
+                column: position.map(|(_, column)| column),
+                section: None,
+                inserted: false,
+            },
+        });
+    }
+    let notes = error.row().map(|row| vec![format!("row {row} of the list")]).unwrap_or_default();
+    Diagnostic { code: error.code().as_str().to_string(), data_location, notes, related, ..record }
+}
+
 /// The records of a `load_data` failure reported at `record`'s site.
 fn data_records(record: Diagnostic, error: &DataError) -> Vec<Diagnostic> {
     let Some(code) = error.code() else {
@@ -717,9 +926,15 @@ fn data_records(record: Diagnostic, error: &DataError) -> Vec<Diagnostic> {
             let data_location = DataLocation { file: identity.read_set_entry(), pointer, line, column, byte_offset };
             vec![Diagnostic { data_location: Some(data_location), ..record }]
         }
-        DataError::ContractMismatch { identity, format, written, failure, text, table, wrapped } => {
-            let mismatch =
-                Mismatch { file: identity.read_set_entry(), written, text, table: table.as_ref(), wrapped: *wrapped };
+        DataError::ContractMismatch { identity, format, written, failure, text, table, wrapped, list } => {
+            let mismatch = Mismatch {
+                file: identity.read_set_entry(),
+                written,
+                text,
+                table: table.as_deref(),
+                wrapped: *wrapped,
+                list: list.as_deref(),
+            };
             contract_records(record, &mismatch, *format, failure)
         }
         _ => vec![record],
@@ -734,6 +949,8 @@ struct Mismatch<'a> {
     table: Option<&'a TabularSource>,
     /// The root was a scalar wrapped in a one-element array.
     wrapped: bool,
+    /// The rendered list the value was, whose rows place each path.
+    list: Option<&'a crate::markdown::lists::RenderedList>,
 }
 
 impl Mismatch<'_> {
@@ -763,8 +980,8 @@ fn contract_records(
         .located_failures()
         .into_iter()
         .map(|violation| {
-            let source = source_path(&violation.failure.path, mismatch.wrapped);
-            let place = locator.place(source, violation.actual == ActualKind::Missing);
+            let (source, exact) = located_path(&violation.failure.path, mismatch.wrapped, mismatch.list);
+            let place = locator.place(&source, exact && violation.actual == ActualKind::Missing);
             let detail = violation.failure.to_string();
             let detail = match violation.failure.reason {
                 FailureReason::NoOptionAccepts { .. } => cut_union_detail(&detail),
@@ -781,9 +998,21 @@ fn contract_records(
             } else {
                 violation.expected.to_string()
             };
-            // A wrapped scalar's pointers name the document, not the array.
-            let pointer =
-                if mismatch.wrapped { simplified_schema::coercion::json_pointer(source) } else { violation.pointer };
+            // A wrapped scalar's pointers name the document, not the array,
+            // and a rendered list's name the authored values in its source.
+            let pointer = if mismatch.wrapped || mismatch.list.is_some() {
+                simplified_schema::coercion::json_pointer(&source)
+            } else {
+                violation.pointer
+            };
+            let notes = match (mismatch.list, violation.failure.path.first()) {
+                (Some(list), Some(PathSegment::Index(row))) => list
+                    .rows()
+                    .get(*row)
+                    .map(|rendered| vec![format!("rendered from row {} of the list", rendered.ordinal() + 1)])
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
             let data_location = DataLocation {
                 file: mismatch.file.clone(),
                 pointer: Some(pointer),
@@ -796,6 +1025,7 @@ fn contract_records(
                 expected_type: Some(expected),
                 actual_type: Some(violation.actual.as_str().to_string()),
                 data_location: Some(data_location),
+                notes,
                 ..record.clone()
             };
             (place.order, diagnostic)
@@ -871,15 +1101,15 @@ impl<'a> ExpressionProjector<'a> {
                 (true, None, _) => return None,
                 (false, _, None) => {}
             }
-            let source = source_path(&segments, load.wrapped);
+            let (source, exact) = located_path(&segments, load.wrapped, load.list.as_deref());
             let locator = self
                 .locators
                 .entry(key.as_str())
                 .or_insert_with(|| SourceLocator::new(load.format, &load.text, load.table.as_ref()));
-            let place = locator.place(source, missing);
+            let place = locator.place(&source, exact && missing);
             Some(DataLocation {
                 file: load.identity.read_set_entry(),
-                pointer: Some(json_pointer(source)),
+                pointer: Some(json_pointer(&source)),
                 line: place.position.map(|(line, _)| line),
                 column: place.position.map(|(_, column)| column),
                 byte_offset: None,
@@ -910,6 +1140,22 @@ fn typed_segments(value: &serde_json::Value, pointer: &[String]) -> Option<Vec<s
         }
     }
     Some(segments)
+}
+
+/// The path in the parsed document of the value at `path` of the loaded
+/// value, and whether it names that value itself (so a missing one is
+/// positioned at its parent): a rendered list's rows are placed through
+/// their origins ([`rendered_source_path`]), every other value as
+/// [`source_path`] places it.
+fn located_path(
+    path: &[simplified_schema::coercion::PathSegment],
+    wrapped: bool,
+    list: Option<&crate::markdown::lists::RenderedList>,
+) -> (Vec<simplified_schema::coercion::PathSegment>, bool) {
+    match list {
+        Some(list) => rendered_source_path(list, path),
+        None => (source_path(path, wrapped).to_vec(), true),
+    }
 }
 
 /// The path in the parsed document of the value at `path` of the loaded
@@ -996,6 +1242,16 @@ fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
                 TransclusionError::ParseDirective { ctx, line, authored, .. } => {
                     parse_failure_source(ctx, *line, authored.as_ref(), &mut span)
                 }
+                // The section's key line when the document wrote the value;
+                // a supplier's value names the supplier's own position, or
+                // the container file alone.
+                TransclusionError::SectionShape { ctx, line, supplier, .. } => match supplier.as_ref().and_then(|s| s.at()) {
+                    Some((file, at)) => {
+                        span = Some(at.range());
+                        Some(DiagnosticSource::at(named(file), at.line(), at.column()))
+                    }
+                    None => parse_failure_source(ctx, *line, None, &mut span),
+                },
                 // The directive's line is in the current body, so only the
                 // file is authored.
                 TransclusionError::InvalidReference { ctx, .. }
@@ -1016,8 +1272,8 @@ fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
                 ConditionError::Parse { ctx, authored, .. } => {
                     (ComposeWarning::EXPRESSION_PARSE_FAILURE_CODE, condition_source(ctx, authored.as_ref(), &mut span))
                 }
-                ConditionError::Eval { ctx, authored, .. } => {
-                    (ComposeWarning::EXPRESSION_EVALUATION_FAILURE_CODE, condition_source(ctx, authored.as_ref(), &mut span))
+                ConditionError::Eval { ctx, authored, cause, .. } => {
+                    (evaluation_code(cause), condition_source(ctx, authored.as_ref(), &mut span))
                 }
             },
             // The parser counts lines in the current body: published only
@@ -1067,16 +1323,33 @@ fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
         },
         data_location: None,
         grants_needed: None,
+        detail: None,
         schema_default: None,
         related: Vec::new(),
         hint: None,
         notes: Vec::new(),
         trail: crate::findings::Trail::default(),
+        identity: Default::default(),
     };
+    // A failure's hint is its one remedy (`MarkdownError::remedy`), the
+    // same its status block shows.
     match error {
-        MarkdownError::Transclusion(inner) => with_missing_target(record, inner),
-        _ => record,
+        MarkdownError::Transclusion(inner) if matches!(inner.without_site(), TransclusionError::PendingSectionTarget { .. }) => {
+            Diagnostic { message: inner.without_site().to_string(), hint: Some(inner.remedy()), ..record }
+        }
+        MarkdownError::Transclusion(inner) => with_missing_target(Diagnostic { hint: Some(inner.remedy()), ..record }, inner),
+        _ => with_remedy(record, error.remedy()),
     }
+}
+
+/// `record` with `remedy`: a fix as its hint, a missing one as a note that
+/// says why.
+pub(crate) fn with_remedy(mut record: Diagnostic, remedy: crate::markdown::errors::Remedy) -> Diagnostic {
+    match remedy {
+        crate::markdown::errors::Remedy::Fix(text) => record.hint = Some(text),
+        crate::markdown::errors::Remedy::None(reason) => record.notes.push(reason.reason().to_string()),
+    }
+    record
 }
 
 /// `record`, of an inclusion whose target `error` proved missing, worded and
@@ -1091,12 +1364,19 @@ fn with_missing_target(record: Diagnostic, error: &TransclusionError) -> Diagnos
     let (Some(construct), Some(resolution)) = (missing.construct, missing.resolution.as_deref()) else {
         return record;
     };
+    // The record's hint is the failure's remedy, which this builder words.
     let mut memo = crate::findings::reference::ListingMemo::new();
     let Some(built) = crate::findings::reference::missing_target(&record.code, construct, resolution, &mut memo) else {
         return record;
     };
+    // A supplied section value has no place in the document: the message
+    // names who supplied it (the JSON source has no supplier field).
+    let message = match error.inclusion_site().and_then(|site| site.supplier()).or(missing.supplier.as_ref()) {
+        Some(supplier) => format!("{} (the value came from {})", built.message, supplier.noun()),
+        None => built.message,
+    };
     Diagnostic {
-        message: built.message,
+        message,
         reference_details: built.reference_details,
         hint: built.hint,
         notes: built.notes,
@@ -1107,8 +1387,8 @@ fn with_missing_target(record: Diagnostic, error: &TransclusionError) -> Diagnos
 /// The code of a transclusion failure, past any inclusion site.
 pub(crate) fn transclusion_code(error: &TransclusionError) -> &'static str {
     match error.without_site() {
-        TransclusionError::ParseDirective { .. } => DIRECTIVE_PARSE_CODE,
-        TransclusionError::ConditionEval { .. } => ComposeWarning::EXPRESSION_EVALUATION_FAILURE_CODE,
+        TransclusionError::ParseDirective { .. } | TransclusionError::SectionShape { .. } => DIRECTIVE_PARSE_CODE,
+        TransclusionError::ConditionEval { cause, .. } => evaluation_code(cause),
         TransclusionError::ConditionParse { .. } => ComposeWarning::EXPRESSION_PARSE_FAILURE_CODE,
         TransclusionError::InvalidReference { .. } | TransclusionError::FileReference(_) => REFERENCE_FAILURE_CODE,
         TransclusionError::Io(_) if error.resolution_failure() == Some(biscuit_file::ResolutionFailure::NoMatch) => {
@@ -1116,6 +1396,7 @@ pub(crate) fn transclusion_code(error: &TransclusionError) -> &'static str {
         }
         TransclusionError::Io(_) => INPUT_READ_CODE,
         TransclusionError::RemoteNeedsApproval { .. } => TRANSCLUSION_REMOTE_NEEDS_APPROVAL_CODE,
+        TransclusionError::PendingSectionTarget { .. } => PENDING_SECTION_TARGET_CODE,
         _ => TRANSCLUSION_FAILURE_CODE,
     }
 }
@@ -1162,12 +1443,15 @@ fn directive_source(
 fn reference_diagnostic(error: &ReferenceError, message: String) -> Diagnostic {
     let mut span = None;
     let source = reference_error_source(error, &mut span);
-    Diagnostic {
-        source,
-        span,
-        reference_details: reference_error_details(error),
-        ..unlocated(reference_error_code(error), Severity::Error, message)
-    }
+    with_remedy(
+        Diagnostic {
+            source,
+            span,
+            reference_details: reference_error_details(error),
+            ..unlocated(reference_error_code(error), Severity::Error, message)
+        },
+        error.remedy(),
+    )
 }
 
 /// The file that wrote a failed inclusion, at its authored position when it
@@ -1456,7 +1740,7 @@ fn proven_slot_span(
 fn shell_record(code: &str, error: &ShellExpansionError) -> Diagnostic {
     let mut span = None;
     let source = shell_source(error, &mut span);
-    Diagnostic { source, span, ..unlocated(code, Severity::Error, error.to_string()) }
+    with_remedy(Diagnostic { source, span, ..unlocated(code, Severity::Error, error.to_string()) }, error.remedy())
 }
 
 fn expression_code(cause: &ExpressionError) -> &'static str {
@@ -1468,6 +1752,19 @@ fn expression_code(cause: &ExpressionError) -> &'static str {
         ExpressionError::UnknownFunction { .. } => UNKNOWN_FUNCTION_CODE,
         ExpressionError::InvalidCallback { .. } => simplified_schema::expression::parser::INVALID_CALLBACK_CODE,
         ExpressionError::InvalidSpreadOperand { .. } => super::expression::INVALID_SPREAD_OPERAND_CODE,
+        // A list declaration's slot whose read the gate refused, met outside
+        // any slot's own evaluation: the slot's refusal code.
+        ExpressionError::SlotReadRefused { refusal, .. } => crate::markdown::schemas::slots::host::refusal_code(refusal),
+        _ => evaluation_code(cause),
+    }
+}
+
+/// The code of a failed evaluation: the generic evaluation failure, except a
+/// `current` read naming no member, which has the code the editor reports
+/// for it so an author can tell it apart.
+fn evaluation_code(cause: &ExpressionError) -> &'static str {
+    match cause.without_callbacks() {
+        ExpressionError::ReservedRootPathUnknown { .. } => super::expression::UNKNOWN_CURRENT_MEMBER_CODE,
         _ => ComposeWarning::EXPRESSION_EVALUATION_FAILURE_CODE,
     }
 }
@@ -1651,10 +1948,12 @@ fn unlocated(code: &str, severity: Severity, message: String) -> Diagnostic {
         reference_details: None,
         data_location: None,
         grants_needed: None,
+        detail: None,
         schema_default: None,
         related: Vec::new(),
         hint: None,
         notes: Vec::new(),
         trail: crate::findings::Trail::default(),
+        identity: Default::default(),
     }
 }

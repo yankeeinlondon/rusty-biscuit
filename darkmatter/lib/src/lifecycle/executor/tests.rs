@@ -95,11 +95,16 @@ struct FakeHost {
     editor: Option<FakeEditor>,
     side_effects_attempted: std::cell::Cell<usize>,
     interrupted: bool,
+    /// The registry's catalog extends `current`.
+    extends_current: bool,
 }
 
 impl LifecycleHost for FakeHost {
     fn registry(&self) -> &crate::lifecycle::registry::EventRegistry {
-        crate::lifecycle::registry::tests::agent_host()
+        match self.extends_current {
+            true => crate::lifecycle::registry::tests::agent_host_extending_current(),
+            false => crate::lifecycle::registry::tests::agent_host(),
+        }
     }
     fn bindings(&self) -> (Arc<BindingView>, HashMap<String, RuntimeBinding<'static>>) {
         (Arc::new(BindingView::baseline()), HashMap::new())
@@ -1537,4 +1542,33 @@ fn an_environment_expanded_absolute_target_is_judged_as_that_absolute_path() {
     assert_eq!(std::fs::read_to_string(workspace.ws.join("specs/env/a.md")).unwrap(), "inside");
     assert!(!workspace.ws.join("prompts/specs").exists(), "never joined beside the document");
     assert!(!workspace.outside.join("env").exists(), "no parent was created outside");
+}
+
+/// An event's `current` admits the members its registry's catalog adds,
+/// answered by the invocation's provider; a registry without that catalog
+/// refuses the read as an unknown path.
+#[test]
+fn an_event_reads_current_extension_members_through_its_registry_catalog() {
+    use crate::markdown::compose::context::current::test_support::{ScriptedRefresh, authority};
+
+    let provider = ScriptedRefresh::new([("claudine_pid", json!(4242)), ("agent_pid", Value::Null)]);
+    let document = json!({ "success": [{ "info": "pid={{ current.claudine_pid }} child={{ current.agent_pid == null }}" }] });
+    let fm = SharedFrontmatter::default();
+
+    let mut fixture = Fixture::new();
+    fixture.host.extends_current = true;
+    let inputs = StackInputs { current: Some(authority(&provider).memoized()), ..fixture.inputs(LifecycleSignal::Success, &fm) };
+    let outcome = StackExecutor::with_services(inputs, &fixture.effects, &NoCodes).execute_event(&parse(document.clone()));
+    assert_eq!(outcome, LifecycleEventOutcome::default());
+    assert_eq!(fixture.effects.lines(), ["info pid=4242 child=true"]);
+    let mut calls = provider.calls();
+    calls.sort();
+    assert_eq!(calls, ["agent_pid", "claudine_pid"], "each member observed once, by the provider");
+
+    let fixture = Fixture::new();
+    let inputs = StackInputs { current: Some(authority(&provider).memoized()), ..fixture.inputs(LifecycleSignal::Success, &fm) };
+    let outcome = StackExecutor::with_services(inputs, &fixture.effects, &NoCodes).execute_event(&parse(document));
+    let error = outcome.evaluation_error.expect("an unknown member under a registry that does not extend `current`");
+    assert!(error.msg.contains("is not a member of the reserved `current` root"), "{}", error.msg);
+    assert!(fixture.effects.lines().is_empty());
 }

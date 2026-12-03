@@ -8,7 +8,8 @@ use biscuit_terminal::terminal::Terminal;
 use super::diagnostics;
 use super::types::CollectionKind;
 use crate::markdown::compose::expression::ExpressionError;
-use crate::markdown::compose::expression::iteration::{IterationError, IterationPath};
+use crate::markdown::compose::expression::iteration::{IterationError, IterationLimitKind, IterationPath};
+use crate::markdown::errors::Remedy;
 use crate::markdown::types::{MarkdownError, SourceRef};
 
 /// Where a collection failure happened: the authored location and, for a
@@ -156,8 +157,13 @@ impl CollectionError {
             Self::InvalidCallback { .. } => diagnostics::INVALID_CALLBACK_CODE,
             Self::PatternMismatch { .. } => diagnostics::PATTERN_MISMATCH_CODE,
             Self::InvalidSortKey { .. } => diagnostics::INVALID_SORT_KEY_CODE,
+            // A cause with its own registered identity keeps it; the
+            // collection entry stays in the failure's iteration trail.
             Self::CallbackFailed { cause, .. } => match cause.without_callbacks() {
                 ExpressionError::IterationLimit(error) => error.kind.code(),
+                ExpressionError::ReservedRootPathUnknown { .. } => {
+                    crate::markdown::compose::expression::UNKNOWN_CURRENT_MEMBER_CODE
+                }
                 _ => diagnostics::CALLBACK_FAILED_CODE,
             },
             Self::Budget { error, .. } => error.kind.code(),
@@ -219,6 +225,45 @@ impl CollectionError {
     }
 }
 
+impl CollectionError {
+    /// The one next step for this failure: what its status block shows as
+    /// its hint and its record carries as `hint`.
+    pub fn remedy(&self) -> Remedy {
+        let text = match self {
+            Self::Malformed { .. } => "correct the opener or closer the message names: each `::map` closes with \
+                 `::end-map` and each `::filter` with `::end-filter`, and options follow the optional quoted function"
+                .to_string(),
+            Self::UntypedSource { reference, .. } => format!(
+                "declare `{reference}` in the document's `$schema` as an array, tuple, or object type"
+            ),
+            Self::InvalidSource { kind, .. } => {
+                format!("give `::{}` a source that is an array, tuple, or object", kind.opener())
+            }
+            Self::InvalidCallback { .. } => "write the function as one quoted `\"<pattern> => <expression>\"` whose \
+                 parameters do not reuse a protected name"
+                .to_string(),
+            Self::PatternMismatch { .. } => "destructure only the fields the item type declares, or bind the whole \
+                 item to one name such as `i`"
+                .to_string(),
+            Self::InvalidSortKey { .. } => "sort by a key every item holds as a string or a number".to_string(),
+            Self::CallbackFailed { cause, .. } => match cause.without_callbacks() {
+                ExpressionError::IterationLimit(error) => budget_remedy(error).to_string(),
+                _ => crate::markdown::errors::blocks::interpolation_remedy(cause),
+            },
+            Self::Budget { error, .. } => budget_remedy(error).to_string(),
+        };
+        Remedy::Fix(text)
+    }
+}
+
+/// The remedy of an exhausted request allowance.
+fn budget_remedy(error: &IterationError) -> &'static str {
+    match error.kind {
+        IterationLimitKind::Visits => "visit fewer items, or raise the allowance with `--max-iteration-visits`",
+        IterationLimitKind::ExpansionBytes => "expand less content, or raise the allowance with `--max-expansion-bytes`",
+    }
+}
+
 impl BlockError for CollectionError {
     fn status_block(&self, _term: &Terminal) -> StatusBlock {
         let path = self.iteration_path();
@@ -227,9 +272,11 @@ impl BlockError for CollectionError {
         } else {
             format!("{self}\nat {path}")
         };
-        StatusBlock::new(StatusState::Error)
-            .error_header(ErrorHeader::new("CollectionError", self.code()))
-            .body(body)
+        self.remedy().apply(
+            StatusBlock::new(StatusState::Error)
+                .error_header(ErrorHeader::new("CollectionError", self.code()))
+                .body(body),
+        )
     }
 }
 
@@ -265,7 +312,12 @@ impl std::error::Error for IterationFailure {
 }
 
 impl BlockError for IterationFailure {
+    // The failure's own block keeps its remedy; the copy it ran in is context.
     fn status_block(&self, term: &Terminal) -> StatusBlock {
-        self.error.status_block(term).hint(format!("Iteration path: {}", self.iteration_path))
+        use biscuit_terminal::components::prose::Prose;
+        self.error.status_block(term).append_body_line(Prose::new(format!(
+            "<dim>Iteration path:</dim> {}",
+            Prose::escape_text(&self.iteration_path.to_string())
+        )))
     }
 }

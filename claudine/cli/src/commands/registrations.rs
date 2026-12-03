@@ -1,7 +1,9 @@
 //! The hidden `claudine registrations` command: lists, prints, or publishes
-//! the Darkmatter host registration compiled into this binary
-//! ([`RegistrationInventory::claudine`]). Maintainers' guide:
-//! `claudine/docs/cli/registrations.md`.
+//! the format 4 Darkmatter host registration compiled into this binary
+//! ([`RegistrationInventory::claudine_lists`]), whose `kind: sequence`
+//! definition declares list metadata. `publish` installs format 4 whatever
+//! is installed; setup and `claudine doctor --fix` keep the installed format.
+//! Maintainers' guide: `claudine/docs/cli/registrations.md`.
 //!
 //! `main.rs` dispatches it before Darkmatter's configuration is read and
 //! before first-run setup, so it works without a Claudine configuration.
@@ -58,7 +60,7 @@ impl<'a> FileView<'a> {
 /// Runs the command; every refusal is an error, so the exit status is
 /// nonzero and stdout stays empty.
 pub fn run(args: &RegistrationsArgs) -> Result<()> {
-    let inventory = RegistrationInventory::claudine();
+    let inventory = RegistrationInventory::claudine_lists();
     match args.target.as_deref() {
         None => print_json(&listing(inventory)),
         Some(PUBLISH) => {
@@ -107,7 +109,7 @@ mod tests {
 
     #[test]
     fn the_publish_token_is_not_a_published_path() {
-        assert!(RegistrationInventory::claudine().file(PUBLISH).is_none());
+        assert!(RegistrationInventory::claudine_lists().file(PUBLISH).is_none());
     }
 
     #[test]

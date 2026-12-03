@@ -1202,7 +1202,8 @@ decisions-for-review:
       Phase 4: `dm.compose.empty_body` is emitted by Claudine's preview (with the cause from
       `ComposeReport.excluded_blocks`) and by the canonical preparer's `ComposedBodyEmpty { cause }`; `md compose` does
       not yet emit it, which is Phase 6 "Combine Document Checks". Only top-level excluded blocks are recorded
-      (children's are not merged) and the cause claims nothing it did not observe. `composition.no_executable`
+      (children's are not merged). At Phase 4, the classifier treated any recorded exclusion as the cause of the whole
+      empty result, even when another block ran and produced no text. See the review 22 and 23 corrections. `composition.no_executable`
       suppresses the empty-body finding structurally: the no-executable error path returns before any preview. Redo in
       Phase 6 if `md` needs the finding.
     - |-
@@ -1227,8 +1228,9 @@ decisions-for-review:
       Phase 4: a nested prompt task's `with:` now reaches its preview as the real walk evaluates it:
       `Loader::record_prompt_reference` notes the evaluated values and late keys on the open `CheckedTask`
       (`with_evaluated`, `with_late`), and the preview passes them as data beneath the caller's setters (the task-turn
-      precedence). A task with late `with:` keys skips the input check and preview as before; a body task's `with:` is
-      split by whether it holds `{{`. A prompt whose owner misses an input (`inventory.prompts` with a `missing` owner)
+      precedence). At Phase 4, a task with late `with:` keys skipped the input check and preview, and the dry run
+      classified a body task's `with:` by whether it held `{{`. Body preparation now uses the document and caller
+      inputs, as the live body step does. A prompt whose owner misses an input (`inventory.prompts` with a `missing` owner)
       is held: `inputs` and `preview` are not checked, instead of repeating the owner's missing input. Alternative:
       evaluate `with:` again in the CLI, which would be a second evaluator. Redo if body tasks' `with:` should be
       evaluated by the walk too.
@@ -1273,11 +1275,10 @@ decisions-for-review:
       `--dry-run-shell` tests, three header-table tests, the dry-run approval-prompt PTY test, the dry-run perf report
       test, and the 8-test L2 metadata-capture file. `--perf` is accepted and does nothing under `--dry-run`.
     - |-
-      Phase 5: found and left: a directly invoked YAML sequence with a document-level `prompt:` breaks on its second
-      real-run step, because inline write-back writes Markdown frontmatter into the `.yaml` file ("YAML containing more
-      than one document is not supported"). This is real-run write-back, outside the dry-run switch; the dry run now
-      previews such a sequence correctly. Three `sequence_sources_cli` tests were restructured to task prompts around
-      it.
+      Phase 5: a directly invoked YAML sequence with a document-level `prompt:` broke on its second real-run step
+      when inline completion wrote Markdown frontmatter into the `.yaml` file. Three `sequence_sources_cli` tests
+      used task prompts to avoid the write-back defect. The first review's repair restored YAML write-back and added
+      two-step cases. The 2026-11-28 review 7 correction records the verification.
     - |-
       Phase 6: Claudine and the `md compose` and `md render` document envelopes publish every non-empty
       `trail` in order, including trails with only inclusion or iteration frames. The legacy projection
@@ -1332,8 +1333,9 @@ decisions-for-review:
     - |-
       Phase 6: canonical prompt preparation in a dry run does not expand shell aliases:
       `ComposeOptions::with_passive_session` installs a passive alias record that starts no login shell and reads
-      every name as not an alias, so the built-in blacklist judges the authored commands on that route. Sequence
-      source expressions and templates use a separate lookup that can still start a shell. Found on Windows, where alias lookup started PowerShell during a
+      every name as not an alias, so the built-in blacklist judges the authored commands on that route. At the Phase 6
+      checkpoint, sequence source expressions and templates used a separate lookup that could still start a shell.
+      The current passive check covers those routes too. Found on Windows, where alias lookup started PowerShell during a
       `claudine --dry-run` and wrote its profile cache into the fixture home (`dry_run_check::a_dry_run_writes_nothing_anywhere`,
       `a_preview_leaves_what_needs_an_effect_as_written_and_marks_it`). The dry-run docs already promised no login-shell
       probe. Alternative: resolve aliases from a static profile read, which would keep blacklist parity for aliased
@@ -1346,9 +1348,10 @@ decisions-for-review:
       lifecycle read, because the first row is not always it (the "first row differs" baseline). Alternative: always
       wrap and show every row.
     - |-
-      Phase 7: the advisory pass before task one runs the passive check with `Purpose::Advisory`: the walk and schema-
-      key checks only, never selection, inputs, or preview, so no advisory depends on a collected answer and nothing is
-      rechecked after collection. It prints only on the first attempt (not on a retry) and not under `--silent`.
+      Phase 7: the advisory pass before task one runs the passive check with `Purpose::Advisory`. It walks the task graph,
+      checks schema keys and reports step-data warnings. Provider selection, input checks and previews are skipped, so
+      the advisories are independent of collected answers and need no recheck after collection. The first attempt prints
+      them when `--silent` is absent.
       Alternative: rerun the full check after input collection, which repeats work the real preflight just did and can
       disagree with it.
     - |-
@@ -1407,10 +1410,9 @@ decisions-for-review:
       `detail`, which helps `when:` handlers but changes what existing handlers match. The sequence hints are
       capitalized sentences while the dry run's own hints are lowercase.
     - |-
-      Phase 8: an unknown key in a `kind: task` file is still two rows in a dry run: the schema's unknown-key row
-      and the parser's `SequenceUnknownTaskField` row (now with the near-miss hint). They come from different
-      layers. Alternative: drop the parser's row when the schema check already reported that key at the same site,
-      as was done for `agent: []`.
+      Phase 8 originally reported an unknown key in a `kind: task` file twice. The dry run now reports one
+      located schema row per unknown key. The schema supplies its suggestion, and the report omits the parser's
+      separate row for the same occurrence.
     - |-
       Phase 8: the dry-run preview now reports the preparation's warnings (a `::file` target that does not parse or
       cannot be read, which the real run tolerates with a `_Could not transclude_` notice and a printed warning).
@@ -2139,9 +2141,11 @@ Rule 16 sweep owns it); the baselines pin it so that change is visible, not acci
 
 The recovering walk is the real preflight `Loader` in a check mode, not a second parser:
 `sequence/preflight/check.rs::check_sequence_tree` builds the root plan the way `resolve_sequence_plan_with` does,
-runs input discovery, then `Loader::walk_plan` with `Loader::check = Some(CheckState)`. A real run never sets
-`check`, so every fail-fast entry point and its error order are unchanged (the library's 1001 sequence, preflight,
-normalize, formal, and declaration tests pass unchanged, and the five baselines above still pass).
+runs input discovery, then `Loader::walk_plan` with `Loader::check = Some(CheckState)`. The live walk leaves
+`check` unset. At this phase the 1,001 library cases and five live baselines passed with their existing failure
+order. Review 12 found a change in the order of competing parallel write-back conflicts after the later mode repair.
+Its repair restored the earlier group's priority for valid prompt registrations. Before the review 13 repair,
+input discovery could also give that priority to a target named only inside a rejected graph node.
 
 - `normalize.rs`: `normalize_plan_at` is split into per-item `parse_item` and `assemble_plan`;
   `normalize_plan_recovering_at` returns a `RecoveredPlan { plan, ordinals, failures }` in which an unreadable item
@@ -2172,21 +2176,26 @@ normalize, formal, and declaration tests pass unchanged, and the five baselines 
 `check_step`, `load_prompt`, and the root-only `check_schema_keys` are gone from `mod.rs`). It calls
 `check_sequence_tree` and registers one subject per `CheckedTask` in authored order, with a `group`/`sequence` host
 frame per enclosing task in its trail and a label that names the enclosing tasks (`first → inner`), so each
-occurrence of a file referenced twice reads apart. Finding codes and messages are unchanged (the fleet snapshots
-pass unchanged). A reference finding is located at the reference only when the task's own file wrote it (a missing
-prompt inside a `task:` file is not located at the referencing site).
+occurrence of a file referenced twice reads apart. Finding codes and messages were unchanged at the rehost (the
+fleet snapshots passed unchanged). A reference finding uses the proven location of the value that supplied the
+reference, including a field inside a `kind: task` file. Its trail retains the task occurrence that reached that
+field. See the review 21 correction.
 
-- Schema checks moved onto the walk: every file in `SequenceCheck::files` is judged against its kind's definition
-  (Phase 2 checkpoint item 1). Typed values are judged by the passive value preparation below (item 2).
+- The schema-key pass uses the observed files in `SequenceCheck::files`, including successfully resolved
+  whole-document root list references. It judges registered YAML kinds, Markdown sequence documents, and formal
+  JSON and JSON5 sources. Markdown frontmatter reached as a standalone task, group, or catalog uses its shipped
+  role schema. A catalog reference publishes the findings for the selected group and its reached legs. The passive
+  value preparation below checks typed values (item 2).
 - Inputs: `prompt_inputs` prepares each prompt task's document values (`prepare_sequence_document_values`) under the
   setters and the task's `with:`; a value from a frontmatter `$( … )` or a `with:` `{{ … }}` leaves inputs not
   checked. Owner inputs (root, root reference, nested owners) come from the walk's inventory. Each missing value is
   one `composition.missing_properties` row under its task, graded once the whole cohort is known
   (`missing_input_severity`: warning only when the run could prompt and every missing shape is promptable). A task
   with a missing input now previews its available content and marks reads of the missing value.
-- `not checked` remains only for a command-backed list (root `$( … )`), a value known at launch (a command-backed
-  or `{{ }}` input), a check blocked by another finding (provider and inputs after an unreadable prompt), and the
-  `shell:`/`side_effect:` tasks a dry run never runs.
+- The report describes a command-backed list (root `$( … )`) and a value known only at launch as unchecked.
+  An unreadable prompt has linked provider and input rows, including through a `task:` file. An unreadable
+  container has a linked task-list row. Direct and referenced `shell:` and `side_effect:` tasks have a
+  skipped-work row. See the review 21 correction.
 
 ### Measure Coverage
 
@@ -2208,7 +2217,7 @@ Behavior → test map (L1 unless noted):
 | Loaders: YAML duplicate / trailing garbage / two documents, `.json` duplicate, JSON5 garbage, JSONL duplicate after a blank line (line 3 kept), NDJSON garbage, Markdown duplicate frontmatter, `.yml`; unreadable vs. failed-to-parse | `check_tree_tests::a_document_that_fails_to_parse_fails_only_its_referencing_task` |
 | JSON5 comments and trailing commas; explicit YAML null at a referenced root | `check_tree_tests::loader_controls_read_their_admitted_syntax` |
 | Spawned CLI per loader family: located cause, control still previewed, no command run | `dry_run_check::a_document_that_fails_to_parse_fails_only_its_task` |
-| Root refusals before the list is read (removed reads with a command-backed list; reported once) | `check_tree_tests::root_refusals_are_made_before_the_list_is_read`, `dry_run_check::a_setter_naming_a_declaration_is_a_finding` |
+| Root refusals before the list is read (library coverage for a command-backed list; CLI coverage for a readable list). The CLI now uses the same authored-root checks before judging an invalid list. | `check_tree_tests::root_refusals_are_made_before_the_list_is_read`, `dry_run_check::a_setter_naming_a_declaration_is_a_finding`, and the dated review 9 correction below |
 | Referenced prompt lifecycle literals refused at the task; `compose` root lifecycle and literals | `check_tree_tests::a_prompts_nested_lifecycle_literal_is_refused_at_its_task`, `dry_run_check::a_nested_lifecycle_literal_is_a_finding`, `dry_run_check::compose_reports_a_renamed_lifecycle_event` |
 | Missing input cohort grading; property paths | `document_check::tests::a_missing_input_warns_only_when_the_whole_cohort_can_be_collected`, `…::property_segments_follow_keys_and_indexes` (unit) |
 | Real runs keep failing fast with the same facets | `sequence_preflight_baselines::*` |
@@ -2324,8 +2333,9 @@ kind (c) failures.
 - `EmptyBodyCause::ExcludedBlocks { blocks }` with `ExcludedBlock { line, condition }`, recorded
   from page-block evaluation into `ComposeReport.excluded_blocks` (top-level, proven false only);
   `EmptyBodyCause::classify_composed`. Claudine's `ComposedBodyEmpty` carries `cause` from both
-  `prepare.rs` sites; `render/provider.rs` explains it from the cause, and the guessed "every block
-  was stripped" text is gone.
+  `prepare.rs` sites. `render/provider.rs` explains the selected cause. At Phase 4 the selected cause could still
+  overstate the evidence when some content was excluded and other content rendered empty. The review 22 repair
+  requires evidence that the excluded blocks account for the whole body and checks for other section contributions.
 - Tests: `claudine/lib/src/composition/error/tests.rs`
   (`composed_body_empty_names_each_excluded_block_and_claims_nothing_else`),
   `prepare/tests.rs` (whitespace and excluded-block causes), and the CLI
@@ -2538,10 +2548,9 @@ has no fixture: no input reaches it on purpose.
 
 ### Found, not fixed here
 
-- Real-run defect: a directly invoked YAML sequence with a document-level `prompt:` writes Markdown
-  frontmatter (`---\nhash: …`) into the `.yaml` file after step 1, and step 2 fails with "YAML
-  containing more than one document is not supported". Inline write-back of a YAML document is
-  outside this phase's scope (the dry run now previews it correctly).
+- At Phase 5, inline completion wrote Markdown frontmatter into a directly invoked `.yaml` sequence
+  with a document-level `prompt:`. The second step failed to parse the file. The first review's
+  repair restored YAML write-back. The 2026-11-28 review 7 correction records the verification.
 - `push_error` gives Claudine's code only to an error whose outermost type Claudine knows; a
   `CompositionError::WithFrontmatter` wrapper gets the code but no `failure` class.
 - The real-run model warning loses underscores in a model name (pre-existing rendering, not the
@@ -2736,10 +2745,9 @@ directory was OOM-killed.)
 - `output/error_walker.rs::try_render_block_report` finds a `CheckFailed` in the chain and prints
   `document_check::render_preflight_report` once, in place of the block: a heading with counts, the grouped
   findings, and `The run stopped at: <cause>`.
-- Advisories: on the first attempt whose preflight passes, `preflight_advisories` (`Purpose::Advisory`: the walk and
-  the schema-key checks only; `check_selection`, `prompt_inputs`, `owner_inputs`, and `preview` return early) prints
-  its warnings once, before task one, unless `--silent`. Because selection and inputs are skipped, no advisory depends
-  on an answer the run collected; that is how "recheck only answer-dependent findings after collection" is met.
+- On the first attempt whose preflight passes, `preflight_advisories` walks the graph and prints its schema-key and
+  step-data warnings before task one when `--silent` is absent. Provider selection, input checking and preview return
+  early, so these advisories are independent of any answer the run collected.
 - Found while pinning the inputs case: the passive check reported a root's missing input twice, once as the input and
   once from previewing the root's own body task without it (`"topic" is a required property`). The first repair
   keeps one missing-input finding, checks selection, and previews available content with missing reads marked.
@@ -3075,3 +3083,264 @@ probe composed a root that included a child with a broken hyperlink. `md compose
 reported the hyperlink with both an inclusion-only `trail` and `included_via`.
 `md validate refs root.md --output json` reported it with `included_via` alone. The Darkmatter Level 1
 reference baseline tests passed. The entries now distinguish the document envelopes and the legacy projection.
+
+### 2026-11-28 review 7 correction
+
+Two Phase 5 entries described YAML inline write-back corruption in the present tense. That was the
+Phase 5 behavior. A directly invoked YAML sequence with an inline `prompt:` now preserves one YAML
+document through both steps. The Claudine Level 1 run passed
+`a_yaml_body_step_edit_is_kept_and_the_source_stays_yaml` and
+`a_yaml_body_step_rereads_the_edited_source_for_the_next_step`. The first test parses the written YAML and
+checks the second edit and completion metadata. The second confirms two provider launches and exit 0.
+[CLI tests](claudine/cli/tests/l1/sequence_inline_source_format.rs#L107)
+
+### 2026-11-28 review 8 correction
+
+The Phase 3 coverage table implied that the CLI applies the root checks before judging the list in every case. The shared library checked the root first. Before the review 8 repair, the CLI returned before calling that check when the authored `sequence:` was a null, scalar of the wrong type, or mapping. Paired runs of the Linux CLI on Markdown and YAML roots with `sequence: null` and `start: 5` gave only the list-shape error and a task deferral in dry run. The live run refused the lifecycle item before reading the task list. Replacing the null with a one-task list restored the lifecycle finding in dry run.
+
+### 2026-11-28 review 9 correction
+
+The Phase 3 coverage table and the review 8 correction described the CLI's wrong-shape shortcut as current.
+The CLI now retains the root's independent authored lifecycle and placement checks beside a wrong-type list.
+The Claudine Level 1 cases `malformed_root_list_keeps_root_lifecycle_and_links_task_deferral`,
+`yaml_bare_null_list`, and the Markdown and YAML wrong-type cases passed in
+`dry_run_root_independent`. They verify the authored positions and the link from the task deferral to the list
+refusal. Before the review 9 repair, direct JSON probes showed that the separate root inclusion walk
+required a readable list. The repair removed that prerequisite for the invocation document.
+
+### 2026-11-28 review 10 correction
+
+The review 9 note used present tense for the readable-list prerequisite. The invocation’s reference
+walk now reports a missing local inclusion beside an unavailable list. Review 10 ran the built
+Claudine CLI with a Markdown root, `sequence: null`, and a local `::file` or `prologue:` reference.
+Each missing target added one located reference error alongside the list-shape error. Creating the
+target cleared only the reference error. The existing CLI fixture pairs also passed for the other
+authored inclusion forms, YAML sections, and absent, invalid, command-backed and deferred lists.
+
+### 2026-11-28 review 11 correction
+
+The Phase 4 decision described the dry run's old classification of body-task `with:` values as
+current behavior. The dry run now prepares the body with the same document values and caller
+setters as the live run. The Level 1 cases for a root body step from a referenced list and a
+nested body step both passed. Each sets a different `topic` in the row's `with:` and verifies
+that the dry preview and the fake provider both receive the document's `topic`.
+[Paired body source tests](claudine/cli/tests/l1/dry_run_body_source.rs#L278)
+
+### 2026-11-28 review 12 correction
+
+The Phase 3 graph entry described every live fail-fast boundary's error order as unchanged. Its original
+baselines still passed. Before the review 12 repair, the mode change could delay a group's conflict until the
+walk registered a matching prompt. In a two-group fixture, the review 12 build and the pre-feature CLI both
+exited 1 with zero provider launches. A root `finalize` action recorded the first target in the pre-feature CLI
+and the second target in the review 12 build. Moving the explicit registration before the first group restored
+the first target in that build. Its passive JSON report showed both conflicts in authored order.
+
+### 2026-11-28 review 13 corrections
+
+- The Phase 8 decision still described duplicate unknown-key rows as current. Direct
+  `claudine sequence --dry-run --json` runs on a referenced `kind: task` file gave one
+  `dm.schema.unknown_key` row at line 3 for `whem` and one for `zzzzzz`. The first
+  suggested `when`. Using `when` produced no unknown-key row.
+- The review 12 correction now dates the old ordering observation to the pre-repair
+  implementation. In review 13, live `finalize` recorded `child.md` and zero provider
+  launches with the valid registration before, between, or after the two groups. All
+  three dry JSON runs showed both rows in authored order. The review records the separate
+  failure in which a rejected node was the only apparent registration.
+
+### 2026-11-28 review 14 correction
+
+The Phase 3 graph entry described the rejected-registration behavior as current. In the rebuilt
+Claudine CLI, the first group has two implicit body writers for `child.md`, followed by a group with
+the only explicit `child.md` registration, then a group with a separate conflict for `second.md`.
+With `max_parallel: 0` on the middle group, dry-run JSON reported the capacity refusal and only
+the `second.md` collision. The live `finalize` recorded the capacity refusal and zero provider launches.
+Changing the cap to `1` established both collisions in the report and selected `child.md` live.
+The public preflight graph tests confirmed the same eligibility rule.
+
+### 2026-11-28 review 15 correction
+
+Two Phase 7 entries described the successful-preflight advisory pass as checking schema keys only. It also
+reports step-data advisories. A Linux CLI run of a sequence with a valid referenced prompt task and
+`agent: goose` and `model: local-model` on the referencing step printed both advisories and exited 0
+after one fake-provider launch. The Level 1 advisory baseline passed and verifies the warning appears before
+the first task. [Advisory baseline](claudine/cli/tests/l1/sequence_preflight_baselines.rs#L303)
+
+### 2026-11-28 review 16 correction
+
+The Rehost Document Check entry said each walked file was judged against its kind. Before the review 16
+repair, the schema-key pass covered YAML and Markdown that the walk registered. A successful whole-document
+root list reference could skip registration, and the key pass had no formal JSON or JSON5 path. Review 16 ran
+the Linux CLI on the same prompt step with `wth: {}` inline, in a YAML file referenced by the invocation's `sequence:`,
+and in that file referenced by a nested task. The inline and nested cases warned and exited 2.
+The root reference previewed the task and exited 0. A nested JSON or JSON5 copy also exited 0.
+[Review 16 reproduction](./review-16.md#r16-f1--sequence-key-findings-change-with-the-source-route)
+
+### 2026-11-29 review 17 correction
+
+The Rehost Document Check entry still described the missing successful root observation and missing JSON-family
+key checks as current. The rebuilt Linux CLI now reports the same authored `wth:` warning for an inline sequence,
+a whole YAML or JSON5 list referenced by the root, and a formal JSON or JSON5 list reached by a nested task.
+These dry runs exited 2. The independent `-> rows` control selected a clean list and exited 0. At review 17,
+referenced Markdown task, group, and catalog documents still missed the shared closed-key verdict. A block-style
+Markdown task with `whem:` and `wth:` reported only the first key, while the equivalent YAML reported both in one
+schema finding. The corrected Markdown task ran successfully through a local fake provider. A referenced Markdown
+group with only `max_paralel: 2` exited 0 in dry run. Its YAML equivalent gave the shared unknown-key finding and exited 2.
+[Review 17 reproduction](./review-17.md#r17-f1--referenced-markdown-task-and-group-documents-lose-shared-key-findings)
+
+### 2026-11-29 review 18 correction
+
+Rehost Document Check still said referenced Markdown tasks, groups, and catalogs used the parser fallback for
+closed-key diagnostics. The shipped CLI now reports both task typos in one schema finding and reports a Markdown
+group's capacity typo alongside the removed `execution:` key. A Markdown catalog check reports those findings for
+the selected group and its legs. The independent `claudine sequence root.md --goose --dry-run --json` probes verified
+the authored key positions and the unselected-entry control. The DMLS client tests passed for the same three
+Markdown roles and their YAML equivalents. [Review 18 verification](./review-18.md#previous-finding-verification)
+
+### 2026-11-29 review 20 corrections
+
+- The Phase 6 note used present tense for the separate sequence expression lookup that could start a shell. The
+  current CLI defers the effectful call. I reran the Level 1 source-effect cases for the root expression, the
+  selected row's name template, and formal step templates. Each asserts that its fake shell was never started.
+  [Source-effect cases](claudine/cli/tests/l1/dry_run_source_effects.rs)
+- At the time of review 20, Rehost Document Check described unreadable prompts and skipped shell or side-effect
+  tasks without distinguishing their routes. A missing prompt written directly on the step added two linked
+  unchecked rows. Moving it to a `kind: task` file kept the located error and dropped both rows. Moving a shell
+  or side-effect step to that file also dropped its skipped-work row. The live missing-prompt case still stopped
+  before any launch. [Review 20 reproduction](./review-20.md#r20-f1--sequence-reports-omit-work-that-could-not-run)
+
+### 2026-11-29 review 21 correction
+
+Rehost Document Check still said that some task-file and unreadable-container routes omit skipped-work status.
+The current CLI reports that status. A dry run of a `task:` file that references a group with a missing prompt
+emitted linked provider and input rows at the failed child and previewed all three healthy occurrences.
+Changing the missing reference to the existing prompt cleared the error and both linked rows. The Level 1
+unreadable-container and referenced shell and side-effect cases check their own status rows and launch markers.
+The same section also tied the reference position to the task's own file. A selected JSON group whose leg uses a
+standalone task file now points to that file's `prompt` value at `work.yaml:2:9`. The JSON trail also keeps the
+outer selected row and its `task:` field. Editing the standalone prompt reference cleared the finding.
+[Review 21 verification](./review-21.md#previous-finding-verification)
+
+### 2026-11-29 review 22 correction
+
+The Phase 4 record said the empty-body cause made only claims established by composition. At review 22,
+an empty result with one false block and one true block containing an empty interpolation said every
+block was excluded. I ran the same content through Claudine's chained and inline commands, a live
+group inside a referenced sequence, and `md compose` on both its ordinary and reference-stop paths.
+Removing the false block returned the generic rendered-empty cause. Giving the true block visible
+text removed the empty-body finding even with the other block still excluded. The complete
+exclusion explanation remained correct when the false block was the entire body.
+[Review 22 reproduction](./review-22.md#r22-f1--empty-prompt-diagnostics-attribute-mixed-content-to-excluded-blocks)
+
+### 2026-11-29 review 23 correction
+
+The Phase 4 summary and review 22 correction described the mixed-content diagnosis in the present tense.
+In the current Linux binaries, the false block plus an enabled blank interpolation reports rendered empty
+in Claudine's chained composition, inline composition and a group leg, and in Darkmatter's ordinary,
+lifecycle and prospective reports. Keeping only the false block recovers the precise condition and its
+authored position. Giving the enabled block visible text clears the finding. Review 23 records a separate
+problem with the suggested edit when a section supplies the only authored prompt content.
+[Review 23 verification](./review-23.md#previous-finding-verification)
+
+### 2026-11-29 structural fix: post-initialize state
+
+Checks after `initialize` now read one post-initialize state, formed once, on every route.
+
+- **Darkmatter `md compose`.** `cli/src/commands/compose/initialized.rs` adds `Initialized`. The lifecycle host builds it once with `Initialized::after_initialize`, at the start of preparation, from the stack's `set` values installed as request data. The direct route builds it with `Initialized::without_initialize`. `check_references` and the three combined-report entry points (`after_refusal`, `after_inclusion_stop`, `after_check_failure`) take `&Initialized`, so none of them can be handed the bootstrap request. The host keeps the bootstrap request under its own name (`bootstrap`), and only the events before preparation read it. `cli/tests/l1/initialized_state_guard.rs` fails if `try_prepare` reads `self.bootstrap`, if the host uses `without_initialize`, or if another file installs `with_data_overrides`.
+- **Removed.** The data overrides used to be installed in the middle of `try_prepare`, after the reference check and the combined report had already read the request. That is the cause of R24-F4.1–.3. That code is gone.
+- **Claudine dry run.** `cli/src/commands/document_check/initialized.rs` adds `RootInitialize`, built in one place. It holds the keys the root's `set` writes and the root's rewrites of itself. It replaces four separate derivations from the authored root: `probe_written`, the `owner_inputs` and `root_absent` key sets, and the templated-destination key set in `declare_initialized_files`. It also replaces the `root_rewrites` field. In a sequence, `Check::session()` (`after_root_initialize`) declares every assigned key known only at launch for every pass. The pre-flight reference walk of the invocation document used to judge `::file {{ target }}` on the authored value even though the live pre-flight reads it after `initialize`. The new route × mutation table found this. `cli/tests/l1/document_check_initialize_guard.rs` keeps every other file of the check from reading the stack.
+- **Claudine real sequence run.** `run_for` (the preflight failure report and its advisories) uses `RootInitialize::ran()`, because the stack has already run. A key it assigned is among the report's values, so nothing is deferred on its account. An input that a `set` in an untaken branch would have written is now reported missing. Before, it was silently dropped as `not checked`.
+- **Composition is unchanged.** Composition still uses the document as loaded. A document's own `set_frontmatter` changes only what later lifecycle actions read in `md`, and the checks judge that same as-loaded document.
+- **Departure (overlap with the duplicates class).** Once the graph sees a section that `initialize` assigned, the graph row and the composition warning no longer matched on an authored offset, and R24-F3.4 printed two rows. `reconcile_recovered_inclusions` now pairs occurrences that have no authored position on both sides, keyed by file, reference and enclosing sites. The one remaining row is the graph's, which carries the hint.
+- **Tests.**
+  - `darkmatter/cli/tests/l1/compose_after_initialize.rs`: 6 mutations × 4 constructs × 2 file states × 2 allowances, which is 96 lifecycle runs, plus the R24-F4.3 section and block cases.
+  - `claudine/cli/tests/l1/initialize_state_matrix.rs`: 45 tests over 3 routes × 6 mutations × {`::file`, `prologue:`, tolerated `::file`} × 2 file states. Each dry run is paired with the real run as its oracle. One more case covers the real preflight report.
+- **Docs.** Updated the following pages:
+  - `darkmatter/docs/cli/compose.md`: what runs after `initialize` reads.
+  - `claudine/docs/topics/flow-control/sequences.md`: the root `initialize` keys in the pre-flight inclusion check.
+  - `claudine/docs/topics/pre-flight-checks.md`: the real report's inputs.
+
+### 2026-11-29 structural fix: value origin and section-shape identity
+
+A finding about a `prologue:`/`epilogue:` value now cites the supplier that won the key, recorded where the winner is chosen, on every route.
+
+- **Enforcement point.** `prepare_frontmatter_for_compose` (`darkmatter/lib/src/markdown/compose/util.rs`) and the setter plan (`setters.rs::apply_setter_plan`) record each supplied key's `Supplier { noun, at }` (`value_origin.rs`) on the prepared `Markdown` (`value_winners`). Suppliers: `--set`, a data override (named by its host through `ComposeOptions::with_value_suppliers`), a `key=value` setter, `--state` filling an absent or `null` key, and an inherited directive `set`. Darkmatter's lifecycle host names the `initialize` stack's `set` action (`Initialized::after_initialize`). Claudine names the task's `with.{key}`, the `proxy` action's `with.{key}`, a lifecycle `set`, and the command-line setter, through `LayeredOverrides` (`runtime_state.rs`, carried by `PrepareOptions`/`CallerInputLayers::value_suppliers`) and the dry run's `passive_prepare_options`.
+- **One accessor.** `compose/transclusion/section_site.rs` owns `section_origin` and `InclusionSite::of_section_value`, which ask who supplied the value before locating it; the text locator `frontmatter_value_range` is private there. Composition (`engine.rs`), the pre-flight walk (`collect.rs`), the reference graph (`graph.rs`), and the local query (`reference/mod.rs`) read it. `InclusionSite` carries the supplier, its equality includes it, and a supplied site is the supplier's proven position or the document's file alone. `lib/tests/l1/section_site_guard.rs` pins every caller.
+- **Supplier in findings.** The JSON shape is unchanged: the message ends `(the value came from …)` (`with_missing_target`, `TransclusionError` display), `ReferenceIssue::supplier` (not serialized) carries it to `md validate refs` rows and Claudine's preview, and the live status block adds a `Value from:` row.
+- **Section shape.** New `TransclusionError::SectionShape { key, ctx, line, supplier }`: code `dm.directive.parse_failure`, the section's own hint (`SECTION_SHAPE_HINT`, R24-F5), the key's line in the container file (an inline prompt's frontmatter origin is used when the generated document has no loaded source), no line for a supplied value. Claudine's inline translator matches only `ParseDirective`, so it passes through with its code and source (R24-F6).
+- **Removed.** The text-equality heuristic (`declared == pending.authored`) in `collect.rs`; `InclusionSite::of_frontmatter_value` and the public `frontmatter_value_range` export; the `parse_frontmatter_refs_observing` read of raw frontmatter (it now reads the prepared document).
+- **R24-F7.** `darkmatter/docs/cli/validate.md` no longer claims composition reports `prologue: 3`; it states the raw-shape check and the default schema's coercion.
+- **Tests.** `darkmatter/lib/tests/l1/section_value_origin.rs`: 8 winners × 3 constructs × 4 routes for a missing target (each with the fixed-value and supplier-removed controls, 96 cells plus controls), and 4 winners × 2 constructs × 4 routes for a `null` shape, under 1 s. `claudine/cli/tests/l1/section_value_origin.rs`: a task `with:` section and a caller setter (dry run file-only naming the supplier, real run refused, the supplier-removed control at line 3), and an inline prompt's blank `prologue:` (`dm.directive.parse_failure` at line 3 of the container file, dry run and live).
+- **Departures.**
+  - The winners live on the prepared `Markdown`, not in `FrontmatterProvenance`: every reader already holds the prepared copy, and provenance stays template-versus-data.
+  - No host proves a supplier's position yet (task `with:` positions are not proven), so supplied findings are file-only in practice. Reference validation keeps its issues keyed to the document, so a proven position elsewhere is named, not cited, there.
+  - `directive_error`'s `cause: Some(original)` safeguard was not added; `SectionShape` never reaches it.
+  - Claudine's `task_error_source`/`task_field_path` remap of task fields was kept: the accessor covers section values only.
+  - `attribute_frontmatter_failure` (interpolation errors) still derives the supplier from `set_overrides`.
+  - The local inclusion query maps `SectionShape` to `ReferenceError::ParseDirective`, keeping its message and code.
+  - The Claudine cases are three representative routes, not a full supplier × construct × route matrix; the library matrix carries the cross product.
+- **Docs.** `darkmatter/docs/cli/validate.md`, `darkmatter/docs/errors/composition-problems.md`, `claudine/docs/topics/flow-control/sequences.md` (task inputs).
+
+### 2026-11-29 structural fix: finding identity
+
+A problem is reported once per occurrence. Two stages meeting one occurrence share a typed identity, and two occurrences that render alike keep different ones.
+
+- **Identity.** `darkmatter/lib/src/findings/identity.rs` defines the `FindingKey`. It is made of two parts.
+  - The occurrence:
+    - the document;
+    - the `Slot`: an `Authored` or `Inserted` offset, `Section(SectionKey)` for an unplaced `prologue`/`epilogue`, `Line`, or `Unplaced`;
+    - the enclosing inclusion slots;
+    - an ordinal.
+  - A typed `Cause`.
+- **Where it is set.**
+  - The key lives on `Diagnostic::identity`. It is not serialized and not part of equality.
+  - It is assigned at the traversal. The graph's `ReferenceTrailStep` gained `section`. Composition's `RecoveredInclusion` gained `section`, and its enclosing steps now include a supplied section's step.
+  - `number_occurrences` numbers the ordinal per batch, so the k-th occurrence from the check pairs with the k-th from composition.
+  - `FindingKey::of_reference` covers a located host record: `error_diagnostics` and `Diagnostic::identified_by_reference`.
+- **Sink.** `FindingSink::push` merges by key when both findings carry one, and otherwise by rendered equality. A merge fills a missing source line, span, hint, notes, related entries or reference details, and never replaces what the held finding has.
+- **Routes through the sink.**
+  - md: `ReportSink` now holds a `FindingSink`, which covers the JSON envelope, the failure merge and the footer. `compose.rs::drop_held_by_references` covers the success, failure and lifecycle routes, and the combined report uses `push_all`.
+  - Claudine: preview warnings (`WalkedReferences::holds`), `push_reference_occurrences`, the root probe and `FindingReport::retaining_severities`.
+- **Removed.**
+  - `reconcile_recovered_inclusions`: the method, the free function, `InclusionOccurrence` and its keys.
+  - `blocked_diagnostics_after_references`, `refused_by_walk`, and the `==` filter in `ReportSink::failure`.
+  - The `retain_severities` bypass and `FindingSink::push_occurrence`.
+  - The rendered-row matcher in `push_reference_occurrences`.
+- **Schema and grammar.** `tasks.rs` now classifies causes instead of matching findings:
+  - `schema_shape(problem) -> Option<ChildShapeKind>`, in the grammar's own vocabulary;
+  - `schema_cause`, a typed `SchemaCause` that backs `same_authored_problem`.
+  - `grammar_rows` stores the grammar row's `ChildShapeKind` in place of a loop-cap flag. `child_equivalent` compares classified causes. The R9-F2, R10-F3 and R18-F3 tests pass unchanged.
+- **Departure.** A tolerated inclusion whose opener no site places (an inline prompt's generated body) now carries its missing target in `RecoveredInclusion::missing_reference` (`phases.rs`), so its identity matches the walk's row. Before, `refused_by_walk` matched this case by rendering.
+- **R24-F1.** Each instance gives one row per occurrence. The remaining live duplicate was a child included through a supplied section that held a missing `::file` (an error row plus a warning row). It now gives one row, and two for a two-entry list.
+- **`--set prologue` and an included file.** These are two genuine occurrences, not one occurrence reported twice. With a parent that includes `child.md` twice, the parent's own prologue and the child's inherited prologue at each inclusion are separate attempts. A present `clip.md` even includes itself, a cycle. The rows are told apart by `included_via` and the trail. The rule for passing state from parent to child is unchanged.
+- **Output.** The JSON and plain shapes are unchanged, and the `md validate refs` snapshots pass unchanged.
+- **Tests.**
+  - `darkmatter/lib/tests/l1/findings.rs` adds four sink tests:
+    - the same key pushed in either order gives one finding (grade kept, hint filled);
+    - a held hint or location is never replaced;
+    - the same rendering under different keys gives two findings, both for both keys and for list entries;
+    - `retaining_severities`.
+  - `inclusion_target_sites.rs`: 8 constructs.
+    - Check rows plus recovered warnings through the sink give n findings with pairwise distinct keys, and each recovery is its own check row.
+    - Each refused failure's `dm.reference.*` records carry an identity.
+  - `darkmatter/cli/tests/l1/finding_identity_matrix.rs`: 8 constructs × 4 routes (JSON, lifecycle, human, `validate refs`) × 2 policies, each with the remove-one and fix controls. That is up to 192 runs (`validate refs` skips the `--state` cells), under 2 s per construct.
+  - `claudine/cli/tests/l1/dry_run_occurrence_matrix.rs`: 4 constructs × 2 routes (compose, inline-prompt task) × 2 policies × 3 variants.
+- **Docs.** `darkmatter/docs/cli/compose.md`, plus the darkmatter and claudine repo skills.
+- **Open.** The guard is a test, not a runtime assertion. Hosts build `dm.reference.missing_document` records directly, so the sink falls back to rendered equality for an unidentified record instead of panicking.
+
+### 2026-11-29 structural fix: construct-keyed remedies
+
+- **Construct identity.** `darkmatter::findings::AuthoredConstruct` (`Reference(ReferenceSyntax) | Body | Host(HostConstruct)`) replaces the `Option<&'static str>` construct strings on `InclusionSite`, `TargetNotFound`, `missing_target*` and `DocumentConstruct` (now `{ host, launch_dir }`). Claudine supplies hosts from `ExecutableField::construct()`, which also covers `shell:` and `side_effect:` (they were `"reference"` before). `InclusionSite::written_by(kind)` lets a body directive's site name its directive.
+- **One remedy table per family.** `TransclusionError`, `PageBlockError`, `ConditionError`, `TocLinkingError` and `FileLinksError` each have `remedy()`, and `MarkdownError::remedy()` delegates to them. It also covers frontmatter parse, fence mismatch, file load, URL fetch and interpolation (`blocks::interpolation_remedy`). Each family's `status_block` takes its hint from `remedy_hint(&self.remedy())`. `leaf_diagnostic` sets `hint: error.remedy()`. The removed items are `SECTION_SHAPE_HINT`, `PENDING_SECTION_TARGET_HINT`, `capitalized` and every per-arm `.hint(...)` in those blocks. Error text that used to sit in hints (`Error: …`, operator lists, `Callback:`) now goes in the body.
+- **Failure-backed warnings.** `ComposeWarning::from_failure(stage, code, message, &MarkdownError)` is the only producer used for a tolerated failure. It is used by `tolerated_failure_warning`, by tolerated `::file-links` failures, and by the two lenient frontmatter assignments. The failure's record is held privately (`failure`). `warning_diagnostic` overlays that record's hint, notes and reference evidence while keeping the warning's code, location and identity. It debug-asserts that the hint is non-empty. `terminal_markup` prints the record, hint included. The allowed, denied, prospective, lifecycle and dry-run routes all go through `warning_diagnostic`.
+- **Empty body.** `EmptyBodyCause::hint(construct)` gives "add text after the frontmatter" for an md document and "… of the prompt file" for a Claudine prompt (`claudine::composition::prompt_body()`).
+- **Claudine.** `InlinePromptDirectiveFailed` carries `remedy`, which the translator fills from the inner error's remedy. Its block shows it as the hint. `CompositionError::remedy()` covers the sequence hint, the inline directive, `RemovedGrammar` and any wrapped Darkmatter failure. The catch-all block, `push_error`, the retired-grammar row, the task-grammar row and the slot refusal row all use it.
+- **Identity.** `missing_document` / `check_document` return `UnidentifiedReference`, which can reach the sink only through `identified_by_reference()` / `identified_by(key)`. `FindingSink::push` debug-asserts that every `dm.reference.*` record has an identity. This closes the open item of the finding-identity fix.
+- **R24-F3.** Tolerated misses, unsupported targets and unparseable children now keep their hints on every route (`remedy_guard.rs`, `compose_missing_target_recovery.rs`). **R24-F5.** The section-shape hint comes from the one table: it names `` `prologue: []` `` and never `::file` (`section_value_origin.rs`).
+- **Reference report.** The `md validate refs` / `md compose` reference table prints each issue's `hint:` row (`reference_issue_diagnostic`'s hint; a literal glob keeps the resolver's glob hint). A detail that restates the hint is shown once. The reference baselines were re-blessed: the only change is the added hint rows.
+- **Tests.**
+  - `darkmatter/lib/tests/l1/remedy_guard.rs`: 8 defects across `::file`, `::code`, `prologue:`, `epilogue:` and a child that does not parse. In each, the record hint, the block hint and the tolerated-warning hint are equal and non-empty. The hint names its own construct and no other, and a one-edit fix clears the finding.
+  - `darkmatter/cli/tests/l1/compose_remedy_matrix.rs`: 9 construct × defect cases (missing, unsupported, null section, empty body) × the JSON, human, lifecycle and `--allow missing-transclusions` routes, 31 cells in all. JSON rows carry `hint` and human output carries its hint. Each hint names its own token and no other's, and the one-edit control clears the finding.
+  - `claudine/cli/tests/l1/dry_run_check.rs::codes::every_pinned_error_and_warning_row_has_a_hint` checks the key set of every pinned dry-run JSON report.
+  - Existing expectations were updated to the construct-specific wording.
+- **Departure.** The library guard lives in its own module, not in `report_diagnostics.rs`, because that module is compiled only with `effects-instrumentation`.
+- **In-flight.** Feature specs and earlier reviews still quote the old "or correct the reference" wording. They were left as written.

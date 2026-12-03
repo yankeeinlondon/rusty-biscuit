@@ -199,6 +199,27 @@ Under a host with a
 host's events are stacks for this purpose too: under Claudine, `err` is
 offered in `blocked` and `failure` and not in `start` or `success`.
 
+When the host's artifact also publishes its error codes (Claudine's does),
+a string compared with `err.code` completes the registered codes, and under
+a guard that proves a code, `err.detail.` completes that code's declared
+fields:
+
+```yaml
+failure:
+  - when: "err.code == 'composition.unk|'"   # offers composition.unknown_current_member
+    then:
+      - append_line: [events.log, "{{ err.detail.| }}"]   # offers err.detail.path
+```
+
+The same completion works in a `{{ … }}` span of any action operand (a
+ternary such as `{{ err.code == '…' ? err.detail.| : '' }}` proves the code
+in its `then` branch), for `err.cause.code` and `err.cause.detail.` under a
+guard on `err.cause.code`, and inside a string compared with a bracket read
+such as `err['code']`.
+
+Without such a guard `err.detail` offers no fields. See
+[Error codes in a handler](darkmatter/docs/topics/lifecycle/host-artifact.md#error-codes-in-a-handler).
+
 ### Schema definitions
 
 Inside a schema definition (a standalone schema file, a frontmatter
@@ -363,8 +384,9 @@ On an opener line:
   `sort-order` is offered once `sort` is written. `sort-order=` completes
   `asc` / `desc`.
 - **Callbacks and `when`** — the expression after `=>` / `->` completes with
-  the callback's own parameters (a `when` sees the enclosing scope). Member
-  names of a local (`person.na`) are not completed.
+  the callback's own parameters (a `when` sees the enclosing scope). After
+  `person.`, the local's members complete as they do in a body (see
+  [Inline collection callbacks](#inline-collection-callbacks)).
 
 ## Completion item metadata
 
@@ -444,8 +466,66 @@ binding is not offered after the callback ends. Incomplete callback bodies use
 the same cursor scope without executing the expression.
 
 After `person.`, completion offers the members of the local's object type,
-`person.name` and so on, with each member's type as `detail`. A local typed
-by a literal `load_data` contract gets its members from the contract:
+`person.name` and so on, with each member's type as `detail`.
+
+A local typed by a named schema type completes exactly as the same object
+written inline: every member its definition declares, in declaration order,
+even when the schema constrains the whole value at that use. The details read
+as hover shows them: a type the schema uses at one place shows its fields, and
+a type used at two or more places shows its name.
+
+```yaml
+# types.yaml
+kind: schema
+types:
+  Contact: "{ zip: string(required), city: string, places: string[] }"
+  Person: "{ name: string(required), home: Contact(min-keys(1); required) }"
+```
+
+```markdown
+---
+$schema:
+  team: Person[](required)@./types.yaml
+---
+
+::map team "p => p"
+{{ p.home.| }}    offers `p.home.zip`, `p.home.city`, `p.home.places`
+{{ p| }}          detail spells out `Person`'s fields when the schema uses
+                  `Person` once, and reads `local: Person` when it uses it twice
+::end-map
+```
+
+When a local can be one of several objects, its members are listed once each,
+in the order the objects would show if every type the schema uses only once
+were written inline. Moving a type into a named definition therefore never
+reorders the list. In this example both kinds of `team` member declare
+`home`, `lead`, and `deputy`, but in different orders:
+
+```yaml
+# types.yaml
+kind: schema
+types:
+  AlphaContact: "{ zip: string }"
+  ZuluContact: "{ city: string }"
+  First: "{ home: AlphaContact(required), lead: string[](required), deputy: string[](required) }"
+  Second: "{ home: ZuluContact(required), deputy: string[](required), lead: string[](required) }"
+  Member:
+    - First
+    - Second
+```
+
+With `team: Member[](required)@./types.yaml`, completing `p.` offers
+`p.home`, `p.deputy`, `p.lead`, the same list and order as the same two
+objects written inline in the document. The rule holds for every expression
+completion: `{{ }}` bodies (with `local.` too), `::map` and `::filter`
+headers and their callback options, a nested `::map p.` source (which offers
+only the members it can iterate), and inline callbacks in the body,
+frontmatter values, and lifecycle expressions. In `{{ }}` bodies and
+frontmatter values each item's `sortText` follows that order, so an editor
+that sorts by `sortText` keeps it.
+
+A local typed by a literal `load_data` contract gets its members from the
+contract:
 
 ```markdown
 {{ map(load_data("hosts.yaml", "{ name: string, port: number }[]"), h => h.| }}

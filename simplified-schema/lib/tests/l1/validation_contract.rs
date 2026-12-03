@@ -16,8 +16,9 @@ use std::sync::Arc;
 use biscuit_file::FileResolutionContext;
 use serde_json::{Value, json};
 use simplified_schema::coerce::coerce_frontmatter;
+use simplified_schema::validation::ScalarRejection;
 use simplified_schema::{
-    Prepared, SchemaAdvisory, ValidationFailure, ValidationProblemCode, ValidationSuccess, parse_yaml_schema,
+    Prepared, SchemaAdvisory, ValidationEvidence, ValidationFailure, ValidationProblemCode, ValidationSuccess, parse_yaml_schema,
     to_json_schema,
 };
 
@@ -32,6 +33,97 @@ fn prepared_in(dir: &std::path::Path, schema: &str) -> Prepared {
 /// [`prepared_in`] for a schema that judges no file value.
 fn prepared(schema: &str) -> Prepared {
     prepared_in(&std::env::temp_dir(), schema)
+}
+
+#[test]
+fn validation_retains_the_declared_minimum_array_length() {
+    for minimum in [1, 2] {
+        let schema = prepared(&format!("items: 'unknown[](required; min({minimum}))'"));
+        let problems = invalid(schema.validate_strict(&json!({ "items": [] })));
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].instance_path.as_pointer_string(), "/items");
+        assert_eq!(problems[0].evidence, Some(ValidationEvidence::MinimumItems(minimum)));
+        assert!(schema.validate_strict(&json!({ "items": [1, 2] })).is_ok());
+    }
+}
+
+#[test]
+fn validation_retains_exact_bounds_and_patterns() {
+    for (declaration, value, evidence) in [
+        ("number(required; min(1))", json!(0), ValidationEvidence::MinimumNumber(json!(1))),
+        ("number(required; min(2))", json!(0), ValidationEvidence::MinimumNumber(json!(2))),
+        ("string(required; not-empty)", json!(""), ValidationEvidence::Pattern(r"\S".into())),
+    ] {
+        let schema = prepared(&format!("value: '{declaration}'"));
+        let problems = invalid(schema.validate_strict(&json!({ "value": value })));
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].instance_path.as_pointer_string(), "/value");
+        assert_eq!(problems[0].evidence, Some(evidence));
+    }
+}
+
+#[test]
+fn validation_retains_a_missing_union_key_only_when_that_key_explains_the_failure() {
+    for (second, expected) in [
+        (json!({ "type": "string" }), Some(ValidationEvidence::UnionMissingRequired("tasks".into()))),
+        (json!({ "type": "object", "required": ["another"] }), None),
+    ] {
+        let schema = Prepared::new(
+            Arc::new(json!({ "type": "object", "properties": {
+                "group": { "anyOf": [{ "type": "object", "required": ["tasks"] }, second] }
+            } })),
+            None,
+            FileResolutionContext::new(std::env::temp_dir()),
+        ).unwrap();
+        let problems = invalid(schema.validate_strict(&json!({ "group": {} })));
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].instance_path.as_pointer_string(), "/group");
+        assert_eq!(problems[0].evidence, expected);
+        assert!(schema.validate_strict(&json!({ "group": { "tasks": [] } })).is_ok());
+    }
+}
+
+#[test]
+fn validation_distinguishes_a_union_type_mismatch_from_a_value_constraint() {
+    let schema = Prepared::new(
+        Arc::new(json!({ "type": "object", "properties": {
+            "value": { "anyOf": [{ "type": "number", "minimum": 5 }, { "type": "string" }] }
+        } })),
+        None,
+        FileResolutionContext::new(std::env::temp_dir()),
+    ).unwrap();
+    let wrong_type = invalid(schema.validate_strict(&json!({ "value": [] })));
+    let wrong_value = invalid(schema.validate_strict(&json!({ "value": 4 })));
+    assert_eq!(wrong_type.len(), 1);
+    assert_eq!(wrong_type[0].evidence, Some(ValidationEvidence::UnionScalarRejections(vec![
+        vec![ScalarRejection::Type("number")], vec![ScalarRejection::Type("string")],
+    ])));
+    assert_eq!(wrong_value.len(), 1);
+    assert_eq!(wrong_value[0].evidence, Some(ValidationEvidence::UnionScalarRejections(vec![
+        vec![ScalarRejection::MinimumNumber(json!(5))], vec![ScalarRejection::Type("string")],
+    ])));
+    assert!(schema.validate_strict(&json!({ "value": 5 })).is_ok());
+}
+
+#[test]
+fn scalar_union_preserves_the_pattern_and_leaves_other_constraint_kinds_opaque() {
+    let schema = Prepared::new(
+        Arc::new(json!({ "type": "object", "properties": {
+            "value": { "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "string", "pattern": "^accepted" }] },
+            "other": { "anyOf": [{ "type": "integer", "maximum": 1 }, { "type": "string" }] }
+        } })),
+        None,
+        FileResolutionContext::new(std::env::temp_dir()),
+    ).unwrap();
+    let input = json!({ "value": "rejected", "other": 2 });
+    let problems = invalid(schema.validate_strict(&input));
+    assert_eq!(problems.len(), 2);
+    assert_eq!(problems.iter().find(|problem| problem.path == "/value").unwrap().evidence,
+        Some(ValidationEvidence::UnionScalarRejections(vec![
+            vec![ScalarRejection::Type("integer")], vec![ScalarRejection::Pattern("^accepted".into())],
+        ])));
+    assert_eq!(problems.iter().find(|problem| problem.path == "/other").unwrap().evidence, None);
+    assert!(schema.validate_strict(&json!({ "value": "accepted", "other": 1 })).is_ok());
 }
 
 #[track_caller]
@@ -333,4 +425,239 @@ mod unavailable_checks {
         );
         assert!(!problems[0].is_unavailable_check());
     }
+}
+
+const KEY_ADVICE_SCOPE: &str = r#"
+$advise-unknown-keys: []
+$key-advice-scope:
+  cases:
+    prompt: [with]
+    shell: []
+    sequence: []
+  inline-lists:
+    sequence: [loop]
+prompt: unknown
+shell: unknown
+sequence: unknown
+with: object
+loop: object
+"#;
+
+fn advice_hints(schema: &Prepared, authored: Value) -> Vec<String> {
+    schema.validate_strict(&authored).unwrap().key_advice
+        .into_iter().map(|problem| problem.hint.unwrap()).collect()
+}
+
+#[test]
+fn scoped_spelling_uses_the_authored_selector_and_preserves_rank() {
+    let schema = prepared(KEY_ADVICE_SCOPE);
+    for (value, expected) in [
+        (json!({"prompt": "x", "wth": {}}), vec!["did you mean `with`?"]),
+        (json!({"shell": "x", "wth": {}}), vec![]),
+        (json!({"prompt": "x", "with": {}, "wth": {}}), vec![]),
+        (json!({"prompt": "x", "shell": "x", "wth": {}}), vec![]),
+        (json!({"wth": {}}), vec![]),
+        (json!({"promt": "x"}), vec!["did you mean `prompt`?"]),
+        (json!({"shell": "x", "promt": "x"}), vec![]),
+        (json!({"sequence": [], "looop": {}}), vec!["did you mean `loop`?"]),
+        (json!({"sequence": "x.yaml", "looop": {}}), vec![
+            "`loop` belongs beside an inline `sequence:` list. Put it in the referenced document if it owns an inline list, or use an inline list here",
+        ]),
+        (json!({"sequence": null, "looop": {}}), vec![]),
+        (json!({"sequence": 42, "looop": {}}), vec![]),
+    ] {
+        assert_eq!(advice_hints(&schema, value.clone()), expected, "{value}");
+    }
+    let defaulted = prepared(&KEY_ADVICE_SCOPE.replace("prompt: unknown", "prompt: string(default(x))"));
+    let authored = json!({"wth": {}});
+    let result = defaulted.validate_soft(&authored).unwrap();
+    assert_eq!(result.value["prompt"], "x");
+    assert!(result.key_advice.is_empty());
+}
+
+#[test]
+fn a_scoped_closed_object_offers_only_a_legal_spelling_or_removal() {
+    let closed = KEY_ADVICE_SCOPE.replace("$advise-unknown-keys: []", "$constraints: {closed: true}");
+    let closed = prepared(&closed);
+    for (value, expected) in [
+        (json!({"prompt": "x", "wth": {}}), "did you mean `with`?"),
+        (json!({"prompt": "x", "with": {}, "wth": {}}), "remove `wth`"),
+        (json!({"shell": "x", "wth": {}}), "remove `wth`"),
+        (json!({"shell": "x", "nonsense": {}}), "remove `nonsense`"),
+    ] {
+        let problems = invalid(closed.validate_strict(&value));
+        assert_eq!(problems.len(), 1, "{value}: {problems:?}");
+        assert_eq!(problems[0].code, ValidationProblemCode::UnknownKey);
+        assert_eq!(problems[0].hint.as_deref(), Some(expected));
+    }
+    let defaulted = prepared(&KEY_ADVICE_SCOPE.replace(
+        "$advise-unknown-keys: []\n", "$constraints: {closed: true}\n",
+    ).replace("prompt: unknown", "prompt: string(default(x))"));
+    let problems = invalid(defaulted.validate_soft(&json!({"wth": {}})));
+    assert_eq!(problems[0].hint.as_deref(), Some("remove `wth`"));
+}
+
+#[test]
+fn a_scope_declared_by_a_layer_remains_effective() {
+    use simplified_schema::SimplifiedSchema;
+
+    let baseline = SimplifiedSchema::try_from(format!("$schema:\n{}", KEY_ADVICE_SCOPE.lines().skip(1)
+        .map(|line| format!("  {line}\n")).collect::<String>()).as_str()).unwrap();
+    let exported = baseline.to_simplified_yaml().unwrap();
+    let baseline = SimplifiedSchema::try_from(exported.as_str()).unwrap();
+    let mut target = SimplifiedSchema::try_from("$schema:\n  $advise-unknown-keys: []\n  note: string\n").unwrap();
+    target.layer_under(&[&baseline]).unwrap();
+    let authored = json!({"prompt": "x", "wth": {}});
+    let result = target.validate_strict(&authored).unwrap();
+    assert_eq!(result.key_advice.len(), 1);
+    assert_eq!(result.key_advice[0].hint.as_deref(), Some("did you mean `with`?"));
+    let authored = json!({"shell": "x", "wth": {}});
+    assert!(target.validate_strict(&authored).unwrap().key_advice.is_empty());
+}
+
+#[test]
+fn list_defaults_scope_advice_to_the_direct_list_owner() {
+    let open_item = KEY_ADVICE_SCOPE.replace("  cases:\n", "  list-defaults: {steps: template}\n  cases:\n");
+    let item_schema = |text: &str| {
+        let yaml = serde_yaml_ng::from_str(text).unwrap();
+        to_json_schema(&parse_yaml_schema(&yaml).unwrap()).unwrap()
+    };
+    let closed_item = item_schema(&open_item.replace("$advise-unknown-keys: []", "$constraints: {closed: true}"));
+    let open_item = item_schema(&open_item);
+    let owner = |item: &Value| {
+        json!({"type": "object", "properties": {
+            "steps": {"type": "array", "items": item},
+            "other": {"type": "array", "items": item},
+        }})
+    };
+    let mut schema = owner(&open_item);
+    schema["properties"]["nested"] = owner(&open_item);
+    schema["properties"]["closed"] = owner(&closed_item);
+    schema["properties"]["object"] = json!({"type": "object", "properties": {
+        "steps": {"type": "object", "properties": {"0": open_item}},
+    }});
+    let schema = Prepared::new(Arc::new(schema), None, FileResolutionContext::new(std::env::temp_dir())).unwrap();
+
+    let document = json!({
+        "template": {"shell": "echo ok"},
+        "steps": [{"promt": "wrong.md"}, {"shel": "replacement command"}],
+        "other": [{"promt": "unrelated.md"}],
+        "object": {"template": {"shell": "echo ok"}, "steps": {"0": {"promt": "map.md"}}},
+        "nested": {
+            "template": {"prompt": "default.md", "with": {}},
+            "steps": [
+                {"wth": {}},
+                {"wth": {}, "with": {}},
+                {"shell": "echo ok", "wth": {}},
+            ],
+        },
+    });
+    let advice = schema.validate_strict(&document).unwrap().key_advice;
+    let mut actual: Vec<_> = advice.iter().map(|problem| (problem.path.as_str(), problem.hint.as_deref())).collect();
+    actual.sort_unstable();
+    assert_eq!(actual, [
+        ("/nested/steps/0", Some("did you mean `with`?")),
+        ("/object/steps/0", Some("did you mean `prompt`?")),
+        ("/other/0", Some("did you mean `prompt`?")),
+        ("/steps/1", Some("did you mean `shell`?")),
+    ]);
+
+    for companion in [
+        json!({"steps": [{"shel": "echo ok", "with": {}}]}),
+        json!({"template": {"with": {}}, "steps": [{"shel": "echo ok"}]}),
+    ] {
+        assert!(schema.validate_strict(&companion).unwrap().key_advice.is_empty());
+    }
+    let companion_controls = json!({"steps": [
+        {"shel": "echo ok"}, {"promt": "correct.md", "with": {}},
+    ]});
+    assert_eq!(advice_hints(&schema, companion_controls), ["did you mean `shell`?", "did you mean `prompt`?"]);
+
+    let closed = json!({"closed": {"template": {"shell": "echo ok"}, "steps": [{"promt": "wrong.md"}]}});
+    let problems = invalid(schema.validate_strict(&closed));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].path, "/closed/steps/0");
+    assert_eq!(problems[0].hint.as_deref(), Some("remove `promt`"));
+    let closed = json!({"closed": {"template": {"prompt": "default.md"}, "steps": [{"wth": {}}]}});
+    let problems = invalid(schema.validate_strict(&closed));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].hint.as_deref(), Some("did you mean `with`?"));
+}
+
+#[test]
+fn the_scope_declaration_refuses_invalid_yaml_and_field_shapes() {
+    use simplified_schema::SimplifiedSchema;
+
+    let declared = |scope: &str| format!("$schema:\n  prompt: unknown\n  with: object\n  $key-advice-scope: {scope}\n");
+    for valid in [
+        "{cases: {prompt: [with]}}",
+        "{cases: {prompt: [with]}, inline-lists: {}}",
+        "{cases: {prompt: []}, inline-lists: {prompt: [with]}}",
+        "{cases: {prompt: [with]}, list-defaults: {}}",
+        "{cases: {prompt: [with]}, list-defaults: {steps: template}}",
+    ] {
+        let input = declared(valid);
+        assert!(SimplifiedSchema::try_from(input.as_str()).is_ok(), "{input}");
+    }
+    for invalid in [
+        "null",
+        "",
+        "7",
+        "[]",
+        "{}",
+        "{cases: null}",
+        "{cases: []}",
+        "{cases: {}}",
+        "{cases: {prompt: null}}",
+        "{cases: {prompt: 7}}",
+        "{cases: {prompt: [with, {}]}}",
+        "{cases: {prompt: [{}]}}",
+        "{cases: {prompt: [null]}}",
+        "{cases: {prompt: [with, 27]}}",
+        "{cases: {27: [with]}}",
+        "{cases: {'': []}}",
+        "{cases: {prompt: ['']}}",
+        "{cases: {prompt: [prompt]}}",
+        "{cases: {prompt: [with]}, inline-lists: null}",
+        "{cases: {prompt: [with]}, inline-lists: 7}",
+        "{cases: {prompt: [with]}, inline-lists: {shell: [with]}}",
+        "{cases: {prompt: [with]}, inline-lists: {prompt: [with, {}]}}",
+        "{cases: {prompt: [with]}, list-defaults: null}",
+        "{cases: {prompt: [with]}, list-defaults: []}",
+        "{cases: {prompt: [with]}, list-defaults: {steps: null}}",
+        "{cases: {prompt: [with]}, list-defaults: {steps: 7}}",
+        "{cases: {prompt: [with]}, list-defaults: {steps: []}}",
+        "{cases: {prompt: [with]}, list-defaults: {7: template}}",
+        "{cases: {prompt: [with]}, list-defaults: {'': template}}",
+        "{cases: {prompt: [with]}, list-defaults: {steps: ''}}",
+        "{cases: {prompt: [with]}, list-defaults: {steps: steps}}",
+    ] {
+        let input = declared(invalid);
+        let Err(error) = SimplifiedSchema::try_from(input.as_str()) else {
+            panic!("expected invalid advice scope in {input}");
+        };
+        assert!(error.to_string().contains("$key-advice-scope"), "{input}: {error}");
+    }
+    for invalid in [
+        "{cases: {prompt: [with], prompt: []}}",
+        "{cases: {prompt: [with]}} garbage",
+        "{cases: {prompt: [with]}}\n---\nunrelated: garbage",
+        "{cases: {prompt: [with]}, list-defaults: {steps: template, steps: other}}",
+    ] {
+        let input = declared(invalid);
+        assert!(SimplifiedSchema::try_from(input.as_str()).is_err(), "{input}");
+    }
+}
+
+#[test]
+fn generic_key_advice_never_reuses_a_key_the_author_already_wrote() {
+    let open = prepared("$advise-unknown-keys: []\nmax_parallel: number\n");
+    assert_eq!(advice_hints(&open, json!({"max_paralel": 2})), ["did you mean `max_parallel`?"]);
+    assert!(advice_hints(&open, json!({"max_parallel": 1, "max_paralel": 2})).is_empty());
+
+    let closed = prepared("$constraints: {closed: true}\nmax_parallel: number\nother: string\n");
+    let available = invalid(closed.validate_strict(&json!({"max_paralel": 2})));
+    assert_eq!(available[0].hint.as_deref(), Some("did you mean `max_parallel`?"));
+    let occupied = invalid(closed.validate_strict(&json!({"max_parallel": 1, "max_paralel": 2})));
+    assert_eq!(occupied[0].hint.as_deref(), Some("remove `max_paralel`, or use one of `other`"));
 }

@@ -49,6 +49,13 @@ impl PrepRunner for CliPrepRunner {
         // by the document whose `prep` fired, so a relative file value
         // resolves from that document rather than the launch directory.
         let overlay = call.overlay_as_data();
+        // The target's call inputs take precedence over inherited flags.
+        if overlay.get("agent").is_some() {
+            shared.provider = None;
+        }
+        if overlay.get("model").is_some() {
+            shared.model = None;
+        }
         shared.set_records = claudine::composition::CallerInputLayers::from_caller_overrides(
             Some(overlay.clone()),
             call.file_resolution_context.for_source(call.caller),

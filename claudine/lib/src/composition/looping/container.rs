@@ -67,6 +67,12 @@ pub fn finish_container_pass(
     // The gate's view is read in place: a pass copies only what its action
     // writes, never the container's definitions.
     let frontmatter = gate.frontmatter;
+    // A container owns no provider child: its condition reads the container's
+    // own (provider-free) authority, where `current.agent_pid` is `null`.
+    let current_state = super::loop_current_state(
+        gate.current.clone().unwrap_or_else(|| crate::invocation_context::claudine_current_authority(None, None)),
+        gate.prepared_context,
+    );
     let lookup = LoopExpressionLookup::new(
         frontmatter,
         ambient,
@@ -75,7 +81,8 @@ pub fn finish_container_pass(
     )
     .with_file_ref_fallback_dir(gate.ctx_base_dir)
     .with_prepared_context(gate.prepared_context)
-    .with_runtime_state(Some(runtime));
+    .with_runtime_state(Some(runtime))
+    .with_current(Some(&current_state));
     match frame.decide(&lookup)? {
         LoopDecision::Complete => Ok(ContainerPassEnd::Complete),
         LoopDecision::Exhausted(error) => Err(error),
@@ -92,7 +99,7 @@ pub fn finish_container_pass(
                 .collect();
             if !changed.is_empty() {
                 runtime
-                    .set_batch(gate.effect_engine, &changed, frontmatter)
+                    .set_batch_from(gate.effect_engine, &changed, frontmatter, gate.source_path)
                     .map_err(|source| CompositionError::LoopActionWriteRefused {
                         source_path: gate.source_path.to_path_buf(),
                         property: frame.action_property(),
@@ -114,14 +121,15 @@ pub fn finish_container_pass(
 #[derive(Debug, Clone)]
 pub struct PassCheckpoint {
     mutations: darkmatter::markdown::FrontmatterMap,
+    sources: std::collections::BTreeMap<String, std::path::PathBuf>,
     outputs: usize,
 }
 
 impl PassCheckpoint {
     /// Record the pass entry state of `runtime`.
     pub fn take(runtime: &RuntimeState) -> Self {
-        let (mutations, outputs) = runtime.mutations_and_output_count();
-        Self { mutations, outputs }
+        let (mutations, sources, outputs) = runtime.checkpoint();
+        Self { mutations, sources, outputs }
     }
 
     /// How many output entries earlier passes committed.
@@ -131,7 +139,7 @@ impl PassCheckpoint {
 
     /// Return `runtime` to this pass's entry state.
     pub fn restore(&self, runtime: &RuntimeState) {
-        runtime.restore_pass(self.mutations.clone(), self.outputs);
+        runtime.restore_pass_with_sources(self.mutations.clone(), self.sources.clone(), self.outputs);
     }
 }
 

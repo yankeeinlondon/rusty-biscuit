@@ -825,7 +825,7 @@ name can shadow the namespace.
 | `fm` / `fm.*` | the **current** document's frontmatter (this document) | eager |
 | `ctx.*` | runtime context (date/time, repo, OS, hardware, …) — see [context variables](state-management/context-variables.md) | eager, captured once per request |
 | `env.*` | the document's captured environment (the same map `{{VAR}}` file references read) | eager |
-| `current.*` | the same keys as `ctx.*`, each observed when the reference is evaluated | lazy |
+| `current.*` | every `ctx.*` key, each observed when the reference is evaluated, plus any members the selected host adds | lazy |
 | `local.*` | the nearest binding of an enclosing `::map`/`::filter` body or callback; absent (`null`) outside any such scope | bound per scope |
 
 Each document captures `env` once. Loop iterations, retries, resumes, and
@@ -838,8 +838,31 @@ from the live process.
 
 ### The lazy `current` namespace
 
-`current` mirrors `ctx` key for key. There is no nesting: `current.ctx.x` and
+`current` has every key `ctx` has, each observed when the reference is
+evaluated. Without a host extension that is its whole shape: `current` and
+`ctx` list the same keys. A registered host can add members of its own, such
+as Claudine's `current.claudine_pid`, which exist only in that host's
+documents; there `current` is a superset of `ctx`, the shared keys plus the
+host's. `ctx` is never extended. See
+[Host members of `current`](state-management/context-variables.md#host-members-of-current).
+There is no nesting: `current.ctx.x` and
 `current.env.x` name no member and fail as unknown paths.
+
+A dotted read of a member the document's host does not have fails when it is
+evaluated, reported under the code `dm.expression.unknown_current_member`
+wherever it is read, a `::map`/`::filter` callback included
+(`md compose --output json` shows it in `diagnostics`), and DMLS marks the
+same error on the member name as you type:
+
+```markdown
+{{ current.branch }}         ← every host has it
+{{ current.claudine_pid }}   ← fine under Claudine; an error under md
+{{ current.claudine_pidd }}  ← an error everywhere: a typo
+```
+
+The editor checks only what is certain to fail: bare `current`, what a known
+member returns (`current.branch.name`), and the placeholder selectors below
+are never reported.
 
 - **Freshness.** `ctx.branch` is the branch at the start of the request;
   `current.branch` is the branch when the expression evaluating it runs.
@@ -857,8 +880,23 @@ from the live process.
   reference time.
 - **Cost.** A `current.*` reference adds no eager capture, and an unreached
   reference observes nothing.
-- **Bare `current`** enumerates the context variable names with no value
-  observed for any of them.
+- **Bare `current`** enumerates the context variable names, then any host
+  members, with no value observed for any of them.
+- **Only the dotted path reads a member.** Write `current.branch` (or
+  `(current.branch)`) to read the live value. A bracket or member step on
+  bare `current` selects from the key listing above, so it reads that
+  listing's `null` placeholder, whatever the member, and the checker types it
+  `null` too:
+
+  | Expression | Reads | Checked as |
+  | --- | --- | --- |
+  | `current.claudine_pid`, `(current.claudine_pid)` | the live value | the member's type (a number) |
+  | `current['claudine_pid']`, `(current).claudine_pid` | the listing's placeholder | `null` |
+
+  So `{{ min(current['claudine_pid'], 5) }}` is refused before anything runs,
+  in the editor and at launch, as a call that passes `null` where a number is
+  required, and a guard such as `when: "current['claudine_pid'] != null"`
+  is always false.
 - **Who supplies the answer.** `md compose` refreshes at the directory the
   request captured — never the process CWD at reference time. An embedder that
   drives composition installs its own capability; a key it does not supply
@@ -1540,6 +1578,7 @@ types:
 | String Predicates | `starts_with(x, find)` | Returns true when the text starts with the given prefix (case-sensitive); null is false. | `starts_with("hello", "he")` ⇒ `true` |
 | String Mutations | `camel_case(x)` | Converts text to camelCase; null passes through. | `camel_case("hello world")` ⇒ `"helloWorld"` |
 | String Mutations | `capitalize(x)` | Capitalizes the first character of the text; null passes through. | `capitalize("hello")` ⇒ `"Hello"` |
+| String Mutations | `dasherize(x)` | The ID token a list row named by the text is given: lowercase letters and digits, every run of anything else one `-`, no leading or trailing `-`, and `state` when no letter or digit remains. Unlike `kebab_case` it never splits a word at a case change (`iTerm2` is `iterm2`). Null passes through. | `dasherize("GNOME Terminal")` ⇒ `"gnome-terminal"` |
 | String Mutations | `ensure_leading(var, prefix)` | Ensures the text form of a value starts with a prefix, adding it only when missing. A value that already starts with it is returned unchanged, and a number given a numeric prefix stays a number. Null passes through. | `ensure_leading("world", "hello ")` ⇒ `"hello world"` |
 | String Mutations | `ensure_trailing(var, postfix)` | Ensures the text form of a value ends with a postfix, adding it only when missing. A value that already ends with it is returned unchanged, and a number given a numeric postfix stays a number. Null passes through. | `ensure_trailing("hello", " world")` ⇒ `"hello world"` |
 | String Mutations | `kebab_case(x)` | Converts text to kebab-case; null passes through. | `kebab_case("Hello World")` ⇒ `"hello-world"` |
@@ -1601,7 +1640,7 @@ types:
 | Filesystem | `join(left, right)` | Joins two path strings with normalized separators and validates the result as a path; HTTP(S) arguments are rejected. Null passes through. | `join("sub", "note.md")` ⇒ `"sub/note.md"` |
 | Filesystem | `link(file)` | Creates a Markdown link to a local file, using its relative path as the link text and its absolute path as the destination. HTTP(S) URLs are rejected because they need a description; null passes through. | `link("fixture.md")` ⇒ `"[fixture.md](/path/to/fixture.md)"` (display only: result includes an absolute path, which is not portable) |
 | Filesystem | `link(target, desc)` | Creates a Markdown link to a local file or an HTTP(S) URL with the given description as its text; null passes through. | `link("fixture.md", "Fixture")` ⇒ `"[Fixture](/path/to/fixture.md)"` (display only: result includes an absolute destination path, which is not portable) |
-| Filesystem | `load_data(file, [as], [options])` | Reads a YAML, JSON, JSON Lines, CSV, TSV, TOML, or JSON5 file and returns its data as a container: an array or object root is kept, a `null` root (an empty YAML file included) is `[]`, and any other scalar root is wrapped in a one-element array. With the optional `as` container type, the data is converted to it or the call fails naming where the data breaks it; omitted or `null`, the data is returned unconverted (CSV and TSV cells stay text) and the destination's schema judges it. CSV and TSV rows become objects or lists of cells: `as`'s element type chooses, else the `header` option does. Header-derived object keys are the header's names in camelCase. The optional `options` object chooses how the file is read: `format` (`yaml`, `json`, `jsonl`, `csv`, `tsv`, `toml`, `json5`, or the aliases `yml` and `ndjson`) overrides the extension; `delimiter`, one ASCII character other than a double quote, CR, or LF, separates CSV cells (default a comma; TSV accepts only a tab); `header` is `true` (the default: the first record names the columns), `false` (every record is a list of cells by position; an `as` must then have list rows), or a list of distinct, non-empty column names used verbatim as object keys with every record a row (an `as` must then have object rows). `delimiter` or `header` on a non-tabular format is an error. Null passes through without reading anything. | `load_data("fixture.yaml")` ⇒ `["macOS", "Linux", "Windows"]`<br>`load_data("fixture.yaml", "string[]")` ⇒ `["macOS", "Linux", "Windows"]`<br>`load_data("fixture.json", "{name: string, tags: string[]}")` ⇒ `{name: "Ada", tags: ["math", "engines"]}`<br>`load_data("fixture.jsonl", "{id: number, ok: boolean}[]")` ⇒ `[{id: 1, ok: true}, {id: 2, ok: false}]`<br>`load_data("fixture.csv", "{name: string, active: boolean, stars: number}[]")` ⇒ `[{name: "Ada", active: true, stars: 1000}, {name: "Grace", active: false, stars: 250}]`<br>`load_data("fixture.tsv", "tuple([string, number])[]")` ⇒ `[["web", 8080], ["db", 5432]]`<br>`load_data("fixture.toml", "{package: {name: string, version: string}}")` ⇒ `{package: {name: "demo", version: "1.0.0"}}`<br>`load_data("fixture.json5", "{hosts: string[]}")` ⇒ `{hosts: ["alpha", "beta"]}`<br>`load_data("fixture-headerless.csv", "tuple([string, number])[]", {header: false})` ⇒ `[["web", 8080], ["db", 5432]]`<br>`load_data("fixture-headerless.csv", null, {header: ["label", "port"]})` ⇒ `[{label: "web", port: "8080"}, {label: "db", port: "5432"}]`<br>`load_data("fixture-semicolon.txt", "{name: string, port: number}[]", {format: "csv", delimiter: ";"})` ⇒ `[{name: "web", port: 8080}, {name: "db", port: 5432}]`<br>`load_data("fixture-export", "{name: string, tags: string[]}", {format: "json"})` ⇒ `{name: "Ada", tags: ["math", "engines"]}`<br>`load_data(null, "string[]")` ⇒ `null` |
+| Filesystem | `load_data(file, [as], [options])` | Reads a YAML, JSON, JSON Lines, CSV, TSV, TOML, or JSON5 file and returns its data as a container: an array or object root is kept (except a list document: a YAML `kind: list` file, or a file of a list kind a registered host declares, such as Claudine's `kind: sequence`, returns its rendered rows), a `null` root (an empty YAML file included) is `[]`, and any other scalar root is wrapped in a one-element array. With the optional `as` container type, the data is converted to it or the call fails naming where the data breaks it; omitted or `null`, the data is returned unconverted (CSV and TSV cells stay text) and the destination's schema judges it. CSV and TSV rows become objects or lists of cells: `as`'s element type chooses, else the `header` option does. Header-derived object keys are the header's names in camelCase. The optional `options` object chooses how the file is read: `format` (`yaml`, `json`, `jsonl`, `csv`, `tsv`, `toml`, `json5`, or the aliases `yml` and `ndjson`) overrides the extension; `delimiter`, one ASCII character other than a double quote, CR, or LF, separates CSV cells (default a comma; TSV accepts only a tab); `header` is `true` (the default: the first record names the columns), `false` (every record is a list of cells by position; an `as` must then have list rows), or a list of distinct, non-empty column names used verbatim as object keys with every record a row (an `as` must then have object rows). `delimiter` or `header` on a non-tabular format is an error. Null passes through without reading anything. | `load_data("fixture.yaml")` ⇒ `["macOS", "Linux", "Windows"]`<br>`load_data("fixture.yaml", "string[]")` ⇒ `["macOS", "Linux", "Windows"]`<br>`load_data("fixture.json", "{name: string, tags: string[]}")` ⇒ `{name: "Ada", tags: ["math", "engines"]}`<br>`load_data("fixture.jsonl", "{id: number, ok: boolean}[]")` ⇒ `[{id: 1, ok: true}, {id: 2, ok: false}]`<br>`load_data("fixture.csv", "{name: string, active: boolean, stars: number}[]")` ⇒ `[{name: "Ada", active: true, stars: 1000}, {name: "Grace", active: false, stars: 250}]`<br>`load_data("fixture.tsv", "tuple([string, number])[]")` ⇒ `[["web", 8080], ["db", 5432]]`<br>`load_data("fixture.toml", "{package: {name: string, version: string}}")` ⇒ `{package: {name: "demo", version: "1.0.0"}}`<br>`load_data("fixture.json5", "{hosts: string[]}")` ⇒ `{hosts: ["alpha", "beta"]}`<br>`load_data("fixture-headerless.csv", "tuple([string, number])[]", {header: false})` ⇒ `[["web", 8080], ["db", 5432]]`<br>`load_data("fixture-headerless.csv", null, {header: ["label", "port"]})` ⇒ `[{label: "web", port: "8080"}, {label: "db", port: "5432"}]`<br>`load_data("fixture-semicolon.txt", "{name: string, port: number}[]", {format: "csv", delimiter: ";"})` ⇒ `[{name: "web", port: 8080}, {name: "db", port: 5432}]`<br>`load_data("fixture-export", "{name: string, tags: string[]}", {format: "json"})` ⇒ `{name: "Ada", tags: ["math", "engines"]}`<br>`load_data(null, "string[]")` ⇒ `null` |
 | Filesystem | `markdown_body_empty(file)` | Returns true when the Markdown file's body holds only whitespace; null is false. | `markdown_body_empty("fixture.md")` ⇒ `false` |
 | Filesystem | `markdown_title(file)` | Returns the Markdown file's frontmatter `title`, else its first H1 heading, else null; null passes through. | `markdown_title("fixture.md")` ⇒ `"Fixture Title"` |
 | Filesystem | `parent_dir(file)` | Returns the directory segment immediately above the basename, or empty text when there is none; null passes through. | `parent_dir("sub/note.md")` ⇒ `"sub"` |

@@ -113,12 +113,6 @@ macro_rules! matrix {
     };
 }
 
-/// A nested sequence written into a row a data operator selects cannot be
-/// reread at its turn: a selection has no document of its own, so the reread
-/// resolves the task against the invoking Markdown file, which does not hold
-/// it. The loop is accepted; this existing reread limitation then fails the
-/// step before it runs anything.
-const NESTED_REREAD: &str = "nested sequence disappeared before preparation";
 /// The replacement a removed `loop.fail_fast` names.
 const FAIL_FAST: &str = "a loop has no `fail_fast`";
 /// Why a container loop refuses `on_rate_limit`.
@@ -154,53 +148,55 @@ macro_rules! nested_inner {
     };
 }
 
-/// YAML frontmatter: a Markdown sequence document with an inline group and an
-/// inline nested sequence.
-mod yaml_frontmatter {
+/// A whole YAML sequence with both an inline group and an inline nested sequence.
+mod yaml_inline_containers {
     use super::*;
 
-    const SEQ: &str = "---\nsequence:\n  - name: first\n    side_effect: { append_line: [first.trace, ran] }\n  - name: fan\n    group:\n      name: g\n      tasks:\n        - name: leg\n          side_effect: { append_line: [leg.trace, ran] }\n  - name: nested\n    sequence:\n      - name: inner\n        side_effect: { append_line: [inner.trace, ran] }\n---\n";
-    const CONTROL: Control = Control { root: "seq.md", files: &[("seq.md", SEQ)] };
+    const SEQ: &str = "kind: sequence\nsequence:\n  - name: first\n    side_effect: { append_line: [first.trace, ran] }\n  - name: fan\n    group:\n      name: g\n      tasks:\n        - name: leg\n          side_effect: { append_line: [leg.trace, ran] }\n  - name: nested\n    sequence:\n      - name: inner\n        side_effect: { append_line: [inner.trace, ran] }\n";
+    const CONTROL: Control = Control { root: "seq.yaml", files: &[("seq.yaml", SEQ)] };
 
     fn edit(from: &str, to: &str) -> Vec<(&'static str, String)> {
-        CONTROL.edit("seq.md", from, to)
+        CONTROL.edit("seq.yaml", from, to)
     }
 
-    const ROOT: &str = "---\nsequence:\n";
+    const ROOT: &str = "kind: sequence\nsequence:\n";
     const GROUP: &str = "      name: g\n";
     const FIRST: &str = "  - name: first\n";
     const NESTED: &str = "  - name: nested\n";
     const LEG: &str = "        - name: leg\n";
+    const INNER: &str = "      - name: inner\n";
 
     matrix! { CONTROL;
         control_runs_every_task: CONTROL.unedited() => Expect::Runs(3);
 
-        root_loop_runs: edit(ROOT, "---\nloop:\n  until: \"true\"\nsequence:\n") => Expect::Runs(3);
-        root_loop_null_is_rejected: edit(ROOT, "---\nloop: null\nsequence:\n") => Expect::Rejects { file: "seq.md", says: LOOP_NOT_OBJECT };
-        root_loop_scalar_is_rejected: edit(ROOT, "---\nloop: 5\nsequence:\n") => Expect::Rejects { file: "seq.md", says: LOOP_NOT_OBJECT };
-        root_loop_empty_is_rejected: edit(ROOT, "---\nloop: {}\nsequence:\n") => Expect::Rejects { file: "seq.md", says: LOOP_EMPTY };
-        root_loop_unknown_key_is_rejected: edit(ROOT, "---\nloop:\n  untill: \"true\"\nsequence:\n") => Expect::Rejects { file: "seq.md", says: "unknown `loop.untill` key (did you mean `until`?)" };
-        root_loop_fail_fast_is_removed: edit(ROOT, "---\nloop:\n  until: \"true\"\n  fail_fast: false\nsequence:\n") => Expect::Rejects { file: "seq.md", says: FAIL_FAST };
-        root_loop_on_rate_limit_is_rejected: edit(ROOT, "---\nloop:\n  until: \"true\"\n  on_rate_limit: pause\nsequence:\n") => Expect::Rejects { file: "seq.md", says: RATE_LIMIT };
-        root_loop_duplicate_key_is_rejected: edit(ROOT, "---\nloop:\n  until: \"true\"\n  until: \"false\"\nsequence:\n") => Expect::Rejects { file: "seq.md", says: "duplicate" };
-        root_when_is_rejected: edit(ROOT, "---\nwhen: \"true\"\nsequence:\n") => Expect::Rejects { file: "seq.md", says: ROOT_WHEN };
-        root_when_null_is_rejected: edit(ROOT, "---\nwhen: null\nsequence:\n") => Expect::Rejects { file: "seq.md", says: ROOT_WHEN };
+        root_loop_runs: edit(ROOT, "kind: sequence\nloop:\n  until: \"true\"\nsequence:\n") => Expect::Runs(3);
+        root_loop_null_is_rejected: edit(ROOT, "kind: sequence\nloop: null\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_NOT_OBJECT };
+        root_loop_scalar_is_rejected: edit(ROOT, "kind: sequence\nloop: 5\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_NOT_OBJECT };
+        root_loop_empty_is_rejected: edit(ROOT, "kind: sequence\nloop: {}\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_EMPTY };
+        root_loop_unknown_key_is_rejected: edit(ROOT, "kind: sequence\nloop:\n  untill: \"true\"\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: "unknown `loop.untill` key (did you mean `until`?)" };
+        root_loop_fail_fast_is_removed: edit(ROOT, "kind: sequence\nloop:\n  until: \"true\"\n  fail_fast: false\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: FAIL_FAST };
+        root_loop_on_rate_limit_is_rejected: edit(ROOT, "kind: sequence\nloop:\n  until: \"true\"\n  on_rate_limit: pause\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: RATE_LIMIT };
+        root_loop_duplicate_key_is_rejected: edit(ROOT, "kind: sequence\nloop:\n  until: \"true\"\n  until: \"false\"\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: "duplicate" };
+        root_when_is_rejected: edit(ROOT, "kind: sequence\nwhen: \"true\"\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: ROOT_WHEN };
+        root_when_null_is_rejected: edit(ROOT, "kind: sequence\nwhen: null\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: ROOT_WHEN };
 
         group_loop_runs: edit(GROUP, "      name: g\n      loop:\n        until: \"true\"\n") => Expect::Runs(3);
-        group_loop_null_is_rejected: edit(GROUP, "      name: g\n      loop: null\n") => Expect::Rejects { file: "seq.md", says: LOOP_NOT_OBJECT };
-        group_loop_list_is_rejected: edit(GROUP, "      name: g\n      loop: [until]\n") => Expect::Rejects { file: "seq.md", says: LOOP_NOT_OBJECT };
-        group_loop_empty_is_rejected: edit(GROUP, "      name: g\n      loop: {}\n") => Expect::Rejects { file: "seq.md", says: LOOP_EMPTY };
-        group_loop_every_member_wrong_is_rejected: edit(GROUP, "      name: g\n      loop: { until: 5, action: 7, max: true }\n") => Expect::Rejects { file: "seq.md", says: "sequence[1].group.loop" };
-        group_loop_unknown_key_is_rejected: edit(GROUP, "      name: g\n      loop: { until: \"true\", colour: red }\n") => Expect::Rejects { file: "seq.md", says: "unknown `sequence[1].group.loop.colour` key" };
-        group_loop_fail_fast_is_removed: edit(GROUP, "      name: g\n      loop: { until: \"true\", fail_fast: true }\n") => Expect::Rejects { file: "seq.md", says: FAIL_FAST };
-        group_loop_on_rate_limit_is_rejected: edit(GROUP, "      name: g\n      loop: { until: \"true\", on_rate_limit: pause }\n") => Expect::Rejects { file: "seq.md", says: RATE_LIMIT };
-        group_when_is_rejected: edit(GROUP, "      name: g\n      when: \"true\"\n") => Expect::Rejects { file: "seq.md", says: GROUP_WHEN };
-        group_leg_not_an_object_is_rejected: edit("        - name: leg\n          side_effect: { append_line: [leg.trace, ran] }\n", "        - leg\n") => Expect::Rejects { file: "seq.md", says: LEG_NOT_OBJECT };
+        group_loop_null_is_rejected: edit(GROUP, "      name: g\n      loop: null\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_NOT_OBJECT };
+        group_loop_list_is_rejected: edit(GROUP, "      name: g\n      loop: [until]\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_NOT_OBJECT };
+        group_loop_empty_is_rejected: edit(GROUP, "      name: g\n      loop: {}\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_EMPTY };
+        group_loop_every_member_wrong_is_rejected: edit(GROUP, "      name: g\n      loop: { until: 5, action: 7, max: true }\n") => Expect::Rejects { file: "seq.yaml", says: "sequence[1].group.loop" };
+        group_loop_unknown_key_is_rejected: edit(GROUP, "      name: g\n      loop: { until: \"true\", colour: red }\n") => Expect::Rejects { file: "seq.yaml", says: "unknown `sequence[1].group.loop.colour` key" };
+        group_loop_fail_fast_is_removed: edit(GROUP, "      name: g\n      loop: { until: \"true\", fail_fast: true }\n") => Expect::Rejects { file: "seq.yaml", says: FAIL_FAST };
+        group_loop_on_rate_limit_is_rejected: edit(GROUP, "      name: g\n      loop: { until: \"true\", on_rate_limit: pause }\n") => Expect::Rejects { file: "seq.yaml", says: RATE_LIMIT };
+        group_when_is_rejected: edit(GROUP, "      name: g\n      when: \"true\"\n") => Expect::Rejects { file: "seq.yaml", says: GROUP_WHEN };
+        group_leg_not_an_object_is_rejected: edit("        - name: leg\n          side_effect: { append_line: [leg.trace, ran] }\n", "        - leg\n") => Expect::Rejects { file: "seq.yaml", says: LEG_NOT_OBJECT };
         group_start_break_outside_a_loop_fails_when_it_fires: edit(GROUP, "      name: g\n      start: [break]\n") => Expect::FailsAfter { effects: 1, says: BREAK_OUTSIDE_LOOP };
 
         leg_when_true_runs_the_leg: edit(LEG, "        - name: leg\n          when: \"true\"\n") => Expect::Runs(3);
         leg_when_false_skips_the_leg: edit(LEG, "        - name: leg\n          when: \"false\"\n") => Expect::Runs(2);
-        leg_when_null_is_rejected: edit(LEG, "        - name: leg\n          when: null\n") => Expect::Rejects { file: "seq.md", says: WHEN_NOT_STRING };
+        leg_when_null_is_rejected: edit(LEG, "        - name: leg\n          when: null\n") => Expect::Rejects { file: "seq.yaml", says: WHEN_NOT_STRING };
+        inner_when_true_runs_the_inner_step: edit(INNER, "      - name: inner\n        when: \"true\"\n") => Expect::Runs(3);
+        inner_when_false_skips_the_inner_step: edit(INNER, "      - name: inner\n        when: \"false\"\n") => Expect::Runs(2);
 
         step_when_true_runs_the_step: edit(FIRST, "  - name: first\n    when: \"true\"\n") => Expect::Runs(3);
         step_when_false_skips_the_step: edit(FIRST, "  - name: first\n    when: \"false\"\n") => Expect::Runs(2);
@@ -208,29 +204,29 @@ mod yaml_frontmatter {
         step_when_absent_not_equal_to_empty_runs_the_step: edit(FIRST, "  - name: first\n    when: \"missing != ''\"\n") => Expect::Runs(3);
         step_when_absent_not_equal_to_null_skips_the_step: edit(FIRST, "  - name: first\n    when: \"missing != null\"\n") => Expect::Runs(2);
         step_when_that_raises_fails_the_step: edit(FIRST, "  - name: first\n    when: \"nope(1)\"\n") => Expect::FailsAfter { effects: 0, says: "Unknown function: nope" };
-        step_when_null_is_rejected: edit(FIRST, "  - name: first\n    when: null\n") => Expect::Rejects { file: "seq.md", says: WHEN_NOT_STRING };
-        step_when_boolean_is_rejected: edit(FIRST, "  - name: first\n    when: false\n") => Expect::Rejects { file: "seq.md", says: WHEN_NOT_STRING };
-        step_when_number_is_rejected: edit(FIRST, "  - name: first\n    when: 1\n") => Expect::Rejects { file: "seq.md", says: WHEN_NOT_STRING };
-        step_when_list_is_rejected: edit(FIRST, "  - name: first\n    when: [\"true\"]\n") => Expect::Rejects { file: "seq.md", says: WHEN_NOT_STRING };
-        step_when_map_is_rejected: edit(FIRST, "  - name: first\n    when: { a: 1 }\n") => Expect::Rejects { file: "seq.md", says: WHEN_NOT_STRING };
-        step_when_empty_is_rejected: edit(FIRST, "  - name: first\n    when: \"\"\n") => Expect::Rejects { file: "seq.md", says: WHEN_EMPTY };
-        step_when_unparsable_is_rejected: edit(FIRST, "  - name: first\n    when: \"n >=\"\n") => Expect::Rejects { file: "seq.md", says: WHEN_UNPARSABLE };
-        step_when_duplicate_key_is_rejected: edit(FIRST, "  - name: first\n    when: \"true\"\n    when: \"false\"\n") => Expect::Rejects { file: "seq.md", says: "duplicate" };
+        step_when_null_is_rejected: edit(FIRST, "  - name: first\n    when: null\n") => Expect::Rejects { file: "seq.yaml", says: WHEN_NOT_STRING };
+        step_when_boolean_is_rejected: edit(FIRST, "  - name: first\n    when: false\n") => Expect::Rejects { file: "seq.yaml", says: WHEN_NOT_STRING };
+        step_when_number_is_rejected: edit(FIRST, "  - name: first\n    when: 1\n") => Expect::Rejects { file: "seq.yaml", says: WHEN_NOT_STRING };
+        step_when_list_is_rejected: edit(FIRST, "  - name: first\n    when: [\"true\"]\n") => Expect::Rejects { file: "seq.yaml", says: WHEN_NOT_STRING };
+        step_when_map_is_rejected: edit(FIRST, "  - name: first\n    when: { a: 1 }\n") => Expect::Rejects { file: "seq.yaml", says: WHEN_NOT_STRING };
+        step_when_empty_is_rejected: edit(FIRST, "  - name: first\n    when: \"\"\n") => Expect::Rejects { file: "seq.yaml", says: WHEN_EMPTY };
+        step_when_unparsable_is_rejected: edit(FIRST, "  - name: first\n    when: \"n >=\"\n") => Expect::Rejects { file: "seq.yaml", says: WHEN_UNPARSABLE };
+        step_when_duplicate_key_is_rejected: edit(FIRST, "  - name: first\n    when: \"true\"\n    when: \"false\"\n") => Expect::Rejects { file: "seq.yaml", says: "duplicate" };
 
-        loop_on_a_side_effect_task_is_misplaced: edit(FIRST, "  - name: first\n    loop: { until: \"true\" }\n") => Expect::Rejects { file: "seq.md", says: LOOP_ON_LEAF };
-        loop_beside_an_inline_group_is_misplaced: edit("  - name: fan\n", "  - name: fan\n    loop: { until: \"true\" }\n") => Expect::Rejects { file: "seq.md", says: LOOP_BESIDE_GROUP };
-        loop_on_a_prompt_task_is_misplaced: edit("    side_effect: { append_line: [first.trace, ran] }\n", "    prompt: p.md\n    loop: { until: \"true\" }\n") => Expect::Rejects { file: "seq.md", says: LOOP_ON_PROMPT };
-        loop_beside_a_group_reference_is_misplaced: edit("    group:\n      name: g\n      tasks:\n        - name: leg\n          side_effect: { append_line: [leg.trace, ran] }\n", "    group: g.yaml\n    loop: { until: \"true\" }\n") => Expect::Rejects { file: "seq.md", says: LOOP_ON_GROUP_REF };
-        loop_beside_a_sequence_reference_is_misplaced: edit("    sequence:\n      - name: inner\n        side_effect: { append_line: [inner.trace, ran] }\n", "    sequence: other.yaml\n    loop: { until: \"true\" }\n") => Expect::Rejects { file: "seq.md", says: LOOP_ON_SEQUENCE_REF };
+        loop_on_a_side_effect_task_is_misplaced: edit(FIRST, "  - name: first\n    loop: { until: \"true\" }\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_ON_LEAF };
+        loop_beside_an_inline_group_is_misplaced: edit("  - name: fan\n", "  - name: fan\n    loop: { until: \"true\" }\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_BESIDE_GROUP };
+        loop_on_a_prompt_task_is_misplaced: edit("    side_effect: { append_line: [first.trace, ran] }\n", "    prompt: p.md\n    loop: { until: \"true\" }\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_ON_PROMPT };
+        loop_beside_a_group_reference_is_misplaced: edit("    group:\n      name: g\n      tasks:\n        - name: leg\n          side_effect: { append_line: [leg.trace, ran] }\n", "    group: g.yaml\n    loop: { until: \"true\" }\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_ON_GROUP_REF };
+        loop_beside_a_sequence_reference_is_misplaced: edit("    sequence:\n      - name: inner\n        side_effect: { append_line: [inner.trace, ran] }\n", "    sequence: other.yaml\n    loop: { until: \"true\" }\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_ON_SEQUENCE_REF };
 
         nested_loop_runs: edit(NESTED, "  - name: nested\n    loop:\n      until: \"true\"\n") => Expect::Runs(3);
-        nested_loop_null_is_rejected: edit(NESTED, "  - name: nested\n    loop: null\n") => Expect::Rejects { file: "seq.md", says: LOOP_NOT_OBJECT };
-        nested_loop_empty_is_rejected: edit(NESTED, "  - name: nested\n    loop: {}\n") => Expect::Rejects { file: "seq.md", says: LOOP_EMPTY };
-        nested_loop_unknown_key_is_rejected: edit(NESTED, "  - name: nested\n    loop: { untill: \"true\" }\n") => Expect::Rejects { file: "seq.md", says: "unknown `sequence[2].loop.untill` key (did you mean `until`?)" };
-        nested_loop_fail_fast_is_removed: edit(NESTED, "  - name: nested\n    loop: { until: \"true\", fail_fast: null }\n") => Expect::Rejects { file: "seq.md", says: FAIL_FAST };
-        nested_loop_on_rate_limit_is_rejected: edit(NESTED, "  - name: nested\n    loop: { until: \"true\", on_rate_limit: abort }\n") => Expect::Rejects { file: "seq.md", says: RATE_LIMIT };
+        nested_loop_null_is_rejected: edit(NESTED, "  - name: nested\n    loop: null\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_NOT_OBJECT };
+        nested_loop_empty_is_rejected: edit(NESTED, "  - name: nested\n    loop: {}\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_EMPTY };
+        nested_loop_unknown_key_is_rejected: edit(NESTED, "  - name: nested\n    loop: { untill: \"true\" }\n") => Expect::Rejects { file: "seq.yaml", says: "unknown `sequence[2].loop.untill` key (did you mean `until`?)" };
+        nested_loop_fail_fast_is_removed: edit(NESTED, "  - name: nested\n    loop: { until: \"true\", fail_fast: null }\n") => Expect::Rejects { file: "seq.yaml", says: FAIL_FAST };
+        nested_loop_on_rate_limit_is_rejected: edit(NESTED, "  - name: nested\n    loop: { until: \"true\", on_rate_limit: abort }\n") => Expect::Rejects { file: "seq.yaml", says: RATE_LIMIT };
 
-        invalid_frontmatter_is_rejected: edit("      tasks:\n", "      tasks:\n  : [\n") => Expect::Rejects { file: "seq.md", says: "seq.md" };
+        invalid_yaml_is_rejected: edit("      tasks:\n", "      tasks:\n  : [\n") => Expect::Rejects { file: "seq.yaml", says: "seq.yaml" };
     }
 }
 
@@ -419,8 +415,8 @@ macro_rules! line_delimited {
                 "{\"label\": \"second\", \"side_effect\": {\"append_line\": [\"second.trace\", \"ran\"]}}\n",
             );
             const CONTROL: Control = Control {
-                root: "seq.md",
-                files: &[("seq.md", concat!("---\nsequence: \"", $file, "::name(label)\"\n---\n")), ($file, RECORDS)],
+                root: "seq.yaml",
+                files: &[("seq.yaml", concat!("sequence: \"", $file, "::name(label)\"\n")), ($file, RECORDS)],
             };
 
             fn record_1(from: &str, to: &str) -> Vec<(&'static str, String)> {
@@ -460,7 +456,7 @@ macro_rules! line_delimited {
                 leg_when_false_skips_the_leg: record_1(LEG, "{\"name\": \"leg\", \"when\": \"false\",") => Expect::Runs(1);
                 leg_when_list_is_rejected: record_1(LEG, "{\"name\": \"leg\", \"when\": [],") => Expect::Rejects { file: $file, says: WHEN_NOT_STRING };
 
-                nested_loop_is_accepted: record_1(RECORD_1, "{\"label\": \"fan\", \"loop\": {\"until\": \"true\"}, \"sequence\": [{\"name\": \"inner\", \"side_effect\": {\"append_line\": [\"inner.trace\", \"ran\"]}}]}") => Expect::FailsAfter { effects: 0, says: NESTED_REREAD };
+                nested_loop_runs: record_1(RECORD_1, "{\"label\": \"fan\", \"loop\": {\"until\": \"true\"}, \"sequence\": [{\"name\": \"inner\", \"side_effect\": {\"append_line\": [\"inner.trace\", \"ran\"]}}]}") => Expect::Runs(2);
                 nested_loop_empty_is_rejected: record_1(RECORD_1, "{\"label\": \"fan\", \"loop\": {}, \"sequence\": [{\"name\": \"inner\", \"side_effect\": {\"append_line\": [\"inner.trace\", \"ran\"]}}]}") => Expect::Rejects { file: $file, says: LOOP_EMPTY };
             }
         }

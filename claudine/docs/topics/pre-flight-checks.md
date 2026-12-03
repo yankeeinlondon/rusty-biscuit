@@ -209,6 +209,14 @@ The partial's command is approved as `git rev-parse --short main`, exactly what 
 
 Some values have no knowable bytes until the command runs: a shell probe such as `has_alias(…)` (discovery never launches the login shell), `as_markdown(…)` content, a lazy `current.*` read, and a frontmatter `$(…)` value that has not been expanded yet. A command built from one of these, directly or through a frontmatter value that reads one (in the same document or inherited by a partial), fails pre-flight with a dynamic command shape error naming the value, instead of being approved in a shape it will not run in. A caller override of such a value makes the command approvable again.
 
+Approval discovery also needs the target of a `prologue:` or `epilogue:`
+before it can check the commands in the section. If it reads a frontmatter
+command, such as `prologue: '{{ section_path }}'` with
+`section_path: '$(echo ./intro.md)'`, pre-flight stops and identifies the
+dependency. Supply `prologue: ./intro.md` so the target can be checked. A dry
+run also reports the skipped command and leaves its dependent read unchecked.
+
+
 A retired loop-value read (`_loop_count` and the other four `_loop_*` names) that only a transcluded partial introduces is met first by this discovery walk. It fails with the same `RemovedGrammar` error, naming the `loop.*` replacement, that composition would raise (its `path` is `render`), not with the generic `PreFlightDiscoveryFailed`.
 
 Each command is checked against shell policy (the built-in blacklist, the captured `permissions.shell-commands`, the approval cache) and, if not already approved, the user is prompted. Once all template commands are approved, the approved set is passed to Darkmatter as `pre_approved_commands` on the `ComposeOptions` and composition proceeds.
@@ -491,6 +499,31 @@ records each authored site's position and schema, and approves bytes or shapes
 under one shared approval cache. Discovery performs no shell work. A bad
 template, missing approval-time value, or denied approval aborts before step 1.
 
+#### Checking agents throughout the sequence
+
+Claudine follows explicit and generic prompt calls, nested sequences,
+inline and referenced groups and their legs, group catalog entries, and
+referenced tasks. It uses the same defined values and `default-values`
+that each call receives. A cycle reports the chain of active references.
+Reusing the same file in a later branch is allowed.
+
+A task without a statically known agent can rely on its own or an
+ancestor's `initialize` stack or on an earlier sequential
+`side_effect: {set: {agent: claude}}`. The assignment must supply a usable
+agent. A later assignment or a parallel sibling's write cannot supply it.
+Because the eligible action can be skipped, this produces
+`composition.agent_conditional_set` and the task checks the value again
+at launch.
+
+A file path such as `prompt: "{{ next_prompt }}"` is checked immediately
+when the expression is known. If it depends on state available only at
+launch, a dry run reports `dm.check.not_checked`. When that path also
+has no known agent, it reports `composition.agent_unverifiable_target`.
+Claudine checks the resolved target at the task's turn. A statically
+missing agent on a reachable prompt opens review when a terminal is
+available. Headless and `--silent` runs fail preflight on that missing
+choice.
+
 #### When preflight stops a sequence
 
 A real run still stops at the first problem its preflight meets, in the same
@@ -513,12 +546,23 @@ task one (sequence[0])
 task two (sequence[1])
   ✗ the prompt file does not exist
       prompt: ./missing.md
-      resolved to missing.md (relative to seq.md)
-      at seq.md:7:13
-      hint: create missing.md before a real run, or correct the reference
+      resolved to missing.md (relative to seq.yaml)
+      at seq.yaml:7:13
+      hint: create missing.md before a real run, or correct the
+            `prompt:` reference
 
 The run stopped at: <the message of the error the run returned>
 ```
+
+One report pass reuses the observed source for each file. For example, when
+two tasks select rows from the same JSON5 file, both can report a typo at
+the same authored key. Each finding keeps its own task trail and the
+coordinates come from one source index.
+
+When `initialize` writes a value the schema refuses, the report names the
+lifecycle `set` that supplied it. For example, if `set: {count: abc}`
+writes to a property declared `number(required)`, the finding identifies
+`count` and its supplier.
 
 These are the points where preflight can refuse a run, in the order it
 meets them, and what the report collects beside the failure:
@@ -536,7 +580,9 @@ the passive check proves at least one error or warning. Only errors and
 warnings are kept: a check that could not run is left out rather than
 guessed at. Because
 the check runs in the state the run stopped in, an input the root's
-`initialize` already wrote is not reported missing.
+`initialize` already wrote is not reported missing, and one it did not write
+(its `set` sat in a branch the stack did not take) is reported missing like
+any other: nothing the stack could have written is left for launch.
 
 The last line names the failure the run returned; it is left out when one of
 the rows already says exactly that. That failure, not the
@@ -555,10 +601,16 @@ Run `claudine sequence <file> --dry-run` to see those up front.
 
 When preflight passes, the run prints, once and before the first task, the
 warnings no earlier stage shows: near-miss keys in the sequence and the files
-it reads (`promt:` beside `prompt:`), and a step's own `agent:` or `model:`,
+it reads (`wth:` beside `prompt:`), and a step's own `agent:` or `model:`,
 which the task reads as data rather than as its provider. Inputs and providers
 are settled by then, so no warning here waits on an answer you already gave.
 A `--silent` run does not print them.
+
+A step with `wth: {}` beside `prompt:` gets the same spelling advice inline
+or in a referenced list. The report names the file and key to edit. If
+`sequence: "./steps.yaml -> rows"` selects a list, the check reports keys
+from `rows`. When `map(wth, with)` uses the original spelling to supply
+`with:`, the check keeps that input spelling out of its rename advice.
 
 At its turn, each task captures its environment and re-reads its document;
 composition is just in time. Filled commands and prior composed output are
@@ -614,6 +666,22 @@ sequence:
 ```
 
 Run with `out=dist`, a `permissions.shell-commands` holding `exact just clean --out dist/build` does not approve `clean`: without a terminal, pre-flight fails naming `just clean --out {{ out }}/build` before `build` runs. `template just clean --out {{ string }}/build` approves it without asking.
+
+**Which values a prompt document is read with.** Discovery composes each
+prompt task's document with the values the task composes with: the task's
+`with:`, then your setters (`key=value`, `--set`), which replace a `with:`
+entry of the same key, then every write the root's `initialize` made. So the
+command approved is the command that runs:
+
+```yaml
+# s.yaml, run as: claudine sequence s.yaml word=final
+sequence:
+    - name: review
+      prompt: review.md          # holds `::shell echo {{ word }}`
+      with: { word: draft }      # replaced: pre-flight approves `echo final`
+```
+
+A retried root approves against the values its first attempt approved under.
 
 **Late values.** A placeholder reading a value an earlier step produces — `seq.outputs`, `loop`, or, inside a group, `group` — is late. It is not read at pre-flight, and its command is approved only by its shape, in any task (a `group.*` reader is a template even in a first group). Deferral follows step values and task `with` values derived from a late root: with `latest: "{{ last(seq.outputs) }}"` in the sequence's frontmatter, `{{ latest }}` is late, not missing. A prompt task's document reads such a `with` value as late too; the task's other `with` values are read now and carried into the document's discovery. `err`, `timing`, and `current` are not late values: a sequence command reading one is refused (`SequenceShellLateBinding`), even beside a late root, and so is `group` outside a group.
 

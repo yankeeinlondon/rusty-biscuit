@@ -9,425 +9,7 @@
           "type": "null"
         },
         {
-          "type": "array",
-          "items": {
-            "anyOf": [
-              {
-                "type": "string",
-                "description": "shorthand for `{ name: <string> }`"
-              },
-              {
-                "type": "number"
-              },
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "object",
-                "additionalProperties": {
-                  "description": "authored step data, read as `seq.<key>`; the task parser rejects reserved keys"
-                },
-                "properties": {
-                  "name": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "type": "string",
-                        "pattern": "\\S"
-                      }
-                    ],
-                    "description": "the step or leg name"
-                  },
-                  "when": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "type": "string",
-                        "pattern": "\\S"
-                      }
-                    ],
-                    "description": "the task's guard, a condition expression read at the task's turn; false skips the task"
-                  },
-                  "with": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "type": "object"
-                      }
-                    ],
-                    "description": "a prompt task's frontmatter values for the document it runs"
-                  },
-                  "prompt": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ],
-                    "description": "the prompt file reference"
-                  },
-                  "shell": {
-                    "description": "a shell command; the task parser checks its form"
-                  },
-                  "side_effect": {
-                    "description": "a side effect; the task parser checks its arguments"
-                  },
-                  "task": {
-                    "description": "a referenced task; the task parser checks its form"
-                  },
-                  "sequence": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "type": "array",
-                        "items": {
-                          "anyOf": [
-                            {
-                              "type": "string",
-                              "description": "shorthand for `{ name: <string> }`"
-                            },
-                            {
-                              "type": "number"
-                            },
-                            {
-                              "type": "boolean"
-                            },
-                            {
-                              "$ref": "#/$defs/task-2"
-                            }
-                          ]
-                        },
-                        "description": "an inline list of steps"
-                      },
-                      {
-                        "type": "string",
-                        "description": "a sequence file reference (with an optional `-> offset` and `::operator`), a `{{ expression }}`, or a `$( command )`"
-                      }
-                    ],
-                    "description": "a nested sequence"
-                  },
-                  "group": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "name": {
-                            "anyOf": [
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "type": "string",
-                                "pattern": "\\S"
-                              }
-                            ],
-                            "description": "the container name"
-                          },
-                          "tasks": {
-                            "type": "array",
-                            "items": {
-                              "$ref": "#/$defs/task-2"
-                            },
-                            "minItems": 1,
-                            "description": "named legs; the task parser checks unique names"
-                          },
-                          "variables": {
-                            "anyOf": [
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "type": "object"
-                              }
-                            ],
-                            "description": "bindings scoped to this group, read as `group.<variable>`"
-                          },
-                          "description": {
-                            "anyOf": [
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "type": "string"
-                              }
-                            ],
-                            "description": "the container summary"
-                          },
-                          "operation": {
-                            "anyOf": [
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "type": "string"
-                              }
-                            ],
-                            "description": "default operation for prompt legs"
-                          },
-                          "flow": {
-                            "anyOf": [
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "type": "string"
-                              }
-                            ],
-                            "description": "default flow for prompt legs"
-                          },
-                          "fail_fast": {
-                            "anyOf": [
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "type": "boolean"
-                              }
-                            ],
-                            "description": "cancel opted-in siblings after a leg fails; defaults to true"
-                          },
-                          "max_parallel": {
-                            "anyOf": [
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "minimum": 1,
-                                "type": "integer",
-                                "x-darkmatter-integer": true
-                              }
-                            ],
-                            "description": "the maximum number of concurrent legs"
-                          },
-                          "loop": {
-                            "anyOf": [
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "$ref": "#/$defs/loop"
-                              }
-                            ],
-                            "description": "the group's loop, beside `tasks:`"
-                          },
-                          "initialize": {
-                            "anyOf": [
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "$ref": "#/$defs/loose-body"
-                              }
-                            ]
-                          },
-                          "start": {
-                            "anyOf": [
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "$ref": "#/$defs/loose-body"
-                              }
-                            ]
-                          },
-                          "blocked": {
-                            "anyOf": [
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "$ref": "#/$defs/loose-body"
-                              }
-                            ]
-                          },
-                          "success": {
-                            "anyOf": [
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "$ref": "#/$defs/loose-body"
-                              }
-                            ]
-                          },
-                          "failure": {
-                            "anyOf": [
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "$ref": "#/$defs/loose-body"
-                              }
-                            ]
-                          },
-                          "cancelled": {
-                            "anyOf": [
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "$ref": "#/$defs/cancelled-stack"
-                              }
-                            ]
-                          },
-                          "finalize": {
-                            "anyOf": [
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "$ref": "#/$defs/loose-body"
-                              }
-                            ]
-                          }
-                        },
-                        "required": [
-                          "tasks"
-                        ]
-                      },
-                      {
-                        "type": "string",
-                        "description": "a group file reference"
-                      }
-                    ]
-                  },
-                  "operation": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ],
-                    "description": "the task operation"
-                  },
-                  "flow": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ],
-                    "description": "the task flow"
-                  },
-                  "timeout": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ],
-                    "description": "the per-command shell timeout, such as 45s"
-                  },
-                  "loop": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/loop"
-                      }
-                    ],
-                    "description": "an inline sequence's loop, beside `sequence:`"
-                  },
-                  "initialize": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/loose-body"
-                      }
-                    ]
-                  },
-                  "start": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/loose-body"
-                      }
-                    ]
-                  },
-                  "blocked": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/loose-body"
-                      }
-                    ]
-                  },
-                  "success": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/loose-body"
-                      }
-                    ]
-                  },
-                  "failure": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/loose-body"
-                      }
-                    ]
-                  },
-                  "cancelled": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-stack"
-                      }
-                    ]
-                  },
-                  "finalize": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/loose-body"
-                      }
-                    ]
-                  }
-                }
-              }
-            ]
-          },
-          "description": "an inline list of steps"
-        },
-        {
-          "type": "string",
-          "description": "a sequence file reference (with an optional `-> offset` and `::operator`), a `{{ expression }}`, or a `$( command )`"
+          "$ref": "#/$defs/steps"
         }
       ],
       "description": "the sequence's steps: an inline list, or a reference to one"
@@ -462,6 +44,183 @@
           "properties": {},
           "description": "a dictionary of verbs, checked only by the lifecycle parser"
         }
+      ]
+    },
+    "group-3": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          ],
+          "description": "the container name"
+        },
+        "tasks": {
+          "type": "array",
+          "items": {},
+          "minItems": 1,
+          "description": "named legs below the typed levels; the task parser checks them"
+        },
+        "variables": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object"
+            }
+          ],
+          "description": "bindings scoped to this group, read as `group.<variable>`"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "the container summary"
+        },
+        "operation": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "default operation for prompt legs"
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "default flow for prompt legs"
+        },
+        "fail_fast": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "description": "cancel opted-in siblings after a leg fails; defaults to true"
+        },
+        "max_parallel": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "minimum": 1,
+              "type": "integer",
+              "x-darkmatter-integer": true
+            }
+          ],
+          "description": "the maximum number of concurrent legs"
+        },
+        "loop": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object"
+            }
+          ],
+          "description": "the group's loop, beside `tasks:`; below the first container level the loop parser checks it"
+        },
+        "initialize": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "start": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "blocked": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "success": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "cancelled": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ],
+          "description": "below the second container level the task parser checks it"
+        },
+        "finalize": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        }
+      },
+      "required": [
+        "tasks"
       ]
     },
     "task-3": {
@@ -547,181 +306,7 @@
               "type": "null"
             },
             {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "name": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "string",
-                      "pattern": "\\S"
-                    }
-                  ],
-                  "description": "the container name"
-                },
-                "tasks": {
-                  "type": "array",
-                  "items": {},
-                  "minItems": 1,
-                  "description": "named legs below the typed levels; the task parser checks them"
-                },
-                "variables": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "object"
-                    }
-                  ],
-                  "description": "bindings scoped to this group, read as `group.<variable>`"
-                },
-                "description": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "string"
-                    }
-                  ],
-                  "description": "the container summary"
-                },
-                "operation": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "string"
-                    }
-                  ],
-                  "description": "default operation for prompt legs"
-                },
-                "flow": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "string"
-                    }
-                  ],
-                  "description": "default flow for prompt legs"
-                },
-                "fail_fast": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "boolean"
-                    }
-                  ],
-                  "description": "cancel opted-in siblings after a leg fails; defaults to true"
-                },
-                "max_parallel": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "minimum": 1,
-                      "type": "integer",
-                      "x-darkmatter-integer": true
-                    }
-                  ],
-                  "description": "the maximum number of concurrent legs"
-                },
-                "loop": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "object"
-                    }
-                  ],
-                  "description": "the group's loop, beside `tasks:`; below the first container level the loop parser checks it"
-                },
-                "initialize": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/$defs/loose-body"
-                    }
-                  ]
-                },
-                "start": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/$defs/loose-body"
-                    }
-                  ]
-                },
-                "blocked": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/$defs/loose-body"
-                    }
-                  ]
-                },
-                "success": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/$defs/loose-body"
-                    }
-                  ]
-                },
-                "failure": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/$defs/loose-body"
-                    }
-                  ]
-                },
-                "cancelled": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/$defs/loose-body"
-                    }
-                  ],
-                  "description": "below the second container level the task parser checks it"
-                },
-                "finalize": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/$defs/loose-body"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "tasks"
-              ]
+              "$ref": "#/$defs/group-3"
             },
             {
               "type": "string",
@@ -845,6 +430,35 @@
           ]
         }
       }
+    },
+    "steps-3": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "description": "shorthand for `{ name: <string> }`"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "$ref": "#/$defs/task-3"
+              }
+            ]
+          },
+          "description": "an inline list of steps"
+        },
+        {
+          "type": "string",
+          "description": "a sequence file reference (with an optional `-> offset` and `::operator`), a `{{ expression }}`, or a `$( command )`"
+        }
+      ]
     },
     "communicate": {
       "type": "object",
@@ -2285,6 +1899,283 @@
         }
       }
     },
+    "cancelled-stack-6": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/communicate"
+              },
+              {
+                "$ref": "#/$defs/cancelled-stop"
+              },
+              {
+                "$ref": "#/$defs/shell"
+              },
+              {
+                "$ref": "#/$defs/expression"
+              },
+              {
+                "$ref": "#/$defs/cancelled-bundle"
+              },
+              {
+                "enum": [
+                  "stop"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/cancelled-bundle"
+        }
+      ]
+    },
+    "cancelled-conditional-5": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression"
+        }
+      },
+      "patternProperties": {
+        "^(?!(?:when)$)(?:then|else)$": {
+          "$ref": "#/$defs/cancelled-stack-6"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "minProperties": 2
+    },
+    "cancelled-stack-5": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/communicate"
+              },
+              {
+                "$ref": "#/$defs/cancelled-stop"
+              },
+              {
+                "$ref": "#/$defs/shell"
+              },
+              {
+                "$ref": "#/$defs/expression"
+              },
+              {
+                "$ref": "#/$defs/cancelled-bundle"
+              },
+              {
+                "$ref": "#/$defs/cancelled-conditional-5"
+              },
+              {
+                "enum": [
+                  "stop"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/cancelled-bundle"
+        }
+      ]
+    },
+    "cancelled-conditional-4": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression"
+        }
+      },
+      "patternProperties": {
+        "^(?!(?:when)$)(?:then|else)$": {
+          "$ref": "#/$defs/cancelled-stack-5"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "minProperties": 2
+    },
+    "cancelled-stack-4": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/communicate"
+              },
+              {
+                "$ref": "#/$defs/cancelled-stop"
+              },
+              {
+                "$ref": "#/$defs/shell"
+              },
+              {
+                "$ref": "#/$defs/expression"
+              },
+              {
+                "$ref": "#/$defs/cancelled-bundle"
+              },
+              {
+                "$ref": "#/$defs/cancelled-conditional-4"
+              },
+              {
+                "enum": [
+                  "stop"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/cancelled-bundle"
+        }
+      ]
+    },
+    "cancelled-conditional-3": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression"
+        }
+      },
+      "patternProperties": {
+        "^(?!(?:when)$)(?:then|else)$": {
+          "$ref": "#/$defs/cancelled-stack-4"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "minProperties": 2
+    },
+    "cancelled-stack-3": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/communicate"
+              },
+              {
+                "$ref": "#/$defs/cancelled-stop"
+              },
+              {
+                "$ref": "#/$defs/shell"
+              },
+              {
+                "$ref": "#/$defs/expression"
+              },
+              {
+                "$ref": "#/$defs/cancelled-bundle"
+              },
+              {
+                "$ref": "#/$defs/cancelled-conditional-3"
+              },
+              {
+                "enum": [
+                  "stop"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/cancelled-bundle"
+        }
+      ]
+    },
+    "cancelled-conditional-2": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression"
+        }
+      },
+      "patternProperties": {
+        "^(?!(?:when)$)(?:then|else)$": {
+          "$ref": "#/$defs/cancelled-stack-3"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "minProperties": 2
+    },
+    "cancelled-stack-2": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/communicate"
+              },
+              {
+                "$ref": "#/$defs/cancelled-stop"
+              },
+              {
+                "$ref": "#/$defs/shell"
+              },
+              {
+                "$ref": "#/$defs/expression"
+              },
+              {
+                "$ref": "#/$defs/cancelled-bundle"
+              },
+              {
+                "$ref": "#/$defs/cancelled-conditional-2"
+              },
+              {
+                "enum": [
+                  "stop"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/cancelled-bundle"
+        }
+      ]
+    },
+    "cancelled-conditional-1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression"
+        }
+      },
+      "patternProperties": {
+        "^(?!(?:when)$)(?:then|else)$": {
+          "$ref": "#/$defs/cancelled-stack-2"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "minProperties": 2
+    },
     "cancelled-stack": {
       "anyOf": [
         {
@@ -2307,254 +2198,7 @@
                 "$ref": "#/$defs/cancelled-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression"
-                  }
-                },
-                "patternProperties": {
-                  "^(?!(?:when)$)(?:then|else)$": {
-                    "anyOf": [
-                      {
-                        "type": "array",
-                        "items": {
-                          "anyOf": [
-                            {
-                              "$ref": "#/$defs/communicate"
-                            },
-                            {
-                              "$ref": "#/$defs/cancelled-stop"
-                            },
-                            {
-                              "$ref": "#/$defs/shell"
-                            },
-                            {
-                              "$ref": "#/$defs/expression"
-                            },
-                            {
-                              "$ref": "#/$defs/cancelled-bundle"
-                            },
-                            {
-                              "type": "object",
-                              "additionalProperties": false,
-                              "properties": {
-                                "when": {
-                                  "type": "string",
-                                  "format": "darkmatter-expression"
-                                }
-                              },
-                              "patternProperties": {
-                                "^(?!(?:when)$)(?:then|else)$": {
-                                  "anyOf": [
-                                    {
-                                      "type": "array",
-                                      "items": {
-                                        "anyOf": [
-                                          {
-                                            "$ref": "#/$defs/communicate"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/cancelled-stop"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/shell"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/expression"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/cancelled-bundle"
-                                          },
-                                          {
-                                            "type": "object",
-                                            "additionalProperties": false,
-                                            "properties": {
-                                              "when": {
-                                                "type": "string",
-                                                "format": "darkmatter-expression"
-                                              }
-                                            },
-                                            "patternProperties": {
-                                              "^(?!(?:when)$)(?:then|else)$": {
-                                                "anyOf": [
-                                                  {
-                                                    "type": "array",
-                                                    "items": {
-                                                      "anyOf": [
-                                                        {
-                                                          "$ref": "#/$defs/communicate"
-                                                        },
-                                                        {
-                                                          "$ref": "#/$defs/cancelled-stop"
-                                                        },
-                                                        {
-                                                          "$ref": "#/$defs/shell"
-                                                        },
-                                                        {
-                                                          "$ref": "#/$defs/expression"
-                                                        },
-                                                        {
-                                                          "$ref": "#/$defs/cancelled-bundle"
-                                                        },
-                                                        {
-                                                          "type": "object",
-                                                          "additionalProperties": false,
-                                                          "properties": {
-                                                            "when": {
-                                                              "type": "string",
-                                                              "format": "darkmatter-expression"
-                                                            }
-                                                          },
-                                                          "patternProperties": {
-                                                            "^(?!(?:when)$)(?:then|else)$": {
-                                                              "anyOf": [
-                                                                {
-                                                                  "type": "array",
-                                                                  "items": {
-                                                                    "anyOf": [
-                                                                      {
-                                                                        "$ref": "#/$defs/communicate"
-                                                                      },
-                                                                      {
-                                                                        "$ref": "#/$defs/cancelled-stop"
-                                                                      },
-                                                                      {
-                                                                        "$ref": "#/$defs/shell"
-                                                                      },
-                                                                      {
-                                                                        "$ref": "#/$defs/expression"
-                                                                      },
-                                                                      {
-                                                                        "$ref": "#/$defs/cancelled-bundle"
-                                                                      },
-                                                                      {
-                                                                        "type": "object",
-                                                                        "additionalProperties": false,
-                                                                        "properties": {
-                                                                          "when": {
-                                                                            "type": "string",
-                                                                            "format": "darkmatter-expression"
-                                                                          }
-                                                                        },
-                                                                        "patternProperties": {
-                                                                          "^(?!(?:when)$)(?:then|else)$": {
-                                                                            "anyOf": [
-                                                                              {
-                                                                                "type": "array",
-                                                                                "items": {
-                                                                                  "anyOf": [
-                                                                                    {
-                                                                                      "$ref": "#/$defs/communicate"
-                                                                                    },
-                                                                                    {
-                                                                                      "$ref": "#/$defs/cancelled-stop"
-                                                                                    },
-                                                                                    {
-                                                                                      "$ref": "#/$defs/shell"
-                                                                                    },
-                                                                                    {
-                                                                                      "$ref": "#/$defs/expression"
-                                                                                    },
-                                                                                    {
-                                                                                      "$ref": "#/$defs/cancelled-bundle"
-                                                                                    },
-                                                                                    {
-                                                                                      "enum": [
-                                                                                        "stop"
-                                                                                      ]
-                                                                                    }
-                                                                                  ]
-                                                                                }
-                                                                              },
-                                                                              {
-                                                                                "$ref": "#/$defs/cancelled-bundle"
-                                                                              }
-                                                                            ]
-                                                                          }
-                                                                        },
-                                                                        "required": [
-                                                                          "when"
-                                                                        ],
-                                                                        "minProperties": 2
-                                                                      },
-                                                                      {
-                                                                        "enum": [
-                                                                          "stop"
-                                                                        ]
-                                                                      }
-                                                                    ]
-                                                                  }
-                                                                },
-                                                                {
-                                                                  "$ref": "#/$defs/cancelled-bundle"
-                                                                }
-                                                              ]
-                                                            }
-                                                          },
-                                                          "required": [
-                                                            "when"
-                                                          ],
-                                                          "minProperties": 2
-                                                        },
-                                                        {
-                                                          "enum": [
-                                                            "stop"
-                                                          ]
-                                                        }
-                                                      ]
-                                                    }
-                                                  },
-                                                  {
-                                                    "$ref": "#/$defs/cancelled-bundle"
-                                                  }
-                                                ]
-                                              }
-                                            },
-                                            "required": [
-                                              "when"
-                                            ],
-                                            "minProperties": 2
-                                          },
-                                          {
-                                            "enum": [
-                                              "stop"
-                                            ]
-                                          }
-                                        ]
-                                      }
-                                    },
-                                    {
-                                      "$ref": "#/$defs/cancelled-bundle"
-                                    }
-                                  ]
-                                }
-                              },
-                              "required": [
-                                "when"
-                              ],
-                              "minProperties": 2
-                            },
-                            {
-                              "enum": [
-                                "stop"
-                              ]
-                            }
-                          ]
-                        }
-                      },
-                      {
-                        "$ref": "#/$defs/cancelled-bundle"
-                      }
-                    ]
-                  }
-                },
-                "required": [
-                  "when"
-                ],
-                "minProperties": 2
+                "$ref": "#/$defs/cancelled-conditional-1"
               },
               {
                 "enum": [
@@ -2567,6 +2211,184 @@
         {
           "$ref": "#/$defs/cancelled-bundle"
         }
+      ]
+    },
+    "group-2": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          ],
+          "description": "the container name"
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/task-3"
+          },
+          "minItems": 1,
+          "description": "named legs; the task parser checks unique names"
+        },
+        "variables": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object"
+            }
+          ],
+          "description": "bindings scoped to this group, read as `group.<variable>`"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "the container summary"
+        },
+        "operation": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "default operation for prompt legs"
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "default flow for prompt legs"
+        },
+        "fail_fast": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "description": "cancel opted-in siblings after a leg fails; defaults to true"
+        },
+        "max_parallel": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "minimum": 1,
+              "type": "integer",
+              "x-darkmatter-integer": true
+            }
+          ],
+          "description": "the maximum number of concurrent legs"
+        },
+        "loop": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object"
+            }
+          ],
+          "description": "the group's loop, beside `tasks:`; below the first container level the loop parser checks it"
+        },
+        "initialize": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "start": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "blocked": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "success": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "cancelled": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/cancelled-stack"
+            }
+          ]
+        },
+        "finalize": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        }
+      },
+      "required": [
+        "tasks"
       ]
     },
     "task-2": {
@@ -2636,29 +2458,7 @@
               "type": "null"
             },
             {
-              "type": "array",
-              "items": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "description": "shorthand for `{ name: <string> }`"
-                  },
-                  {
-                    "type": "number"
-                  },
-                  {
-                    "type": "boolean"
-                  },
-                  {
-                    "$ref": "#/$defs/task-3"
-                  }
-                ]
-              },
-              "description": "an inline list of steps"
-            },
-            {
-              "type": "string",
-              "description": "a sequence file reference (with an optional `-> offset` and `::operator`), a `{{ expression }}`, or a `$( command )`"
+              "$ref": "#/$defs/steps-3"
             }
           ],
           "description": "a nested sequence"
@@ -2669,182 +2469,7 @@
               "type": "null"
             },
             {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "name": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "string",
-                      "pattern": "\\S"
-                    }
-                  ],
-                  "description": "the container name"
-                },
-                "tasks": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/$defs/task-3"
-                  },
-                  "minItems": 1,
-                  "description": "named legs; the task parser checks unique names"
-                },
-                "variables": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "object"
-                    }
-                  ],
-                  "description": "bindings scoped to this group, read as `group.<variable>`"
-                },
-                "description": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "string"
-                    }
-                  ],
-                  "description": "the container summary"
-                },
-                "operation": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "string"
-                    }
-                  ],
-                  "description": "default operation for prompt legs"
-                },
-                "flow": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "string"
-                    }
-                  ],
-                  "description": "default flow for prompt legs"
-                },
-                "fail_fast": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "boolean"
-                    }
-                  ],
-                  "description": "cancel opted-in siblings after a leg fails; defaults to true"
-                },
-                "max_parallel": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "minimum": 1,
-                      "type": "integer",
-                      "x-darkmatter-integer": true
-                    }
-                  ],
-                  "description": "the maximum number of concurrent legs"
-                },
-                "loop": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "object"
-                    }
-                  ],
-                  "description": "the group's loop, beside `tasks:`; below the first container level the loop parser checks it"
-                },
-                "initialize": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/$defs/loose-body"
-                    }
-                  ]
-                },
-                "start": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/$defs/loose-body"
-                    }
-                  ]
-                },
-                "blocked": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/$defs/loose-body"
-                    }
-                  ]
-                },
-                "success": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/$defs/loose-body"
-                    }
-                  ]
-                },
-                "failure": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/$defs/loose-body"
-                    }
-                  ]
-                },
-                "cancelled": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/$defs/cancelled-stack"
-                    }
-                  ]
-                },
-                "finalize": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "$ref": "#/$defs/loose-body"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "tasks"
-              ]
+              "$ref": "#/$defs/group-2"
             },
             {
               "type": "string",
@@ -2968,6 +2593,35 @@
         }
       }
     },
+    "steps-2": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "description": "shorthand for `{ name: <string> }`"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "$ref": "#/$defs/task-2"
+              }
+            ]
+          },
+          "description": "an inline list of steps"
+        },
+        {
+          "type": "string",
+          "description": "a sequence file reference (with an optional `-> offset` and `::operator`), a `{{ expression }}`, or a `$( command )`"
+        }
+      ]
+    },
     "loop-action": {
       "type": "object",
       "additionalProperties": false,
@@ -2992,6 +2646,23 @@
         "op",
         "prop"
       ]
+    },
+    "skip-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": false
+        }
+      }
     },
     "flow": {
       "type": "object",
@@ -3025,21 +2696,7 @@
               "description": "skip the provider run (the parser allows skip only in initialize)"
             },
             {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "no_error": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "boolean"
-                    }
-                  ],
-                  "default": false
-                }
-              }
+              "$ref": "#/$defs/skip-long"
             }
           ]
         },
@@ -4128,6 +3785,36 @@
         }
       }
     },
+    "conditional-3": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression",
+          "description": "the condition choosing then or else"
+        },
+        "then": {
+          "$ref": "#/$defs/loose-body",
+          "description": "the actions to run when the condition holds"
+        },
+        "else": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ],
+          "description": "the actions to run when it does not"
+        }
+      },
+      "required": [
+        "when",
+        "then"
+      ]
+    },
     "stack-3": {
       "anyOf": [
         {
@@ -4150,34 +3837,7 @@
                 "$ref": "#/$defs/bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  },
-                  "then": {
-                    "$ref": "#/$defs/loose-body",
-                    "description": "the actions to run when the condition holds"
-                  },
-                  "else": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/loose-body"
-                      }
-                    ],
-                    "description": "the actions to run when it does not"
-                  }
-                },
-                "required": [
-                  "when",
-                  "then"
-                ]
+                "$ref": "#/$defs/conditional-3"
               },
               {
                 "enum": [
@@ -4203,6 +3863,36 @@
         }
       ]
     },
+    "conditional-2": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression",
+          "description": "the condition choosing then or else"
+        },
+        "then": {
+          "$ref": "#/$defs/stack-3",
+          "description": "the actions to run when the condition holds"
+        },
+        "else": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/stack-3"
+            }
+          ],
+          "description": "the actions to run when it does not"
+        }
+      },
+      "required": [
+        "when",
+        "then"
+      ]
+    },
     "stack-2": {
       "anyOf": [
         {
@@ -4225,34 +3915,85 @@
                 "$ref": "#/$defs/bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  },
-                  "then": {
-                    "$ref": "#/$defs/stack-3",
-                    "description": "the actions to run when the condition holds"
-                  },
-                  "else": {
-                    "anyOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "$ref": "#/$defs/stack-3"
-                      }
-                    ],
-                    "description": "the actions to run when it does not"
-                  }
-                },
-                "required": [
-                  "when",
-                  "then"
-                ]
+                "$ref": "#/$defs/conditional-2"
+              },
+              {
+                "enum": [
+                  "stop",
+                  "skip",
+                  "error",
+                  "retry",
+                  "break",
+                  "and",
+                  "or",
+                  "branch_exists_on_remote",
+                  "ipv4",
+                  "ipv6",
+                  "remote_vendor"
+                ],
+                "description": "a zero-argument verb written as a bare list item"
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/bundle"
+        }
+      ]
+    },
+    "conditional-1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression",
+          "description": "the condition choosing then or else"
+        },
+        "then": {
+          "$ref": "#/$defs/stack-2",
+          "description": "the actions to run when the condition holds"
+        },
+        "else": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/stack-2"
+            }
+          ],
+          "description": "the actions to run when it does not"
+        }
+      },
+      "required": [
+        "when",
+        "then"
+      ]
+    },
+    "stack": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/communicate"
+              },
+              {
+                "$ref": "#/$defs/flow"
+              },
+              {
+                "$ref": "#/$defs/shell"
+              },
+              {
+                "$ref": "#/$defs/expression"
+              },
+              {
+                "$ref": "#/$defs/bundle"
+              },
+              {
+                "$ref": "#/$defs/conditional-1"
               },
               {
                 "enum": [
@@ -4399,75 +4140,7 @@
               "type": "null"
             },
             {
-              "type": "array",
-              "items": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/communicate"
-                  },
-                  {
-                    "$ref": "#/$defs/flow"
-                  },
-                  {
-                    "$ref": "#/$defs/shell"
-                  },
-                  {
-                    "$ref": "#/$defs/expression"
-                  },
-                  {
-                    "$ref": "#/$defs/bundle"
-                  },
-                  {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                      "when": {
-                        "type": "string",
-                        "format": "darkmatter-expression",
-                        "description": "the condition choosing then or else"
-                      },
-                      "then": {
-                        "$ref": "#/$defs/stack-2",
-                        "description": "the actions to run when the condition holds"
-                      },
-                      "else": {
-                        "anyOf": [
-                          {
-                            "type": "null"
-                          },
-                          {
-                            "$ref": "#/$defs/stack-2"
-                          }
-                        ],
-                        "description": "the actions to run when it does not"
-                      }
-                    },
-                    "required": [
-                      "when",
-                      "then"
-                    ]
-                  },
-                  {
-                    "enum": [
-                      "stop",
-                      "skip",
-                      "error",
-                      "retry",
-                      "break",
-                      "and",
-                      "or",
-                      "branch_exists_on_remote",
-                      "ipv4",
-                      "ipv6",
-                      "remote_vendor"
-                    ],
-                    "description": "a zero-argument verb written as a bare list item"
-                  }
-                ]
-              }
-            },
-            {
-              "$ref": "#/$defs/bundle"
+              "$ref": "#/$defs/stack"
             }
           ],
           "description": "the lifecycle stack run after each iteration; never beside loose verb keys"
@@ -5143,6 +4816,415 @@
           "description": "Darkmatter expression function; the parser checks its arguments"
         }
       }
+    },
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          ],
+          "description": "the container name"
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/task-2"
+          },
+          "minItems": 1,
+          "description": "named legs; the task parser checks unique names"
+        },
+        "variables": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object"
+            }
+          ],
+          "description": "bindings scoped to this group, read as `group.<variable>`"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "the container summary"
+        },
+        "operation": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "default operation for prompt legs"
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "default flow for prompt legs"
+        },
+        "fail_fast": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "description": "cancel opted-in siblings after a leg fails; defaults to true"
+        },
+        "max_parallel": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "minimum": 1,
+              "type": "integer",
+              "x-darkmatter-integer": true
+            }
+          ],
+          "description": "the maximum number of concurrent legs"
+        },
+        "loop": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loop"
+            }
+          ],
+          "description": "the group's loop, beside `tasks:`"
+        },
+        "initialize": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "start": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "blocked": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "success": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "cancelled": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/cancelled-stack"
+            }
+          ]
+        },
+        "finalize": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        }
+      },
+      "required": [
+        "tasks"
+      ]
+    },
+    "task": {
+      "type": "object",
+      "additionalProperties": {
+        "description": "authored step data, read as `seq.<key>`; the task parser rejects reserved keys"
+      },
+      "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          ],
+          "description": "the step or leg name"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          ],
+          "description": "the task's guard, a condition expression read at the task's turn; false skips the task"
+        },
+        "with": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object"
+            }
+          ],
+          "description": "a prompt task's frontmatter values for the document it runs"
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "the prompt file reference"
+        },
+        "shell": {
+          "description": "a shell command; the task parser checks its form"
+        },
+        "side_effect": {
+          "description": "a side effect; the task parser checks its arguments"
+        },
+        "task": {
+          "description": "a referenced task; the task parser checks its form"
+        },
+        "sequence": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/steps-2"
+            }
+          ],
+          "description": "a nested sequence"
+        },
+        "group": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/group"
+            },
+            {
+              "type": "string",
+              "description": "a group file reference"
+            }
+          ]
+        },
+        "operation": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "the task operation"
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "the task flow"
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "the per-command shell timeout, such as 45s"
+        },
+        "loop": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loop"
+            }
+          ],
+          "description": "an inline sequence's loop, beside `sequence:`"
+        },
+        "initialize": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "start": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "blocked": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "success": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        },
+        "cancelled": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/cancelled-stack"
+            }
+          ]
+        },
+        "finalize": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/loose-body"
+            }
+          ]
+        }
+      }
+    },
+    "steps": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "description": "shorthand for `{ name: <string> }`"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "$ref": "#/$defs/task"
+              }
+            ]
+          },
+          "description": "an inline list of steps"
+        },
+        {
+          "type": "string",
+          "description": "a sequence file reference (with an optional `-> offset` and `::operator`), a `{{ expression }}`, or a `$( command )`"
+        }
+      ]
     }
   }
 }

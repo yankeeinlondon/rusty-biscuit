@@ -2,7 +2,10 @@
 //! classifications, its JSON-Pointer view, and the structured cause of a
 //! file-reference failure.
 
+mod key_scope;
 pub mod suggest;
+
+pub use key_scope::{KEY_ADVICE_SCOPE_ANNOTATION, KeyAdviceScope};
 
 use std::path::PathBuf;
 
@@ -63,6 +66,9 @@ pub struct ValidationProblem {
     /// into JSON-Pointer segments. `None` when the validator reported no schema
     /// path.
     pub schema_path: Option<JsonPointer>,
+    /// Validator operands a consumer needs to decide if two failures
+    /// require the same correction.
+    pub evidence: Option<ValidationEvidence>,
     /// The specific undeclared key for an `additionalProperties` /
     /// unknown-key failure. `None` for every other category. The failure's
     /// [`path`](Self::path) points at the *parent* object in this case, so this
@@ -93,6 +99,43 @@ pub struct ValidationProblem {
     /// [`message`](Self::message), so a surface may render it as its own
     /// line.
     pub hint: Option<String>,
+}
+
+/// Structured evidence for validation constraints whose keyword alone
+/// cannot distinguish equivalent problems.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValidationEvidence {
+    /// The array has fewer than this many elements.
+    MinimumItems(u64),
+    /// The number is below this inclusive lower bound.
+    MinimumNumber(Value),
+    /// The string does not match this pattern.
+    Pattern(String),
+    /// The declared field a near-miss advisory suggests for the authored key.
+    NearMissKey {
+        /// The exact property named by the advice, before rendering the hint.
+        candidate: String,
+    },
+    /// Each `anyOf` arm's scalar refusals at this value, in schema order.
+    /// Present only when these operands account for every reported arm error.
+    UnionScalarRejections(Vec<Vec<ScalarRejection>>),
+    /// Every union arm rejects the value's type at the failing node.
+    UnionTypeMismatch,
+    /// Every type-compatible union arm fails solely because this key is absent.
+    UnionMissingRequired(String),
+    /// Default preparation stopped before it could produce effective values.
+    DefaultPreparationFailed,
+}
+
+/// A scalar rule that rejected one alternative of a failed `anyOf`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScalarRejection {
+    /// The expected JSON Schema type name, including `integer`.
+    Type(&'static str),
+    /// The inclusive lower bound.
+    MinimumNumber(Value),
+    /// The required string pattern.
+    Pattern(String),
 }
 
 impl ValidationProblem {

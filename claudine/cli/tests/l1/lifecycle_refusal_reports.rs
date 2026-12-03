@@ -140,9 +140,9 @@ fn quoted(path: &Path) -> String {
 fn root_with_event(staged: &Refusals, event: &str, target: &Path) -> PathBuf {
     let ran = quoted(&staged.cwd().join("ran.md"));
     staged.write(
-        &staged.cwd().join("seq.md"),
+        &staged.cwd().join("seq.yaml"),
         &format!(
-            "---\n{event}:\n  - ensure_file: {}\nsequence:\n  - name: first\n    side_effect:\n      ensure_file: {ran}\n---\n",
+            "kind: sequence\n{event}:\n  - ensure_file: {}\nsequence:\n  - name: first\n    side_effect:\n      ensure_file: {ran}\n",
             quoted(target),
         ),
     )
@@ -179,9 +179,9 @@ fn a_root_failure_refusal_is_reported_beside_the_child_refusal_that_led_to_it() 
     let staged = Refusals::stage();
     let (child, cleanup) = (staged.refused("c.md"), staged.refused("f.md"));
     let entry = staged.write(
-        &staged.cwd().join("seq.md"),
+        &staged.cwd().join("seq.yaml"),
         &format!(
-            "---\nfailure:\n  - ensure_file: {}\nsequence:\n  - name: first\n    side_effect:\n      ensure_file: {}\n---\n",
+            "kind: sequence\nfailure:\n  - ensure_file: {}\nsequence:\n  - name: first\n    side_effect:\n      ensure_file: {}\n",
             quoted(&cleanup),
             quoted(&child),
         ),
@@ -215,8 +215,8 @@ fn a_foreign_referenced_group_initialize_refusal_is_reported_by_its_step() {
         "kind: group\nname: foreign\ninitialize:\n  - ensure_file: e.md\ntasks:\n  - name: leg\n    side_effect:\n      ensure_file: leg.md\n",
     );
     let entry = staged.write(
-        &staged.cwd().join("seq.md"),
-        &format!("---\nsequence:\n  - name: foreign\n    group: {}\n---\n", quoted(&group)),
+        &staged.cwd().join("seq.yaml"),
+        &format!("kind: sequence\nsequence:\n  - name: foreign\n    group: {}\n", quoted(&group)),
     );
 
     let (output, text) = staged.run("sequence", &entry);
@@ -242,7 +242,7 @@ fn a_nested_sequence_failure_refusal_is_reported_beside_its_initialize_refusal()
             quoted(&staged.cwd().join("ran.md")),
         ),
     );
-    let entry = staged.write(&staged.cwd().join("seq.md"), "---\nsequence:\n  - name: child\n    sequence: parts/child.yaml\n---\n");
+    let entry = staged.write(&staged.cwd().join("seq.yaml"), "kind: sequence\nsequence:\n  - name: child\n    sequence: parts/child.yaml\n");
 
     let (output, text) = staged.run("sequence", &entry);
 
@@ -365,19 +365,19 @@ fn stage_gate(staged: &Refusals, owner: Owner, gate: Gate) -> (&'static str, Pat
     };
     let looping = format!("loop:\n  until: \"loop.count >= 1\"\n  max: 2\n  gate:\n    - {item}\n");
     let task = format!("  - name: task\n    side_effect:\n      ensure_file: {}\n", quoted(&staged.cwd().join("ran.md")));
-    let seq = staged.cwd().join("seq.md");
+    let seq = staged.cwd().join("seq.yaml");
     let entry = match owner {
         Owner::Document => {
             return ("compose", staged.write(&staged.cwd().join("doc.md"), &format!("---\n{looping}---\nBody\n")), target);
         }
-        Owner::RootSequence => staged.write(&seq, &format!("---\n{looping}sequence:\n{task}---\n")),
+        Owner::RootSequence => staged.write(&seq, &format!("kind: sequence\n{looping}sequence:\n{task}")),
         Owner::ReferencedSequence => {
             staged.write(&staged.cwd().join("parts/child.yaml"), &format!("{looping}sequence:\n{task}"));
-            staged.write(&seq, "---\nsequence:\n  - name: child\n    sequence: parts/child.yaml\n---\n")
+            staged.write(&seq, "kind: sequence\nsequence:\n  - name: child\n    sequence: parts/child.yaml\n")
         }
         Owner::ReferencedGroup => {
             staged.write(&staged.cwd().join("parts/group.yaml"), &format!("kind: group\nname: bundle\n{looping}tasks:\n{task}"));
-            staged.write(&seq, "---\nsequence:\n  - name: grouped\n    group: parts/group.yaml\n---\n")
+            staged.write(&seq, "kind: sequence\nsequence:\n  - name: grouped\n    group: parts/group.yaml\n")
         }
     };
     ("sequence", entry, target)

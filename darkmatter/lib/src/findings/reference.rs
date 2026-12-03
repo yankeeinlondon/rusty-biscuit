@@ -2,7 +2,8 @@
 //! host reference, built from biscuit-file's detailed resolution.
 //!
 //! The host supplies the construct it wrote (`prompt:`) and the noun a
-//! person calls the target (`prompt file`); this module supplies everything
+//! person calls the target (`prompt file`), and the hint names that
+//! construct as the place to edit; this module supplies everything
 //! the resolver proved: the written reference, the directory it was resolved
 //! against, the candidate it resolved to, every location it checked, and up
 //! to three nearby files. A suggestion is only shown, never selected.
@@ -93,8 +94,9 @@ pub enum DocumentResolution<E> {
 pub enum DocumentCheck<E> {
     /// The reference names this file.
     Found(PathBuf),
-    /// The missing-document finding.
-    Missing(Box<Diagnostic>),
+    /// The missing-document finding, to be identified where the host
+    /// places it.
+    Missing(Box<UnidentifiedReference>),
     /// As [`DocumentResolution::Refused`].
     Refused(E),
     /// As [`DocumentResolution::Failed`].
@@ -137,7 +139,9 @@ pub fn check_document<E>(
         DocumentResolution::Found(path) => DocumentCheck::Found(path),
         DocumentResolution::NoMatch(resolution) => {
             let finding = missing_document_admitted(construct, &resolution, memo, |directory| admit(directory).is_ok());
-            DocumentCheck::Missing(Box::new(finding.expect("a no-match always builds its finding")))
+            DocumentCheck::Missing(Box::new(UnidentifiedReference(
+                finding.expect("a no-match always builds its finding"),
+            )))
         }
         DocumentResolution::Refused(refusal) => DocumentCheck::Refused(refusal),
         DocumentResolution::Failed(resolution) => DocumentCheck::Failed(resolution),
@@ -147,10 +151,9 @@ pub fn check_document<E>(
 /// What a host calls the reference a finding is about.
 #[derive(Debug, Clone, Copy)]
 pub struct DocumentConstruct<'a> {
-    /// The authored construct, such as `prompt:`.
-    pub construct: &'a str,
-    /// What a person calls its target, such as `prompt file`.
-    pub noun: &'a str,
+    /// The authored field (`prompt:`) and what a person calls its target
+    /// (`prompt file`); the remedy names the field.
+    pub host: super::HostConstruct,
     /// The launch directory: a path the hint names is written relative to
     /// it, with `/`, when it lies under it. The record's path fields stay
     /// absolute.
@@ -166,8 +169,64 @@ pub fn missing_document(
     construct: DocumentConstruct<'_>,
     resolution: &DetailedResolution,
     memo: &mut ListingMemo,
-) -> Option<Diagnostic> {
-    missing_document_admitted(construct, resolution, memo, |_| true)
+) -> Option<UnidentifiedReference> {
+    missing_document_admitted(construct, resolution, memo, |_| true).map(UnidentifiedReference)
+}
+
+/// A `dm.reference.*` record a host built ([`missing_document`],
+/// [`check_document`]) and has not yet placed. It becomes a [`Diagnostic`]
+/// only with an identity ([`Self::identified_by_reference`],
+/// [`Self::identified_by`]), so a sink can tell its occurrence from another
+/// that renders alike and merge it with another stage's report of the same
+/// one.
+#[derive(Debug, Clone)]
+pub struct UnidentifiedReference(Diagnostic);
+
+impl UnidentifiedReference {
+    /// The record so far.
+    pub fn record(&self) -> &Diagnostic {
+        &self.0
+    }
+
+    /// The record so far, for a host to place (its `source`, `trail`, or
+    /// `reference_details.base`) before identifying it.
+    pub fn record_mut(&mut self) -> &mut Diagnostic {
+        &mut self.0
+    }
+
+    /// This record reached through `trail`.
+    #[must_use]
+    pub fn with_trail(self, trail: super::Trail) -> Self {
+        Self(self.0.with_trail(trail))
+    }
+
+    /// This record at `source`.
+    #[must_use]
+    pub fn with_source(self, source: super::DiagnosticSource) -> Self {
+        Self(self.0.with_source(source))
+    }
+
+    /// This record with one more note.
+    #[must_use]
+    pub fn with_note(self, note: impl Into<String>) -> Self {
+        Self(self.0.with_note(note))
+    }
+
+    /// The record identified by its located reference
+    /// ([`FindingKey::of_reference`](super::FindingKey::of_reference)): read
+    /// after the host has placed it.
+    pub fn identified_by_reference(self) -> Diagnostic {
+        let mut record = self.0;
+        record.identity = super::FindingKey::of_reference(&record).into();
+        record
+    }
+
+    /// The record identified by `key`.
+    pub fn identified_by(self, key: super::FindingKey) -> Diagnostic {
+        let mut record = self.0;
+        record.identity = key.into();
+        record
+    }
 }
 
 /// The error for a Darkmatter inclusion or link whose local target
@@ -176,14 +235,14 @@ pub fn missing_document(
 /// recovery still applies), or `None` unless the outcome is a confirmed
 /// no-match.
 ///
-/// `construct` is what the author wrote, as the reference report names it
-/// (`::file`, `prologue:`, `hyperlink`). The record carries the same
-/// evidence as [`missing_document`]; its message is the reference report's
-/// row (`file not found in `::file``), and its hint names the file to create
-/// relative to the directory the reference was resolved against.
+/// `construct` is what the author wrote (`::file`, `prologue:`, a
+/// hyperlink). The record carries the same evidence as [`missing_document`];
+/// its message is the reference report's row (`file not found in `::file``),
+/// and its hint names the file to create, relative to the directory the
+/// reference was resolved against, and the construct to correct.
 pub fn missing_target(
     code: &str,
-    construct: &str,
+    construct: super::AuthoredConstruct,
     resolution: &DetailedResolution,
     memo: &mut ListingMemo,
 ) -> Option<Diagnostic> {
@@ -192,24 +251,29 @@ pub fn missing_target(
 
 /// [`missing_target`] with no nearby-file suggestions, so no directory is
 /// read: for a rendering that names only the resolved path and the fix.
-pub(crate) fn missing_target_unlisted(code: &str, construct: &str, resolution: &DetailedResolution) -> Option<Diagnostic> {
+pub(crate) fn missing_target_unlisted(
+    code: &str,
+    construct: super::AuthoredConstruct,
+    resolution: &DetailedResolution,
+) -> Option<Diagnostic> {
     missing_target_listing(code, construct, resolution, &mut ListingMemo::new(), false)
 }
 
 fn missing_target_listing(
     code: &str,
-    construct: &str,
+    construct: super::AuthoredConstruct,
     resolution: &DetailedResolution,
     memo: &mut ListingMemo,
     list: bool,
 ) -> Option<Diagnostic> {
     let wording = Wording {
         code,
-        message: reference_message("file not found", construct),
-        create: |path| format!("create {path}, or correct the reference"),
+        message: reference_message("file not found", construct.token()),
+        edit: construct.edit_token(),
+        before_run: false,
         shown_from: Some(resolution.cwd()),
     };
-    missing_finding(construct, wording, resolution, memo, |_| list)
+    missing_finding(construct.token(), wording, resolution, memo, |_| list)
 }
 
 /// A reference problem's row text, as the reference report words it:
@@ -228,8 +292,11 @@ pub fn reference_message(reason: &str, construct: &str) -> String {
 struct Wording<'a> {
     code: &'a str,
     message: String,
-    /// The hint for one resolved candidate, given its shown path.
-    create: fn(&str) -> String,
+    /// The construct as the hint names it (`` `::file` ``, `` `prompt:` ``).
+    edit: String,
+    /// Whether the file is created before a real run (a host's check) rather
+    /// than for this composition.
+    before_run: bool,
     /// The directory a hint's path is shown relative to, when under it.
     shown_from: Option<&'a Path>,
 }
@@ -242,11 +309,12 @@ fn missing_document_admitted(
 ) -> Option<Diagnostic> {
     let wording = Wording {
         code: MISSING_DOCUMENT_CODE,
-        message: format!("the {} does not exist", construct.noun),
-        create: |path| format!("create {path} before a real run, or correct the reference"),
+        message: format!("the {} does not exist", construct.host.noun),
+        edit: super::AuthoredConstruct::Host(construct.host).edit_token(),
+        before_run: true,
         shown_from: construct.launch_dir,
     };
-    missing_finding(construct.construct, wording, resolution, memo, may_list)
+    missing_finding(construct.host.property, wording, resolution, memo, may_list)
 }
 
 fn missing_finding(
@@ -270,8 +338,15 @@ fn missing_finding(
 
     let hint = match (&resolved, resolution.glob_hint()) {
         (_, Some(glob)) => glob.to_string(),
-        (Some(path), None) => (wording.create)(&shown(path, wording.shown_from)),
-        (None, None) => "correct the reference, or create the file in one of the searched locations".to_string(),
+        // A directory resolves to no file, and no file can be created there.
+        (Some(path), None) if path.is_dir() => {
+            format!("correct the {} reference to name a file; {} is a directory", wording.edit, shown(path, wording.shown_from))
+        }
+        (Some(path), None) => {
+            let when = if wording.before_run { " before a real run" } else { "" };
+            format!("create {}{when}, or correct the {} reference", shown(path, wording.shown_from), wording.edit)
+        }
+        (None, None) => format!("correct the {} reference, or create the file in one of the searched locations", wording.edit),
     };
     let mut finding = Diagnostic::actionable(wording.code, Severity::Error, wording.message, hint)
     .with_reference_details(ReferenceDetails {

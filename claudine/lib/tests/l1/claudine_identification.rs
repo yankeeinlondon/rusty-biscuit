@@ -81,7 +81,7 @@ fn every_claudine_trigger_is_admitted_as_identifying_and_no_identify_file_remain
     let triggers: Vec<&str> = claudine::composition::inventory::members_of(claudine::composition::inventory::MemberKind::Trigger)
         .map(|member| member.path)
         .collect();
-    assert_eq!(triggers, ["composition.yaml", "inline-composition.yaml", "sequence-document.yaml"]);
+    assert_eq!(triggers, ["composition.yaml", "group-catalog-document.yaml", "group-document.yaml", "inline-composition.yaml", "sequence-document.yaml", "task-document.yaml"]);
     for member in claudine::composition::inventory::members_of(claudine::composition::inventory::MemberKind::Trigger) {
         assert!(admit_identifying_trigger(&envelope(member.text).conditions, md_owned_names()).is_ok(), "{}", member.path);
     }

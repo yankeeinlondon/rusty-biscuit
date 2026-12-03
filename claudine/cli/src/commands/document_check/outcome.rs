@@ -1,6 +1,16 @@
 //! The finished dry run and its two output forms.
 
 use super::*;
+use biscuit_terminal::components::prose::Prose;
+use biscuit_terminal::prelude::TerminalRenderable;
+
+#[derive(serde::Serialize)]
+pub(super) struct ModelPreview {
+    pub(super) task: String,
+    pub(super) provider: claudine::provider::Provider,
+    pub(super) model: String,
+    pub(super) source: String,
+}
 
 /// The finished dry run.
 pub(crate) struct Outcome {
@@ -8,10 +18,11 @@ pub(crate) struct Outcome {
     pub(super) report: FindingReport,
     pub(super) previews: Vec<String>,
     pub(super) tasks: usize,
+    pub(super) models: Vec<ModelPreview>,
 }
 
 impl Outcome {
-    /// The `--json` envelope: `file`, `outcome`, `diagnostics`, `summary`.
+    /// The machine-readable diagnostics and predicted model choices.
     pub(crate) fn envelope(&self) -> Value {
         let counts = self.report.counts();
         serde_json::json!({
@@ -19,6 +30,7 @@ impl Outcome {
             "outcome": if self.report.has_problems() { "failure" } else { "success" },
             "diagnostics": self.report.diagnostics(),
             "summary": counts,
+            "models": self.models,
         })
     }
 
@@ -42,6 +54,14 @@ impl Outcome {
         if !body.is_empty() {
             out.push_str(&body);
             out.push_str("\n\n");
+        }
+        for model in &self.models {
+            let line = format!("{} uses {} model {} ({})", model.task, model.provider, model.model, model.source);
+            out.push_str(&Prose::new(Prose::escape_text(&line)).render(&term));
+            out.push('\n');
+        }
+        if !self.models.is_empty() {
+            out.push('\n');
         }
         out.push_str(&self.summary_line());
         out.push('\n');

@@ -19,6 +19,7 @@ fn make_prepared_composition(
         selection_hints: EffectiveSelectionHints {
             agent: agent_hint.clone(),
             model: model_hint,
+            model_input: Default::default(),
             interactive: None,
         yolo: None,
             agent_invalid: Vec::new(),
@@ -36,7 +37,9 @@ fn make_prepared_composition(
             std::path::Path::new("."),
             "",
         ),
+        caller_file_origins: Default::default(),
         document_epoch: None,
+        attempt_pid: None,
     }
 }
 
@@ -58,50 +61,13 @@ fn make_snapshot(
 }
 
 #[test]
-fn explicit_provider_selected() {
-    let prepared = make_prepared_composition(None, None);
-    let snapshot = make_snapshot(vec![Provider::Claude, Provider::Codex], BTreeSet::new());
-
-    let target =
-        resolve_target_non_tty(Some(Provider::Claude), &prepared, &snapshot, None, None).unwrap();
-    assert_eq!(target.provider, Provider::Claude);
-    assert!(matches!(
-        target.provider_reason,
-        ProviderResolutionReason::ExplicitFlag
-    ));
-}
-
-#[test]
-fn explicit_provider_not_installed_errors() {
-    let prepared = make_prepared_composition(None, None);
-    let snapshot = make_snapshot(vec![Provider::Claude], BTreeSet::new());
-
-    let err = resolve_target_non_tty(Some(Provider::Codex), &prepared, &snapshot, None, None)
-        .unwrap_err();
-    assert!(matches!(err, CompositionError::NoRunnableProviders));
-}
-
-#[test]
-fn explicit_provider_ignores_exclusion() {
-    let prepared = make_prepared_composition(None, None);
-    let snapshot = make_snapshot(
-        vec![Provider::Claude, Provider::Codex],
-        [Provider::Claude].into_iter().collect(),
-    );
-
-    let target =
-        resolve_target_non_tty(Some(Provider::Claude), &prepared, &snapshot, None, None).unwrap();
-    assert_eq!(target.provider, Provider::Claude);
-}
-
-#[test]
 fn no_single_installed_auto_select() {
     let prepared = make_prepared_composition(None, None);
     let snapshot = make_snapshot(vec![Provider::Claude], BTreeSet::new());
 
     // With only one installed provider and no signals, non-TTY should error
     // (the old SingleInstalled shortcut is removed)
-    let err = resolve_target_non_tty(None, &prepared, &snapshot, None, None).unwrap_err();
+    let err = resolve_target_non_tty(&prepared, &snapshot, None, None).unwrap_err();
     assert!(matches!(err, CompositionError::SelectionUnavailable { .. }));
 }
 
@@ -110,7 +76,7 @@ fn frontmatter_single_resolves() {
     let prepared = make_prepared_composition(Some(AgentHint::Single(Provider::Codex)), None);
     let snapshot = make_snapshot(vec![Provider::Claude, Provider::Codex], BTreeSet::new());
 
-    let target = resolve_target_non_tty(None, &prepared, &snapshot, None, None).unwrap();
+    let target = resolve_target_non_tty(&prepared, &snapshot, None, None).unwrap();
     assert_eq!(target.provider, Provider::Codex);
     assert!(matches!(
         target.provider_reason,
@@ -126,7 +92,7 @@ fn frontmatter_list_selects_first_installed() {
     );
     let snapshot = make_snapshot(vec![Provider::Claude, Provider::Codex], BTreeSet::new());
 
-    let target = resolve_target_non_tty(None, &prepared, &snapshot, None, None).unwrap();
+    let target = resolve_target_non_tty(&prepared, &snapshot, None, None).unwrap();
     // Gemini not installed, Codex is second in list
     assert_eq!(target.provider, Provider::Codex);
     assert!(matches!(
@@ -144,7 +110,7 @@ fn favorite_agent_resolves_when_no_frontmatter() {
     );
 
     let target =
-        resolve_target_non_tty(None, &prepared, &snapshot, Some(Provider::Gemini), None).unwrap();
+        resolve_target_non_tty(&prepared, &snapshot, Some(Provider::Gemini), None).unwrap();
     assert_eq!(target.provider, Provider::Gemini);
     assert!(matches!(
         target.provider_reason,
@@ -157,7 +123,7 @@ fn favorite_agent_not_installed_falls_through() {
     let prepared = make_prepared_composition(None, None);
     let snapshot = make_snapshot(vec![Provider::Claude, Provider::Codex], BTreeSet::new());
 
-    let err = resolve_target_non_tty(None, &prepared, &snapshot, Some(Provider::Gemini), None)
+    let err = resolve_target_non_tty(&prepared, &snapshot, Some(Provider::Gemini), None)
         .unwrap_err();
     assert!(matches!(err, CompositionError::SelectionUnavailable { .. }));
 }
@@ -167,7 +133,7 @@ fn no_resolution_signals_errors() {
     let prepared = make_prepared_composition(None, None);
     let snapshot = make_snapshot(vec![Provider::Claude, Provider::Codex], BTreeSet::new());
 
-    let err = resolve_target_non_tty(None, &prepared, &snapshot, None, None).unwrap_err();
+    let err = resolve_target_non_tty(&prepared, &snapshot, None, None).unwrap_err();
     assert!(matches!(err, CompositionError::SelectionUnavailable { .. }));
 }
 
@@ -180,7 +146,7 @@ fn exclusion_narrows_candidates() {
     );
 
     // With exclusion, only Codex is runnable; but with no signals, still error
-    let err = resolve_target_non_tty(None, &prepared, &snapshot, None, None).unwrap_err();
+    let err = resolve_target_non_tty(&prepared, &snapshot, None, None).unwrap_err();
     assert!(matches!(err, CompositionError::SelectionUnavailable { .. }));
 }
 
@@ -190,7 +156,7 @@ fn hint_matches_known_but_uninstalled_provider_falls_through_to_favorite() {
     let snapshot = make_snapshot(vec![Provider::Claude, Provider::Codex], BTreeSet::new());
 
     let target =
-        resolve_target_non_tty(None, &prepared, &snapshot, Some(Provider::Claude), None).unwrap();
+        resolve_target_non_tty(&prepared, &snapshot, Some(Provider::Claude), None).unwrap();
     assert_eq!(target.provider, Provider::Claude);
     assert!(matches!(
         target.provider_reason,
@@ -203,7 +169,7 @@ fn hint_matches_known_but_uninstalled_provider_no_favorite_errors() {
     let prepared = make_prepared_composition(Some(AgentHint::Single(Provider::Gemini)), None);
     let snapshot = make_snapshot(vec![Provider::Claude, Provider::Codex], BTreeSet::new());
 
-    let err = resolve_target_non_tty(None, &prepared, &snapshot, None, None).unwrap_err();
+    let err = resolve_target_non_tty(&prepared, &snapshot, None, None).unwrap_err();
     assert!(matches!(err, CompositionError::SelectionUnavailable { .. }));
 }
 
@@ -212,7 +178,7 @@ fn empty_installed_errors() {
     let prepared = make_prepared_composition(None, None);
     let snapshot = make_snapshot(vec![], BTreeSet::new());
 
-    let err = resolve_target_non_tty(None, &prepared, &snapshot, None, None).unwrap_err();
+    let err = resolve_target_non_tty(&prepared, &snapshot, None, None).unwrap_err();
     assert!(matches!(err, CompositionError::NoRunnableProviders));
 }
 
@@ -271,6 +237,15 @@ fn model_frontmatter_list_used() {
     );
     assert_eq!(model, Some("gpt-4o".to_string()));
     assert!(matches!(reason, ModelResolutionReason::FrontmatterList));
+}
+
+#[test]
+fn empty_model_values_leave_the_first_populated_hint_available() {
+    let mut frontmatter = darkmatter::markdown::Frontmatter::new();
+    frontmatter.insert("model", serde_json::json!(["", "opencode/model", "other/model"])).unwrap();
+    let hints = super::super::hints::parse_selection_hints_from_frontmatter(&frontmatter).unwrap();
+    let resolved = resolve_model_with_env(Provider::OpenCode, &hints, Some(""), |_| Some(String::new()), None);
+    assert_eq!(resolved, (Some("opencode/model".to_string()), ModelResolutionReason::FrontmatterList));
 }
 
 // -- Catalog-aware model resolution tests ----------------------------------
@@ -468,6 +443,7 @@ fn hints_from_agent_with_list(
     EffectiveSelectionHints {
         agent,
         model: None,
+        model_input: Default::default(),
         interactive: None,
         yolo: None,
         agent_invalid: invalid,
@@ -701,7 +677,6 @@ fn opencode_non_tty_no_model_errors() {
     let snapshot = make_snapshot(vec![Provider::OpenCode], BTreeSet::new());
 
     let err = resolve_target_non_tty_with_env(
-        None,
         &prepared.selection_hints,
         &snapshot,
         Some(Provider::OpenCode),
@@ -719,7 +694,6 @@ fn opencode_non_tty_with_model_ok() {
     let snapshot = make_snapshot(vec![Provider::OpenCode], BTreeSet::new());
 
     let target = resolve_target_non_tty_with_env(
-        None,
         &prepared.selection_hints,
         &snapshot,
         Some(Provider::OpenCode),

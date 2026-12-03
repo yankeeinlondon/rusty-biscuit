@@ -1,0 +1,16 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: human.stderr
+---
+Dry run of doc.md (no commands run)
+
+doc.md
+  ✗ inline-compose in interactive mode (from frontmatter) is not supported for
+    OpenCode; the provider cannot capture the final assistant message
+      at doc.md:4:1
+      hint: run it non-interactively (`--no-interactive`, or
+            `interactive: false`), or choose another provider
+
+doc.md uses OpenCode model opencode/big-pickle (Tier 4, frontmatter)
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 1 of 1 task.

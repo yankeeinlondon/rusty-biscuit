@@ -22,18 +22,18 @@ const LISTED: usize = 5;
 
 impl Check {
     /// Reports a root reference that names no file the way the real
-    /// command recovers it, when its picker would take it: `true` once that
-    /// is recorded. `missing` is the reference finding a hard miss reports.
-    pub(super) fn root_choice(&mut self, file: &str, context: &FileResolutionContext, missing: &Diagnostic) -> bool {
+    /// command recovers it, returning the finding when the picker applies.
+    /// `missing` is the reference finding a hard miss reports.
+    pub(super) fn root_choice(&mut self, file: &str, context: &FileResolutionContext, missing: &darkmatter::findings::reference::UnidentifiedReference) -> Option<FindingId> {
         let loaded = match self.mode {
             Mode::Sequence => super::super::sequence::resolve_sequence_source(file, context).map(|_| ()),
             Mode::Compose | Mode::InlineCompose => {
                 composition::resolve_composition_source_in_context(file, context).map(|_| ())
             }
         };
-        let Err(no_match) = loaded else { return false };
+        let no_match = loaded.err()?;
         if !operation_file::attempts_autocomplete(file, &no_match) {
-            return false;
+            return None;
         }
         let subject = self.root_subject();
         let searched = if operation_file::picker_can_ask(self.stdin_is_tty, self.stderr_is_tty) {
@@ -41,26 +41,26 @@ impl Check {
         } else {
             Err(CompositionError::AutocompleteNotInteractive)
         };
-        match searched {
+        let id = match searched {
             Ok(candidates) => {
                 let row = pending_choice(
                     format!("`{file}` names no file, so an interactive run asks which file to use"),
                     &candidates,
                     "pass the file's path to run without the choice",
                 );
-                let row = match &missing.reference_details {
+                let row = match &missing.record().reference_details {
                     Some(details) => row.with_reference_details(ReferenceDetails { suggestions: None, ..details.clone() }),
                     None => row,
                 };
-                self.sink.push(subject, row);
+                self.sink.push(subject, row)
             }
             // The run's own refusal: the miss, and why the picker cannot
             // recover it here.
             Err(refusal) => {
-                self.sink.push(subject, missing.clone().with_note(format!("a real run stops here: {refusal}")));
+                self.sink.push(subject, missing.clone().with_note(format!("a real run stops here: {refusal}")).identified_by_reference())
             }
-        }
-        true
+        };
+        Some(id)
     }
 
     /// The supplied eager-file partials of a `compose` or `inline-compose`

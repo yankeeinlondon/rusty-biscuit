@@ -21,9 +21,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use darkmatter::findings::Diagnostic;
+use biscuit_file::yaml::YamlPathSegment;
 use darkmatter::findings::reference::{DocumentConstruct, ListingMemo};
+use darkmatter::markdown::compose::expression::ExpressionError;
 use darkmatter::markdown::compose::ComposeContext;
+use darkmatter::markdown::compose::shell_expansion::template::{DeferredShellRoots, derived_deferred_keys};
+use std::collections::HashSet;
 use serde_json::{Map, Value};
 
 use super::super::grammar::{self, SequenceSourceSpec};
@@ -31,7 +34,9 @@ use super::super::model::{ExecutableField, SequencePlan, SequenceSource};
 use super::super::normalize::ItemFailure;
 use super::super::{SequenceSourceOptions, document, formal, removed};
 use super::{InputDiscoveryOptions, Loader, PreflightAction, PreflightTask, SequenceInputInventory, TaskIdentity};
+use super::inputs::{RootDiscovery, discover_inputs};
 use crate::composition::error::CompositionError;
+use crate::composition::lifecycle::bindings::AuthoredDocument;
 use crate::composition::types::{CallerInputLayers, ResolvedCompositionSource};
 use crate::invocation_context::{InvocationContext, SourceContext};
 
@@ -78,6 +83,44 @@ pub enum RootList {
 /// and reads as it will at the step's turn.
 pub const LAUNCH_TIME_SEQ_MEMBERS: &[&str] = &["seq.outputs", "seq.run_id"];
 
+/// A `with:` entry of a checked task that failed with an expression defect,
+/// held until the whole graph is known.
+#[derive(Debug)]
+struct DefectiveWith {
+    slot: usize,
+    key: String,
+    message: String,
+    scope: super::providers::DependencyScope,
+}
+
+/// Whether `error` is a failure of the expression over its values (an unknown
+/// function, a call that cannot bind, an operation its operands refuse),
+/// which a later part of the run cannot cure unless it changes those values.
+/// A failure to read a file or a remote is not one: the run may create it
+/// first.
+pub(super) fn fails_whatever_it_reads(error: &darkmatter::markdown::MarkdownError) -> bool {
+    matches!(error, darkmatter::markdown::MarkdownError::Interpolation { cause, .. } if is_expression_defect(cause))
+}
+
+fn is_expression_defect(error: &ExpressionError) -> bool {
+    match error {
+        ExpressionError::Callback { source, .. } => is_expression_defect(source),
+        ExpressionError::UnknownFunction { .. }
+        | ExpressionError::Parse(_)
+        | ExpressionError::InvalidCallback { .. }
+        | ExpressionError::Arithmetic { .. }
+        | ExpressionError::InvalidSpreadOperand { .. }
+        | ExpressionError::ContractViolation { .. }
+        | ExpressionError::ReservedRootPathUnknown { .. }
+        | ExpressionError::Call(_)
+        | ExpressionError::CallCheck(_)
+        | ExpressionError::MalformedLiteralToken(_)
+        // A function refusing its operands (a division by zero, say).
+        | ExpressionError::Other { .. } => true,
+        _ => false,
+    }
+}
+
 /// A failure, with the finding a check reports in place of the typed error
 /// when one describes it better (a reference with no match).
 #[derive(Debug)]
@@ -86,7 +129,7 @@ pub struct CheckFailure {
     pub error: CompositionError,
     /// The reference finding for it, when the failure is a reference with
     /// no match.
-    pub finding: Option<Diagnostic>,
+    pub finding: Option<darkmatter::findings::reference::UnidentifiedReference>,
     /// Why the failure is not a defect but not checked, when the reference
     /// names a file the run creates before this point (a root `initialize`
     /// `ensure_file`): the task and what depends on it are not checked.
@@ -98,13 +141,15 @@ pub struct CheckFailure {
 pub struct SiteFrame {
     /// The enclosing task's identity.
     pub identity: TaskIdentity,
-    /// The enclosing task's executable.
+    /// The executable declared at the enclosing occurrence.
     pub executable: Option<ExecutableField>,
+    /// The executable reached through the occurrence, including task files.
+    pub terminal_executable: Option<ExecutableField>,
     /// Its display name.
     pub name: String,
-    /// Its authored property path in [`Self::file`].
+    /// Its authored property path.
     pub property: String,
-    /// The file that authored it.
+    /// The file containing its authored property.
     pub file: PathBuf,
 }
 
@@ -115,19 +160,20 @@ pub struct TaskSite {
     pub identity: TaskIdentity,
     /// Its display name: the authored `name`, else `step-<n>`.
     pub name: String,
-    /// The file that authored the task.
+    /// The file whose sequence plan contains this occurrence.
     pub file: PathBuf,
-    /// Its authored property path in [`Self::file`] (`sequence[1]`,
-    /// `sequence[0].group.tasks[2]`, `tasks[0]` in a group file).
+    /// Its property path in that plan. A data selection supplies its own
+    /// authored address through [`Self::row`].
     pub property: String,
     /// The enclosing tasks, outermost first.
     pub frames: Vec<SiteFrame>,
-    /// Where a selected data row was written, when that is not
-    /// [`Self::file`]: the data file and the row's property in it (`[1]`,
-    /// `rows[1]`). A data selection resolves from [`Self::file`], the file
-    /// that selected it, and reads there; what is wrong with the row itself
-    /// is located here. `None` for a task its own file wrote.
+    /// The source address when the plan's address was generated: a selected
+    /// or template-supplied row, or the list declaration when an expression
+    /// supplied rows with no individually authored address.
     pub row: Option<(PathBuf, String)>,
+    /// The decoded pointer to a selected or template-supplied row. An offset
+    /// segment is a literal mapping key even when it uses brackets.
+    pub row_pointer: Option<Vec<YamlPathSegment>>,
 }
 
 impl TaskSite {
@@ -139,6 +185,28 @@ impl TaskSite {
             Some((file, property)) => (file, property),
             None => (&self.file, &self.property),
         }
+    }
+
+    /// Display a typed property path without losing the authored key spelling.
+    #[must_use]
+    pub fn display_property(path: &[YamlPathSegment]) -> String {
+        use std::fmt::Write;
+
+        let mut property = String::new();
+        for segment in path {
+            match segment {
+                YamlPathSegment::Key(key) => {
+                    if !property.is_empty() {
+                        property.push('.');
+                    }
+                    property.push_str(key);
+                }
+                YamlPathSegment::Index(index) => {
+                    let _ = write!(property, "[{index}]");
+                }
+            }
+        }
+        property
     }
 }
 
@@ -160,13 +228,27 @@ pub struct OwnerFailure {
 pub struct CheckedTask {
     /// Where it sits.
     pub site: TaskSite,
-    /// The authored item, as the list holds it.
+    /// The item after the owning list's template fills missing keys.
     pub item: Value,
+    /// The authored path to the template and the step keys it supplies.
+    pub template_source: Option<(Vec<YamlPathSegment>, Vec<String>)>,
+    /// The operator applied to this selected row before step normalization.
+    pub data_operator: Option<super::super::grammar::SourceOperator>,
+    /// Whether this occurrence is the top of a file-backed data selection.
+    pub selected_row: bool,
     /// The executable it declares; `None` composes its document's body.
     pub executable: Option<ExecutableField>,
+    /// The unique executable named by a loaded standalone task and the
+    /// file that declares it, even if another field prevents admission.
+    pub referenced_task: Option<(ExecutableField, PathBuf)>,
     /// The prompt document a `prompt:` task (or the task a `task:` file
     /// declares) composes, once resolved.
     pub prompt: Option<PathBuf>,
+    /// The graph-backed composition mode of an explicit prompt or nested
+    /// body step. The root's body and probes use the invocation's mode.
+    pub prompt_mode: Option<crate::composition::CompositionMode>,
+    /// A prompt task's own `operation`, before a group's default applies.
+    pub declared_operation: Option<String>,
     /// The task's `with:` inputs, as authored.
     pub with: Map<String, Value>,
     /// The `with:` values known before the run, evaluated against the
@@ -185,21 +267,51 @@ pub struct CheckedTask {
     /// A `prompt:` task's provider prediction, as the real run's selector
     /// reads it.
     pub provider: Option<super::providers::ProviderPrediction>,
+    /// Availability advisory from the graph walk.
+    pub agent_advisory: Option<super::providers::AgentAdvisory>,
+    /// Whether the task's target is first read at its turn.
+    pub deferred_target: bool,
     /// A `sequence:` task's sequence document and its frontmatter, whose
     /// `agent` its children fall back to; `None` for an inline list.
     pub sequence_document: Option<(PathBuf, Map<String, Value>)>,
     /// The `seq` binding a sequence step's document reads at its turn
     /// (position, neighbors, `run_id`; outputs empty); `None` for a group leg.
     pub seq: Option<Value>,
-    /// Why the task could not be read; empty when it was.
+    /// Refusals established at this occurrence, including checks that did
+    /// not stop the walk.
     pub failures: Vec<CheckFailure>,
+    /// Index in `failures` of the refusal that stopped task admission.
+    pub admission_failure: Option<usize>,
+    /// The walk reached this container's child list, even if it was empty
+    /// or its children had their own failures.
+    pub children_reached: bool,
     /// The task, group, catalog, and sequence files this task's own
     /// reference read, in read order: what a verdict on such a file that no
     /// task inside it owns belongs to.
     pub loaded: Vec<LoadedDocument>,
+    /// The check's observations with the files written before this task's
+    /// turn declared too (an earlier `side_effect:`, an earlier prompt
+    /// document's lifecycle events, an earlier group's or nested sequence's
+    /// events, the entry events (`initialize`, `start`) of each container
+    /// enclosing this task, and the root's `start`), for the checks a real
+    /// run makes only at this task's turn: its `with:` binding, inputs,
+    /// preview, and the nested body reference walk. Earlier passes keep the
+    /// invocation's own observations, since they read before those writes.
+    /// `None` when nothing before the turn writes a file. Walk order is run
+    /// order, except that a group's legs run together, so a leg reads the
+    /// legs before it as possible writes (whether one landed first is the
+    /// run's to know), and a looping container's later tasks write before
+    /// its earlier ones on the next pass, which is not counted.
+    pub turn_writes: Option<darkmatter::markdown::compose::passive::PassiveSession>,
 }
 
 impl CheckedTask {
+    /// What work this occurrence names, following standalone task files
+    /// when they supplied a unique executable.
+    pub fn terminal_executable(&self) -> Option<ExecutableField> {
+        self.referenced_task.as_ref().map(|(field, _)| *field).or(self.executable)
+    }
+
     /// Whether the task runs inside a lexically established group (a leg,
     /// at any depth below one, whatever file declared the group), so its
     /// document reads `group` at its turn: the graph's own placement for a
@@ -207,7 +319,7 @@ impl CheckedTask {
     /// enclosing `group:` task.
     pub fn in_group(&self) -> bool {
         self.reference.as_ref().map_or_else(
-            || self.site.frames.iter().any(|frame| frame.executable == Some(ExecutableField::Group)),
+            || self.site.frames.iter().any(|frame| frame.terminal_executable == Some(ExecutableField::Group)),
             |reference| reference.in_group,
         )
     }
@@ -218,9 +330,26 @@ impl CheckedTask {
 pub struct LoadedDocument {
     /// The file as resolved.
     pub path: PathBuf,
-    /// The authored property of the part the task uses (`groups[1]` for a
-    /// selected catalog entry); empty for the whole file.
-    pub property: String,
+    /// The authored property of the object the task uses (`groups[1]` for a
+    /// catalog entry), or the empty path for a whole file. A sequence data
+    /// selection or an unresolved entry has no document-level object.
+    pub property: Option<String>,
+}
+
+/// The authored bytes and value the check read for one referenced file.
+pub struct CheckedSource<'a> {
+    /// The parsed data or Markdown frontmatter.
+    pub value: &'a Value,
+    /// The original text, used to locate authored diagnostic keys.
+    pub text: &'a str,
+    /// The Markdown parse, when the file authored frontmatter.
+    pub markdown: Option<&'a darkmatter::markdown::Markdown>,
+    /// The YAML parse before conversion to the sequence value model.
+    pub yaml: Option<&'a Arc<serde_yaml_ng::Value>>,
+    /// Record offsets admitted by the line-delimited sequence source reader.
+    pub json_lines: Option<&'a Arc<[biscuit_file::json_lines::JsonLineRecord]>>,
+    /// Authored key order, used in YAML source projection.
+    pub orders: &'a darkmatter::markdown::MappingOrders,
 }
 
 /// Everything [`check_sequence_tree`] found.
@@ -228,15 +357,17 @@ pub struct LoadedDocument {
 pub struct SequenceCheck {
     /// How the root's list reads.
     pub list: RootList,
-    /// Failures that belong to the root rather than to one task.
+    /// Failures that belong to the root rather than to one task. An unread
+    /// list's blocking failure follows the independent root failures.
     pub root_failures: Vec<CheckFailure>,
     /// Every task reached, in authored order.
     pub tasks: Vec<CheckedTask>,
     /// The inventory of owners' inputs, or why discovery failed.
     pub inventory: Result<SequenceInputInventory, CompositionError>,
-    /// Every task, group, catalog, and sequence file the walk read, in
-    /// first-read order: what a check judges against its kind's schema.
+    /// Every task, group, catalog, and sequence file the walk read or
+    /// attempted to read, in first-read order.
     pub files: Vec<PathBuf>,
+    documents: std::collections::HashMap<PathBuf, Arc<super::ReferencedDocument>>,
     /// Each sequence document whose own preparation failed for a reason
     /// other than a missing input (a value its `$schema` refuses): a real run
     /// stops there, after the graph and provider checks and before any task.
@@ -254,16 +385,35 @@ pub struct SequenceCheck {
     pub prompts: std::collections::HashMap<PathBuf, ResolvedCompositionSource>,
 }
 
+impl SequenceCheck {
+    /// The observed parse of `path`, if the walk loaded it successfully.
+    #[must_use]
+    pub fn document(&self, path: &Path) -> Option<CheckedSource<'_>> {
+        let document = self.documents.get(path)?;
+        Some(CheckedSource {
+            value: &document.value,
+            text: std::str::from_utf8(&document.text).ok()?,
+            markdown: document.markdown.as_ref(),
+            yaml: document.yaml.as_ref(),
+            json_lines: document.json_lines.as_ref(),
+            orders: &document.orders,
+        })
+    }
+}
+
 /// The walk's record while a [`Loader`] reads in check mode.
 pub(super) struct CheckState {
     tasks: Vec<CheckedTask>,
     root_failures: Vec<CheckFailure>,
     frames: Vec<SiteFrame>,
     /// The index in [`Self::tasks`] of each frame's task.
-    open: Vec<usize>,
+    pub(super) open: Vec<usize>,
     files: Vec<PathBuf>,
+    documents: std::collections::HashMap<PathBuf, Arc<super::ReferencedDocument>>,
+    /// A whole-document root reference loaded before its list was refused.
+    unread_root_owner: Option<ResolvedCompositionSource>,
     memo: ListingMemo,
-    pending_finding: Option<Diagnostic>,
+    pending_finding: Option<darkmatter::findings::reference::UnidentifiedReference>,
     /// Why the reference that failed last names a file the run creates
     /// first ([`CheckFailure::pending`]).
     pending_created: Option<darkmatter::markdown::compose::passive::DeferralReason>,
@@ -276,6 +426,17 @@ pub(super) struct CheckState {
     /// For the task at each index of [`Self::tasks`], the read closure of
     /// each evaluated `with:` value that reads the step's state.
     with_scopes: std::collections::HashMap<usize, Vec<(String, super::providers::DependencyScope)>>,
+    /// Failed `with:` entries awaiting the graph's runtime-written keys.
+    defective_with: Vec<DefectiveWith>,
+    /// The walk's session with every file the tasks and container events
+    /// walked so far write declared ([`CheckedTask::turn_writes`]): a fork
+    /// of the walk's own, made at the first such write, so the invocation's
+    /// observations never see them.
+    pub(super) turn: Option<darkmatter::markdown::compose::passive::PassiveSession>,
+    /// How many of the graph's resolved-byte commands and template
+    /// candidates have been judged against the built-in blacklist and
+    /// attributed to a task or the root ([`Loader::judge_blacklist`]).
+    shell_judged: (usize, usize),
 }
 
 /// Where a task sits relative to the walk's innermost frame.
@@ -300,6 +461,35 @@ pub(super) struct SiteSeed<'s> {
     pub(super) seq: Option<Value>,
     /// Where a selected data row was written ([`TaskSite::row`]).
     pub(super) row: Option<(PathBuf, String)>,
+    pub(super) data_source: Option<&'s super::super::model::SequenceSource>,
+    /// The cursor and original ordinal of a row in an authored sequence list.
+    pub(super) authored_list: Option<(&'s super::AuthoredOrder, usize)>,
+}
+
+impl SiteSeed<'_> {
+    fn template_source(&self) -> Option<(Vec<YamlPathSegment>, Vec<String>)> {
+        use simplified_schema::validation::JsonPointer;
+
+        let (list, index) = self.authored_list?;
+        self.item.as_object()?;
+        let owner = list.parent()?;
+        // A default can supply a nested list too. Only use this cursor if
+        // the containing object actually wrote the list we walked.
+        if !owner.key_order()?.iter().any(|key| key == "sequence") {
+            return None;
+        }
+        let template = owner.child(super::super::declarations::TEMPLATE_KEY);
+        let row = list.at(index);
+        let authored = row.key_order().unwrap_or_default();
+        let keys: Vec<_> = template.key_order()?.iter()
+            .filter(|key| !authored.contains(key))
+            .cloned()
+            .collect();
+        let path = JsonPointer::parse(template.pointer()).segments().iter()
+            .map(|segment| segment.parse().map_or_else(|_| YamlPathSegment::Key(segment.clone()), YamlPathSegment::Index))
+            .collect();
+        (!keys.is_empty()).then_some((path, keys))
+    }
 }
 
 impl CheckState {
@@ -310,6 +500,8 @@ impl CheckState {
             frames: Vec::new(),
             open: Vec::new(),
             files: Vec::new(),
+            documents: std::collections::HashMap::new(),
+            unread_root_owner: None,
             memo: ListingMemo::new(),
             pending_finding: None,
             pending_created: None,
@@ -317,6 +509,9 @@ impl CheckState {
             root_ordinals: Vec::new(),
             root_item_failures: Vec::new(),
             with_scopes: std::collections::HashMap::new(),
+            defective_with: Vec::new(),
+            turn: None,
+            shell_judged: (0, 0),
         }
     }
 
@@ -332,42 +527,173 @@ impl CheckState {
         CheckFailure { error, finding: self.pending_finding.take(), pending: self.pending_created.take() }
     }
 
-    fn push(&mut self, seed: SiteSeed<'_>) -> usize {
+    pub(super) fn recover_markdown_owner(
+        &mut self,
+        source: &ResolvedCompositionSource,
+        setters: &Map<String, Value>,
+        options: &SequenceSourceOptions<'_>,
+    ) -> Option<(SequencePlan, super::RecoveredItems)> {
+        let mut local = CheckState::new(self.launch_dir.as_deref());
+        let (_, plan) = root_plan(source, setters, options, &mut local, || {});
+        for path in local.files {
+            self.note_file(&path);
+        }
+        self.documents.extend(local.documents);
+        if let Some(&slot) = self.open.last() {
+            self.tasks[slot].failures.extend(local.root_failures);
+        }
+        plan.map(|(plan, ordinals, failures)| (plan, (ordinals, failures)))
+    }
+
+    fn note_file(&mut self, path: &Path) {
+        if !self.files.iter().any(|file| file == path) {
+            self.files.push(path.to_path_buf());
+        }
+    }
+
+    fn note_document(&mut self, path: &Path, document: &Arc<super::ReferencedDocument>) {
+        self.documents.entry(path.to_path_buf()).or_insert_with(|| Arc::clone(document));
+    }
+
+    fn inline_parent(&self, seed: &SiteSeed<'_>) -> Option<&CheckedTask> {
+        let task = &self.tasks[*self.open.last()?];
+        seed.property.strip_prefix(&task.site.property)?.strip_prefix('.')?;
+        (task.site.file == seed.file).then_some(task)
+    }
+
+    fn enclosing_data_row(&self, seed: &SiteSeed<'_>) -> Option<((PathBuf, String), Vec<YamlPathSegment>)> {
+        let parent = self.inline_parent(seed)?;
+        let (field, index) = match seed.slot {
+            Slot::SequenceChild(index) => ("sequence", index),
+            Slot::Leg(index) => ("group", index),
+            Slot::Root(_) => return None,
+        };
+        let (mut pointer, authored) = if let Some((path, supplied)) = &parent.template_source
+            && supplied.iter().any(|key| key == field)
+        {
+            (path.clone(), field)
+        } else {
+            let authored = match &parent.data_operator {
+                Some(operator) => operator.source_field(field)?,
+                None => field,
+            };
+            (parent.site.row_pointer.clone()?, authored)
+        };
+        pointer.push(YamlPathSegment::Key(authored.into()));
+        if matches!(seed.slot, Slot::Leg(_)) {
+            pointer.push(YamlPathSegment::Key("tasks".into()));
+        }
+        pointer.push(YamlPathSegment::Index(index));
+        let path = parent.site.authored().0;
+        Some(((path.to_path_buf(), TaskSite::display_property(&pointer)), pointer))
+    }
+
+    fn computed_list(&self, seed: &SiteSeed<'_>) -> Option<(PathBuf, String)> {
+        if matches!(seed.data_source, Some(SequenceSource::Expression)) {
+            let (declaration, _) = seed.property.rsplit_once('[')?;
+            return Some((seed.file.to_path_buf(), declaration.to_owned()));
+        }
+        let parent = &self.inline_parent(seed)?.site;
+        if parent.row_pointer.is_some() {
+            return None;
+        }
+        parent.row.clone()
+    }
+
+    /// An operator can move a container without rewriting the template the
+    /// container declares. Its admitted data still identifies the template
+    /// keys that were absent from this child's original object.
+    fn selected_template_source(
+        &self, file: &Path, row: &[YamlPathSegment],
+    ) -> Option<(Vec<YamlPathSegment>, Vec<String>)> {
+        let [owner @ .., YamlPathSegment::Key(_), YamlPathSegment::Index(_)] = row else { return None };
+        let parent = &self.tasks[*self.open.last()?];
+        let mut path = owner.to_vec();
+        let key = super::super::declarations::TEMPLATE_KEY;
+        let authored = match &parent.data_operator {
+            Some(operator) => operator.source_field(key)?,
+            None => key,
+        };
+        path.push(YamlPathSegment::Key(authored.into()));
+        let document = &self.documents.get(file)?.value;
+        let read = |path: &[YamlPathSegment]| {
+            path.iter().try_fold(document, |value, segment| match segment {
+                YamlPathSegment::Key(key) => value.get(key),
+                YamlPathSegment::Index(index) => value.get(*index),
+            })
+        };
+        let original = read(row)?.as_object()?;
+        let template = read(&path)?.as_object()?;
+        let keys: Vec<_> = template.keys().filter(|key| !original.contains_key(*key)).cloned().collect();
+        (!keys.is_empty()).then_some((path, keys))
+    }
+
+    fn push(&mut self, mut seed: SiteSeed<'_>) -> usize {
+        use super::super::model::SequenceSource;
+        let selected_row = seed.row.is_some();
+        let mut data_operator = None;
+        let (row, row_pointer) = if let Some(row) = seed.row.take() {
+            let index = match seed.slot {
+                Slot::Root(index) | Slot::SequenceChild(index) | Slot::Leg(index) => index,
+            };
+            let mut pointer = match seed.data_source {
+                Some(SequenceSource::DataFile { list, operator, .. }) => {
+                    data_operator = operator.clone();
+                    if list.is_empty() { Vec::new() } else { list.split('.').map(|key| YamlPathSegment::Key(key.into())).collect() }
+                }
+                _ => Vec::new(),
+            };
+            pointer.push(YamlPathSegment::Index(index));
+            (Some(row), Some(pointer))
+        } else if let Some((row, pointer)) = self.enclosing_data_row(&seed) {
+            (Some(row), Some(pointer))
+        } else {
+            (self.computed_list(&seed), None)
+        };
+        let template_source = match (&row, &row_pointer) {
+            (Some((file, _)), Some(pointer)) if !selected_row && matches!(seed.slot, Slot::SequenceChild(_)) => {
+                self.selected_template_source(file, pointer)
+            }
+            (None, _) => seed.template_source(),
+            _ => None,
+        };
         let site = TaskSite {
             identity: self.identity(seed.slot),
             name: seed.name,
             file: seed.file.to_path_buf(),
             property: seed.property,
             frames: self.frames.clone(),
-            row: seed.row,
+            row,
+            row_pointer,
         };
         self.tasks.push(CheckedTask {
             site,
             item: seed.item.clone(),
+            template_source,
+            data_operator,
+            selected_row,
             executable: seed.executable,
+            referenced_task: None,
             prompt: None,
+            prompt_mode: None,
+            declared_operation: None,
             with: Map::new(),
             with_evaluated: Map::new(),
             with_late: Vec::new(),
             reference: None,
             provider: None,
+            agent_advisory: None,
+            deferred_target: false,
             sequence_document: None,
             seq: seed.seq,
             failures: Vec::new(),
+            admission_failure: None,
+            children_reached: false,
             loaded: Vec::new(),
+            // A copy: what a later task writes is not this one's.
+            turn_writes: self.turn.as_ref().map(darkmatter::markdown::compose::passive::PassiveSession::forking_declarations),
         });
         self.tasks.len() - 1
-    }
-}
-
-/// The `construct` and `noun` a reference finding names for `field`.
-fn construct_of(field: ExecutableField) -> (&'static str, &'static str) {
-    match field {
-        ExecutableField::Prompt => ("prompt:", "prompt file"),
-        ExecutableField::Task => ("task:", "task file"),
-        ExecutableField::Group => ("group:", "group file"),
-        ExecutableField::Sequence => ("sequence:", "sequence file"),
-        ExecutableField::Shell | ExecutableField::SideEffect => ("reference", "file"),
     }
 }
 
@@ -384,13 +710,25 @@ impl Loader<'_> {
     /// (its closure over the step view), so one that reaches a key the run
     /// writes before the task's turn moves to [`CheckedTask::with_late`] once
     /// the whole graph is known.
+    ///
+    /// `turn_late` names the evaluated values that read a file an earlier
+    /// task writes ([`CheckedTask::turn_writes`]): the reference keeps them,
+    /// as the real run's approval reads them before that task, but the
+    /// task's turn reads them only once it is written.
     pub(super) fn note_prepared_with(
         &mut self,
         with: &Map<String, Value>,
         reference: &super::PromptReference,
         late: &[String],
+        turn_late: &[String],
     ) {
-        let evaluated = &reference.with;
+        let mut evaluated = reference.with.clone();
+        evaluated.retain(|key, _| !turn_late.contains(key));
+        let mut late = late.to_vec();
+        late.extend(turn_late.iter().cloned());
+        late.sort();
+        late.dedup();
+        let evaluated = &evaluated;
         let Some(check) = self.check.as_ref() else { return };
         let Some(&slot) = check.open.last() else { return };
         let scopes: Vec<(String, super::providers::DependencyScope)> = evaluated
@@ -402,9 +740,99 @@ impl Loader<'_> {
             .collect();
         let check = self.check.as_mut().expect("checked above");
         check.tasks[slot].with_evaluated = evaluated.clone();
-        check.tasks[slot].with_late = late.to_vec();
+        check.tasks[slot].with_late = late;
         check.tasks[slot].reference = Some(reference.clone());
         check.with_scopes.insert(slot, scopes);
+    }
+
+    pub(super) fn note_prompt_call_inputs(&mut self, call: super::PromptCallInputs) {
+        let Some(check) = self.check.as_mut() else { return };
+        let Some(slot) = check.open.last().copied() else { return };
+        if let Some(reference) = &mut check.tasks[slot].reference {
+            reference.call = Some(call);
+        }
+    }
+
+    /// In check mode, records the open task's `with:` entries that failed
+    /// with an expression defect ([`fails_whatever_it_reads`]), each with its
+    /// message. Once the whole graph is known, one whose value reads nothing
+    /// the run writes or captures at the task's turn is reported as the
+    /// failure the task's turn raises.
+    pub(super) fn note_defective_with(&mut self, with: &Map<String, Value>, defective: Vec<(String, String)>) {
+        let Some(check) = self.check.as_ref() else { return };
+        let Some(&slot) = check.open.last() else { return };
+        let defective: Vec<DefectiveWith> = defective
+            .into_iter()
+            .filter_map(|(key, message)| {
+                let value = with.get(&key)?;
+                let scope = super::providers::with_value_scope(&key, value, &self.step_authored, &self.step_frontmatter, None);
+                // `env` and `ctx` are captured again at the task's turn.
+                let captured = DeferredShellRoots::new(["env", "ctx"]);
+                derived_deferred_keys(std::iter::once((&key, value)), &captured, &HashSet::new())
+                    .is_empty()
+                    .then_some(DefectiveWith { slot, key, message, scope })
+            })
+            .collect();
+        self.check.as_mut().expect("checked above").defective_with.extend(defective);
+    }
+
+    /// In check mode, declares on [`CheckState::turn`] each file `task`
+    /// writes when it runs, for the tasks walked after it: a
+    /// `side_effect:`'s, every lifecycle event's of a `prompt:` task's
+    /// document, and a group's or nested sequence's completion events
+    /// ([`CONTAINER_COMPLETION`]; its entry events were declared before its
+    /// children, [`Self::note_container_entry_writes`]). A shell command's
+    /// writes are unknown and not declared.
+    fn note_task_writes(&mut self, task: &super::PreflightTask) {
+        use crate::composition::lifecycle::{LifecycleSignal, parse_lifecycle_config, parse_single_action};
+        let (created, source) = match &task.action {
+            super::PreflightAction::SideEffect { action, .. } => {
+                let Ok(action) = parse_single_action(LifecycleSignal::Start, action, &task.origin_path, "side_effect") else { return };
+                (darkmatter::lifecycle::created_files(&[darkmatter::lifecycle::actions::LifecycleNode::Action(action)]), task.origin_path.clone())
+            }
+            super::PreflightAction::Prompt { path, .. } => {
+                let Some(document) = self.graph.prompt_document(path) else { return };
+                let frontmatter = crate::composition::prepare::frontmatter_to_value(document.markdown.frontmatter());
+                let Ok(config) = parse_lifecycle_config(&frontmatter, path) else { return };
+                (stack_writes(&config, &LifecycleSignal::ALL), path.clone())
+            }
+            super::PreflightAction::Group(group) => (stack_writes(&group.lifecycle, &CONTAINER_COMPLETION), group.origin_path.clone()),
+            super::PreflightAction::Sequence(sequence) => {
+                (stack_writes(&sequence.lifecycle, &CONTAINER_COMPLETION), sequence.origin_path.clone())
+            }
+            super::PreflightAction::Shell { .. } | super::PreflightAction::Deferred(_) => return,
+        };
+        self.declare_turn_writes(&created, &source);
+    }
+
+    /// In check mode, declares on [`CheckState::turn`] each file a
+    /// container's `signals` events (authored in `origin`) write, before its
+    /// children are walked: a group's or nested sequence's entry events
+    /// ([`CONTAINER_ENTRY`]) reach every child and every later task, and
+    /// the root's `start` reaches every task. The root's `initialize` is the
+    /// invocation's own observation, declared before any read.
+    pub(super) fn note_container_entry_writes(
+        &mut self, lifecycle: &crate::composition::LifecycleConfig, signals: &[crate::composition::lifecycle::LifecycleSignal], origin: &Path,
+    ) {
+        if !self.checking() {
+            return;
+        }
+        self.declare_turn_writes(&stack_writes(lifecycle, signals), origin);
+    }
+
+    fn declare_turn_writes(&mut self, created: &[darkmatter::lifecycle::CreatedFile], source: &Path) {
+        if created.is_empty() || !self.checking() {
+            return;
+        }
+        let Some(context) = self.source_context_for(source) else { return };
+        let context = context.file_resolution_context();
+        let Ok(mutation_root) = crate::invocation_context::lifecycle_mutation_root(self.invocation, context) else { return };
+        let Some(check) = self.check.as_mut() else { return };
+        if check.turn.is_none() {
+            check.turn = crate::composition::passive_scope::current().map(|walk| walk.forking_declarations());
+        }
+        let Some(turn) = &check.turn else { return };
+        crate::composition::initializer_writes::declare_writes(turn, created, source, context, mutation_root);
     }
 
     /// In check mode, record `error` as the root's and continue; otherwise
@@ -426,7 +854,6 @@ impl Loader<'_> {
         let resolution = self.source_context_for(origin)
             .map_or_else(|| self.file_resolution_context.clone(), |context| context.file_resolution_context().clone());
         let Some(check) = self.check.as_mut() else { return };
-        let (construct, noun) = construct_of(field);
         // A file the run creates before reading it is not missing: the task
         // is not checked.
         if let Some(reason) = super::super::source::created_reference(raw, origin, &resolution) {
@@ -435,7 +862,7 @@ impl Loader<'_> {
             return;
         }
         let launch_dir = check.launch_dir.clone();
-        let construct = DocumentConstruct { construct, noun, launch_dir: launch_dir.as_deref() };
+        let construct = DocumentConstruct { host: field.construct(), launch_dir: launch_dir.as_deref() };
         check.pending_finding =
             super::super::source::reference_finding(raw, origin, &resolution, construct, &mut check.memo);
     }
@@ -447,6 +874,17 @@ impl Loader<'_> {
         let Some(check) = self.check.as_mut() else { return };
         check.pending_finding = None;
         check.pending_created = Some(reason);
+    }
+
+    pub(super) fn note_deferred_target(&mut self, origin: &Path, property: &str, raw: &str) {
+        use darkmatter::markdown::compose::passive::DeferralReason;
+        let Some(check) = self.check.as_mut() else { return };
+        let Some(slot) = check.open.last().copied() else { return };
+        check.tasks[slot].failures.push(CheckFailure {
+            error: CompositionError::sequence_invalid("task target is resolved at its turn", crate::composition::SequenceSite::at(origin, property)),
+            finding: None,
+            pending: Some(DeferralReason::DependsOn { name: raw.into() }),
+        });
     }
 
     /// In check mode, record `error` at the task being read and continue;
@@ -463,25 +901,68 @@ impl Loader<'_> {
         }
     }
 
+    /// Keep checking a refused container's children without registering
+    /// their write-back targets. The task boundary restores eligibility.
+    pub(super) fn recover_container_events(&mut self, result: Result<(), CompositionError>) -> Result<(), CompositionError> {
+        if result.is_err() && self.checking() {
+            self.write_back_suppressed = true;
+        }
+        self.recover_in_task(result)
+    }
+
+    /// Preserve the terminal task file's placement even when a later check of
+    /// its prompt, group, or command fails.
+    pub(super) fn note_referenced_task(&mut self, field: ExecutableField, path: &Path) {
+        if field != ExecutableField::Task
+            && let Some(check) = self.check.as_mut()
+            && let Some(slot) = check.open.last().copied()
+        {
+            check.tasks[slot].referenced_task = Some((field, path.to_path_buf()));
+            check.frames.last_mut().expect("an open task has a frame").terminal_executable = Some(field);
+        }
+    }
+
+    pub(super) fn note_declared_operation(&mut self, operation: &str) {
+        if let Some(check) = self.check.as_mut()
+            && let Some(slot) = check.open.last().copied()
+        {
+            check.tasks[slot].declared_operation = Some(operation.to_string());
+        }
+    }
+
+    pub(super) fn note_container_children(&mut self) {
+        if let Some(check) = self.check.as_mut()
+            && let Some(slot) = check.open.last().copied()
+        {
+            check.tasks[slot].children_reached = true;
+        }
+    }
+
     /// In check mode, note that the walk read the data file `path`, for the
     /// open task when there is one.
     pub(super) fn note_loaded_file(&mut self, path: &Path) {
         let Some(check) = self.check.as_mut() else { return };
-        if !check.files.iter().any(|known| known == path) {
-            check.files.push(path.to_path_buf());
-        }
+        check.note_file(path);
         if let Some(&slot) = check.open.last() {
-            check.tasks[slot].loaded.push(LoadedDocument { path: path.to_path_buf(), property: String::new() });
+            check.tasks[slot].loaded.push(LoadedDocument {
+                path: path.to_path_buf(), property: Some(String::new()),
+            });
+        }
+    }
+
+    pub(super) fn note_observed_document(&mut self, path: &Path, document: &Arc<super::ReferencedDocument>) {
+        if let Some(check) = &mut self.check {
+            check.note_document(path, document);
         }
     }
 
     /// In check mode, narrow the open task's last read of `path` to the
-    /// part at `property` it uses.
-    pub(super) fn note_loaded_part(&mut self, path: &Path, property: &str) {
+    /// object it reached, if it reached one.
+    pub(super) fn note_loaded_part(&mut self, path: &Path, property: Option<String>) {
         let Some(check) = self.check.as_mut() else { return };
         let Some(&slot) = check.open.last() else { return };
         if let Some(loaded) = check.tasks[slot].loaded.iter_mut().rev().find(|loaded| loaded.path == path) {
-            loaded.property = property.to_string();
+            loaded.property = property;
         }
     }
 
@@ -492,13 +973,14 @@ impl Loader<'_> {
 
     /// In check mode, record the root items the plan set aside, located in
     /// `origin` (and, for a data selection, at their rows of `source`).
-    pub(super) fn record_root_item_failures(&mut self, origin: &Path, source: &super::super::model::SequenceSource) {
+    pub(super) fn record_root_item_failures(&mut self, origin: &Path, plan: &SequencePlan) {
         let Some(check) = self.check.as_mut() else { return };
         for (index, item, error) in std::mem::take(&mut check.root_item_failures) {
             let seed = SiteSeed {
                 slot: Slot::Root(index), name: item_name(&item, index), file: origin,
                 property: format!("sequence[{index}]"), item: &item, executable: item_executable(&item),
-                seq: None, row: source.data_row(index),
+                seq: None, row: plan.source.data_row(index), data_source: Some(&plan.source),
+                authored_list: (!plan.source.is_dynamic()).then_some((&plan.authored, index)),
             };
             self.record_item_failure(seed, error);
         }
@@ -509,41 +991,108 @@ impl Loader<'_> {
         let Some(check) = self.check.as_mut() else { return };
         check.pending_finding = None;
         check.pending_created = None;
-        let slot = check.push(seed);
+        let identity = check.identity(seed.slot);
+        let slot = match check.tasks.last() {
+            Some(task) if task.site.identity == identity && task.admission_failure.is_some() => check.tasks.len() - 1,
+            _ => check.push(seed),
+        };
         let failure = check.failure(error);
-        check.tasks[slot].failures.push(failure);
+        let task = &mut check.tasks[slot];
+        task.admission_failure = Some(0);
+        if failure.error.sequence_state_finding().is_some_and(|identity| {
+            task.failures.iter().any(|prior| prior.error.sequence_state_finding().as_ref() == Some(&identity))
+        }) {
+            return;
+        }
+        task.failures.push(failure);
     }
 
-    /// Read one task through `run`. Outside check mode this is `run`. In
-    /// check mode the task is recorded before its children, a failure is
-    /// recorded at it (`Ok(None)`), and the walk goes on.
+    /// Judge every graph command discovered since the last call against the
+    /// built-in blacklist, the refusal a real run's approval makes before it
+    /// asks anything, and record each refusal at the task at `slot`, or at
+    /// the root. A command is the innermost task's that was open when the
+    /// walk discovered it: a container's events are the container's, a
+    /// root event's the root's.
+    pub(super) fn judge_blacklist(&mut self, slot: Option<usize>) {
+        let Some(check) = self.check.as_mut() else { return };
+        let (commands, candidates) = check.shell_judged;
+        let refusals = crate::composition::preflight::graph_blacklist_refusals(
+            &self.graph.shell_commands[commands..],
+            &self.graph.template_candidates[candidates..],
+        );
+        check.shell_judged = (self.graph.shell_commands.len(), self.graph.template_candidates.len());
+        for error in refusals {
+            let failure = CheckFailure { error, finding: None, pending: None };
+            match slot {
+                Some(slot) => check.tasks[slot].failures.push(failure),
+                None => check.root_failures.push(failure),
+            }
+        }
+    }
+
+    pub(super) fn record_preflight_failure(&mut self, slot: Option<usize>, error: CompositionError) -> Result<(), CompositionError> {
+        let Some(check) = self.check.as_mut() else { return Err(error) };
+        let failure = CheckFailure { error, finding: None, pending: None };
+        match slot {
+            Some(slot) => check.tasks[slot].failures.push(failure),
+            None => check.root_failures.push(failure),
+        }
+        Ok(())
+    }
+
+    /// Run one task at its admission boundary. The strict walk stops on
+    /// failure. A recovering walk sets aside a failed task and keeps its
+    /// siblings reachable, and a check also records the failure's trail.
     pub(super) fn check_task(
         &mut self,
         seed: SiteSeed<'_>,
         run: impl FnOnce(&mut Self) -> Result<Option<PreflightTask>, CompositionError>,
     ) -> Result<Option<PreflightTask>, CompositionError> {
-        let Some(check) = self.check.as_mut() else { return run(self) };
+        if !self.recovering_rows() {
+            return run(self);
+        }
+        let Some(check) = self.check.as_ref() else {
+            let depth = self.ancestry.len();
+            let task = run(self);
+            self.ancestry.truncate(depth);
+            self.guard_override = None;
+            return Ok(task.unwrap_or(None));
+        };
+        // What the walk found before this task is the enclosing task's.
+        let enclosing = check.open.last().copied();
+        self.judge_blacklist(enclosing);
+        let check = self.check.as_mut().expect("check mode, tested above");
         check.pending_finding = None;
         check.pending_created = None;
         let slot = check.push(seed);
         let frame = {
             let site = &check.tasks[slot].site;
+            let (file, property) = site.authored();
             SiteFrame {
                 identity: site.identity.clone(),
                 executable: check.tasks[slot].executable,
+                terminal_executable: check.tasks[slot].executable,
                 name: site.name.clone(),
-                property: site.property.clone(),
-                file: site.file.clone(),
+                property: property.to_owned(),
+                file: file.to_path_buf(),
             }
         };
         check.frames.push(frame);
         check.open.push(slot);
         let depth = self.ancestry.len();
+        let was_suppressed = self.write_back_suppressed;
         let result = run(self);
+        let refused_container = self.write_back_suppressed && !was_suppressed;
+        self.write_back_suppressed = was_suppressed;
         // A failure that returned between entering a file and leaving it
         // would otherwise leave the file on the chain, and the next task
         // referencing it would read as a cycle.
         self.ancestry.truncate(depth);
+        self.guard_override = None;
+        if let Ok(Some(task)) = &result {
+            self.note_task_writes(task);
+        }
+        self.judge_blacklist(Some(slot));
         let check = self.check.as_mut().expect("check mode does not change during a walk");
         check.frames.pop();
         check.open.pop();
@@ -560,15 +1109,36 @@ impl Loader<'_> {
                         _ => {}
                     }
                     record.provider = task.provider.clone();
+                    record.agent_advisory = task.agent_advisory;
+                    record.deferred_target = matches!(task.action, PreflightAction::Deferred(_));
                     record.with = task.with.clone();
                 }
-                Ok(task)
+                Ok(if refused_container { None } else { task })
             }
             Err(error) => {
                 let failure = check.failure(error);
-                check.tasks[slot].failures.push(failure);
+                let task = &mut check.tasks[slot];
+                task.admission_failure = Some(task.failures.len());
+                task.failures.push(failure);
                 Ok(None)
             }
+        }
+    }
+
+    pub(super) fn record_body_provider(
+        &mut self, provider: super::providers::ProviderPrediction,
+        advisory: Option<super::providers::AgentAdvisory>,
+        path: &Path, layers: &crate::composition::CallerInputLayers, placement: super::Placement,
+    ) {
+        if let Some(check) = &mut self.check && let Some(slot) = check.open.last() {
+            let task = &mut check.tasks[*slot];
+            task.provider = Some(provider);
+            task.agent_advisory = advisory;
+            task.reference = Some(super::PromptReference {
+                in_group: placement.in_group, path: path.to_path_buf(), position: placement.position,
+                with: Map::new(), with_origin: path.to_path_buf(), deferred_with: Vec::new(),
+                call: Some(layers.into()),
+            });
         }
     }
 }
@@ -586,10 +1156,34 @@ pub(super) fn item_name(item: &Value, index: usize) -> String {
 
 /// The executable an authored item declares, when it names exactly one.
 pub(super) fn item_executable(item: &Value) -> Option<ExecutableField> {
-    let map = item.as_object()?;
+    object_executable(item.as_object()?)
+}
+
+pub(super) fn object_executable(map: &Map<String, Value>) -> Option<ExecutableField> {
     let mut fields = map.keys().filter_map(|key| ExecutableField::from_key(key));
     let field = fields.next()?;
     fields.next().is_none().then_some(field)
+}
+
+/// A container's events that fire before its children: a child's turn and
+/// every later task's read their writes.
+pub(super) const CONTAINER_ENTRY: [crate::composition::lifecycle::LifecycleSignal; 2] =
+    [crate::composition::lifecycle::LifecycleSignal::Initialize, crate::composition::lifecycle::LifecycleSignal::Start];
+
+/// A container's events that may fire once its children are done (its
+/// outcome, its `loop` gate, `cancelled`, `finalize`): only the tasks after
+/// it read their writes. Like a prompt document's events, each counts as a
+/// possible write whichever outcome the run takes.
+const CONTAINER_COMPLETION: [crate::composition::lifecycle::LifecycleSignal; 6] = {
+    use crate::composition::lifecycle::LifecycleSignal;
+    [LifecycleSignal::Success, LifecycleSignal::Blocked, LifecycleSignal::Failure, LifecycleSignal::Finalize, LifecycleSignal::Loop, LifecycleSignal::Cancelled]
+};
+
+/// The files `lifecycle`'s `signals` stacks write.
+fn stack_writes(
+    lifecycle: &crate::composition::LifecycleConfig, signals: &[crate::composition::lifecycle::LifecycleSignal],
+) -> Vec<darkmatter::lifecycle::CreatedFile> {
+    signals.iter().flat_map(|signal| darkmatter::lifecycle::created_files(lifecycle.stack(*signal))).collect()
 }
 
 /// Read the sequence `request.source` as its real run's preflight does,
@@ -604,6 +1198,7 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
     let SequenceCheckRequest { source, compose_context, invocation, source_context, caller_layers, launch_dir, session } = request;
     // Every evaluator the walk reaches builds its expression context under
     // this session, so an effectful function is refused, not called.
+    let request_needs_initializer_observations = session.is_none();
     let session = session.map_or_else(
         darkmatter::markdown::compose::passive::PassiveSession::new,
         darkmatter::markdown::compose::passive::PassiveSession::sharing_observations,
@@ -620,14 +1215,54 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
         return finish(state, RootList::Unread, Err(no_discovery(&source.resolved_path)));
     }
     let resolution = source_context.file_resolution_context();
+    let mut initialize_writes = HashSet::new();
+    if let Some(initialize) = source.markdown.frontmatter().as_map().get("initialize") {
+        super::providers::collect_written_keys(initialize, &mut initialize_writes);
+        if request_needs_initializer_observations
+            && let Ok(lifecycle) = crate::composition::parse_lifecycle_config(
+                &crate::composition::prepare::frontmatter_to_value(source.markdown.frontmatter()), &source.resolved_path,
+            )
+            && let Ok(mutation_root) = crate::invocation_context::lifecycle_mutation_root(Some(invocation), resolution)
+        {
+            let created = darkmatter::lifecycle::created_files(lifecycle.stack(crate::composition::LifecycleSignal::Initialize));
+            crate::composition::initializer_writes::declare_writes(
+                &session, &created, &source.resolved_path, resolution, mutation_root,
+            );
+            let rewrites = crate::composition::initializer_writes::writes_to_document(
+                &created, &source.resolved_path, resolution, mutation_root,
+            );
+            initialize_writes.extend(rewrites.keys);
+        }
+    }
     let mut options = SequenceSourceOptions::new(resolution).with_compose_context(&compose_context).with_invocation(invocation);
     if let Some(layers) = caller_layers {
         options = options.with_caller_layers(layers);
     }
     let setters = caller_layers.and_then(|layers| layers.set_overrides.as_ref())
         .and_then(Value::as_object).cloned().unwrap_or_default();
-    check_root(source, &setters, &mut state);
-    let (list, recovered) = root_plan(source, &options, &mut state);
+    let path = &source.resolved_path;
+    for key in setters.keys() {
+        if let Err(error) = super::super::declarations::reject_declaration_write(key, path, "a setter") {
+            fail(&mut state, error);
+        }
+    }
+    let authored = crate::composition::prepare::frontmatter_to_value(source.markdown.frontmatter());
+    let mut effective = authored.as_object().expect("frontmatter is an object").clone();
+    effective.extend(setters.clone());
+    let document = AuthoredDocument {
+        frontmatter: &authored,
+        body: source.markdown.content(),
+        body_line_offset: source.markdown.frontmatter_line_count(),
+    };
+    for error in root_authoring_failures(path, document, &Value::Object(effective), None) {
+        fail(&mut state, error);
+    }
+    let defer_initialize_writes = || {
+        for name in &initialize_writes {
+            session.defer_written(name, darkmatter::markdown::compose::passive::DeferralReason::WrittenAtLaunch { name: name.clone() });
+        }
+    };
+    let (list, recovered) = root_plan(source, &setters, &options, &mut state, defer_initialize_writes);
 
     // Discovery prepares every owner passively, and its parses are reused by
     // the walk. A failed discovery leaves only the inputs unchecked: the walk
@@ -642,14 +1277,11 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
     if let Some(layers) = caller_layers {
         discovery = discovery.with_caller_layers(layers);
     }
-    // A file with no `sequence` is still discovered first by a real run, so
-    // an input it misses is reported before the refusal.
-    let undefined = !source.markdown.frontmatter().as_map().contains_key("sequence");
-    let mut inventory = match list {
-        RootList::Read => super::discover_sequence_inputs(source, discovery),
-        RootList::Unread if undefined => super::discover_sequence_inputs(source, discovery),
-        RootList::Command | RootList::Deferred | RootList::Unread => Err(no_discovery(&source.resolved_path)),
+    let root_discovery = match list {
+        RootList::Read => RootDiscovery::Walk,
+        _ => RootDiscovery::OwnersOnly(state.unread_root_owner.as_ref()),
     };
+    let mut inventory = discover_inputs(source, discovery, root_discovery);
     // A missing input has no value until the real run asks for it, and then
     // every owner and task reads the answer. Discovery runs again with each
     // one unavailable, so a value derived from it (an owner's
@@ -668,7 +1300,7 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
         for name in missing {
             session.defer_absent(&name, darkmatter::markdown::compose::passive::DeferralReason::MissingInput { name: name.clone() });
         }
-        inventory = super::discover_sequence_inputs(source, discovery);
+        inventory = discover_inputs(source, discovery, root_discovery);
     }
 
     let Some((plan, ordinals, item_failures)) = recovered else {
@@ -689,6 +1321,7 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
     state.root_item_failures = item_failures;
     loader.check = Some(Box::new(state));
     let walked = loader.walk_plan(&plan);
+    loader.judge_blacklist(None);
     let mut state = *loader.check.take().expect("the walk stays in check mode");
     if let Err(error) = walked {
         fail(&mut state, error);
@@ -696,8 +1329,11 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
     // The real graph's `finish`: a prediction reading a key some lifecycle
     // may write before the task launches is decided at launch, not now.
     let written = loader.runtime_written_keys();
+    let mut dependencies = written.clone();
+    dependencies.remove("agent");
+    dependencies.remove("model");
     for prediction in state.tasks.iter_mut().filter_map(|task| task.provider.as_mut()) {
-        prediction.defer_runtime_written(&written);
+        prediction.defer_runtime_written(&dependencies);
     }
     // The same rule for the values a task's prompt reads: a `with:` value
     // evaluated from such a key is the value before the write, so it is
@@ -713,12 +1349,37 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
         task.with_late.sort();
         task.with_late.dedup();
     }
+    for defect in std::mem::take(&mut state.defective_with) {
+        if defect.scope.reaches(&written) {
+            continue;
+        }
+        let task = &mut state.tasks[defect.slot];
+        let error = CompositionError::LifecycleWithEvaluationFailed {
+            source_path: task.site.file.clone(),
+            property: task.site.property.clone(),
+            path: format!("with.{}", defect.key),
+            target: task.reference.as_ref().map_or_else(|| task.site.name.clone(), |reference| reference.path.display().to_string()),
+            message: defect.message,
+            cause: None,
+        };
+        task.failures.push(CheckFailure { error, finding: None, pending: None });
+    }
     let mut runtime_written: Vec<String> = written.into_iter().collect();
     runtime_written.sort();
-    // A real run judges every referenced prompt's lifecycle literals once
-    // the graph is built (`validate_prompt_lifecycle_literals`); a check
-    // records the refusal at each task that composes the prompt.
+    // Registration is complete. A later explicit task can select the mode
+    // of an earlier nested body step.
     for task in &mut state.tasks {
+        let nested_body = task.executable.is_none() && !task.site.frames.is_empty();
+        task.prompt_mode = task.prompt.as_deref().map(|path| loader.graph.prompt_mode(path))
+            .or_else(|| nested_body.then(|| {
+                if loader.inline_registrations.contains(&task.site.file) {
+                    crate::composition::CompositionMode::InlineFrontmatterPrompt
+                } else {
+                    crate::composition::CompositionMode::ChainedDocument
+                }
+            }));
+        // Project the invocation's early lifecycle check onto each explicit
+        // reference to the document it refuses.
         let Some(document) = task.prompt.as_deref().and_then(|path| loader.graph.prompt_document(path)) else { continue };
         if let Err(error) = super::validate_lifecycle_literals(&document.markdown, &document.path) {
             task.failures.push(CheckFailure { error, finding: None, pending: None });
@@ -750,38 +1411,102 @@ fn prompt_source(document: &super::PromptDocument) -> ResolvedCompositionSource 
 }
 
 /// The root refusals a real run makes before it reads any task list
-/// (`commands/sequence.rs`), whatever the list turns out to be: a setter
-/// naming a declaration, the root's grammar, its lifecycle, and a read of
-/// removed sequence state anywhere in the root. The walk does not repeat them.
-fn check_root(source: &ResolvedCompositionSource, setters: &Map<String, Value>, state: &mut CheckState) {
-    let path = &source.resolved_path;
+/// (`commands/sequence.rs`), whatever the list turns out to be: root
+/// grammar, lifecycle, and a read of removed sequence state.
+fn root_authoring_failures(
+    path: &Path,
+    document: AuthoredDocument<'_>,
+    effective: &Value,
+    supplied: Option<&Value>,
+) -> Vec<CompositionError> {
     let mut failures = Vec::new();
-    for key in setters.keys() {
-        failures.extend(super::super::declarations::reject_declaration_write(key, path, "a setter").err());
+    let authored = document.frontmatter.as_object().expect("a sequence root is an object");
+    if let Some(value) = authored.get("fail_fast") {
+        failures.push(removed::removed_key(removed::RemovedOwner::Root, "fail_fast", value, path));
     }
-    let mut authored: Map<String, Value> = source.markdown.frontmatter().as_map().iter()
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    failures.extend(grammar::validate_sequence_root(&authored, path).err());
-    authored.extend(setters.clone());
-    let authored = Value::Object(authored);
-    let lifecycle = crate::composition::lifecycle::parse_lifecycle_config(&authored, path)
-        .map_err(|error| failures.push(error))
-        .ok();
-    let document = crate::composition::lifecycle::bindings::AuthoredDocument {
-        frontmatter: &authored,
-        body: source.markdown.content(),
-        body_line_offset: source.markdown.frontmatter_line_count(),
-    };
-    let supplied = Value::Object(setters.clone());
+    let _ = grammar::visit_sequence_root(authored, path, &mut |error| {
+        failures.push(error);
+        Ok(())
+    });
+    let (lifecycle, lifecycle_failures) = root_lifecycle(effective, path);
+    for error in lifecycle_failures {
+        // The container grammar owns the shape of the same authored loop.
+        let same_loop_shape = matches!(&error, CompositionError::LifecycleInvalid { property, .. } if property == "loop")
+            && authored.get("loop") == effective.get("loop")
+            && failures.iter().any(|failure| matches!(failure, CompositionError::LoopInvalid { property, .. } if property == "loop"));
+        if !same_loop_shape {
+            failures.push(error);
+        }
+    }
+    let document = AuthoredDocument { frontmatter: effective, ..document };
     failures.extend(
-        crate::composition::lifecycle::bindings::reject_removed_sequence_reads(path, document, Some(&supplied), lifecycle.as_ref())
-            .err(),
+        crate::composition::lifecycle::bindings::removed_sequence_reads(path, document, supplied, Some(&lifecycle)),
     );
-    for error in failures {
-        let failure = state.failure(error);
-        state.root_failures.push(failure);
+    failures
+}
+
+/// Recover each event through the launch's parser after its aggregate verdict
+/// fails, so one malformed event cannot hide another event's authored checks.
+fn root_lifecycle(frontmatter: &Value, path: &Path) -> (crate::composition::LifecycleConfig, Vec<CompositionError>) {
+    use crate::composition::{LifecycleConfig, LifecycleSignal, lifecycle};
+    use darkmatter::lifecycle::registry::{CoreEvent, KeyResolution};
+
+    if let Ok(config) = lifecycle::parse_lifecycle_config(frontmatter, path) {
+        return (config, Vec::new());
     }
+
+    let registry = lifecycle::registry::claudine_registry();
+    let renamed = CoreEvent::ALL.into_iter().map(CoreEvent::darkmatter_name)
+        .filter(|key| matches!(registry.resolve_key(key), KeyResolution::Renamed { .. }))
+        .map(|key| (None, key));
+    let active = LifecycleSignal::ALL.into_iter().filter(|signal| *signal != LifecycleSignal::Loop)
+        .chain([LifecycleSignal::Loop])
+        .filter_map(|signal| registry.name_of(signal).map(|key| (Some(signal), key)));
+    let mut config = LifecycleConfig::default();
+    let mut failures = Vec::new();
+    for (signal, key) in renamed.chain(active) {
+        let Some(value) = frontmatter.get(key) else { continue };
+        let event = Value::Object(Map::from_iter([(key.to_owned(), value.clone())]));
+        match lifecycle::parse_lifecycle_config(&event, path) {
+            Ok(mut parsed) => {
+                if let Some(signal) = signal {
+                    *config.stack_mut(signal) = std::mem::take(parsed.stack_mut(signal));
+                    config.cancelled_declared |= parsed.cancelled_declared;
+                }
+            }
+            Err(error) => failures.push(error),
+        }
+    }
+    (config, failures)
+}
+
+/// A whole referenced sequence's authored checks survive an unreadable
+/// `sequence:` list. An offset or operator selects data and has no owner
+/// document to judge.
+pub(super) fn unread_referenced_root_failures(
+    reference: &grammar::SequenceReference,
+    path: &Path,
+    document: AuthoredDocument<'_>,
+    supplied: &Map<String, Value>,
+) -> Vec<CompositionError> {
+    if malformed_referenced_root(reference, path, document.frontmatter) {
+        let supplied = Value::Object(supplied.clone());
+        root_authoring_failures(path, document, document.frontmatter, Some(&supplied))
+    } else {
+        Vec::new()
+    }
+}
+
+pub(super) fn malformed_referenced_root(
+    reference: &grammar::SequenceReference,
+    path: &Path,
+    document: &Value,
+) -> bool {
+    if !super::super::source::is_formal_sequence(document, reference) {
+        return false;
+    }
+    let root = document.as_object().expect("a formal sequence has an object root");
+    super::super::source::formal_sequence_items(root, path).is_err()
 }
 
 /// The error a check records in place of an inventory it did not discover;
@@ -800,13 +1525,10 @@ fn finish(
     state.tasks.sort_by_key(|task| identity_order(&task.site.identity));
     let mut check = SequenceCheck {
         list, root_failures: state.root_failures, tasks: state.tasks, inventory, files: state.files,
+        documents: state.documents,
         owner_failures: Vec::new(), runtime_written: Vec::new(), prompts: std::collections::HashMap::new(),
     };
-    // A file with no list (or one not read) stops the real run before any
-    // owner's own verdict.
-    if list == RootList::Read {
-        check.owner_failures = owner_failures(&mut check);
-    }
+    check.owner_failures = owner_failures(&mut check);
     check
 }
 
@@ -821,27 +1543,22 @@ fn owner_failures(check: &mut SequenceCheck) -> Vec<OwnerFailure> {
         *count += 1;
         *count - 1
     }).collect();
-    // A verdict on the owner's own list alone is the walk's to report, at
-    // each task, when it found the list's problems: the real run's graph
-    // refuses those before any owner is judged.
-    let walk_failed = !check.root_failures.is_empty() || check.tasks.iter().any(|task| !task.failures.is_empty());
-    let judges_only_the_list = |error: &CompositionError| matches!(
-        error,
-        CompositionError::SchemaValidation { problems, .. }
-            if !problems.is_empty() && problems.iter().all(|problem| problem == "/sequence" || problem.starts_with("/sequence/"))
-    );
+    // The report reconciles individual schema violations with graph
+    // verdicts at the same authored occurrence. A graph failure elsewhere
+    // says nothing about this owner's schema.
     std::mem::take(&mut inventory.failed_owners).into_iter()
-        .filter(|failed| !(walk_failed && judges_only_the_list(&failed.error)))
         .map(|failed| {
         let owner = &inventory.owners[failed.owner];
         let task = match (owner.role, owner.referenced_from.as_deref()) {
             (super::InputOwnerRole::Nested, Some(from)) => check.tasks.iter()
                 .filter(|task| task.site.file == from && format!("{}.sequence", task.site.property) == owner.property)
-                .nth(occurrence[failed.owner])
-                .map(|task| task.site.identity.clone()),
+                .nth(occurrence[failed.owner]),
             _ => None,
         };
-        OwnerFailure { document: owner.path.clone(), task, failure: CheckFailure { error: failed.error, finding: None, pending: None } }
+        let task = task.map(|task| task.site.identity.clone());
+        OwnerFailure {
+            document: owner.path.clone(), task, failure: CheckFailure { error: failed.error, finding: None, pending: None },
+        }
     }).collect()
 }
 
@@ -860,8 +1577,10 @@ fn identity_order(identity: &TaskIdentity) -> usize {
 #[allow(clippy::type_complexity)]
 fn root_plan(
     source: &ResolvedCompositionSource,
+    setters: &Map<String, Value>,
     options: &SequenceSourceOptions<'_>,
     state: &mut CheckState,
+    defer_initialize_writes: impl Fn(),
 ) -> (RootList, Option<(SequencePlan, Vec<usize>, Vec<(usize, Value, CompositionError)>)>) {
     let fail = |state: &mut CheckState, error: CompositionError| {
         let failure = state.failure(error);
@@ -873,40 +1592,77 @@ fn root_plan(
     let frontmatter: Map<String, Value> = source.markdown.frontmatter().as_map().iter()
         .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value)))
         .collect();
+    if super::super::source::declares_list_kind(&Value::Object(frontmatter.clone())) {
+        fail(state, super::super::source::list_not_runnable(&source.resolved_path, Some(&source.original_text), None));
+        return (RootList::Unread, None);
+    }
+    let markdown_states = super::super::data::is_markdown(&source.resolved_path);
+    let options = &options.for_owner(source);
     // A real run refuses a file with no `sequence` once it reads the plan
-    // (`phase1c.rs`), so nothing beneath the root is read.
+    // (`phase1c.rs`), so nothing beneath the root is read; a `kind: sequence`
+    // file whose rows are under the retired `list:` key gets its migration
+    // advice instead, as the run's plan does.
     let Some(sequence) = frontmatter.get("sequence").cloned() else {
-        fail(state, CompositionError::sequence_undefined(&source.resolved_path));
+        let error = super::super::retired_list_shape(source)
+            .unwrap_or_else(|| CompositionError::sequence_undefined(&source.resolved_path));
+        fail(state, error);
         return (RootList::Unread, None);
     };
-    if let Some(value) = frontmatter.get("fail_fast") {
-        fail(state, removed::removed_key(removed::RemovedOwner::Root, "fail_fast", value, &source.resolved_path));
-    }
     let spec = match grammar::classify_source(&sequence) {
         Ok(spec) => spec,
         Err(error) => {
-            fail(state, error);
+            fail(state, located(error));
             return (RootList::Unread, None);
         }
     };
+    let action_missing = match super::super::states::check_action(source, &spec) {
+        Ok(()) => false,
+        Err(error) => {
+            fail(state, error);
+            true
+        }
+    };
+    if !matches!(spec, SequenceSourceSpec::Reference(_)) {
+        defer_initialize_writes();
+    }
     match spec {
+        SequenceSourceSpec::Inline(items) if super::super::bare_data_root(source) => {
+            let path = &source.resolved_path;
+            let data = super::super::bare_data_source(path);
+            let mut recovered = super::super::normalize::normalize_plan_recovering_at(&items, data, path, true, "");
+            recovered.plan.authored = super::super::super::authored_order::AuthoredOrder::at_root(
+                Arc::new(source.markdown.frontmatter().mapping_orders().clone()),
+            );
+            let failures = recovered.failures.into_iter()
+                .map(|ItemFailure { index, error }| (index, items.get(index).cloned().unwrap_or(Value::Null), error))
+                .collect();
+            (RootList::Read, Some((recovered.plan, recovered.ordinals, failures)))
+        }
         SequenceSourceSpec::Inline(items) => {
+            let mut state_failures = Vec::new();
+            if markdown_states {
+                let (template, rows) = super::super::states::inline_keys(source, &items);
+                let blocked = action_missing || !template.is_empty();
+                for error in template {
+                    fail(state, error);
+                }
+                if blocked {
+                    for failure in rows {
+                        fail(state, failure.error);
+                    }
+                    return (RootList::Unread, None);
+                }
+                state_failures = rows;
+            }
             let authored = Arc::new(frontmatter.clone());
             let recovered = formal::formal_keys(&authored, &source.resolved_path).and_then(|keys| {
                 let values = Arc::new(document::owner_values(&authored, &keys, options, None, || {
                     Ok(std::borrow::Cow::Borrowed(source))
                 })?);
-                let state_schema = keys.state_schema
-                    .map(|declaration| super::super::declarations::PreparedSequenceSchema::prepare(
-                        declaration, &source.resolved_path, super::super::declarations::STATE_KEY,
-                        options.file_resolution_context(),
-                    ))
-                    .transpose()?;
-                let mut recovered = formal::normalize_formal_plan_recovering(
+                let mut recovered = formal::render_formal_plan_with_refusals(
                     items.clone(),
                     formal::FormalOwner { keys, declaring_path: &source.resolved_path, list_property: "sequence", values: &*values },
-                    state_schema.as_ref(), SequenceSource::Inline, &source.resolved_path, true,
-                    options.file_resolution_context(),
+                    SequenceSource::Inline, &source.resolved_path, true, options.formal_render(true), &mut state_failures,
                 )?;
                 recovered.plan.document_scope = Some(Arc::new(document::SequenceDocumentScope {
                     declaring_path: source.resolved_path.clone(),
@@ -920,6 +1676,9 @@ fn root_plan(
                 Ok(recovered) => recovered,
                 Err(error) => {
                     let list = if error.deferral_reason().is_some() { RootList::Deferred } else { RootList::Unread };
+                    for failure in state_failures {
+                        fail(state, failure.error);
+                    }
                     fail(state, error);
                     return (list, None);
                 }
@@ -935,20 +1694,31 @@ fn root_plan(
                 .collect();
             (RootList::Read, Some((recovered.plan, recovered.ordinals, failures)))
         }
-        SequenceSourceSpec::Shell(_) => (RootList::Command, None),
+        _ if action_missing => (RootList::Unread, None),
+        SequenceSourceSpec::Shell(command) => {
+            // The run refuses a blacklisted command before it could run, so
+            // the check does too; any other command is not run.
+            if let Some(refusal) = crate::composition::preflight::shell_source_blacklist_refusal(&command, &source.resolved_path) {
+                fail(state, refusal);
+            }
+            (RootList::Command, None)
+        }
         // A real run reads these lists through `resolve_sequence_plan_with`,
         // which fails the whole list at its first bad item; the check reads
         // the same selected items one by one.
         SequenceSourceSpec::Expression(expression) => {
-            let items = super::super::expression_source_items(
-                &expression, &frontmatter, &source.resolved_path, options.file_resolution_context(),
-            );
+            let prepared = if markdown_states {
+                super::super::list_caller_values(source, &frontmatter, options).ok().flatten()
+            } else { None };
+            let values: &dyn super::super::expr::DocumentFrontmatter = prepared.as_ref().map_or(&frontmatter, |values| values);
+            let items = super::super::expression_source_items(&expression, values, &source.resolved_path, options);
             let items = match items {
                 Ok(items) => items,
                 Err(error) => return unread_list(state, located(error)),
             };
-            let recovered = super::super::normalize::normalize_plan_recovering_at(
-                &items, SequenceSource::Expression, &source.resolved_path, true, "sequence",
+            let failures = if markdown_states { super::super::expression_row_failures(&items, source) } else { Vec::new() };
+            let recovered = super::super::normalize::normalize_plan_with_refusals(
+                &items, SequenceSource::Expression, &source.resolved_path, true, "sequence", failures,
             );
             read_list(recovered, &items)
         }
@@ -974,7 +1744,7 @@ fn root_plan(
                     let launch_dir = state.launch_dir.clone();
                     state.pending_finding = super::super::source::reference_finding(
                         &reference.reference, &source.resolved_path, options.file_resolution_context(),
-                        DocumentConstruct { construct: "sequence:", noun: "sequence file", launch_dir: launch_dir.as_deref() },
+                        DocumentConstruct { host: ExecutableField::Sequence.construct(), launch_dir: launch_dir.as_deref() },
                         &mut memo,
                     );
                     state.memo = memo;
@@ -983,11 +1753,60 @@ fn root_plan(
             };
             // A file that does not parse has no row boundaries to recover;
             // offsets and operators apply before any row is read.
-            let planned = super::super::data::load_document(&path).and_then(|loaded| {
-                super::super::source::plan_referenced_sequence_recovering(
-                    &reference, &path, &loaded.value, Arc::new(loaded.orders), &source.resolved_path,
-                    &frontmatter, true, options,
-                )
+            state.note_file(&path);
+            let bytes = crate::composition::read_local_source(&path).ok();
+            let nested = super::NestedSources::default();
+            let planned = nested.document(&path, bytes.as_ref().map(|read| read.bytes.as_ref())).and_then(|loaded| {
+                // Whole YAML workflows keep their executable preview with the
+                // supplied inputs, even when the Markdown caller sets them at launch.
+                let role = super::super::source::SequenceSourceRole::for_path(&source.resolved_path);
+                if !markdown_states || !role.formal(&loaded.value, &reference) {
+                    defer_initialize_writes();
+                }
+                state.note_document(&path, &loaded);
+                let markdown = loaded.markdown.as_ref();
+                let document = AuthoredDocument {
+                    frontmatter: &loaded.value,
+                    body: markdown.as_ref().map_or("", |parsed| parsed.content()),
+                    body_line_offset: markdown.as_ref().map_or(0, |parsed| parsed.frontmatter_line_count()),
+                };
+                for error in unread_referenced_root_failures(&reference, &path, document, setters) {
+                    fail(state, error);
+                }
+                let orders = Arc::clone(&loaded.orders);
+                // As the run reads it: a list document's templates read the
+                // root's prepared values, a data operator its authored
+                // frontmatter. A root whose values do not prepare is its
+                // owner row's failure; its list then reads it as authored.
+                let list_caller = match markdown_states && reference.operator.is_some() {
+                    true => super::super::list_caller_values(source, &frontmatter, options).ok().flatten(),
+                    false => None,
+                };
+                let caller: &dyn super::super::expr::DocumentFrontmatter =
+                    list_caller.as_ref().map_or(&frontmatter, |caller| caller);
+                let options = SequenceSourceOptions { reference_text: loaded.text(), ..*options };
+                let mut independent = Vec::new();
+                let plan = super::super::source::plan_referenced_sequence_recovering(
+                    &reference, &path, &loaded.value, Arc::clone(&orders), &source.resolved_path,
+                    caller, true, &options, &mut independent,
+                );
+                for error in independent {
+                    fail(state, error);
+                }
+                if plan.is_err() && super::super::source::is_formal_sequence(&loaded.value, &reference) {
+                    state.unread_root_owner = match markdown {
+                        Some(markdown) => Some(ResolvedCompositionSource {
+                            original_ref: reference.reference.clone(),
+                            resolved_path: path.clone(),
+                            original_text: markdown.loaded_text().map(str::to_owned).unwrap_or_default(),
+                            markdown: markdown.clone(),
+                        }),
+                        None => super::super::source::whole_document_source(
+                            &path, loaded.value.as_object().expect("a formal sequence has an object root"), &orders,
+                        ).ok(),
+                    };
+                }
+                plan
             });
             match planned {
                 Ok((recovered, items)) => read_list(recovered, &items),

@@ -293,6 +293,10 @@ fn write_shape(shape: &SchemaShape) -> Result<Mapping, SimplifiedSchemaError> {
     for pattern in &shape.pattern_keys {
         mapping.insert(pattern_key_text(&pattern.key).into(), write_def(&pattern.def)?);
     }
+    if let Some(scope) = shape.key_advice_scope() {
+        let value = serde_yaml_ng::to_value(scope).map_err(|error| unsupported(&error.to_string()))?;
+        mapping.insert(crate::simplified::KEY_ADVICE_SCOPE.into(), value);
+    }
     if let Some(excluded) = shape.advise_unknown_keys() {
         mapping.insert(
             crate::simplified::ADVISE_UNKNOWN_KEYS.into(),
@@ -322,6 +326,7 @@ fn write_object_constraints(constraints: &[Constraint]) -> Result<Mapping, Simpl
             Constraint::NotEmpty => ("not-empty", true.into()),
             Constraint::Unique => ("unique", true.into()),
             Constraint::Generated => ("generated", true.into()),
+            Constraint::Isolated => ("isolated", true.into()),
             Constraint::Integer => ("integer", true.into()),
             Constraint::Closed => ("closed", true.into()),
             other => {
@@ -366,18 +371,27 @@ fn write_atom(atom: &PropertyAtom) -> Result<YamlValue, SimplifiedSchemaError> {
         TypeExpr::InlineObject(shape)
             if !atom.is_array
                 && !matches!(shape.composition.as_deref(), Some(ObjectComposition::Inline(_)))
-                && atom.description.is_none()
                 && atom
                     .constraints
                     .iter()
-                    .all(|c| matches!(c, Constraint::Required | Constraint::Generated)) =>
+                    .all(|c| matches!(c, Constraint::Required | Constraint::Generated | Constraint::Isolated)) =>
         {
-            if atom.constraints.is_empty() {
-                return write_shape(shape).map(YamlValue::Mapping);
-            }
-            let mut block = shape.clone();
-            block.constraints.splice(0..0, atom.constraints.iter().cloned());
-            write_shape(&block).map(YamlValue::Mapping)
+            let mapping = if atom.constraints.is_empty() {
+                write_shape(shape)?
+            } else {
+                let mut block = shape.clone();
+                block.constraints.splice(0..0, atom.constraints.iter().cloned());
+                write_shape(&block)?
+            };
+            // A block mapping has no `-> description`; it carries the
+            // description as its first key.
+            let Some(description) = &atom.description else {
+                return Ok(YamlValue::Mapping(mapping));
+            };
+            let mut described = Mapping::with_capacity(mapping.len() + 1);
+            described.insert(crate::simplified::DESCRIPTION_KEY.into(), description.as_str().into());
+            described.extend(mapping);
+            Ok(YamlValue::Mapping(described))
         }
         _ => expression(atom).map(YamlValue::String),
     }
@@ -400,7 +414,7 @@ fn expression(atom: &PropertyAtom) -> Result<String, SimplifiedSchemaError> {
         }
         if shape.key_declarations.is_some() {
             lossy.get_or_insert(
-                "an inline object inside a type expression has `removed(…)` keys or `$advise-unknown-keys`, which \
+                "an inline object inside a type expression has removed keys or key advice metadata, which \
                  only the block form writes",
             );
         }

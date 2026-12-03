@@ -693,3 +693,93 @@ fn the_retired_layout_is_found_and_removed_by_the_same_lookup_in_any_case() {
         assert!(names.contains(&"Darkmatter-Host.yaml".to_string()) && names.contains(&"Darkmatter-Host".to_string()));
     }
 }
+
+mod formats {
+    use super::super::super::{Inventories, LIST_FORMAT_VERSION, PublishError, SEQUENCE_KIND_MEMBER, installed_format};
+    use super::*;
+
+    fn compiled_repair(home: &Home) -> RegistrationRepair {
+        repair_registration(&home.context, Inventories::Compiled)
+    }
+
+    fn registered(home: &Home) {
+        home.write_config(&format!("register:\n    - {MANIFEST_REFERENCE}\n"));
+    }
+
+    #[test]
+    fn a_repair_of_a_format_4_installation_keeps_format_4() {
+        let home = Home::new();
+        let lists = RegistrationInventory::claudine_lists();
+        publish(&home.home, lists).unwrap();
+        registered(&home);
+        let member = output_root(&home.home).join(SEQUENCE_KIND_MEMBER);
+        std::fs::write(&member, "kind: yaml-schema\n").unwrap();
+
+        let repair = compiled_repair(&home);
+
+        assert!(repair.failure.is_none(), "{repair:#?}");
+        assert_eq!(repair.operations, [RepairOperation::Replaced(member)], "only the damaged member");
+        assert_eq!(installed_format(&home.home, &home.context).unwrap(), Some(LIST_FORMAT_VERSION));
+        assert!(inspect_installation(&home.home, Some(&home.config()), lists).is_current());
+    }
+
+    #[test]
+    fn a_repair_writes_format_3_where_no_format_is_admitted() {
+        // Format 2 is older than any this Claudine publishes: a cleanup
+        // target, replaced like a missing manifest.
+        for manifest in [None, Some(2)] {
+            let home = Home::new();
+            registered(&home);
+            if let Some(format) = manifest {
+                publish(&home.home, &RegistrationInventory::claudine_lists().clone().with_format_version(format)).unwrap();
+                assert_eq!(installed_format(&home.home, &home.context).unwrap(), None, "format {format} is not admitted");
+            }
+
+            let repair = compiled_repair(&home);
+
+            assert!(repair.failure.is_none(), "{manifest:?}: {repair:#?}");
+            assert_eq!(installed_format(&home.home, &home.context).unwrap(), Some(3), "{manifest:?}");
+            assert!(home.current(), "{manifest:?}");
+        }
+    }
+
+    #[test]
+    fn a_repair_refuses_a_newer_claudines_manifest_and_changes_nothing() {
+        let home = Home::new();
+        registered(&home);
+        let newer = LIST_FORMAT_VERSION + 1;
+        publish(&home.home, &RegistrationInventory::claudine_lists().clone().with_format_version(newer)).unwrap();
+        let installed = |home: &Home| {
+            let root = output_root(&home.home);
+            RegistrationInventory::claudine_lists()
+                .files()
+                .iter()
+                .map(|file| std::fs::read(root.join(file.path())).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let before = (installed(&home), home.config_text());
+
+        let repair = compiled_repair(&home);
+
+        assert!(
+            matches!(&repair.failure, Some(RepairFailure::Publish(PublishError::NewerFormat { version, .. })) if *version == i128::from(newer)),
+            "{repair:#?}"
+        );
+        assert!(repair.operations.is_empty(), "{repair:#?}");
+        assert_eq!((installed(&home), home.config_text()), before, "the manifest, its members, and the entry are kept");
+    }
+
+    #[test]
+    fn a_repair_of_a_format_3_installation_keeps_format_3() {
+        let home = Home::new();
+        publish(&home.home, RegistrationInventory::claudine()).unwrap();
+        registered(&home);
+        std::fs::write(output_root(&home.home).join("schemas/shared.yaml"), "kind: schema\n").unwrap();
+
+        let repair = compiled_repair(&home);
+
+        assert!(repair.failure.is_none(), "{repair:#?}");
+        assert_eq!(installed_format(&home.home, &home.context).unwrap(), Some(3));
+        assert!(home.current());
+    }
+}

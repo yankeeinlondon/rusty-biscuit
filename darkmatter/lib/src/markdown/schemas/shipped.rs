@@ -2,9 +2,10 @@
 //! schema sources.
 //!
 //! Darkmatter compiles in its global catalog with its partials and Content
-//! Policy's editor schema ([`embedded::SHIPPED`]), the YAML document-kind
-//! definitions (the library's `ENVELOPE_DEFINITIONS`: its two envelope
-//! definitions and `schema-trigger.yaml`), the side-effect catalog (`mutations.yaml`), and the
+//! Policy's editor schema (the documents of [`super::shipped_sources`]), the
+//! YAML document-kind definitions ([`kind_definition_documents`]: the library's
+//! `ENVELOPE_DEFINITIONS`, then Darkmatter's own `list.yaml`), the
+//! side-effect catalog (`mutations.yaml`), and the
 //! expression catalog's file-form examples. Preparing them (resolving the
 //! catalog, lowering the baseline, loading the function catalogs) used to run
 //! on first use in every process. The checked-in artifact,
@@ -23,7 +24,7 @@
 //!
 //! | View | Consumer | Fallback |
 //! | --- | --- | --- |
-//! | [`Registry::global_catalog`] | [`GlobalCatalog::darkmatter`] | the catalog resolved from [`embedded::SHIPPED`] |
+//! | [`Registry::global_catalog`] | [`GlobalCatalog::darkmatter`] | the catalog resolved from its compiled-in text |
 //! | baseline | the runtime baseline in [`super`] | the catalog's `fm`, lowered |
 //! | [`Registry::inline_baseline`] | [`super::darkmatter_base_schema`] | the `fm` declaration resolved inline |
 //! | kind definitions | [`super::yaml_documents::kind_host`] | each definition prepared from its text |
@@ -50,7 +51,7 @@ use simplified_schema::{DefinitionTable, SchemaDigest, SchemaRoot, SchemaSourceI
 use super::catalog::{DARKMATTER_CATALOG_PATH, DARKMATTER_GLOBALS, GlobalCatalog, GlobalCatalogRecord};
 use super::embedded::{self, SHIPPED};
 use simplified_schema::envelope::ENVELOPE_DEFINITIONS;
-use simplified_schema::yaml_documents::{KindRegistry, ShippedDefinition, prepare_shipped, prepare_shipped_definitions};
+use simplified_schema::yaml_documents::{KindRegistry, ShippedDefinition, prepare_shipped, prepare_shipped_definitions_from};
 use crate::markdown::compose::expression::FunctionCatalog;
 use crate::markdown::compose::expression::catalog as functions;
 
@@ -61,7 +62,7 @@ pub const OWNER: &str = "darkmatter";
 /// what the shipped sources prepare to (catalog resolution, baseline
 /// lowering, kind-definition or function-catalog loading, a record's shape),
 /// then run `just shipped-schemas`.
-pub const PREPARATION_REVISION: u32 = 5;
+pub const PREPARATION_REVISION: u32 = 7;
 
 /// The artifact's repository-relative path.
 pub const ARTIFACT_PATH: &str = "darkmatter/lib/generated/shipped.json";
@@ -78,9 +79,18 @@ pub const ARTIFACT: &[u8] = include_bytes!("../../../generated/shipped.json");
 /// through an alias (`embedded::SHIPPED_ALIASES`).
 const PARTIALS: &str = "darkmatter/schemas/partials/";
 
+/// Every shipped `kind: yaml-schema` definition, in the order the artifact
+/// records them: the library's `ENVELOPE_DEFINITIONS`, then Darkmatter's own
+/// (`list.yaml`). Generation, acceptance, and the
+/// fallback preparation all read this one table.
+pub fn kind_definition_documents() -> &'static [EmbeddedDocument<'static>] {
+    static DOCUMENTS: OnceLock<Vec<EmbeddedDocument<'static>>> = OnceLock::new();
+    DOCUMENTS.get_or_init(|| ENVELOPE_DEFINITIONS.iter().chain(embedded::KIND_DEFINITIONS).copied().collect())
+}
+
 /// Every compiled-in text Darkmatter's preparation reads, by virtual path:
-/// [`embedded::SHIPPED`], the kind definitions (the library's
-/// `ENVELOPE_DEFINITIONS`), the callable catalogs `functions.yaml` and
+/// the documents of [`super::shipped_sources`], the kind definitions
+/// ([`kind_definition_documents`]), the callable catalogs `functions.yaml` and
 /// `mutations.yaml`, and the
 /// expression catalog's file-form examples under
 /// `darkmatter/schemas/partials/function-examples/`.
@@ -91,7 +101,7 @@ pub fn sources() -> &'static [EmbeddedDocument<'static>] {
         let example_paths =
             EXAMPLE_PATHS.get_or_init(|| functions::EXAMPLE_FILES.iter().map(|(key, _)| format!("{PARTIALS}{key}")).collect());
         let mut documents = SHIPPED.to_vec();
-        documents.extend_from_slice(ENVELOPE_DEFINITIONS);
+        documents.extend_from_slice(kind_definition_documents());
         // The two callable catalogs are read only by their own reader, never
         // served as `Name@darkmatter:<stem>` imports.
         documents.push(EmbeddedDocument { path: functions::CATALOG_PATH, text: functions::CATALOG_SOURCE });
@@ -149,8 +159,8 @@ pub struct DarkmatterPayload {
     pub effects: FunctionCatalog,
 }
 
-/// The named-type tables of [`embedded::SHIPPED`]'s partials, and the
-/// documents (every [`embedded::SHIPPED`] path, in table order) they were
+/// The named-type tables of the partials in [`super::shipped_sources`], and
+/// the documents (every path it serves, in table order) they were
 /// prepared from.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -442,7 +452,7 @@ pub fn registry() -> &'static Registry {
 }
 
 /// The process registry's named-type tables, attached to
-/// [`embedded::SHIPPED_SOURCES`]. Served only while the documents a
+/// [`super::shipped_sources`]. Served only while the documents a
 /// `ShippedSources` carries are exactly the ones they were prepared from.
 pub static NAMED_TYPES: PreparedSourcesDescriptor =
     PreparedSourcesDescriptor { owner: OWNER, provider: || registry().named_types() };
@@ -499,7 +509,7 @@ fn accept_kind_definitions(
     _: &Acceptance<'_>,
     kind_definitions: Vec<KindDefinitionRecord>,
 ) -> Result<Vec<ShippedDefinition>, RecordError> {
-    let documents = ENVELOPE_DEFINITIONS;
+    let documents = kind_definition_documents();
     if kind_definitions.len() != documents.len() {
         return Err(RecordError::new(
             "",
@@ -578,7 +588,7 @@ pub fn prepare_payload(fresh: &FreshLower) -> Result<DarkmatterPayload, String> 
     let inline_baseline = super::catalog::darkmatter_inline_baseline_with_mode(mode)
         .map_err(|reason| format!("the inline baseline does not resolve: {reason}"))?;
 
-    let documents = ENVELOPE_DEFINITIONS;
+    let documents = kind_definition_documents();
     let kind_definitions = documents
         .iter()
         .map(|document| {
@@ -624,7 +634,7 @@ pub fn prepare_payload(fresh: &FreshLower) -> Result<DarkmatterPayload, String> 
 /// fallback when the shipped artifact or its section was refused.
 fn shipped_definitions_from_sources() -> &'static [ShippedDefinition] {
     static PREPARED: OnceLock<Vec<ShippedDefinition>> = OnceLock::new();
-    PREPARED.get_or_init(|| prepare_shipped_definitions(embedded::SHIPPED_SOURCES))
+    PREPARED.get_or_init(|| prepare_shipped_definitions_from(kind_definition_documents(), embedded::SHIPPED_SOURCES))
 }
 
 /// The record of one prepared definition. Every path list of an embedded

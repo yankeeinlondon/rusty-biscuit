@@ -16,6 +16,7 @@ import copy
 import gzip
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -841,6 +842,72 @@ class CheckSnapshotsTests(unittest.TestCase):
         self.assertEqual({"ignored": 1, "running": 2}, readers["snapshots"])
         self.assertEqual(["pkg/tests/snapshots/wrap_basics__Table__narrow.snap"], readers["read_by_no_running_test"])
         self.assertEqual({"matrix": "ignored", "matrix_browser": "running", "code_block": "running"}, readers["asserting_functions"])
+
+
+class RosterOutputTests(unittest.TestCase):
+    def test_tier_audit_keeps_the_selected_fixture_executable(self) -> None:
+        require_tools("cargo", "cargo-nextest", "just", "jq", enforced_by=CI_LOCAL)
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            package = workspace / "pkg"
+            (package / "src").mkdir(parents=True)
+            (package / "tests").mkdir()
+            (workspace / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["pkg"]\nresolver = "2"\n', encoding="utf-8",
+            )
+            (workspace / "justfile").write_text(
+                f"import '{(REPO / 'just/devops.just').as_posix()}'\n", encoding="utf-8",
+            )
+            (package / "Cargo.toml").write_text(
+                '[package]\nname = "tier-probe"\nversion = "0.0.0"\nedition = "2021"\n'
+                '[features]\nfixture = []\n', encoding="utf-8",
+            )
+            (package / "justfile").write_text('test-l2:\n    @echo "not applicable"\n', encoding="utf-8")
+            (package / "src/main.rs").write_text(
+                'fn main() { println!("{}", if cfg!(feature = "fixture") { "fixture" } else { "default" }); }\n',
+                encoding="utf-8",
+            )
+            (package / "tests/layout.rs").write_text("#[test] fn exists() {}\n", encoding="utf-8")
+            target = workspace / "outputs with space"
+            # This scratch workspace has no repository-specific nextest profiles.
+            env = {**os.environ, "CARGO_TARGET_DIR": str(target), "NEXTEST_PROFILE": "default"}
+            env.pop("BISCUIT_TEST_FILTER", None)
+            env.pop("CARGO_BUILD_BUILD_DIR", None)
+            exe = "tier-probe.exe" if os.name == "nt" else "tier-probe"
+            selected = target / "debug" / exe
+
+            tool._run(["cargo", "nextest", "list", "--features", "fixture"], cwd=workspace, env=env)
+            self.assertEqual("fixture", tool._run([str(selected)], cwd=workspace).stdout.strip())
+
+            audit = tool._run(["just", "_check_tier_coverage", "pkg"], cwd=workspace, env=env)
+            self.assertIn("Listed (1): pkg", audit.stdout)
+            self.assertEqual("fixture", tool._run([str(selected)], cwd=workspace).stdout.strip())
+            audited = target / "tier-coverage" / "debug" / exe
+            self.assertEqual("default", tool._run([str(audited)], cwd=workspace).stdout.strip())
+
+    def test_capture_lists_each_variant_in_the_capture_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            manifest = workspace / "Cargo.toml"
+            manifest.write_text("[features]\nfixture = []\n", encoding="utf-8")
+            target = workspace / "outputs with space"
+            metadata = {
+                "packages": [{"manifest_path": str(manifest), "name": "tier-probe"}],
+                "target_directory": str(target),
+            }
+            with (
+                mock.patch.object(tool, "cargo_metadata", return_value=metadata),
+                mock.patch.object(tool, "selector_filters", return_value={"L1": "all()"}),
+                mock.patch.object(tool, "_run", return_value=subprocess.CompletedProcess([], 0, "{}\n")) as run,
+                mock.patch.object(tool, "build_capture"),
+                mock.patch.object(tool, "write_gzip_json"),
+            ):
+                tool.capture_package("tier-probe", workspace, feature_sets=((), ("fixture",)), repo=workspace)
+            listings = [call.args[0] for call in run.call_args_list if call.args[0][:3] == ["cargo", "nextest", "list"]]
+            self.assertEqual(4, len(listings))
+            for command in listings:
+                self.assertEqual(str(target / "consolidation-capture"), command[command.index("--target-dir") + 1])
+            self.assertEqual([False, False, True, True], ["--features" in command for command in listings])
 
 
 class PackageTableTests(unittest.TestCase):

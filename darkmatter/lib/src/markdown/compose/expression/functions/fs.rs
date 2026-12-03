@@ -1150,7 +1150,7 @@ pub(super) fn load_markdown(
         }
         return Err(file_reference_error(fname, raw, ctx, FileRefFailure::NotFound, None));
     };
-    // A file the run's initializer appends to holds other bytes by then.
+    // A file the run's initializer changes holds other bytes by then.
     if let Some(reason) = ctx.passive.as_ref().and_then(|session| session.initializer_changes(&path)) {
         return Err(ExpressionError::Unavailable(Box::new(reason)));
     }
@@ -1441,7 +1441,7 @@ pub fn validate_schema_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Resu
         return Err(refusal);
     }
     // A schema file or named-type import the run's initializer creates or
-    // appends to first decides the verdict only at launch, whether the
+    // changes first decides the verdict only at launch, whether the
     // preparation failed on its absence or read its current bytes.
     if let Some(session) = ctx.passive.as_ref()
         && let Some(reason) = session

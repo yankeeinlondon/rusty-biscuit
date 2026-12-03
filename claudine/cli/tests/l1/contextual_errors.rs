@@ -219,7 +219,10 @@ fn compose_transclusion_cycle_renders_file_chain() {
 
     // Fake claude binary so the wrapper pipeline picks a provider and
     // reaches transclusion resolution.
-    write_executable(&fixture.bin_dir().join("claude"), "#!/bin/sh\nexit 0\n");
+    write_executable(
+        &fixture.bin_dir().join(shim_name("claude")),
+        successful_provider_shim(),
+    );
 
     let assert = fixture
         .command()

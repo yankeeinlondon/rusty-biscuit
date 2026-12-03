@@ -26,15 +26,25 @@ impl biscuit_terminal::errors::BlockError for CtxMergeError {
         use biscuit_terminal::components::status_block::StatusBlock;
         use biscuit_terminal::errors::{ErrorHeader, StatusBlockExt};
 
-        match self {
+        let block = match self {
             CtxMergeError::InvalidUserCtx { kind } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("CtxMergeError", "invalid user ctx"))
                 .body(Prose::new(format!(
                     "<dim>Found:</dim> {kind}\n<dim>Expected:</dim> JSON object"
-                )).with_line_breaks(LineBreaks::Hard))
-                .hint(
-                    "Frontmatter <cyan>ctx:</cyan> must be a mapping, or pass <cyan>--allow-override</cyan> to ignore it.",
-                ),
+                )).with_line_breaks(LineBreaks::Hard)),
+        };
+        self.remedy().apply(block)
+    }
+}
+
+impl CtxMergeError {
+    /// The one next step for this failure: what its status block shows as
+    /// its hint and its record carries as `hint`.
+    pub fn remedy(&self) -> crate::markdown::errors::Remedy {
+        match self {
+            CtxMergeError::InvalidUserCtx { .. } => crate::markdown::errors::Remedy::fix(
+                "frontmatter `ctx:` must be a mapping, or pass `--allow-override` to ignore it",
+            ),
         }
     }
 }

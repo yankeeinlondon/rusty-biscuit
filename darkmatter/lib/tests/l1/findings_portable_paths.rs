@@ -25,6 +25,10 @@ use darkmatter::markdown::reference::ReferenceGraphOptions;
 use darkmatter::markdown::reference::validate::ReferenceValidationOptions;
 use tempfile::TempDir;
 
+/// The construct a host's `prompt:` field is.
+const PROMPT: darkmatter::findings::HostConstruct =
+    darkmatter::findings::HostConstruct { property: "prompt:", noun: "prompt file" };
+
 fn plain() -> Terminal {
     let mut term = Terminal::new_optimistic(80);
     term.color_depth = biscuit_terminal::discovery::detection::ColorDepth::None;
@@ -45,9 +49,9 @@ fn admit_all(_: &Path) -> Result<(), String> {
 
 /// The missing-document finding for `raw`, its hint written for `launch`.
 fn missing(raw: &str, context: &FileResolutionContext, launch: &Path) -> Diagnostic {
-    let construct = DocumentConstruct { construct: "prompt:", noun: "prompt file", launch_dir: Some(launch) };
+    let construct = DocumentConstruct { host: PROMPT, launch_dir: Some(launch) };
     match check_document(&FileReference::new(raw).unwrap(), context, construct, &mut ListingMemo::new(), admit_all) {
-        DocumentCheck::Missing(finding) => *finding,
+        DocumentCheck::Missing(finding) => finding.identified_by_reference(),
         other => panic!("expected a missing document for {raw}, got {other:?}"),
     }
 }
@@ -75,6 +79,24 @@ fn reference_paths(finding: &Diagnostic) -> Vec<String> {
         }
     }
     paths
+}
+
+#[cfg(unix)]
+#[test]
+fn identifying_a_standalone_reference_keeps_the_supplied_source_spelling() {
+    use darkmatter::findings::Severity;
+    use darkmatter::markdown::compose::ComposeSource;
+
+    let (_dir, root) = root();
+    let original = root.join("source.md");
+    let alias = root.join("alias.md");
+    fs::write(&original, "[link](./missing.md)\n").unwrap();
+    std::os::unix::fs::symlink(original, &alias).unwrap();
+    let finding = Diagnostic::actionable("dm.reference.missing_document", Severity::Error, "missing document", "correct the reference")
+        .with_source(DiagnosticSource::at(Some(alias.clone()), 1, 1))
+        .identified_by_reference();
+
+    assert_eq!(finding.identity.key().unwrap().occurrence().document(), &ComposeSource::File(alias));
 }
 
 #[test]
@@ -227,7 +249,8 @@ mod windows {
                 base: Some(to_forward_slash_string(base)),
                 resolved: Some(to_forward_slash_string(&target)),
                 ..Default::default()
-            });
+            })
+            .identified_by_reference();
         let value = serde_json::to_value(&finding).unwrap();
         assert_eq!(value["resolved"], to_forward_slash_string(&target), "{value:#}");
 

@@ -128,7 +128,7 @@ unknown `ctx.*` key gives a warning with a "did you mean" suggestion.
 |---|---|
 | a bare name, `fm.*` | the current document's frontmatter plus caller state |
 | `ctx.*` | runtime context (date/time, repo/package, OS, hardware, git, documents…), captured once per request |
-| `current.*` | the same keys as `ctx.*`, read live at the moment of evaluation |
+| `current.*` | the same keys as `ctx.*`, read live at the moment of evaluation, plus any members the document's registered host adds |
 | `env.*` | the document's captured environment |
 | `local.*` | the nearest `::map`/`::filter` binding |
 
@@ -163,6 +163,15 @@ unknown `ctx.*` key gives a warning with a "did you mean" suggestion.
   process runs its handlers. Callable catalogs (`expression-schema` and
   `mutation-schema`) disallow `when`, are never `$schema` targets or import
   sources, and hosts cannot register `mutation-schema` actions.
+- A registered host can also add members to `current` (a namespace file
+  with `namespace: current` and `extend: true`), such as Claudine's
+  `current.claudine_pid` and `current.agent_pid`. They exist only in
+  documents matched by that host: elsewhere `{{{ current.claudine_pid }}}`
+  is an unknown `current` member and fails. Only the host process supplies
+  the value, so under `md compose` the read is `null` with a
+  `PartialRuntimeCapture` warning. Bare `{{{ current }}}` lists every
+  admitted member name (built-in, then the host's) with `null` values. See
+  `docs/topics/state-management/context-variables.md#host-members-of-current`.
 
 ### Loading data
 
@@ -196,6 +205,71 @@ hosts: "{{ load_data('hosts.csv') }}"   # no contract: the property's schema jud
 
 The full rules are in `docs/topics/loading-data.md`.
 
+### List documents (`kind: list`)
+
+A local YAML file with `kind: list` is a list document: `load_data` returns
+its **rendered rows**, not the mapping as written.
+
+```yaml
+# roster.yaml
+kind: list
+$state:                      # optional: each finished row must satisfy it
+    name: string(required)
+    url: url
+$schema:                     # optional: what the calling document must supply
+    owner: string(required)
+template:                    # optional: defaults, filled in this order
+    slug: "{{ dasherize(name) }}"
+    file: "{{ slug }}.md"    # reads the slug filled just before it
+list:
+    - Ghostty                # shorthand for { name: Ghostty }
+    - name: WezTerm
+      url: https://wezterm.org/
+```
+
+```md
+{{ map(load_data('./roster.yaml'), app => app.file) }}
+```
+
+- The root is closed: `kind`, `list` (required, an array), `template`,
+  `$state`, `$schema`, and the descriptive `title`, `description`, `tags`,
+  `metadata`. Anything else is `dm.list.invalid_root`.
+- Each row gets the generated `id` (the name dasherized, `-2`, `-3`, … on a
+  clash), `index` (1-based), `count`, `is_first`, `is_last`. No row or
+  template may write them.
+- A template key fills only a row that does not write it (a written `null`
+  stays). A whole `{{{ expr }}}` keeps its type; non-string defaults are
+  copied as written.
+- `$state` judges a **copy**: conversions and schema defaults never change
+  the returned row.
+- Templates read the row, then the calling document's values; a key the
+  caller's schema marks `isolated` is never visible. Relative paths resolve
+  from the list file. Templates run no shell (`"$(…)"` is
+  `dm.list.template_shell`) and no effectful function, and read only what
+  the call may read.
+- Only a local YAML file is rendered; a URL, or another format, is data.
+  A registered host kind (Claudine's `kind: sequence`, rows under
+  `sequence:`) renders the same way when its host's registration is
+  installed in format 4.
+- Failures are typed `dm.list.*` codes (`invalid_root`,
+  `invalid_declaration`, `invalid_row`, `invalid_name`, `reserved_field`,
+  `requirement`, `state`, `template_shell`, `template_expression`, `cycle`,
+  `depth`), located at the call and at the list file's pointer
+  (`data_location`). `try` recovers only a row failure (`invalid_row`,
+  `invalid_name`, `state`, a reserved key in a row). A `failed` handler
+  reads them:
+
+  ```yaml
+  failed:
+      - when: "err.code == 'dm.list.requirement'"
+        then:
+            - warn: "the list needs `{{ err.detail.key }}`"
+  ```
+
+- `md schema validate roster.yaml` checks the structure without rendering.
+
+The full rules are in `docs/topics/list-documents.md`.
+
 ## Directives
 
 ### Conditional blocks
@@ -220,8 +294,14 @@ Internal-only text. Blocks nest.
 ::file ../../topics/guide.md interpolate=false  <!-- child prose kept as written -->
 ```
 
-- A child sees the parent's frontmatter. Its own keys win, and `set=` or
-  `set.key=` override them for that one inclusion.
+- A child starts with its own frontmatter and receives eligible parent
+  values as defaults. `set=` or `set.key=` supplies an explicit value
+  for that inclusion.
+- To keep a parent value local, declare it in the parent's schema, for
+  example `$schema: {audience: string(isolated)}`. Darkmatter's baseline
+  already isolates controls such as `prologue`, `ctx` and `ignore_invalid`
+  while allowing partials to inherit `title`, `tags` and `replace`.
+  See [frontmatter transclusion](darkmatter/docs/transclusion/fm-transclusion.md#which-values-an-included-document-inherits).
 - The child's headings are re-leveled to fit under the heading that holds the
   directive. In the examples, a child's `##` became `###` under a `##`.
 - The other options are `exclude="## Heading"` (repeatable; it drops that

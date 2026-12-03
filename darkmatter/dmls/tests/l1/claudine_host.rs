@@ -85,7 +85,8 @@ pub(crate) fn artifact_for(artifact: &str, namespaces: &[(String, String)]) -> S
     let pairs: Vec<(&str, &str)> = namespaces.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
     let mut root: Value = serde_json::from_str(artifact).expect("the artifact is JSON");
     root["catalog_hash"] = Value::String(catalog_hash_of(&pairs));
-    root["format_version"] = Value::from(2);
+    root["format_version"] = Value::from(darkmatter::lifecycle::host_profile::LIFECYCLE_ARTIFACT_FORMAT_VERSION);
+    root.as_object_mut().expect("an object").entry("errors").or_insert_with(|| Value::Array(Vec::new()));
     serde_json::to_string_pretty(&root).expect("the artifact serializes")
 }
 
@@ -109,6 +110,7 @@ pub(crate) fn bundle_with_seq(seq: &str) -> Bundle {
 /// `seq` namespace file.
 pub(crate) fn bundle_with(trigger: &str, seq: &str) -> Bundle {
     let mut bundle = Bundle {
+        format_version: 3,
         host: "claudine".to_string(),
         version: "0.0.1".to_string(),
         files: Vec::new(),

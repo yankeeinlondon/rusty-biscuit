@@ -12,6 +12,15 @@ use simplified_schema::{
 
 use super::helpers::{assert_contains_all, render};
 
+#[test]
+fn shared_error_payloads_fit_the_result_size_budget() {
+    use darkmatter::markdown::compose::expression::data::DataError;
+
+    for (error, bytes) in [("MarkdownError", size_of::<MarkdownError>()), ("DataError", size_of::<DataError>())] {
+        assert!(bytes <= 136, "{error} is {bytes} bytes and exceeds the Clippy size limit");
+    }
+}
+
 // NOTE: `MarkdownError::FrontmatterParse` is a struct variant carrying
 // `source: YamlParseError` (alias for `serde_yaml_ng::Error`) plus the
 // original `yaml: String` body so renderers can include the offending line.
@@ -150,10 +159,11 @@ fn schema_validation_missing_required_renders_block() {
             offending_properties: Vec::new(),
             file_reference: None,
             caller_file: None,
+            evidence: None,
             default: None,
         }],
         summary: "frontmatter did not satisfy the schema".to_string(),
-        description: Some("Planner prompt".to_string()),
+        description: Some("Planner prompt".into()),
         source: None,
         expression_origins: Default::default(),
     };
@@ -182,6 +192,7 @@ fn schema_validation_wrong_type_renders_block() {
             offending_properties: Vec::new(),
             file_reference: None,
             caller_file: None,
+            evidence: None,
             default: None,
         }],
         summary: "frontmatter did not satisfy the schema".to_string(),
@@ -221,10 +232,11 @@ fn schema_validation_format_failure_renders_block() {
             offending_properties: Vec::new(),
             file_reference: Some(FileReferenceDiagnostic::InvalidSyntax { raw: String::new() }),
             caller_file: None,
+            evidence: None,
             default: None,
         }],
         summary: "frontmatter did not satisfy the schema".to_string(),
-        description: Some("Design document".to_string()),
+        description: Some("Design document".into()),
         source: None,
         expression_origins: Default::default(),
     };
@@ -259,10 +271,11 @@ fn schema_validation_format_failure_escapes_markup() {
                 resolved_from: Some(PathBuf::from("/tmp/test")),
             }),
             caller_file: None,
+            evidence: None,
             default: None,
         }],
         summary: "frontmatter did not satisfy the schema".to_string(),
-        description: Some("Design document".to_string()),
+        description: Some("Design document".into()),
         source: None,
         expression_origins: Default::default(),
     };
@@ -302,7 +315,7 @@ fn schema_validation_preparation_failure_with_description_renders_summary() {
         path: PathBuf::from("/tmp/test/unresolved.md"),
         problems: vec![],
         summary: "schema could not be prepared: could not resolve ./missing.yaml".to_string(),
-        description: Some("Planner prompt".to_string()),
+        description: Some("Planner prompt".into()),
         source: None,
         expression_origins: Default::default(),
     };
@@ -335,6 +348,7 @@ fn schema_validation_root_union_arm_index_renders_block() {
             offending_properties: Vec::new(),
             file_reference: None,
             caller_file: None,
+            evidence: None,
             default: None,
         }],
         summary: "frontmatter did not satisfy the schema".to_string(),
@@ -368,6 +382,7 @@ fn schema_validation_multiple_problems_renders_block() {
                 offending_properties: Vec::new(),
                 file_reference: None,
                 caller_file: None,
+                evidence: None,
                 default: None,
             },
             ValidationProblem {
@@ -387,6 +402,7 @@ fn schema_validation_multiple_problems_renders_block() {
                 offending_properties: Vec::new(),
                 file_reference: None,
                 caller_file: None,
+                evidence: None,
                 default: None,
             },
         ],
@@ -423,6 +439,7 @@ fn schema_validation_default_problem_hint_names_the_schema_default() {
         offending_properties: Vec::new(),
         file_reference: None,
         caller_file: None,
+        evidence: None,
         default: Some(AppliedDefault {
             path: PropertyPath::parse("doc").unwrap(),
             value: "./note.md".into(),
@@ -439,6 +456,7 @@ fn schema_validation_default_problem_hint_names_the_schema_default() {
         column: Some(10),
         code: ValidationProblemCode::TypeMismatch,
         instance_path: JsonPointer::parse("/version"),
+        evidence: None,
         default: None,
         ..default_problem.clone()
     };

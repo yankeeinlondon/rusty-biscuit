@@ -24,7 +24,10 @@ built-in baseline           always: types title, style, content_policy, lifecycl
 
 A later layer replaces an earlier layer's definition of a top-level key as a
 whole. So a key that the document's `$schema` redeclares is completed and
-validated from the document's definition alone.
+validated from the document's definition alone. A registered host's standalone
+data kinds use their own schema for the complete mapping. For example, DMLS
+checks the keys of a Claudine `kind: task` against the task schema. Its
+authored `$schema` can describe a nested sequence's inputs.
 
 ## Schema roots: where schema files live
 
@@ -82,6 +85,17 @@ $schema: note.yaml          # 2. a bare name: looked up in the schema roots
 ---
 ```
 
+A property written as a YAML mapping (a block object, or a named type in
+`types:`) has nowhere to put `-> description`, so it takes a `$description`
+key instead. It is not a property, and its value must be nonempty text:
+
+```yaml
+$schema:
+  job:
+    $description: Where the person works
+    employer: string
+```
+
 A YAML list under `$schema` is a union: each item is a complete object
 schema or a file. Hover on the value shows where it resolves. When the file
 is missing, the link opens the path where it would be created.
@@ -119,6 +133,22 @@ $schema:
 - `non-null` is no longer part of the grammar and is a schema error; use
   `not-empty` to refuse blank text, an empty list, or an empty mapping.
 
+When a frontmatter property should stay local to its declaring
+document, mark it `isolated` at the property. For example:
+
+```yaml
+$schema:
+  audience: string(isolated)
+  style-options:
+    $constraints: {isolated: true}
+    theme: string
+```
+
+A marker on any arm of a property union applies to the whole property.
+Darkmatter collects the markers from the baseline, matched triggers and
+the document schema. The value's type and required status still follow
+the schema. See [schema constraints](darkmatter/docs/topics/schemas/schema-constraints.md#keeping-a-property-local).
+
 ## The schema file kinds
 
 | File | Top-level keys | Used how |
@@ -127,7 +157,7 @@ $schema:
 | `kind: schema` | `$schema` and/or `types`, `description`, `categories` | a `$schema` target if it has `$schema`; otherwise a **type library** for imports |
 | `kind: schema-trigger` | **only** `kind`, `match`, `$schema`, and optionally `name`, `description`, `types` (local to the trigger) | applies automatically to matching Markdown documents; never named in `$schema` |
 | `kind: yaml-schema` | `kind`, `$schema` (required), `types`, `description`, `categories` | applies automatically to **YAML files** whose `kind` it claims |
-| `kind: namespace-schema` | `kind`, `namespace` (required), `$schema` (required), `description`, `types` | declares one host expression global in a host registration; never a `$schema` target or import source |
+| `kind: namespace-schema` | `kind`, `namespace` (required), `$schema` (required), `extend`, `description`, `types` | declares one host expression global in a host registration, or with `extend: true` adds members to `current` (see below); never a `$schema` target or import source |
 | `kind: expression-schema` | `kind`, `categories` (required), `types` (required), `description` | declares expression functions (with private local helpers); checked by `md schema validate` and DMLS (`dm.schema.callable_catalog`); never a `$schema` target or import source; disallows `when` |
 | `kind: mutation-schema` | `kind`, `categories` (required), `types` (required), `description` | declares Darkmatter's built-in signature-backed lifecycle actions; checked like `expression-schema` (refusing `narrows(...)` and `when`); refused in host registrations |
 | `.json` | a Draft 2020-12 JSON Schema | a `$schema` target. It validates, but adds no completion or hover |
@@ -141,6 +171,39 @@ expression, such as the specific overload's signature. An aliased arm is
 marked at its YAML alias token.
 
 Any other top-level key is a malformed-envelope error.
+
+### Adding members to `current` (`extend: true`)
+
+A host registration can add members to Darkmatter's reserved `current` root
+with one namespace file:
+
+```yaml
+kind: namespace-schema
+namespace: current
+extend: true
+$schema:
+    claudine_pid: "number(integer; min(1); required) -> The Claudine process running the workflow."
+```
+
+- `extend` takes a written YAML boolean only; leaving it out or writing
+  `false` is an ordinary declaration. `null`, a quoted `"true"`, a number,
+  or an empty string is an error at `extend`, and no other kind accepts the
+  key.
+- Registration accepts `extend: true` only on `namespace: current`, and
+  `current` only with `extend: true`. One extension per host; each member is
+  named explicitly (no `...spread`, `$extends`, or `<pattern>` key) and must
+  not repeat a built-in member such as `branch`.
+- DMLS completes and hovers the new members only in that host's documents;
+  go-to-definition opens the member's key in the installed namespace file,
+  from a read in the body or in a frontmatter expression (an
+  expression-typed value, a lifecycle `when`, or a `{{{ … }}}` span in a
+  string value). A host global's member (`seq.index`) opens its key the
+  same way. In any other document, `current.claudine_pid` is an unknown
+  member.
+
+The full rules are in `darkmatter/docs/topics/host-registration.md`
+("Extending `current`") and
+`simplified-schema/docs/topics/language/schema-documents.md`.
 
 ### A type library and an importing schema
 
@@ -246,13 +309,14 @@ $schema:
   block-form property's whole value (not on a pattern key, a `$` key, a
   `types` entry, or inside an inline `{ … }`).
 - **Near-miss advice** is a warning, `dm.schema.near_miss_key`, at a key
-  one edit from exactly one declared key (`promt` beside `prompt`); the
-  value stays valid. It applies to the object that declares
-  `$advise-unknown-keys`, not to objects that extend it.
-- **An unknown key** on a closed object ends its message with
-  ``did you mean `name`?`` when one declared key is near it, and
-  otherwise ``remove `zzz`, or use one of `name`, `tags` `` (at most
-  eight declared keys, then `…`).
+  close to one available field. For example, `promt` can suggest `prompt`
+  in the example object when the author has yet to write `prompt`. The
+  value stays valid. Each object opts in with its own
+  `$advise-unknown-keys`.
+- **An unknown key** on a closed object can get ``did you mean `name`?``
+  when the authored object can take that spelling. A removal hint can
+  also list up to eight available keys. A Claudine shell task with
+  `wth:` gets a removal hint because its options exclude `with:`.
 
 ## Schema triggers
 
@@ -368,6 +432,30 @@ one. Otherwise it isn't validated.
 - In the editor, this needs DMLS attached to YAML buffers; see
   [install.md](install.md#yaml-files).
 
+### List documents (`kind: list`)
+
+`kind: list` is a shipped kind: a YAML file of rows that `load_data`
+renders (see the `use-darkmatter` skill). DMLS completes its closed root
+(`kind`, `list`, `template`, `$state`, `$schema`, `title`, `description`,
+`tags`, `metadata`) and reports each structural problem as an error under
+the `dm.list.*` code a `load_data` call would fail with, at the token it is
+about:
+
+| Code | In the editor |
+|---|---|
+| `dm.list.invalid_root` | an unknown root key, or `list` missing, `null`, or not an array |
+| `dm.list.invalid_declaration` | `template`, `$state`, or `$schema` of the wrong shape, `null`, or a blank reference; an inline `$state`/`$schema` field that does not parse (at that field); a bad union arm (at that arm) |
+| `dm.list.invalid_row` | a row that is neither a string nor a mapping |
+| `dm.list.invalid_name` | a blank or non-string `name`, or a missing one no `template` default supplies |
+| `dm.list.reserved_field` | a row or `template` writing `id`, `index`, `count`, `is_first`, `is_last`, or a host-reserved key |
+| `dm.list.template_shell` | a template string that is `$(…)` shell expansion |
+
+Nothing a declaration names is read and no template runs, so
+`dm.list.requirement` and `dm.list.state` appear only when the list is
+composed. A registered host list kind (Claudine's `kind: sequence`, rows
+under `sequence:`) gets the same checks beside its own definition's; where
+the definition marks a key `removed(…)`, its removal hint wins.
+
 ## Always-on schemas for parts of the tree (`.dmls.toml`)
 
 ```toml
@@ -394,8 +482,9 @@ register:
 
 With that entry, DMLS types Claudine documents in any folder, with no
 configuration and no `$schema`: frontmatter checks, completion, and hover,
-the `seq`, `loop`, and `group` globals, and Claudine's lifecycle events and
-verbs (`start:`, `success:`, `say`, …).
+the `seq`, `loop`, and `group` globals, Claudine's `current.claudine_pid`
+and `current.agent_pid`, and Claudine's lifecycle events and verbs
+(`start:`, `success:`, `say`, …).
 
 - **A document is Claudine's when one of Claudine's triggers matches it**
   (it has a lifecycle event of Claudine's, `prompt`, `agent`, `model`,
@@ -405,6 +494,18 @@ verbs (`start:`, `success:`, `say`, …).
   `dm.host.ambiguous` warning.
 - **A YAML file with `kind: sequence`** is judged by Claudine's registered
   definition, unless a shipped or schema-root definition claims that kind.
+  When the registered definition owns it, expression-typed task guards and
+  lifecycle sites get the host's completion, hover, navigation, and diagnostics.
+  Plain YAML strings stay data; a local kind override gets no registered globals.
+  Once Claudine's registration is format 4, the file is also a list kind:
+  it gets the [list checks](#list-documents-kind-list), and `load_data`
+  of it is typed and rendered like a `kind: list` file.
+- **Upgrading to format 4.** Install the new `md` and `dmls` first, then
+  run `claudine registrations publish`. A `dmls` that reads format 3 only
+  refuses a format 4 manifest with "unsupported host registration format
+  version" and treats Claudine documents as plain Darkmatter until it is
+  updated; a new `dmls` keeps reading a format 3 bundle, without list
+  kinds.
 - **Don't copy Claudine's files into a schema root.** A copied trigger is an
   ordinary trigger layered on top of Claudine's, not a replacement, and a
   copied lifecycle artifact supplies nothing.

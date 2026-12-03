@@ -122,8 +122,13 @@ claudine/registration/                 (authored, in the repository)
 ├── composition.yaml                   trigger
 ├── inline-composition.yaml            trigger
 ├── sequence-document.yaml             trigger
+├── task-document.yaml, group-document.yaml, group-catalog-document.yaml
+│                                      triggers
 ├── formal-sequence-file.yaml          yaml-schema
+├── task-file.yaml, group-file.yaml, group-catalog-file.yaml
+│                                      yaml-schema
 ├── group.yaml, loop.yaml, seq.yaml    namespace-schema
+├── current.yaml                       namespace-schema (extend: true)
 └── action.yaml, claudine-config.yaml, content-policy.yaml, document.yaml,
     lifecycle-events.yaml, linking.yaml, sequence.yaml, shared.yaml
                                        type libraries (kind: schema)
@@ -134,9 +139,9 @@ these four:
 
 | `kind` | What it does | Files |
 |---|---|---|
-| `schema-trigger` | selects a Markdown document by its frontmatter (`match:`) and types it (`$schema`) | `composition.yaml`, `inline-composition.yaml`, `sequence-document.yaml` |
-| `yaml-schema` | defines a YAML document kind | `formal-sequence-file.yaml` (a `kind: sequence` YAML file) |
-| `namespace-schema` | declares one expression global that Claudine provides | `group.yaml`, `loop.yaml`, `seq.yaml` |
+| `schema-trigger` | selects a Markdown document by its frontmatter (`match:`) and types it (`$schema`) | `composition.yaml`, `sequence-document.yaml`, `task-document.yaml` |
+| `yaml-schema` | defines a YAML document kind | `formal-sequence-file.yaml`, `task-file.yaml` |
+| `namespace-schema` | declares one expression global that Claudine provides, or, with `extend: true`, adds members to a Darkmatter global | `group.yaml`, `loop.yaml`, `seq.yaml`; `current.yaml` extends `current` |
 | `schema` with a non-empty `types` and no `$schema` | supplies reusable named types, reached only through imports | the other eight |
 
 A `kind: schema` file that also declares a `$schema`, any other `kind`, or a
@@ -150,11 +155,12 @@ imports always use the path.
 
 | File | Holds |
 |---|---|
-| [`composition.yaml`](../../registration/composition.yaml) | Claudine's catalog for a document it runs that is not an inline composition: a `compose` prompt, a sequence document, or any document that sets one of Claudine's controls |
-| [`inline-composition.yaml`](../../registration/inline-composition.yaml) | the catalog for an inline composition: exactly one of `prompt` or `sections` (see [Inline compositions: `prompt` or `sections`](#inline-compositions-prompt-or-sections)) |
-| [`sequence-document.yaml`](../../registration/sequence-document.yaml) | the sequence keys of a Markdown sequence document (`sequence`, `template`, `$state`, and the removed root `fail_fast`); requires `sequence` |
+| [`composition.yaml`](../../registration/composition.yaml) | Claudine's catalog for a document it runs that is not an inline composition: a `compose` prompt, a sequence document, or any document that sets one of Claudine's controls. Never a `kind: list` document, which is data the shared list contract judges |
+| [`inline-composition.yaml`](../../registration/inline-composition.yaml) | the catalog for an inline composition: exactly one of `prompt` or `sections` (see [Inline compositions: `prompt` or `sections`](#inline-compositions-prompt-or-sections)); never a `kind: list` document |
+| [`sequence-document.yaml`](../../registration/sequence-document.yaml) | the sequence keys of a Markdown sequence document (`sequence`, `template`, `$state`, and the removed root `fail_fast`); requires `sequence`, and never selects a `kind: list` document |
 | [`formal-sequence-file.yaml`](../../registration/formal-sequence-file.yaml) | a `kind: sequence` YAML file run directly (see [Sequence declarations](#sequence-declarations)) |
-| [`task-file.yaml`](../../registration/task-file.yaml), [`group-file.yaml`](../../registration/group-file.yaml), [`group-catalog-file.yaml`](../../registration/group-catalog-file.yaml) | a `kind: task`, `kind: group`, or `kind: group-catalog` YAML file a sequence references: a task file is a closed `leg`, a group file a closed `group`, and a catalog's `groups:` entries are groups beneath an open root |
+| [`task-file.yaml`](claudine/registration/task-file.yaml), [`group-file.yaml`](claudine/registration/group-file.yaml), [`group-catalog-file.yaml`](claudine/registration/group-catalog-file.yaml) | a `kind: task`, `kind: group`, or `kind: group-catalog` YAML file a sequence references: a task file is a closed `leg`, a group file a closed `group`, and a catalog's `groups:` entries are groups beneath an open root |
+| [`task-document.yaml`](claudine/registration/task-document.yaml), [`group-document.yaml`](claudine/registration/group-document.yaml), [`group-catalog-document.yaml`](claudine/registration/group-catalog-document.yaml) | the same declarations applied to Markdown frontmatter by `kind:`. A task's `prompt:` or `sequence:` belongs to the task schema |
 | [`shared.yaml`](../../registration/shared.yaml) | `common-attributes`: every control a Claudine Markdown document shares (provider and model, run controls, the lifecycle events, linking keys, managed metadata); declares Darkmatter's `composed` and `failed` as errors naming `start` and `blocked` |
 | [`document.yaml`](../../registration/document.yaml) | the document metadata types `prompt`, `sections`, `hash`, and `last_updated` |
 | [`lifecycle-events.yaml`](../../registration/lifecycle-events.yaml) | the stack types (`stack`, `initialize-stack`, `cancelled-stack`) and the `loop:` block type |
@@ -164,6 +170,7 @@ imports always use the path.
 | [`content-policy.yaml`](../../registration/content-policy.yaml) | a byte-for-byte copy of Content Policy's types for `content_policy`, so the bundle needs nothing outside it; a test keeps the copy equal to its source |
 | [`claudine-config.yaml`](../../registration/claudine-config.yaml) | the schema of Claudine's own `config.yaml` files, used by configuration validation and DMLS rather than by any trigger |
 | [`group.yaml`](../../registration/group.yaml), [`loop.yaml`](../../registration/loop.yaml), [`seq.yaml`](../../registration/seq.yaml) | the host globals `group`, `loop`, and `seq` (see [What Claudine adds to expression checking](#what-claudine-adds-to-expression-checking)) |
+| [`current.yaml`](claudine/registration/current.yaml) | Claudine's two members of Darkmatter's `current` root, `claudine_pid` and `agent_pid` (see [What Claudine adds to expression checking](#what-claudine-adds-to-expression-checking)) |
 
 A library reaches a document only through a trigger's imports. Every
 import is an explicit relative path to another file of the folder, or a
@@ -191,8 +198,8 @@ There is no separate identifying trigger: every trigger in
 `claudine/registration/` identifies a Claudine document by its own `match:`,
 so a document that selects none of them is not Claudine's.
 
-The namespace files `group.yaml`, `loop.yaml`, and `seq.yaml` describe the
-host rather than adding document properties. The bundle does not need
+The namespace files `group.yaml`, `loop.yaml`, `seq.yaml`, and `current.yaml`
+describe the host rather than adding document properties. The bundle does not need
 Darkmatter's schema files beside it (see
 [Verb shapes are Darkmatter's](#verb-shapes-are-darkmatters)).
 
@@ -681,7 +688,7 @@ sequence:
       sequence:
           - name: compile
             shell: "just build"
-            with: [release]              # invalid: `with` is a mapping
+            with: { profile: release }   # invalid: shell tasks take no `with:`
     - group:
           name: checks
           execution: parallel            # invalid: removed, with its replacement as the hint
@@ -693,7 +700,7 @@ sequence:
     - name: docs
       prompt: ./docs.md
       owner: docs-team                   # valid: step data, read as `seq.owner`
-      promt: ./other.md                  # valid, with a near-miss warning: did you mean `prompt`?
+      wth: { audience: developers }     # valid step data, with a suggestion to use `with:`
 ```
 
 A **group object is closed**, so a removed key (`execution`) or a misspelled
@@ -705,10 +712,34 @@ else, as the task parser reads a leg.
 
 A **sequence step is open**: a key Claudine does not reserve, such as `params`
 or `owner`, is authored step data, never a schema error. Because a typo would
-also be kept as data, a step key one edit from a single declared field (`promt`
-beside `prompt`) gets a `dm.schema.near_miss_key` **warning** in the editor and
-in `md compose`'s findings; the step still runs. `agent` and `model` are never
-advised on, since Claudine reports them on their own.
+also be kept as data, a step key close to a single declared field gets a
+`dm.schema.near_miss_key` **warning** in the CLI and editor when the
+selected task accepts the corrected key. For example, `wth` on a prompt
+step can become `with`.
+An inline list's `template:` participates in that decision. A template
+that supplies `prompt:` lets a row get `with:` advice, and a template
+that supplies `shell:` keeps a misspelled `promt:` as step data.
+If the step already has `with`, that rename would repeat an existing key.
+If the owning list's `template:` supplies the prompt executable, the same
+correction is available. A template-supplied shell step takes no `with:`.
+The step still runs with its authored data. Claudine reports step-level
+`agent` and `model` separately.
+
+Schema key advice uses the task's authored executable and form. Claudine
+checks `prompt:` again after resolving its target. A prompt that calls a
+child sequence refuses explicit `operation` and `flow` with
+`composition.task_option_invalid`. See
+[Task options by executable](flow-control/sequences.md#task-options-by-executable).
+
+A whole-file reference gives the same key advice as an inline list. For
+example, moving a prompt step with `wth: {}` into `steps.yaml` and using
+`sequence: ./steps.yaml` points the warning at `wth` in that file. This
+also applies to a formal Markdown, JSON, or JSON5 source. A raw list or an
+offset such as `./steps.yaml -> rows` gets advice on the selected authored
+rows. An operator can consume the spelling or provide the destination.
+For example, `./steps.yaml -> rows::map(wth, with)` uses `wth` to supply
+`with`, so the check leaves that spelling alone. Lists computed by an
+expression do not have an authored row to edit.
 
 ### Removed keys
 
@@ -823,21 +854,69 @@ A Markdown sequence document, and a YAML file whose `sequence` is a file
 reference, expression, or `$( … )` source, are judged by the sequence parser
 alone.
 
+### Keys a child never inherits (`isolated`)
+
+A child keeps the keys marked `isolated` by the schemas governing its
+call. Darkmatter uses the parent's annotations for transclusion. For
+sequence calls, Claudine combines the caller's and callee's annotations
+with Darkmatter's baseline. An explicit sequence `with:` can supply an
+isolated property.
+
+| Registration file | Isolated properties it supplies |
+| --- | --- |
+| `shared.yaml` | `interactive`, `$schema`, `hash`, `last_updated`, `loop`, `title`, `description`, `initialize`, `start`, `blocked`, `success`, `failure`, `cancelled`, `finalize`, `composed`, `failed`, `timeout`, `step_timeout`, `timeout_warn`, `step_timeout_warn`, `exit_expressions`, `guard_settings`, `operation`, `yolo`, `verbosity`, `mode`, `content_policy`, `default-values`, and the linking keys below. |
+| `document.yaml` | `prompt`, `sections`, and `last_updated`. The shared schema marks the imported `hash` at its use site. |
+| `linking.yaml` | `name`, `license`, `metadata`, `user-invocable`, `disable-model-invocation`, and `max_turns`. The shared schema marks the imported `allowed-tools`, `tools`, `skills`, `compatibility`, and `argument-hint` at their use sites. |
+| `composition.yaml` | The shared properties and the imported `prompt` and `sections` properties. |
+| `inline-composition.yaml` | `prompt` and `sections`, including the null alternative of each. |
+| `sequence-document.yaml` | `sequence`, `template`, `$state`, `kind`, `replace`, `tags`, and `draft`, alongside the matched composition schemas. |
+| `formal-sequence-file.yaml` | The shared properties plus `kind`, `replace`, `tags`, `draft`, `template`, `$schema`, `$state`, and `sequence`. |
+
+The shipped schemas leave `agent` and `model` inheritable. A document
+can mark either one isolated through its own schema when its selection
+must stay local. For example, the child of this prompt inherits
+`area` and `agent`. The title and turn limit stay with the prompt.
+
+```markdown
+<!-- review.md -->
+---
+agent: claude
+title: Review
+max_turns: 3
+area: auth
+---
+::file ./checklist.md
+```
+
+`checklist.md` sees `agent: claude` and `area: auth`, but no `title` and no
+`max_turns`. Darkmatter's own baseline isolates its document-processing
+controls too (`prologue`, `ignore_invalid`, `$schema`, …); see
+[Keys a Child Never Inherits](darkmatter/docs/topics/frontmatter-recursion.md#keys-a-child-never-inherits)
+for the rule and its exceptions.
+
+The shared attributes (`common-attributes`) also declare `default-values`,
+an isolated mapping of fallback values: a key it names is used only where
+nothing higher sets that key. The formal `kind: sequence` file extends the
+same shared attributes, so a YAML sequence root accepts and types the same
+controls (`agent`, `model`, `default-values`, the lifecycle events, …) a
+Markdown document does.
+
 ### Keeping recursive schemas small and quick to validate
 
 For schema maintainers, recursive references serve two purposes: they keep
 the same rules at every nesting level, and they avoid copying each recursive
 family into every place that uses it. The resolver stores recursive types in
 JSON Schema's `$defs` section and points to them with local `$ref` values.
-It stores the repeated structured helpers there too, such as the action
-categories, the loop helpers, and the verb short forms, because each is used
-from two or more places in one trigger payload (see
+It stores every structured helper a payload reaches there too, such as the
+action categories, the loop helpers, the verb short forms, and `loop` itself,
+even when the payload uses it once (see
 [Shared Named Types](../../../simplified-schema/docs/topics/language/objects-and-named-types.md#shared-named-types)).
-Some uses are still copied: a union named as an arm of another union (such as
-`entry` inside `item` in `lifecycle-events.yaml`) and any type used only once. The
-bundles are copied for that reason: each is written once, inside `entry`,
-and `entry` is copied into both `stack` and `item`. The Darkmatter baseline
-layer stores its own repeated types in its own definitions, which are never
+A union named as an arm of another union (such as `entry` inside `item` in
+`lifecycle-events.yaml`) is still copied, so its arms join the enclosing
+list in order, but an object among those arms stays a reference: the
+bundles are written once, inside `entry`, and both `stack` and `item` refer
+to one stored body of each. The Darkmatter baseline
+layer stores its own structured types in its own definitions, which are never
 pooled with the payload's, and a baseline definition only overridden
 properties reached is dropped from the merged schema. Reuse the recursive families rather
 than adding a fixed number of copied container or conditional levels.
@@ -1191,8 +1270,8 @@ shell is started.
 ### What Claudine adds to expression checking
 
 Claudine is a host of Darkmatter's expression language. It extends the
-language in one way only: it declares the globals `seq`, `loop`, and `group`
-in its host catalog, one `kind: namespace-schema` file per global:
+language only through its host catalog: it declares the globals `seq`,
+`loop`, and `group` there, one `kind: namespace-schema` file per global:
 [`group.yaml`](../../registration/group.yaml),
 [`loop.yaml`](../../registration/loop.yaml), and
 [`seq.yaml`](../../registration/seq.yaml). They form a catalog, never a
@@ -1208,6 +1287,34 @@ finalize:
     - say: "{{ min(loop.count, 'many') }}"   # rejected before launch: 'many' is not a number
 ---
 ```
+
+The catalog also holds one extension. Darkmatter's reserved `current` root
+is not Claudine's to redeclare, so
+[`current.yaml`](claudine/registration/current.yaml) is a namespace file
+with `extend: true`: it names `namespace: current` and declares only the
+members Claudine adds to it, and Darkmatter keeps supplying the built-in
+ones. It adds no global:
+
+```yaml
+# claudine/registration/current.yaml (comments and description left out)
+kind: namespace-schema
+namespace: current
+extend: true
+$schema:
+    claudine_pid: "number(integer; min(1); required) -> The Claudine process running the workflow."
+    agent_pid: "number(integer; min(1)) | null -> The immediate provider child for this attempt, after a successful spawn."
+```
+
+Because `claudine_pid` is required and `agent_pid` admits `null`,
+`min(current.claudine_pid, 5)` passes the call check as written, while a
+number-only use of `agent_pid` needs a fallback such as
+`current.agent_pid || 0`; a `when:` guard does not narrow a `current`
+member. The members exist only under Claudine's catalog: `md` and other hosts
+type `current` without them. What the values are at run time is described
+in [Context Variables — Process IDs in `current`](state-management/context-variables.md#process-ids-in-current);
+how a host declares an extension, and what Darkmatter refuses, is
+Darkmatter's
+[Host Registration — Extending `current`](darkmatter/docs/topics/host-registration.md#extending-current).
 
 Claudine registers **no expression function** of its own. Every function a
 Claudine document calls is a Darkmatter built-in, so Claudine ships no
@@ -1232,7 +1339,7 @@ and verbs such as `say`, `retry`, and `proxy` run. So DMLS can check
 lifecycle expressions as a launch does, Claudine writes its event
 registration and parse options to
 [`globals.lifecycle.json`](../../lib/generated/globals.lifecycle.json), whose
-`catalog_hash` is Darkmatter's hash of the three namespace files. With it, a guard narrows the calls it selects in every
+`catalog_hash` is Darkmatter's hash of the namespace files. With it, a guard narrows the calls it selects in every
 Claudine event and verb, and a `set` ends the fact, in the editor exactly as
 before launch:
 
@@ -1251,9 +1358,25 @@ success:
 ---
 ```
 
+The artifact also lists every registered error code with the `err.detail`
+fields it declares, written from the same diagnostic registry Claudine
+classifies errors with. So in a `failure` (or `blocked`) handler the editor
+completes the code inside `err.code == '…'`, flags a code Claudine never
+reports, and, under a guard that proves the code, completes and checks that
+code's detail:
+
+```yaml
+failure:
+    - when: "err.code == 'composition.unknown_current_member'"
+      then:
+          - append_line: [events.log, "{{ err.detail.path }}"]    # `err.detail.pathh` is flagged
+    - when: "err.code == 'composition.unknown_current_membr'"     # flagged: no such code
+      then: [stop]
+```
+
 The file is generated with the shipped artifact: run `just shipped-schemas`
 from the repository root after changing a namespace file, the event
-registry, or the sound-effect catalog. The generator writes the new artifact
+registry, the sound-effect catalog, or a diagnostic code or its detail. The generator writes the new artifact
 only after loading it as a reader would, against the namespace files'
 current hash, so a candidate built over other namespace bytes replaces
 nothing. `host_catalog.rs` fails while it is stale, and DMLS reports a stale
@@ -1314,8 +1437,9 @@ reads `false`, from the lifecycle parser. A few
 properties are declared only so the editor
 can describe them:
 
-- `operation` and `yolo` are set by a flag (or, for `operation`, a sequence
-  task), never read from a document.
+- `operation` and `yolo` are set by a flag, never read from a document.
+  The sequence task that runs a composition document can also supply its
+  [operation](flow-control/sequences.md#operations).
 - `seq`, `group`, and `loop` are lexical runtime roots, separate from the
   document's schema instance. Older injected names such as `state` and
   `outputs` are ordinary authored frontmatter properties; they are no longer
@@ -1429,8 +1553,9 @@ no checkout, no published registration, and no disk bundle.
 Turning a trigger file into something a document can be checked against
 takes work: each payload's imports are resolved, the result is converted
 to JSON Schema, and it is checked to merge and compile. The host catalog (the
-namespace files) and the `kind: sequence` YAML definition are prepared the
-same way. Instead of repeating that work in every `claudine` process, the
+namespace files) and the four YAML kind definitions (`kind: sequence`,
+`kind: task`, `kind: group`, and `kind: group-catalog`) are prepared the same
+way. Instead of repeating that work in every `claudine` process, the
 result is checked into the repository as
 `claudine/lib/generated/shipped.json` (the **shipped artifact**) and compiled
 into the binary next to the files of `claudine/registration/`.
@@ -1455,9 +1580,11 @@ a file that declares a valid `name` is shown by that name beside its path:
 
 ```mermaid
 flowchart TD
-    B["claudine starts: the registration inventory<br/>and shipped.json are compiled in"] --> H{"does shipped.json describe exactly<br/>these texts, the current Simplified Schema<br/>and Darkmatter artifacts, and this code?"}
-    H -- yes --> U["serve each registered trigger's prepared payload"]
-    H -- no --> T["prepare each payload from the compiled-in text<br/>(same result, slower)"]
+    B["claudine starts: the registration inventory<br/>and shipped.json are compiled in"] --> H{"does shipped.json's header describe exactly<br/>these texts, the current Simplified Schema<br/>and Darkmatter artifacts, and this code?"}
+    H -- no --> T["prepare each view from the compiled-in text<br/>(same result, slower)"]
+    H -- yes --> V{"first read of a view:<br/>does its section, and each pool<br/>it references, check?"}
+    V -- yes --> U["serve the prepared view"]
+    V -- no --> T
     U --> D["load the registration and merge the matching payloads"]
     T --> D
 ```
@@ -1475,9 +1602,11 @@ lifecycle artifact `claudine/lib/generated/globals.lifecycle.json` with them.
 Fresh generation verifies the compiled inventory and prepares trigger payloads
 from its source files. The resulting artifact can then serve those payloads
 at runtime. Every candidate is checked before any file is replaced. Inside `claudine/`,
-`just shipped-schemas` rewrites only Claudine's artifact and `just
-shipped-schemas --check` only reports whether it is current; both stop and
-name the root command when either lower artifact is out of date. If you
+`just shipped-schemas` rewrites only Claudine's two files, the schema artifact
+`lib/generated/shipped.json` and the lifecycle artifact
+`lib/generated/globals.lifecycle.json`, and `just shipped-schemas --check`
+only reports whether both are current; both stop and name the root command
+when either lower artifact is out of date. If you
 forget, the L1 test `shipped_artifacts::shipped_artifact_is_fresh` fails with
 the same command in its message. A code-only change that alters the prepared
 result also increments `PREPARATION_REVISION` in
@@ -1486,13 +1615,36 @@ result also increments `PREPARATION_REVISION` in
 
 **When the artifact does not fit, nothing breaks.** The artifact is used only
 when its header proves it was generated from exactly the compiled-in texts,
-over the current lower artifacts, at the current preparation revision. When
-any of that is not true (an edited YAML file, a stale lower artifact, a
-damaged record), the artifact is refused and Claudine prepares from the text
-as it did before, with the same result; no warning is printed. The registered
-payloads, the host catalog, and the YAML kinds are separate sections, so a
-damaged catalog record leaves the prepared payloads in use, and the other way
-around.
+over the current lower artifacts, at the current preparation revision, and
+its payload has exactly the sections this build expects. When any of that is
+not true (an edited YAML file, a stale lower artifact, a missing section),
+the whole artifact is refused and Claudine prepares every view from the text
+as it did before, with the same result; no warning is printed. A damaged
+record is found later, when its section is first read, and refuses only the
+views that read that section (see below).
+
+**Each view reads only what it needs.** The registered payloads, the host
+catalog, and the YAML kinds are separate sections, decoded on first use. The
+named types the payloads and kinds share are stored once, in two pools
+(`typed_definitions` and `json_schema_definitions`), and each record lists
+the pool entries it uses:
+
+| View | Reads |
+| --- | --- |
+| registered payloads | its own section and both pools |
+| YAML kinds | its own section and `json_schema_definitions` |
+| host catalog | its own section only |
+
+So a damaged catalog record leaves the prepared payloads in use, and the
+other way around. The two pool failures differ:
+
+- **A pool section is missing.** The artifact no longer has the layout this
+  build expects, so the whole artifact is refused and every view is prepared
+  from text.
+- **A pool entry is damaged.** Only the views that read that pool are
+  prepared from text: a bad `typed_definitions` entry affects the
+  registered payloads, and a bad `json_schema_definitions` entry affects the
+  registered payloads and the kinds. The host catalog is still served.
 
 **The prepared form changes nothing a document sees.** A served payload is
 the one the compiled text prepares to, and:
@@ -1505,8 +1657,9 @@ the one the compiled text prepares to, and:
   and the lifecycle artifact from the
   [published host registration](#the-published-host-registration).
 
-How artifacts are encoded, checked, and loaded is described in
-[Shipped Artifacts](../../../simplified-schema/docs/topics/shipped-artifacts.md).
+How artifacts are generated, encoded, checked, and loaded, including the
+pool layout and the refusal each damage produces, is described in
+[Shipped Artifacts](simplified-schema/docs/topics/shipped-artifacts.md#pooled-definitions).
 
 ### When a trigger is invalid
 
@@ -1631,9 +1784,44 @@ See [DMLS Schema Support](../../../darkmatter/docs/topics/schemas/dmls-schema-su
 Darkmatter can also learn Claudine's schemas without a checkout: a
 `register` entry in `~/.darkmatter.yaml` naming
 `~/.claudine/registrations/darkmatter/manifest.yaml` points `md` and DMLS at
-a format 3 `darkmatter-host` manifest that Claudine writes from its
-compiled-in copies (see
+a format 3 or format 4 `darkmatter-host` manifest that Claudine writes from
+its compiled-in copies (see
 [Host registration](../../../darkmatter/docs/topics/host-registration.md)).
+The two formats publish the same files. In format 4,
+`schemas/formal-sequence-file.yaml` also declares `list-rendering`, which
+makes `kind: sequence` a list kind that `md` and DMLS can render (rows under
+`sequence`). Claudine generates that block from its sequence reserved-key
+catalog; the authored file never contains it:
+
+| `list-rendering` field | Generated value |
+|---|---|
+| `rows-property` | `sequence` |
+| `execution-keys` | every executable and task option except `name`: `compose`, `inline-compose`, `prompt`, `shell`, `side_effect`, `group`, `task`, `sequence`, `with`, `default-values`, `timeout`, `operation`, `flow`, `when`, `loop`, the seven lifecycle events (`initialize`, `start`, `success`, `failure`, `blocked`, `cancelled`, `finalize`), `$schema`, `$state`, and `template`. These are the keys the task parser takes as the task: a rendered row keeps them, and `$state` never sees them |
+| `reserved-keys` | the generated step fields (`id`, `sequence_id`, `is_first`, `is_last`, `index`, `count`, `run_id`, `previous`, `next`, `outputs`), `seq`, and the retired task keys (`setup`, `teardown`, `execution`, `fail_fast`): no row or template may write them |
+| `execution-only-keys` | the generated fields only a run supplies: `sequence_id`, `run_id`, `previous`, `next`, `outputs`. A data read has none, so a `$state` that requires one fails `load_data` with `dm.list.state` and `err.detail.reason` `execution_only` |
+| `reserved-template-keys` | `group`, `loop`, `$state`, `template`, `default-values`, `$schema`: what a `template` may not supply beyond the reserved keys |
+
+Format 4 also publishes a `markdown-sequence-states` descriptor in the
+manifest. It carries the executable and task-option key catalogs and the
+types of the corresponding diagnostic details. The Markdown trigger reads
+its state types from `markdown-sequence-state.yaml`. The whole-YAML
+sequence and task kinds keep their executable types in `sequence.yaml`.
+
+Only `claudine registrations publish` (and `just install`, which runs it)
+installs format 4. `claudine setup` and `claudine doctor --fix` keep the
+format already installed, and write format 3 into a fresh home, over a
+format 2 manifest, or over a manifest Darkmatter does not accept; a
+manifest of a format newer than this Claudine publishes (from a newer
+Claudine) they refuse and leave as it is. A
+Darkmatter that reads only format 3 refuses a format 4 manifest whole, so
+upgrade `md` and DMLS first and publish format 4 after; a current reader
+still loads a format 3 registration, where `md`'s and DMLS's `load_data`
+returns a `kind: sequence` file as written (Claudine's own compositions
+render it from the compiled registration). The steps and both mixed states are in
+[`claudine registrations` → Upgrading an installation to format 4](../cli/registrations.md#upgrading-an-installation-to-format-4).
+A `claudine` run judges documents with its compiled format 4 copy, whatever
+is installed.
+
 Claudine publishes it like this:
 
 ```text
@@ -1802,6 +1990,8 @@ the manifest last:
 | you upgraded Claudine some other way | `claudine registrations publish` |
 | `md` or the editor warns that `~/.claudine/darkmatter-host.yaml` is a format 1 manifest (registered by an earlier release) | `claudine setup` |
 | `md` or `claudine doctor` reports an unsupported format version (such as format 2) at `~/.claudine/registrations/darkmatter/manifest.yaml` | update Darkmatter and Claudine, then run `claudine doctor --fix` or `claudine setup` to upgrade in place to format 3 |
+| `claudine setup` or `claudine doctor` reports a host registration format version newer than this Claudine publishes | update `claudine` (an older one may be first on your `PATH`); or run `claudine registrations publish` to replace it with this Claudine's registration |
+| an older `md` or DMLS reports `unsupported host registration format version 4` after `claudine registrations publish` | update that Darkmatter; or delete `~/.claudine/registrations/darkmatter/` and run `claudine setup`, which publishes format 3 |
 | `md` warns that a `register` entry naming `~/.claudine/darkmatter-host.yaml` names no existing file (the old files were deleted by hand) | `claudine doctor --fix` or `claudine setup`; both remove the entry and keep the others |
 | `~/.darkmatter.yaml` lost Claudine's `register` entry | `claudine setup` (it keeps your settings), or add `~/.claudine/registrations/darkmatter/manifest.yaml` to its `register` list by hand; `registrations publish` never edits `~/.darkmatter.yaml` |
 | a publish reports a symbolic link or junction | remove or replace the link it names, then publish again |

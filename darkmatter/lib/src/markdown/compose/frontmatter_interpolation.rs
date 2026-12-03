@@ -1212,13 +1212,15 @@ fn interpolate_frontmatter_impl(
             before_eval,
         };
         let session = evaluator.passive_session();
-        let mark = session.map(crate::markdown::compose::passive::PassiveSession::mark);
+        // The key's own record: another key holding the same text records an
+        // equal deferral, which the session's list keeps only once.
+        let recording = session.map(crate::markdown::compose::passive::PassiveSession::recording_scope);
         let outcome = rewrite_value(original, evaluator, policy, &mut scope)
             .map_err(|e| key_scoped_failure(key, e));
         // A value that read a deferred value is deferred in turn, so every
         // read of it is unavailable too.
-        if let (Some(session), Some(mark), Ok((Value::String(text), _, _))) = (session, mark, &outcome)
-            && let Some(first) = session.deferrals_since(mark).into_iter().next()
+        if let (Some(session), Some(recording), Ok((Value::String(text), _, _))) = (session, &recording, &outcome)
+            && let Some(first) = recording.first()
         {
             session.defer_value(key, text, first.reason, None);
         }
@@ -1445,6 +1447,80 @@ fn keyed_failure(key: &str, mut failure: LocatedFrontmatterError, earlier: Vec<C
         warning.message = format!("key '{key}': {}", warning.message);
     }
     failure.after(earlier)
+}
+
+/// An authored section entry that cannot name a target before a frontmatter
+/// command runs. The authored value is kept for locating an interpolated entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingSectionTarget {
+    pub(crate) key: &'static str,
+    pub(crate) index: usize,
+    pub(crate) listed: bool,
+    pub(crate) authored: String,
+    pub(crate) dependency: String,
+}
+
+pub(crate) fn pending_section_targets(
+    frontmatter: &Frontmatter,
+    provenance: &FrontmatterProvenance,
+    inherited: HashSet<String>,
+    excluded: &HashSet<String>,
+    interpolation_enabled: bool,
+) -> (HashSet<String>, Vec<PendingSectionTarget>) {
+    let mut shell_roots = inherited;
+    let fm = frontmatter.as_map();
+    shell_roots.extend(fm.keys().filter(|key| {
+        !excluded.contains(*key) && provenance.is_authored_shell_candidate(key)
+    }).cloned());
+    if shell_roots.is_empty() {
+        return (shell_roots, Vec::new());
+    }
+
+    let authored: HashMap<String, Value> = fm.iter()
+        .filter(|(key, _)| !excluded.contains(*key))
+        .map(|(key, value)| {
+            let mut path = vec![ValuePathSegment::Key(key.clone())];
+            (key.clone(), provenance.data().authored_view(&mut path, value))
+        })
+        .collect();
+    let templated: Vec<_> = if interpolation_enabled {
+        authored.iter().filter(|(_, value)| contains_interpolation(value)).map(|(key, _)| key.clone()).collect()
+    } else {
+        Vec::new()
+    };
+    let seed: SharedFrontmatter = fm.iter()
+        .filter(|(key, _)| !templated.contains(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let blocked = transitively_shell_blocked_keys(&templated, &authored, &shell_roots, &seed);
+
+    let mut sections = Vec::new();
+    for key in ["prologue", "epilogue"] {
+        let Some(value) = fm.get(key) else { continue };
+        let raw = value.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(value));
+        let authored_values = authored.get(key)
+            .map(|value| value.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(value)));
+        for (index, value) in raw.iter().enumerate() {
+            let Some(text) = value.as_str() else { continue };
+            let dependency = if shell_roots.contains(key) {
+                Some(key.to_string())
+            } else if blocked.contains(key) {
+                authored_values.and_then(|values| values.get(index)).and_then(|value| {
+                    extract_frontmatter_key_refs_for_shell_blocking(value, &shell_roots, &blocked, &seed)
+                        .into_iter().find(|name| shell_roots.contains(name) || blocked.contains(name))
+                })
+            } else {
+                None
+            };
+            if let Some(dependency) = dependency {
+                sections.push(PendingSectionTarget {
+                    key, index, listed: fm.get(key).is_some_and(Value::is_array), authored: text.to_string(), dependency,
+                });
+            }
+        }
+    }
+    shell_roots.extend(blocked);
+    (shell_roots, sections)
 }
 
 /// Computes the templated keys that transitively depend on a shell-pending

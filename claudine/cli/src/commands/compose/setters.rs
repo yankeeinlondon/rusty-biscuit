@@ -157,3 +157,59 @@ pub(crate) fn merge_set_overrides(
         Ok(Some(serde_json::Value::Object(map)))
     }
 }
+
+/// Project the selection flags into the same input the document's caller uses.
+pub(crate) fn project_caller_flags(
+    shared: &super::SharedComposeArgs,
+    parsed: ParsedCompositionPositionals,
+    source: &mut claudine::composition::ResolvedCompositionSource,
+    sequence: bool,
+) -> Result<Option<serde_json::Value>> {
+    use claudine::diagnostics::{DiagnosticSnapshot, DiagnosticSnapshotExt, RestoredDiagnostic};
+    use serde_json::{Map, Value};
+
+    let setters = merge_set_overrides(shared.set.as_deref(), parsed.shorthand_setters, parsed.positionals)?;
+    let mut values = setters.and_then(|value| value.as_object().cloned()).unwrap_or_default();
+    let flags = [
+        ("agent", "--provider", shared.provider.map(|provider| provider.as_slug().to_string())),
+        ("model", "--model", shared.model.clone()),
+    ];
+    for (key, flag, value) in &flags {
+        if value.is_some() && values.contains_key(*key) {
+            let message = format!("{flag} conflicts with the `{key}` setter. Supply {key} only once.");
+            let mut snapshot = DiagnosticSnapshot::from_code("usage.invalid_argument", message)
+                .expect("usage.invalid_argument is registered");
+            snapshot.detail = serde_json::json!({"argument": flag, "expected": format!("one source for {key}")});
+            return Err(RestoredDiagnostic::new(snapshot).into());
+        }
+    }
+    let flags: Map<String, Value> = flags.into_iter()
+        .filter_map(|(key, _, value)| value.map(|value| (key.to_string(), Value::String(value))))
+        .collect();
+    if !flags.is_empty() && sequence
+        && claudine::composition::classify_document(&source.resolved_path, None)
+            == Some(claudine::composition::DocumentClass::DataSequence)
+    {
+        let defaults = source.markdown.frontmatter_mut().as_map_mut()
+            .entry("default-values".to_string()).or_insert_with(|| Value::Object(Map::new()));
+        // Leave a malformed authored declaration for the sequence validator.
+        if let Some(defaults) = defaults.as_object_mut() {
+            defaults.extend(flags);
+        }
+    } else {
+        values.extend(flags);
+    }
+    Ok((!values.is_empty()).then_some(Value::Object(values)))
+}
+
+/// Setters that can require a schema verdict with caller file provenance.
+pub(crate) fn has_setters_beyond_selection_flags<'a>(
+    shared: &super::SharedComposeArgs,
+    mut keys: impl Iterator<Item = &'a String>,
+) -> bool {
+    keys.any(|key| match key.as_str() {
+        "agent" => shared.provider.is_none(),
+        "model" => shared.model.is_none(),
+        _ => true,
+    })
+}

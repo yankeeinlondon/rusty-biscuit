@@ -1,9 +1,11 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/transclusion.rs
+source: darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
+assertion_line: 104
 expression: out
 ---
 ⤫ TransclusionError: unsupported file type
 ┃ 
 ┃ File ./thing.xyz is not a supported markdown document.
 ┃ 
-┃ Transclusion targets must have .md or .markdown extensions.
+┃ Include a Markdown file (.md or .markdown) with ::file, or include
+┃ ./thing.xyz as text with ::code.

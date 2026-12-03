@@ -3,7 +3,7 @@
 //!
 //! The sequence plans one target per step before any step runs: from the
 //! review screen, or, as here, from the sequence document's own `agent` and
-//! `model`. Each launch then rebuilds its identity from the document it runs,
+//! `default-values.model`. Each launch then rebuilds its identity from the document it runs,
 //! with `--model` first, the launched document's own `model:` next, and the
 //! planned model as the fallback for a document that names none. These tests
 //! run the shipped binary against a recording `claude` stub and read the
@@ -65,24 +65,24 @@ fn stage(name: &str) -> CliProcessFixture {
     fixture.seed_user_config();
     install_recording_claude(&fixture);
     let cwd = fixture.cwd();
+    write(&cwd.join("body.md"), "Token BODY-STEP.\n");
     write(&cwd.join("no-model.md"), "Token NO-MODEL-STEP.\n");
     write(
         &cwd.join("own-model.md"),
         "---\nmodel: own-model\n---\nToken OWN-MODEL-STEP.\n",
     );
     write(
-        &cwd.join("seq.md"),
-        "---\n\
+        &cwd.join("seq.yaml"),
+        "kind: sequence\n\
          agent: claude\n\
-         model: planned-model\n\
+         default-values: {model: planned-model}\n\
          sequence:\n\
          \x20   - name: no-model\n\
          \x20     prompt: \"./no-model.md\"\n\
          \x20   - name: own-model\n\
          \x20     prompt: \"./own-model.md\"\n\
          \x20   - name: body\n\
-         ---\n\
-         Token BODY-STEP.\n",
+         \x20     prompt: \"./body.md\"\n",
     );
     fixture
 }
@@ -94,7 +94,7 @@ fn some(value: &str) -> Option<String> {
 #[test]
 fn a_prompt_step_without_a_model_launches_the_planned_model() {
     let fixture = stage("sequence-planned-model");
-    let output = fixture.command().args(["sequence", "seq.md"]).output().unwrap();
+    let output = fixture.command().args(["sequence", "seq.yaml"]).output().unwrap();
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -114,11 +114,11 @@ fn a_prompt_step_without_a_model_launches_the_planned_model() {
 }
 
 #[test]
-fn an_explicit_model_outranks_every_document_and_the_plan() {
+fn a_data_model_flag_only_replaces_the_root_fallback() {
     let fixture = stage("sequence-planned-model-cli");
     let output = fixture
         .command()
-        .args(["sequence", "--claude", "--model", "cli-model", "seq.md"])
+        .args(["sequence", "--claude", "--model", "cli-model", "seq.yaml"])
         .output()
         .unwrap();
     let text = format!(
@@ -132,8 +132,89 @@ fn an_explicit_model_outranks_every_document_and_the_plan() {
         vec![
             ("BODY-STEP".into(), some("cli-model"), some("cli-model")),
             ("NO-MODEL-STEP".into(), some("cli-model"), some("cli-model")),
-            ("OWN-MODEL-STEP".into(), some("cli-model"), some("cli-model")),
+            ("OWN-MODEL-STEP".into(), some("own-model"), some("own-model")),
         ],
         "{text}"
     );
+}
+
+#[rstest::rstest]
+#[case::json("seq.json", r#"{"sequence":[{"name":"fallback","prompt":"no-model.md"},{"name":"own","prompt":"own-model.md"}]}"#)]
+#[case::json5_list("seq.json5", "[{name: 'fallback', prompt: 'no-model.md'}, {name: 'own', prompt: 'own-model.md'},]")]
+fn data_flags_project_into_json_roots_without_writing_them(
+    #[case] file: &str,
+    #[case] contents: &str,
+) {
+    let fixture = stage("sequence-data-flag-formats");
+    let path = fixture.cwd().join(file);
+    write(&path, contents);
+
+    let output = fixture.command()
+        .args(["sequence", file, "--claude", "--model", "cli-fallback"])
+        .output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(launches(&fixture), vec![
+        ("NO-MODEL-STEP".into(), some("cli-fallback"), some("cli-fallback")),
+        ("OWN-MODEL-STEP".into(), some("own-model"), some("own-model")),
+    ]);
+    assert_eq!(fs::read_to_string(path).unwrap(), contents);
+}
+
+#[test]
+fn sequence_proxy_targets_keep_the_data_fallback_and_their_own_model() {
+    let fixture = stage("sequence-proxy-data-fallback");
+    write(&fixture.cwd().join("seq.yaml"), "kind: sequence\nsequence:\n  - {name: fallback, prompt: fallback-router.md}\n  - {name: own, prompt: own-router.md}\n");
+    write(&fixture.cwd().join("fallback-router.md"), "---\ninitialize:\n  - {proxy: './no-model.md'}\n---\nRouter.\n");
+    write(&fixture.cwd().join("own-router.md"), "---\ninitialize:\n  - {proxy: './own-model.md'}\n---\nRouter.\n");
+
+    let output = fixture.command()
+        .args(["sequence", "--claude", "--model", "cli-fallback", "seq.yaml"])
+        .output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(launches(&fixture), vec![
+        ("NO-MODEL-STEP".into(), some("cli-fallback"), some("cli-fallback")),
+        ("OWN-MODEL-STEP".into(), some("own-model"), some("own-model")),
+    ]);
+}
+
+#[test]
+fn a_markdown_model_flag_survives_runtime_writes_and_yields_to_a_task_input() {
+    let fixture = stage("markdown-pinned-model");
+    write(&fixture.cwd().join("seq.md"), "---\nagent: claude\ninitialize:\n  - set: {model: runtime-model}\nsequence: ./inner.yaml\n---\nBody.\n");
+    write(&fixture.cwd().join("inner.yaml"), "kind: sequence\nsequence:\n  - name: body\n    prompt: body.md\n  - name: own\n    prompt: own-model.md\n    with: {model: with-model}\n  - name: cleared\n    prompt: no-model.md\n    with: {model: null}\n");
+    let output = fixture.command().args(["sequence", "seq.md", "--model", "cli-model"])
+        .env("CLAUDE_MODEL", "env-model").output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(launches(&fixture), vec![
+        ("BODY-STEP".into(), some("cli-model"), some("cli-model")),
+        ("NO-MODEL-STEP".into(), some("env-model"), some("env-model")),
+        ("OWN-MODEL-STEP".into(), some("with-model"), some("with-model")),
+    ]);
+}
+
+#[test]
+fn a_configured_default_reaches_context_without_a_native_model_switch() {
+    let fixture = stage("configured-model-context");
+    write(&fixture.home().join(".claude/settings.json"), r#"{"model":"native-default"}"#);
+    write(&fixture.cwd().join("body.md"), "---\nagent: claude\n---\nBODY-STEP {{ ctx.model }}.\n");
+    let output = fixture.command().args(["compose", "body.md"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("native-default") && stderr.contains("Tier 6"), "{stderr}");
+    assert_eq!(launches(&fixture), vec![("BODY-STEP".into(), None, None)]);
+    let launch = fs::read_dir(fixture.workspace_path().join("record")).unwrap().next().unwrap().unwrap();
+    assert!(fs::read_to_string(launch.path().join("stdin")).unwrap().contains("BODY-STEP native-default"));
+}
+
+#[test]
+fn a_native_model_tail_owns_child_argv_and_model_env() {
+    let fixture = stage("native-model-tail");
+    let args = ["compose", "--claude", "body.md", "--model", "caller-model", "--", "--model", "tail-model"];
+    let output = fixture.command().args(args).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert_eq!(launches(&fixture), vec![("BODY-STEP".into(), some("tail-model"), some("tail-model"))]);
+    assert!(stderr.contains("provider tail supplies its own model"), "{stderr}");
 }

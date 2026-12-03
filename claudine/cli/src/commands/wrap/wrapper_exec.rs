@@ -104,7 +104,8 @@ pub(crate) fn run_structured_stream_session(
         stall_timeout,
         &signal_hub,
     );
-    let mut _spawned = false;
+    // A direct wrapper launch has no lifecycle reading its child.
+    let mut observation = exec::SpawnObservation::default();
     let stream_result = if let Some(wire_prompt) = wire_prompt.clone() {
         let runtime_context =
             match claudine::dispatch::DispatchRuntimeContext::load_for_env(env_context, crate::request::snapshot()) {
@@ -137,7 +138,7 @@ pub(crate) fn run_structured_stream_session(
                 runtime_context,
                 content_early_rx,
             },
-            &mut _spawned,
+            &mut observation,
         )?
     } else {
         let timeout_config = composition::resolve_timeouts(
@@ -158,7 +159,7 @@ pub(crate) fn run_structured_stream_session(
             stream_verbosity != Verbosity::Silent,
             stdin_seed,
             build_parser,
-            &mut _spawned,
+            &mut observation,
             live_metrics,
             stream_output,
             stderr_bridge,

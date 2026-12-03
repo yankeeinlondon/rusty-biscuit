@@ -157,8 +157,10 @@ fn rewrite_with(
 /// Each arm's validator is taken from the [`ValidatorCache`] at most once per
 /// invocation and origin, and its handle retained, so a list of union items
 /// costs one lookup per distinct arm and origin, not one per item. A
-/// validator is compiled for a complete arm schema carrying its root's
-/// `$defs`, never for a fragment with dangling references, and the cache keys
+/// validator is compiled for a complete arm schema carrying the root `$defs`
+/// it needs ([`super::scope::with_root_definitions`]), never for a fragment
+/// with dangling references, so editing a definition only another arm's
+/// pointers reach leaves its key alone; the cache keys
 /// it by the document directory, fallback, request context, and caller
 /// origins it judges with. Only compiled validators are shared: no verdict is
 /// retained, so each value and each file's existence is judged on every call.
@@ -1229,6 +1231,50 @@ mod tests {
         assert!(outcome.changed);
         assert_eq!(outcome.value["spec"], json!("spec.md"));
         assert_eq!(outcome.value["kind"], json!("feature"));
+    }
+
+    /// An arm gated through an anchor, a resource ID, or a pointer whose
+    /// definition names the anchor is compiled with the whole root table,
+    /// at the root and inside a property union alike, so it rewrites like
+    /// the direct-pointer control.
+    #[test]
+    fn a_union_arm_gated_by_an_anchor_or_resource_rewrites_its_eager_file() {
+        let repo = repo_fixture();
+        std::fs::write(repo.path().join("a.md"), "# A\n").unwrap();
+        let defs = json!({
+            "tagged": {"$anchor": "tag", "const": "feature"},
+            "identified": {"$id": "urn:example:tag", "const": "feature"},
+            "via-anchor": {"$ref": "#tag"},
+        });
+        for reference in ["#/$defs/tagged", "#tag", "urn:example:tag", "#/$defs/via-anchor"] {
+            let arms = json!([
+                {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"$ref": reference},
+                        "spec": {"type": "string", "format": DARKMATTER_FILE_FORMAT}
+                    },
+                    "required": ["kind"]
+                },
+                {"type": "object", "properties": {"other": {"type": "string"}}, "required": ["other"]}
+            ]);
+            let root_level = json!({"anyOf": arms, "$defs": defs});
+            let property_level = json!({"type": "object", "properties": {"item": {"anyOf": arms}}, "$defs": defs});
+            for (schema, instance, pointer) in [
+                (root_level, json!({"kind": "feature", "spec": "./a.md"}), "/spec"),
+                (property_level, json!({"item": {"kind": "feature", "spec": "./a.md"}}), "/item/spec"),
+            ] {
+                let outcome = rewrite_eager_file_values(
+                    &schema,
+                    &instance,
+                    repo.path(),
+                    None,
+                    &HashSet::new(),
+                    &biscuit_file::FileResolutionContext::new(repo.path()),
+                );
+                assert_eq!(outcome.value.pointer(pointer), Some(&json!("a.md")), "{reference} at {pointer}");
+            }
+        }
     }
 
     #[test]

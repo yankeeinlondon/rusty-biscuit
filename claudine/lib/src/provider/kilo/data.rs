@@ -336,7 +336,7 @@ pub(in crate::provider) static KILO_INFO: ProviderInfo = ProviderInfo {
         program: "kilo",
         args: &["models"],
     },
-    model_env_vars: &["KILO_PROVIDER"],
+    model_env_vars: &[],
     cli_sensitive_axes: CliSensitiveAxes {
         read_path: false,
         write_path: false,

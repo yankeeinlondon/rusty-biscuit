@@ -1,7 +1,7 @@
 //! End-to-end `md compose` coverage for the call warnings (criterion 20): a
 //! category 3 call composes successfully, and each such argument, in the
 //! body or in a lifecycle `when`, is one warning on stderr naming the call,
-//! its file and line, and its category; under `--deny all` the same document
+//! its authored position, and its category; under `--deny all` the same document
 //! fails. A category 5 call in the same position fails the command with no
 //! document on stdout.
 
@@ -33,8 +33,8 @@ fn a_category_3_call_composes_with_one_warning_per_argument() {
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
     assert_eq!(stdout.trim_end(), "Body 5", "stderr: {stderr}");
     assert_eq!(stderr.matches("category 3").count(), 2, "{stderr}");
-    assert!(stderr.contains("doc.md:6"), "the lifecycle call's line: {stderr}");
-    assert!(stderr.contains("doc.md:10"), "the body call's line: {stderr}");
+    assert_eq!(stderr.matches("doc.md:6:15").count(), 1, "the lifecycle call's argument: {stderr}");
+    assert_eq!(stderr.matches("doc.md:10:13").count(), 1, "the body call's argument: {stderr}");
     assert!(stderr.contains("lifecycle `composed[0].when`"), "{stderr}");
 }
 

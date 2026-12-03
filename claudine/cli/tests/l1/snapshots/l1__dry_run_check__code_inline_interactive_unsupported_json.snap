@@ -1,0 +1,39 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "composition.inline_interactive_unsupported",
+      "severity": "error",
+      "message": "inline-compose in interactive mode (from frontmatter) is not supported for OpenCode; the provider cannot capture the final assistant message",
+      "source": {
+        "file": "/work/doc.md",
+        "line": 4,
+        "column": 1,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "run it non-interactively (`--no-interactive`, or `interactive: false`), or choose another provider"
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "open_code",
+      "model": "opencode/big-pickle",
+      "source": "Tier 4, frontmatter"
+    }
+  ]
+}

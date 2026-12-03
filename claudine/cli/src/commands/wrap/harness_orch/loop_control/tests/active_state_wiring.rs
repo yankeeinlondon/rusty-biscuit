@@ -44,6 +44,7 @@ fn materialized_with_prompt(prompt: &str) -> MaterializedHarnessPrompt {
         runtime_state: std::sync::Arc::new(claudine::composition::RuntimeState::new()),
         loop_values: None,
         mcp_body_tags: Vec::new(),
+        attempt_pid: Default::default(),
     }
 }
 

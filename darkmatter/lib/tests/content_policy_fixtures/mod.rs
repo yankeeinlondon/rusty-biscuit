@@ -43,7 +43,7 @@ pub const RULE_SUGGESTIONS: [&str; 7] = [
 /// The baseline declaration the `fm` partial carries, with its import
 /// written relative to `darkmatter/schemas/partials/fm.yaml`.
 pub const BASELINE_DECLARATION_LINE: &str =
-    "        content_policy: \"policy[](min(1))@../../../content-policy/schemas/content-policy.yaml\"\n";
+    "        content_policy: \"policy[](min(1); isolated)@../../../content-policy/schemas/content-policy.yaml\"\n";
 
 /// Where the runtime baseline's `fm` definition lives, relative to the
 /// repository root.

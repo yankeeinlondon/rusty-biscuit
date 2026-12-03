@@ -1,5 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
+assertion_line: 752
 expression: "portable(&json, &root)"
 ---
 {
@@ -23,7 +24,7 @@ expression: "portable(&json, &root)"
       "suggestions": [
         "[ROOT]/work/metadata.yaml"
       ],
-      "hint": "create metadata.md before a real run, or correct the reference"
+      "hint": "create metadata.md before a real run, or correct the `prompt:` reference"
     }
   ],
   "counts": {

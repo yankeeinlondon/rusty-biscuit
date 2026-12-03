@@ -250,6 +250,24 @@ fn frontmatter_expressions_project_through_yaml_quoting() {
     session.shutdown();
 }
 
+/// A folded block has no exact map, but its cursor map still finds the
+/// string argument: the hover answers over the authored literal, and
+/// completion claims the string without offering an edit it cannot place.
+#[test]
+fn a_folded_block_argument_is_hovered_but_not_edited() {
+    let workspace = LspWorkspace::new();
+    let text = "---\nhosts: >-\n  {{ load_data('h.yaml',\n  'number[]') }}\n---\n# Doc\n";
+    let mut session = Session::open(&workspace, text);
+
+    let (hover, range) = session.hover(inside(text, "number[]", 1));
+    assert_type_definition_hover(&hover, "number[]");
+    let literal = text.find("'number[]'").unwrap();
+    assert_eq!(range, session.range(literal..literal + "'number[]'".len()));
+    assert!(session.completion(after(text, "'numb")).is_empty());
+
+    session.shutdown();
+}
+
 #[test]
 fn an_expression_typed_value_is_read_as_one_expression() {
     let workspace = LspWorkspace::new();

@@ -59,9 +59,10 @@ Arguments: {{ argv }}
 - `argv` is reserved: an `argv=…` setter, or a `--set` object holding `argv`,
   is an error before `--` (with or without positionals). Pass the values as
   bare words instead.
-- `sequence` applies `argv` to every step, and it stays caller input through
-  retries and `proxy` hand-offs. `inline-compose` never writes it into the
-  document.
+- `argv` stays caller input through sequence steps, retries, and `proxy`
+  hand-offs. A sequence caller or child can declare `argv` as
+  `string[](isolated)` to block implicit inheritance at that call.
+  `inline-compose` never writes it into the document.
 - A document that declares `argv` in its `$schema` validates the effective
   array like any other value (declare it as `string[]`).
 
@@ -172,7 +173,19 @@ Give `-c` a separate provider value, or put intentional provider arguments after
 ```
 
 The message names the switch, the parameter, and the provider, but never the
-setter's value. When the `$schema` is written as an expression, its parameter
+setter's value. Every refusal of this kind, at the first launch or at a later
+`retry`, `proxy`, or `resume` launch, has the code
+`composition.provider_tail_mismatch`, with `err.detail.provider`,
+`err.detail.switch`, and `err.detail.reason` (`missing_value`,
+`extra_value`, `too_few_values`, or `attached_only`). `--dry-run` reports it
+as an error row under the task, because the real run stops there before any
+agent starts:
+
+```sh
+# agent: [claude, codex] -- codex reads x=y as -c's value, claude does not
+claudine compose plan.md -c x=y --dry-run
+#   ✗ provider argument `-c` takes no further value for Claude …   (exit 2)
+``` When the `$schema` is written as an expression, its parameter
 names are not known before it runs, so a `key=value` a switch could take is
 an error asking you to put the provider value after `--` or pass the setter
 with `--set`.
@@ -835,6 +848,42 @@ the `prompt` and `sequence` keys (see
 When stderr is not a TTY the excerpt is withheld to avoid exposing frontmatter,
 and there is no flag to reveal it.
 
+### Where a sequence's rows come from
+
+`claudine sequence` turns the rows of a document's `sequence:` into steps
+with Darkmatter's list renderer, the one `load_data` uses for a
+`kind: list` file. An inline list in the frontmatter and the same rows
+moved into their own `kind: list` file produce the same steps: string
+shorthand (`- Hello` is `{ name: Hello }`), `template:` defaults filled in
+the order written, the generated `id`, `index`, `count`, `is_first`, and
+`is_last`, and a `$state` check of each finished row:
+
+```yaml
+# greetings.yaml
+kind: list
+template:
+  language: Italian
+list: [Hello, Goodbye]
+```
+
+```yaml
+---
+prompt: |-
+  How do you say "{{seq.name}}" in {{ seq.language }}?
+sequence: ./greetings.yaml
+---
+```
+
+Writing `template:` and `sequence: [Hello, Goodbye]` in the frontmatter
+instead gives the same two steps.
+
+A referenced `kind: sequence` file is not a list: it still runs as a
+sequence document with its own values and events. See
+[Sequences → Reading a whole file](flow-control/sequences.md#reading-a-whole-file-list-sequence-document-or-data)
+for the three ways a file is read, and
+[How a list is normalized](flow-control/sequences.md#how-a-list-is-normalized)
+for the rules.
+
 ## Whole-Value Frontmatter Expansion Is Executable State
 
 A frontmatter value whose trimmed content is *exactly one* expansion form —
@@ -958,6 +1007,22 @@ prepare emit non-fatal did-you-mean warnings to stderr, suppressed by `--silent`
 String literals and code fences do not trigger the `ctx.*` diagnostic because it
 is parsed from the interpolation AST, not a raw text scan.
 
+A failure the document tolerates, such as a missing `::file` target under
+`ignore_invalid: true`, is a warning from `compose` and `inline-compose` that
+says where the failure is and how to fix it:
+
+```text
+warning: [transclusion] file not found in `::file`
+::file ./clip.md
+resolved to clip.md
+at doc.md:6:1
+hint: create clip.md, or correct the `::file` reference
+failure: no-match
+```
+
+`--dry-run` reports the same finding for `compose`, `inline-compose`, and
+`sequence`.
+
 A schema trigger skipped as invalid is reported the same way: one
 `warning: [schema_validation] ignoring invalid schema trigger <path>: <reason>`
 row per trigger, once per invocation even though loops, retries, and repeated
@@ -966,64 +1031,106 @@ schema checks discover it again, and also suppressed by `--silent`. See
 
 ## Provider Selection
 
-Provider selection behaves differently in **TTY** (interactive terminal) and **non-TTY** (piped or CI) modes. In both modes, explicit `--<provider>` flags always win unconditionally.
+Use `--provider claude` or its shorthand `--claude` to supply `agent` to a Markdown document. `--model sonnet` supplies `model` the same way. The document sees these values in `fm`, and `--set` or a positional setter for the same key produces an argument error.
 
-### TTY Mode
+```sh
+claudine compose review.md --claude --model sonnet
+claudine compose review.md agent=claude model=sonnet
+```
 
-When stdout is a terminal and no explicit `--<provider>` flag is given:
+Both commands give the document the same caller values. In a data sequence, the selection flags supply root fallbacks instead. See [Choosing a provider for each step](../cli/sequence.md#choosing-providers).
 
-1. **Interactive picker** — a `biscuit-tui` one-shot picker shows all installed providers. Frontmatter `agent` and the config's favorite agent (`preferred_agent`) only influence the **default index** and **row ordering**; they do not bypass the picker.
-
-The picker renders **inline**, directly below the cursor, sized to its rows (at most 8 terminal rows), like the schema choosers. It never switches to the alternate screen, so earlier output stays in scrollback. `Esc` keeps the initial selection; `Ctrl-C` cancels.
-
-The picker is the **last** question before launch. Caller file completion ([Provided Partial File References](#provided-partial-file-references)) runs first, and an input failure that is already decidable is reported before the picker opens. For example, `spec=nomatch` with no matching file prints `no existing file matched reference` and exits; the picker never renders.
-
-### Non-TTY Mode
-
-When stdout is not a terminal (e.g., CI, scripts), resolution follows a strict chain with no interactive fallback:
-
-1. **Explicit flag** (`--provider <slug>`, or the catalog-derived shorthand booleans `--claude`, `--codex`, `--gemini`, `--opencode`, `--qwen`, `--goose`, `--kimi`, `--kilo`, `--pi`, `--antigravity`) — highest priority
-2. **Singular frontmatter `agent`** — a single provider name in the effective (composed) frontmatter, fuzzy-matched against known providers
-3. **List-valued frontmatter `agent`** — an ordered list of provider names; the first installed provider in the list is chosen
-4. **Config favorite** — `preferred_agent` from `~/.claudine/config.yaml` (the older key `favorite_agent` is still read; set it with `claudine config set favorite-agent <slug>`)
-5. **Hard error** — if none of the above resolve, the command fails with a structured error
-
-The old "single installed" auto-selection shortcut has been removed. Even when only one provider is installed, non-TTY sessions still require an explicit signal (flag, frontmatter, or favorite).
+A single installed match in the effective `agent` value resolves automatically.
+When the value leaves a choice, an interactive terminal opens an inline picker.
+The configured `preferred_agent` seeds the picker. A headless invocation or
+`--silent` returns the diagnostic for the unresolved agent.
 
 ### Frontmatter `agent` and `model`
 
-Both `agent` and `model` frontmatter properties accept either a single string or an ordered list of strings:
+Both `agent` and `model` accept a single string or an ordered list:
 
 ```yaml
-agent: codex
 agent: [gemini, codex, claude]
-model: gpt-4o
-model: [gpt-4o, o3-mini]
+model: gemini-2.5-pro
 ```
 
-List-valued `agent` is treated as author preference order: the first installed provider wins. A frontmatter `model` is always forwarded to the provider: the provider is the authority on which ids it accepts, and Claudine's compiled model catalog is a drift signal, not a gate. A list-valued `model` resolves to the first entry the catalog recognizes, else to its first entry. When the resolved frontmatter model is outside the provider's expected offerings (for OpenCode that baseline is the `opencode/*` aggregator ids, so any provider configured in `opencode.jsonc`, such as `minimax/…` or `zai-coding-plan/…`, qualifies), composition prints one `warning: [model] …` naming the value and the provider, suppressed by `--silent`, and launches with the value unchanged. `--dry-run` resolves the same way without printing the warning.
+With an `agent` list, Claudine chooses the first installed provider. Claudine forwards a selected frontmatter `model` to the provider, which decides which IDs it accepts. A list-valued `model` resolves to the first nonempty entry the catalog recognizes, or the first nonempty entry if it recognizes none. When the resolved frontmatter model is outside the provider's expected offerings (for OpenCode that baseline is the `opencode/*` aggregator ids, so any provider configured in `opencode.jsonc`, such as `minimax/…` or `zai-coding-plan/…`, qualifies), composition prints one `warning: [model] …` naming the value and the provider, suppressed by `--silent`, and launches with the value unchanged. `--dry-run` resolves the same way without printing the warning.
 
 ### Model Resolution
 
-Model selection follows a single chain independent of TTY mode:
+Claudine checks these tiers for the selected provider, in order.
 
-1. **CLI `--model`**
-2. **Provider-specific env var** (`CODEX_MODEL`, `CLAUDE_MODEL`, `OPENCODE_MODEL`, etc.)
-3. **Generic `MODEL` env var**
-4. **Frontmatter `model`** (always forwarded; the catalog orders list hints and warns on an unrecognized value)
-5. **Provider default** (`None` — let the provider choose)
+| Tier | Inputs |
+| --- | --- |
+| 1 | Explicit caller model. `with.model` takes precedence over `model=…` and a Markdown `--model`. A CLI model keeps Tier 1 in every call it reaches, including called sequences, and outranks a runtime `set: {model: …}`. |
+| 2 | The selected provider's declared model environment variables, in [catalog order](./provider-metadata.md#what-we-capture). |
+| 3 | The generic `MODEL` environment variable. |
+| 4 | Effective authored or runtime `model`. Live caller state takes precedence over a child document's authored model. |
+| 5 | `default-values.model`, including `--model` on data sequences, then the schema default if still unset. A task's defaults come before its owning sequence's defaults. |
+| 6 | The provider's [configured default model](./default-models.md), read passively. |
+
+For example, with `CLAUDE_MODEL=sonnet`, `claudine sequence jobs.yaml
+--model opus` supplies a Tier 5 fallback, so Claude uses `sonnet`.
+`claudine sequence jobs.yaml model=opus` supplies Tier 1, so Claude
+uses `opus` unless the task sets its own `with.model`. A
+`with: {model: null}` clears the pinned model for that call and lets
+resolution start at the environment tiers.
+
+`ctx.model` holds the resolved name, or `default` when no source
+supplies one. Dry runs show the tier and source, including each task's
+prediction in the JSON `models` array. Launch logs preserve the
+selection and its source even when the provider supplies its own default.
+
+Claudine forwards Tiers 1–5 through the provider’s model flag when it
+has one. It decides
+whether to forward a Tier 6 model after the launch's overlay has been
+materialized. It forwards Tier 6 when the provider requires a model in
+non-interactive mode or the overlay redirects the provider away from its
+native configuration. For example, a Codex composition with MCP can
+require forwarding even without `--repo`. An explicit provider model
+argument after `--` owns the native value, suppresses duplicate argv,
+and is identified in the redacted forwarding notice. Claudine exports
+generic child `MODEL` only for a forwarded model and uses the value
+forwarded to the provider. The display label `default` stays in
+`ctx.model` and the report.
 
 ### Providers That Require a Model in Non-Interactive Mode
 
-A provider whose catalog sets `model_required_in_non_tty` (OpenCode today) cannot launch non-interactively without a model. When nothing in the chain above resolves one, the shared prep stage (`exec_prep::resolve_model_and_validate`, the same function for every provider and for the direct wrapper) looks for one on the provider's behalf through two data sources: the catalog's `model_env_vars` (`OPENCODE_MODEL`), applied exactly like an explicit `--model`, then the provider's own configured default through the `WrapperProfile::configured_default_model` hook. For OpenCode that is the `model` key of `opencode.jsonc` / `opencode.json` (then the legacy `config.json`) under `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`, parsed JSONC-tolerant. A discovered default is delivered exactly like an explicit `--model` — pushed on argv and exported as `MODEL` — and reported in the preflight preamble: Claudine reads the file in its own environment but launches the child in a rewritten one, so a provider left to rediscover its default can run a model Claudine did not report. Only when neither names a model does Claudine fail before launch:
+OpenCode requires a model for non-interactive launches. Claudine also checks
+OpenCode's local configuration through `get_default_model`, for example the `model` key
+in `~/.config/opencode/opencode.jsonc`. A malformed candidate produces
+`config.provider_default_unreadable` once per source while lookup continues.
+When the lookup and the other sources yield no model, including a native
+option such as `-- --model=opencode/model`, the run reports
+`composition.model_required`.
 
+Its block (`OpenCode needs a model`) keeps those methods and, when the
+document's `agent` chose the provider, names that key at its line and
+column; its last line is the fix the dry run's row gives too:
+
+```text
+⤫ CompositionError: OpenCode needs a model
+┃ …
+┃ provider: from `agent` at plan.md:2:1
+┃
+┃ pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to the prompt's
+┃ frontmatter
 ```
-No model specified! OpenCode requires a model in non-interactive mode.
-```
+
+The refusal's code is `composition.model_required`, with the provider's
+display name in `err.detail.provider`. A sequence task that meets it fails
+with the same code, so a `failure` handler can react to it; see
+[Sequences — a task that cannot launch](flow-control/sequences.md#a-task-that-cannot-launch).
 
 ### Shorthand Flags
 
-The shorthand booleans and the `--provider` value both accept fuzzy input (`cl` → `claude`, `gem` → `gemini`, `oc` → `opencode`). The [argv normalizer](argv-normalization.md) rewrites every shorthand into a canonical `--provider <slug>` pair before clap runs, so runtime provider selection only ever reads the single `--provider` field.
+The [argv normalizer](./argv-normalization.md) turns shorthand such as
+`--cl` into `--provider claude`. On `compose` and `inline-compose`,
+provider and model flags supply `fm.agent` and `fm.model` as caller
+values. A Markdown sequence uses the same rule. A data sequence puts
+the flags in its root `default-values`. Combining a selection flag
+and a setter for the same key (including a null setter) reports
+`usage.invalid_argument` and exits 2.
 
 ### Provider auto-approval with `yolo`
 
@@ -1056,12 +1163,61 @@ Session interactivity is resolved from (highest to lowest precedence):
 
 1. `--no-interactive` CLI flag
 2. `-i` / `--interactive` CLI flag
-3. `interactive` frontmatter property (`true` / `false`)
+3. `interactive` as the document composes it: a caller's `interactive=`
+   setter (or `--set`), else a sequence task's `with: interactive`, else the
+   document's own `interactive` frontmatter property (`true` / `false`)
 4. Default: non-interactive
 
-`--interactive` and `--no-interactive` are mutually exclusive; clap rejects `-i --no-interactive` at parse time. The `interactive` frontmatter property is honored by `compose` and `inline-compose`; `claudine sequence` rejects `interactive: true` because a sequence is serial automation and must be driven by the explicit `--interactive` override when needed.
+For example, `claudine compose plan.md interactive=true` runs an interactive
+session even though `plan.md` says nothing about it, and
+`claudine compose plan.md --no-interactive` runs a non-interactive one even
+when `plan.md` says `interactive: true`.
 
-> **Note:** `inline-compose -i` is provider-gated. Claudine allows it only when the selected provider can recover the final assistant message for the inline rewrite path. When interactive mode is triggered by frontmatter `interactive: true`, the diagnostic names `frontmatter` as the source so the remediation is clear.
+`--interactive` and `--no-interactive` are mutually exclusive; clap rejects `-i --no-interactive` at parse time. The `interactive` frontmatter property is honored by `compose`, `inline-compose`, and the documents a sequence's `prompt:` tasks run; `claudine sequence` rejects `interactive: true` in the sequence document itself, under every flag, because a sequence is serial automation: remove the key, then choose the session mode per run with `--interactive`/`--no-interactive` or per task.
+
+An interactive session cannot launch in two cases. Each is refused before the
+provider starts, with its own code, and a [dry run](#dry-run) reports the
+same refusal as an error:
+
+| Code | When | Example |
+| --- | --- | --- |
+| `composition.inline_interactive_unsupported` | an inline composition (`inline-compose`, or a sequence task whose document has a `prompt:`) runs interactively on a provider that cannot capture the final assistant message the new body is written from (every provider but Codex today) | `inline-compose` of a document with `agent: goose` and `interactive: true` |
+| `composition.interactive_timeout_conflict` | the session is interactive and a wall-clock or step-silence timeout was asked for, by `--timeout`/`--step-timeout`, by the frontmatter's `timeout`/`step_timeout`, or by `CLAUDINE_TIMEOUT`/`CLAUDINE_STEP_TIMEOUT`; the built-in step-silence default never conflicts | `interactive: true` with `timeout: 5m` |
+
+The message names where the interactive mode came from (`from frontmatter`
+for the document, a setter, or `with:`; `from --interactive` for the flag),
+and `detail.source` carries the same word. The refusal's block also says who
+supplied each setting it names: the document's key at its line and column,
+the caller (the flag, an `interactive=` setter, a timeout's environment
+variable), the sequence that runs the task (its `with:`), a lifecycle `set`
+earlier in the run, or the `proxy` or `retry` action whose `with:` reached
+the document. Its last line is the one fix the
+dry run's row gives too:
+
+```text
+⤫ CompositionError: interactive session given a timeout
+┃
+┃ interactive mode (from frontmatter) cannot be used with --timeout
+┃
+┃ interactive: from `interactive` at plan.md:3:1
+┃ timeout: from `timeout` at plan.md:4:1
+┃
+┃ drop the timeout, or run it non-interactively (`--no-interactive`, or
+┃ `interactive: false`)
+```
+
+A sequence's `failure` handler tells the two refusals apart by code:
+
+```yaml
+failure:
+  - when: "err.code == 'composition.interactive_timeout_conflict'"
+    then:
+      - say: "the review step cannot run interactively with a timeout"
+```
+
+`-i` written beside `--timeout` or `--step-timeout` on the command line is a
+usage error instead: clap rejects it at parse time with exit `2` and its
+usage message, in a dry run too.
 
 ### The `--exclude` Flag
 
@@ -1080,6 +1236,23 @@ claudine compose release.md --dry-run > body.md   # keep only the preview
 claudine sequence plan.md --dry-run --json        # one JSON report for a script
 ```
 
+Use the diagnostic's source to find the input to edit. For `inline-compose`,
+an authored `prompt: null` or `prompt: [review]` needs a string such as
+`prompt: Review this draft.`. If the document omits the property, you can
+supply it with `prompt='Review this draft.'` on the command line. When a
+valid string composes to nothing, edit the value named by the error. For
+example, add unconditional text to `prompt:`, a caller's `prompt=` setter,
+or a sequence task's `with.prompt`. The report labels excluded block lines
+relative to the inline prompt. For `compose`, edit the Markdown body.
+When both `prompt:` and `sequence:` have non-null values, the document runs
+with `claudine sequence`. An inline-compose dry run reports this as
+`composition.inline_sequence_mismatch` and points to `sequence:`.
+
+The report keeps a row for each failed inclusion. For example, two
+`::file ./child.md` directives produce two rows for a missing reference in
+that child. Each row points to the reference in the child, and its trail
+identifies the parent inclusion when the source is known.
+
 ### What it does not do
 
 A dry run is passive. Even with `--yolo` it:
@@ -1089,12 +1262,35 @@ A dry run is passive. Even with `--yolo` it:
 - fires no lifecycle event, follows no `proxy`, and runs no `prep` target or
   loop pass; a file the document's own `initialize` creates
   (`ensure_file: [gen/notes.md, "…"]`, a `{{ … }}` target resolved from
-  the document's values) and that does not exist yet, or appends to, is
-  read as known only at launch: an inclusion, `$schema`, `load_data`,
+  the document's values) and that does not exist yet, or whose contents
+  it changes (an append or a frontmatter rewrite), is read as known only
+  at launch: an inclusion, `$schema`, `load_data`,
   `file_exists`, `find_files`, or another reader whose verdict the write
   changes is a not-checked row, not a missing file or a verdict on its
-  current bytes
+  current bytes. A known write can also add a section to the document
+  itself. For example, `set_frontmatter: [./release.md, epilogue, ./notes.md]`
+  in `release.md`'s `initialize` leaves that epilogue unchecked even when
+  the author has yet to declare it
   (see [Files the root's `initialize` creates](flow-control/sequences.md#files-the-roots-initialize-creates));
+- does not know what the document's own `initialize` will `set`. A document
+  with a `loop:` composes every pass, the first included, with those values
+  over its own and over a `key=value` setter, so each check that reads an
+  assigned key (an interpolation, a `::block` condition, a section, an
+  inclusion, or its schema) is a not-checked row. With the document below,
+  the real run composes `./new.md`, so the dry run reports no missing
+  `./old.md`. Without `loop:`, the `set` does not reach the composition and
+  the dry run judges `./old.md`:
+
+  ```markdown
+  ---
+  initialize:
+    - set: { part: ./new.md }
+  part: ./old.md
+  loop:
+    while: "false"
+  ---
+  ::file {{ part }}
+  ```
 - launches no provider and asks no question (no agent picker, no
   missing-input prompt, no provider review screen);
 - writes nothing: no configuration file is created or migrated, no cache or
@@ -1105,7 +1301,9 @@ A dry run is passive. Even with `--yolo` it:
 
 Expressions and the functions that only read (`file_exists`, `::block
 when=`, `::map`, `::filter`) evaluate as in a real run, and local files are
-read. A remote read (`::file`, `::code`, `load_data`, a `$schema` slot) is
+read. Since nothing is launched, the preview renders `current.claudine_pid`
+as the dry run's own process ID and `current.agent_pid` as `null`, as a real
+run's composed body does. A remote read (`::file`, `::code`, `load_data`, a `$schema` slot) is
 fetched when the configured `network` permission allows its host, and
 stored in no cache; under `network: deny` it is the same refusal a real run
 reports; under `network: ask` no request is sent and the read is a
@@ -1130,9 +1328,40 @@ release.md
 ### What it checks
 
 Each prompt is prepared exactly as the real command prepares it: references,
-`$schema` and missing inputs, removed or misspelled keys, the provider, and
-a model the provider requires. The provider is chosen by the same rules a
-real run uses, and its finding lists each source it read, in order:
+`$schema` and missing inputs, removed or misspelled keys, the provider, a
+model the provider requires, and the refusals of an interactive session
+(see [the `--interactive` flags](#the---interactive-and---no-interactive-flags)).
+The session is interactive or not by the same flags, setters, `with:`
+values, and prepared frontmatter the real run reads (after interpolation and
+schema defaults), so `claudine compose plan.md interactive=true --dry-run`
+does not ask OpenCode for a model, a `$schema` default of
+`interactive: true` does not either, and `inline-compose` of an
+`interactive: true` Goose document is an error. The timeouts are judged on
+their prepared values too: `timeout: "{{ duration }}"` in an interactive
+session is the same conflict as `timeout: 5m`, and an invalid duration is
+refused at its field (see
+[Timeouts → What is refused before launch](timeouts.md#what-is-refused-before-launch)).
+Every other setting Claudine reads from the prepared document is judged the
+same way, by the schema check the run makes before it starts the provider:
+`mode: true`, or `choice: true` with `mode: "{{ choice }}"`, is
+`composition.schema_validation` at `mode`, as are `exit_expressions: 5`, a
+`description` list, and a lifecycle action's argument of the wrong type
+(`length: [true]`); an `exit_expressions` rule the runaway guards cannot use
+is `config.invalid` (see
+[Timeouts → Configuration surface](timeouts.md#configuration-surface)).
+A failed prompt preview still reports launch settings the early schema can
+judge. For example, `mode: true` beside a body containing `{{ 3 / 0 }}` produces
+a schema finding at `mode` and an expression finding in the body. A known
+schema default also still applies. An OpenCode prompt with
+`interactive: boolean(default(true))` in its `$schema` keeps its interactive
+session mode when the body fails to preview. A setting that still depends on
+rendering leaves the checks that use it marked `not checked`.
+When the document's own `initialize` rewrites `interactive`, a timeout, or
+any of these settings, the checks that read it are `not checked` (for
+example ``not checked: launch control `mode` ``), except that a timeout a flag
+or `CLAUDINE_TIMEOUT`/`CLAUDINE_STEP_TIMEOUT` requests still conflicts with
+an interactive session. The provider is chosen by the same rules a real run uses,
+and its finding lists each source it read, in order:
 
 ```text
 release.md
@@ -1142,6 +1371,14 @@ release.md
       hint: add `agent: <provider>` to release.md, or run with `--provider
             <provider>`
 ```
+
+The chosen provider is also what the document composes with, as in a
+real run: `env.AGENT`, `env.MODEL`, `ctx.agent`, and `ctx.model` name it,
+and `env.YOLO` is `--yolo` or the document's `yolo:`. A Goose document
+whose body sits under `::block when="env.AGENT == 'goose'"` is previewed;
+under `ctx.agent == 'claude'` it is an empty prompt in both runs. When no
+provider is chosen before launch (the picker asks), what reads them is
+`not checked`.
 
 Before it composes, a real run walks the document to approve its
 commands, and the dry run makes the same walk. That walk refuses a
@@ -1161,6 +1398,14 @@ topic: "{{ has_alias('zz') }}"
 A run the walk stops never composes, so the preview's composition warnings
 are not reported beside that error.
 
+An empty prompt reports which block conditions were false when they explain
+the entire empty result. When composition yields no text and the cause is
+broader, add text to the Markdown body, `prologue:`, or `epilogue:`.
+For example, if a prologue contains only an interpolation that yields nothing,
+add an unconditional line to the body or write text in the prologue.
+In inline composition, write prompt text in the value that supplied the
+prompt, such as `prompt: "Review this draft."`.
+
 On a terminal, a choice a real run would ask for (no provider, several
 listed providers installed, a missing input it can prompt for) is a warning;
 without a terminal it is an error, since the real run fails there.
@@ -1171,8 +1416,10 @@ document, never repeated per task: a configuration file that does not load
 (`network: aswk` is an error even for a prompt that reads nothing remote,
 and a remote read it refuses names that setting as its related location), a
 schema trigger that fails to load, the repository's retired inline
-guardrails, and a launch directory whose repository or folder cannot be
-read. An absent or `null` setting takes its default and is no finding. The
+guardrails, a launch directory whose repository or folder cannot be
+read, and a `--timeout`, `--step-timeout`, or `--stall-timeout` value that
+is not a duration (`--timeout abc`), which a real run refuses before it
+starts. An absent or `null` setting takes its default and is no finding. The
 check goes on with the defaults after a Claudine configuration error. See
 [`claudine sequence` — Dry run](../cli/sequence.md#dry-run) for each case.
 
@@ -1192,14 +1439,11 @@ each kind of task.
   stderr. Each diagnostic carries its `code`, `severity`, `message`, and
   `source` location, so a script can tell findings apart without reading
   message text.
-- The exit status is `2` when any finding is an error or a warning, else
-  `0`. A dry run never exits `1`: every failure it meets, even a document
-  that cannot be read, is a finding in the report rather than the standard
-  error block.
+- The exit status is `2` for errors, `1` for warnings alone, and `0` for a clean or informational report. Each failure appears in the report as a finding.
 - A refused command line, such as `--json` without `--dry-run`, also exits
   `2`, with its usage message on stderr and no report or JSON.
 
-`--quiet`, `--silent`, and `--perf` do not change a dry run.
+`--silent` grades unresolved provider choices as errors even on a terminal, as a silent run would fail there.
 
 `--dry-run-shell` was removed; it is a usage error with or without
 `--dry-run`:
@@ -1258,6 +1502,11 @@ The rules:
   A file inside an object the caller supplied is the exception: the launch leaves
   it to composition, which reads it from the launch directory and fails the run
   if it is missing there.
+- **A caller's `$schema` replaces the authored one.** With
+  `--set '{"$schema": {"topic": "string"}}'`, the launch, the dry run, and
+  composition judge the document by the caller's declaration, as `md compose`
+  does, and the authored one is never loaded, so one that cannot be prepared
+  does not fail the run.
 - **The authored `$schema` applies last and takes ownership.** Redeclaring a
   property in `$schema` replaces the trigger's declaration, so the authored
   type and cleanup rules apply instead. This can weaken Claudine's type; the
@@ -1328,6 +1577,11 @@ authored it**.
 | a `proxy.with:` or `prep.with:` | the document whose lifecycle holds the directive, not the target |
 | a `retry.with:` | the retried document itself |
 | the document's own frontmatter | the document |
+
+Opening a repository through a symbolic link preserves that rule. If
+`workspace/root.yaml` calls `tasks/review.yaml`, `with: {notes: ./notes.md}`
+in `tasks/review.yaml` resolves beside `review.yaml` even when `workspace`
+is a link to the checkout.
 
 Each explicit caller setter retains an immutable, per-property record
 containing the raw value and the file-resolution context captured at launch.
@@ -1432,6 +1686,29 @@ $schema:
 
 Remote `http://` / `https://` schema references remain unsupported.
 
+### Supplied values are never located in the document
+
+A setter (`count=abc`), a sequence task's `with:`, a `proxy.with:` or
+`retry.with:`, or a lifecycle `set` replaces the value the document writes. A failure about that
+value names who supplied it, never the line it replaced: a dry-run row gives
+the file alone (or the task's `with:` value where it is written), and the
+live error block shows no excerpt of the document's line.
+
+```text
+$ claudine compose review.md count=abc --dry-run --json
+"code": "dm.schema.type_mismatch",
+"message": "\"abc\" is not of type \"number\" (the value came from the command-line setter `count=abc`)",
+"source": { "file": "/work/review.md", "line": null, "column": null, "inserted": false }
+```
+
+The supplier is the one that won the key: after
+`failure: [{ retry: { with: { count: abc } } }]` the retried attempt's error
+says "the value came from the `retry` action's `with.count`", and after a
+lifecycle `set` it says "a lifecycle `set` earlier in the run".
+
+Without the setter, a wrong value that `review.md` writes is reported at its
+line and column.
+
 ### Required vs Optional
 
 For each property declared in `$schema`, claudine routes the validation outcome through three categories. A [Claudine control](#claudines-trigger-schemas-in-the-launch-verdict) follows the **Required** column for a present-but-invalid value whatever its declaration says, and so does a property the authored `$schema` does not declare (a root union declares none):
@@ -1450,6 +1727,10 @@ warning naming the value and why it failed:
 warning: dropped optional schema property `topic` (from frontmatter, at pre-validation): "missing" is not one of "a"
 ```
 
+When a setter or a task's `with:` supplied the invalid value, only that value
+is reported (`from override`), without a document line; the value the document
+writes for the same property is not blamed.
+
 It applies only to an optional, non-eager property of the authored `$schema`;
 an invalid Claudine control fails the launch instead. It also depends on the
 route that composes the document:
@@ -1462,8 +1743,8 @@ route that composes the document:
 
 A `--dry-run` grades the value the way its route does: a value the run would
 drop is a `composition.optional_dropped` warning row with the same message
-(and, like every warning, exits 2), and one the run would refuse is the
-schema's error row.
+(exit 1 when no error is present). A value the run would refuse appears as
+the schema's error row.
 
 An invalid **required** value stops the run before anything is dropped, so
 its error lists that value alone. A dry run shows the same error and, beside
@@ -1734,6 +2015,13 @@ Plain `ctx.*` in a composed document describes the caller's **launch context** �
 - **Target identity is layered, not captured.** `ctx.agent`, `ctx.model`, `env.AGENT`, and `env.MODEL` reflect the resolved target's environment overrides applied on top of the document's captured environment, preserving target-identity precedence on every route.
 - **The source context stays source-relative.** The active document's `SourceContext` (its authoring base, repository identity, and `FileResolutionContext`) remains authoritative for document-authored file references, transclusion, `$schema` discovery, and provenance. Source-relative resolution is unchanged by this contract.
 - **`current.*` is the lazy root.** It is a Darkmatter reserved root, not a fallback for a missing prepared `ctx.*`: `current.<key>` observes a fact through the invocation's refresh capability once per lifecycle event — every read in one event's stack sees the same value, and the next event observes afresh. A key the invocation cannot observe renders `null` with a `PartialRuntimeCapture` diagnostic — never an ambient probe. Lazy is bounded by the request: Repository metadata and topology (`repo`, `repo_root`, `packages`, `area`, and the rest of the repository keys) are fixed by the request's repository observation, so `current.repo` always reads what `ctx.repo` does; only mutable Git and filesystem facts (`branch`, `recent_commits`, `dirty_files`) refresh. `current_env` is an ordinary frontmatter property, not a root. See [Context Variables — Binding time](state-management/context-variables.md#binding-time-eager-ctx-lazy-current).
+- **The body is composed before the provider starts.** A composed body or frontmatter value can read Claudine's two process-ID members of `current`, but only one has a value yet: `current.claudine_pid` is the Claudine process, and `current.agent_pid` is always `null` (rendered as empty text), because composition happens before launch. Once the provider has started, its ID is readable from `success`, `failure`, `cancelled`, `finalize`, and the loop gate (a `failure` after a spawn that failed still reads `null`); see [Context Variables — Process IDs in `current`](state-management/context-variables.md#process-ids-in-current).
+
+  ```md
+  Wrapper {{ current.claudine_pid }}; agent started: {{ current.agent_pid != null }}
+  ```
+
+  composes as `Wrapper 81234; agent started: false`.
 
 In sequences, the graph phase runs before per-task target selection, so graph-resolved shell bytes cannot legally reference target identity: a command referencing `ctx.agent`, `ctx.model`, `env.AGENT`, or `env.MODEL` fails graph preflight with a typed target-identity rejection directing the author to the task that owns the target. Static bracket access such as `ctx["agent"]` is canonicalized to the same identity path. A computed index rooted at `ctx` or `env` also fails closed because its dynamic key could select a target-dependent leaf; computed indexes under other namespaces are unaffected. Per-task and just-in-time audits — where the selected target's environment is available — continue to expand those roots. The capture-owner drift guard in `cli/tests/l1/composition_seams.rs` rejects any new direct prepared-context capture outside the invocation owner and its allowlisted compatibility sites.
 
@@ -1995,7 +2283,7 @@ failure:
 
 **Launch identity is rebuilt at the fresh-read boundary, not snapshotted at adoption.** Every retry/resume re-materializes the active document from disk and recomputes the whole launch bundle against *that* read — provider, the profile and binary it selects, the resume protocol that profile supports, model, interactivity, the permission mode `--yolo` actually achieves for that pair, the structured-output shape it implies, the MCP tag set lexed from the refreshed body, the provider argv, and the environment overlay (`harness_orch/loop_control/target_launch.rs::rebuild_launch_identity`, called at every fresh-read boundary). An attempt therefore launches with the identity the document it is about to run resolves to now, not with an adoption-time snapshot.
 
-A document with no `agent:` can keep the planned provider. A model chosen by the document's own `model:` is read again: removing that property before retry removes its old choice from the next prompt, provider arguments, and child environment, for a sequence task as well as a direct invocation. An explicit `--model` or captured model environment still wins, and a genuine inherited or review-selected fallback remains eligible while the provider stays compatible. The model value Claudine injected into the previous attempt's environment is not a new caller choice.
+A document with no `agent:` can keep the planned provider. One whose `agent:` names only unknown providers (`retry: { with: { agent: nosuch } }`) is refused before it launches, as at a first launch. A model chosen by the document's own `model:` is read again: removing that property before retry removes its old choice from the next prompt, provider arguments, and child environment, for a sequence task as well as a direct invocation. An explicit `--model` or captured model environment still wins, and a genuine inherited or review-selected fallback remains eligible while the provider stays compatible. The model value Claudine injected into the previous attempt's environment is not a new caller choice.
 
 **One rebuild per attempt, and it *is* the launch.** The rebuilt bundle is both what the child is spawned with and what the compatibility key below is computed from, so the key can never describe a plan the child did not receive. Argv and MCP injection come from `wrap/launch_plan.rs::build_launch_plan`, a re-entrant, side-effect-free builder the invocation feeds once with the results of every effect it performed (temp files, the provider overlay plan, MCP tag ambiguity resolutions — which is why a retry never re-prompts for an ambiguous tag). A rebuild whose facets match the invocation's gets that recorded plan back verbatim, so an unchanged document is byte-identical to the invocation by construction. System-prompt *delivery* is re-applied per provider and so moves with the provider; its *content* is composed once at invocation.
 
@@ -2247,7 +2535,7 @@ The following interfaces have been removed and replaced by the two canonical com
 
 ## Sequence Composition
 
-Sequences use one unified step/task model. A task declares exactly one executable: a prompt file reference, shell command, side effect, group, nested sequence, or task file reference. A step with no executable composes the source document body.
+Sequences use one unified step/task model. A task can declare a prompt file reference, shell command, side effect, group, nested sequence, or task file reference. A top-level step with no executable composes the invocation's prompt, including any authored sections, even when a separate file supplies its row. A nested step with no executable composes its enclosing sequence document.
 
 Execution has two phases:
 

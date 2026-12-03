@@ -149,11 +149,16 @@ pub enum DataError {
         /// For CSV and TSV, the table the rows were built from and how: a
         /// pointer `/i/<column>` (object rows) or `/i/<n>` (list rows) names
         /// [`TabularSource::row`] `i`, whose fields carry their raw source
-        /// offsets. `None` for every other format.
-        table: Option<TabularSource>,
+        /// offsets. `None` for every other format. Boxed to keep the variant
+        /// within the error-size budget on Windows.
+        table: Option<Box<TabularSource>>,
         /// Whether the parsed root was a scalar wrapped in a one-element
         /// array: a pointer under `/0` then names the document's root.
         wrapped: bool,
+        /// For a rendered list, the rows the contract judged and where each
+        /// of their values was authored: a pointer `/i/...` names the
+        /// rendered row `i`, placed through its origins in the list source.
+        list: Option<Arc<crate::markdown::lists::RenderedList>>,
     },
 
     /// An option of the options object cannot apply to this call. It names no

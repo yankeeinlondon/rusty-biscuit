@@ -901,6 +901,7 @@ fn write_full_launch_recorder_with_exit(
             "#!/bin/sh\ncase \"$1\" in --version|-V|-v|version|models) exit 0;; app-server) exit 2;; esac\n\
              if [ ! -t 0 ]; then cat > /dev/null 2>&1; fi\n\
              printf 'begin-attempt=%s\\n' \"$(basename \"$0\")\" >> {log}\n\
+             printf 'process-id=%s\\n' \"$$\" >> {log}\n\
              for a in \"$@\"; do printf 'argv=%s\\n' \"$a\" >> {log}; done\n\
              env | sed 's/^/env=/' >> {log}\n\
              printf 'end-attempt\\n' >> {log}\n\
@@ -913,6 +914,9 @@ fn write_full_launch_recorder_with_exit(
 /// One provider process as [`write_full_launch_recorder`] observed it.
 struct RecordedAttempt {
     binary: String,
+    /// The recorder's own process ID: the child Claudine spawned, since the
+    /// script is the program it executed.
+    process_id: String,
     argv: Vec<String>,
     env: Vec<(String, String)>,
 }
@@ -937,6 +941,7 @@ fn recorded_attempts(staged: &Staged) -> Vec<RecordedAttempt> {
         if let Some(binary) = line.strip_prefix("begin-attempt=") {
             attempts.push(RecordedAttempt {
                 binary: binary.to_string(),
+                process_id: String::new(),
                 argv: Vec::new(),
                 env: Vec::new(),
             });
@@ -945,7 +950,9 @@ fn recorded_attempts(staged: &Staged) -> Vec<RecordedAttempt> {
         let Some(current) = attempts.last_mut() else {
             continue;
         };
-        if let Some(arg) = line.strip_prefix("argv=") {
+        if let Some(pid) = line.strip_prefix("process-id=") {
+            current.process_id = pid.to_string();
+        } else if let Some(arg) = line.strip_prefix("argv=") {
             current.argv.push(arg.to_string());
         } else if let Some(entry) = line.strip_prefix("env=")
             && let Some((key, value)) = entry.split_once('=')
@@ -1788,6 +1795,7 @@ fn level2_lifecycle_retry_launches_the_refreshed_mode_and_permission() {
     let doc = r#"---
 title: retry flips session mode
 agent: opencode
+model: opencode/deepseek-v4-flash-free
 failure:
   - {append_line: ["events.log", "failure"]}
   - {set_frontmatter: ["doc.md", "interactive", true]}
@@ -1798,38 +1806,31 @@ finalize:
 Body
 "#;
     let staged = stage_launch_recording(doc);
-    write_launch_recorder(&staged.bin_dir, "opencode", &staged.events_log, 1);
+    write_full_launch_recorder(&staged.bin_dir, "opencode", &staged.events_log, 1);
 
     let pane = run_compose_await_exit_with_args(&staged, "--yolo");
 
-    let flags: Vec<String> = event_lines(&staged)
-        .into_iter()
-        .filter_map(|line| line.strip_prefix("flags=").map(str::to_string))
-        .collect();
-    let yolo: Vec<String> = event_lines(&staged)
-        .into_iter()
-        .filter_map(|line| line.strip_prefix("env-yolo=").map(str::to_string))
-        .collect();
-
+    let attempts = recorded_attempts(&staged);
     assert_eq!(
-        flags.len(),
+        attempts.len(),
         2,
         "fixture check: both the original and the retried attempt must have \
-         launched; got {flags:?}; pane:\n{pane}"
+         launched; pane:\n{pane}"
+    );
+    let structured = |attempt: &RecordedAttempt| attempt.has_flag("--print-logs") || attempt.has_flag("--log-level");
+    assert!(
+        structured(&attempts[0]),
+        "fixture check: the non-interactive opening attempt carries OpenCode's \
+         structured-stream flags; pane:\n{pane}"
     );
     assert!(
-        flags[0].contains("--print-logs") || flags[0].contains("--log-level"),
-        "fixture check: the non-interactive opening attempt carries OpenCode's \
-         structured-stream flags; got {flags:?}; pane:\n{pane}"
+        !structured(&attempts[1]),
+        "the interactive retry drops the structured-stream flags; pane:\n{pane}"
     );
-    assert_ne!(
-        flags[0], flags[1],
-        "the retried attempt's argv must be rebuilt for the refreshed session \
-         mode, not replayed from the invocation; got {flags:?}; pane:\n{pane}"
-    );
+    let yolo: Vec<_> = attempts.iter().map(|attempt| attempt.env_value("YOLO")).collect();
     assert_eq!(
         yolo,
-        vec!["true".to_string(), "false".to_string()],
+        [Some("true"), Some("false")],
         "OpenCode's bypass is non-interactive only, so the refreshed interactive \
          attempt must launch with the permission mode it actually achieved; \
          got {yolo:?}; pane:\n{pane}"
@@ -1839,15 +1840,39 @@ Body
 /// A document that flips its own `interactive:` in the `failure` stack and
 /// retries once, with the provider held still so the session mode is the only
 /// facet that moves. `opening` is spliced into the frontmatter when the row
-/// needs an interactive opening attempt.
+/// needs an interactive opening attempt. Its `failure`, `success`, and
+/// `finalize` record the child each read (`agent-pid=<event> <id>`).
 fn interactivity_retry_doc(opening: &str, refreshed: bool) -> String {
     format!(
         "---\ntitle: retry flips session mode\nagent: goose\n{opening}\
          failure:\n  \
+         - {{append_line: [\"events.log\", \"agent-pid=failure {{{{ current.agent_pid }}}}\"]}}\n  \
          - {{set_frontmatter: [\"doc.md\", \"interactive\", {refreshed}]}}\n  \
-         - {{retry: 1}}\nfinalize:\n  \
+         - {{retry: 1}}\nsuccess:\n  \
+         - {{append_line: [\"events.log\", \"agent-pid=success {{{{ current.agent_pid }}}}\"]}}\nfinalize:\n  \
+         - {{append_line: [\"events.log\", \"agent-pid=finalize {{{{ current.agent_pid }}}}\"]}}\n  \
          - {{append_line: [\"events.log\", \"finalize\"]}}\n---\nBody\n"
     )
+}
+
+/// Each attempt's events read the child that attempt launched, as the child
+/// recorded itself: the opening attempt's `failure` reads the first child,
+/// and the retried attempt's `success` and `finalize` the second. One of the
+/// two attempts runs interactive, on the pane's terminal, so this compares the
+/// inherited-output launch with its lifecycle readers.
+fn assert_each_attempt_reads_its_own_child(staged: &Staged, attempts: &[RecordedAttempt], pane: &str) {
+    assert_eq!(attempts.len(), 2, "the row needs an opening attempt and one retry; pane:\n{pane}");
+    let (first, second) = (&attempts[0].process_id, &attempts[1].process_id);
+    assert!(!first.is_empty() && !second.is_empty() && first != second, "{first:?} {second:?}; pane:\n{pane}");
+    let reads: Vec<String> = event_lines(staged)
+        .into_iter()
+        .filter_map(|line| line.strip_prefix("agent-pid=").map(str::to_string))
+        .collect();
+    assert_eq!(
+        reads,
+        [format!("failure {first}"), format!("success {second}"), format!("finalize {second}")],
+        "pane:\n{pane}"
+    );
 }
 
 /// Both interactivity markers as the two recorded child processes actually
@@ -1919,12 +1944,9 @@ fn level2_lifecycle_retry_refreshes_interactivity_markers_into_interactive() {
 
     let pane = run_provider_with_flags(&staged, "", "", "finalize");
 
-    assert_interactivity_markers(
-        &recorded_attempts(&staged),
-        ("false", "0"),
-        ("true", "1"),
-        &pane,
-    );
+    let attempts = recorded_attempts(&staged);
+    assert_interactivity_markers(&attempts, ("false", "0"), ("true", "1"), &pane);
+    assert_each_attempt_reads_its_own_child(&staged, &attempts, &pane);
 }
 
 /// **Review-10 finding 2, the reverse direction.** An invocation that opened
@@ -1940,12 +1962,9 @@ fn level2_lifecycle_retry_refreshes_interactivity_markers_into_non_interactive()
 
     let pane = run_provider_with_flags(&staged, "", "", "finalize");
 
-    assert_interactivity_markers(
-        &recorded_attempts(&staged),
-        ("true", "1"),
-        ("false", "0"),
-        &pane,
-    );
+    let attempts = recorded_attempts(&staged);
+    assert_interactivity_markers(&attempts, ("true", "1"), ("false", "0"), &pane);
+    assert_each_attempt_reads_its_own_child(&staged, &attempts, &pane);
 }
 
 // ── review-9 finding 1: the retried attempt's execution adapters ─────────────
@@ -2930,9 +2949,11 @@ fn assert_resume_refused(staged: &Staged, pane: &str, expected_facets: &[&str]) 
         flat.contains("resume incompatible after refresh"),
         "the refusal must surface the typed diagnostic header; pane:\n{pane}"
     );
+    let unwrapped = flat.split_whitespace().collect::<String>();
     for facet in expected_facets {
+        let code_span = format!("`{facet}`").split_whitespace().collect::<String>();
         assert!(
-            flat.contains(&format!("`{facet}`")),
+            unwrapped.contains(&code_span),
             "the diagnostic must name the changed facet `{facet}`; pane:\n{pane}"
         );
     }
@@ -6280,21 +6301,13 @@ fn level2_lifecycle_equivalence_stdout_stderr_routing_matches_direct_run() {
 fn level2_lifecycle_proxy_inside_sequence_step_is_contained() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
-    let sequence_doc = "---\n\
-         title: sequence with a proxy step\n\
-         sequence:\n  \
-         - {name: alpha, prompt: '@router.md'}\n  \
-         - {name: beta, prompt: '@router.md'}\n\
-         ---\n\
-         sequence body {{ seq }}\n";
     let target_doc = "---\n\
          title: sequence proxy target\n\
          success:\n  \
          - {append_line: ['events.log', 'target-ran']}\n\
          ---\n\
          sequence proxy target body\n";
-    let staged = stage_proxy_pair(sequence_doc, target_doc, true);
-    fs::write(staged.workspace.path().join("router.md"), SEQUENCE_STEP_ROUTER).unwrap();
+    let staged = stage_sequence_proxy_pair(target_doc);
 
     // Two steps, each proxying to the target once: 2 `target-ran` markers.
     let pane = run_sequence_until_target_runs(&staged, 2);
@@ -6360,26 +6373,18 @@ fn run_sequence_until_target_runs(staged: &Staged, expected_runs: usize) -> Stri
 // path dropped. These two rows close that gap: a looping sequence target and a
 // target-authored `model:`, each compared against a direct invocation.
 
-const SEQUENCE_STEP_ROUTER: &str = "---\ninitialize:\n  - {proxy: '@target.md'}\n---\nStep router\n";
-
-/// Two prompt tasks whose routing documents hand off to the looping target.
-const SEQ_LOOP_SOURCE: &str = "---\n\
-     title: sequence with a looping proxy step\n\
-     sequence:\n  \
-     - {name: alpha, prompt: '@router.md'}\n  \
-     - {name: beta, prompt: '@router.md'}\n\
-     ---\n\
-     sequence body\n";
-
-/// A two-step sequence source whose every step proxies to the pinned-model
-/// target. Mirrors [`SEQ_LOOP_SOURCE`] but reaches [`EQUIV_PINNED_MODEL_TARGET`].
-const SEQ_MODEL_SOURCE: &str = "---\n\
-     title: sequence pinned-model launch facet\n\
-     sequence:\n  \
-     - {name: alpha, prompt: '@router.md'}\n  \
-     - {name: beta, prompt: '@router.md'}\n\
-     ---\n\
-     sequence body\n";
+fn stage_sequence_proxy_pair(target_doc: &str) -> Staged {
+    let sequence = "kind: sequence\nsequence:\n  \
+        - {name: alpha, prompt: '@router.md'}\n  \
+        - {name: beta, prompt: '@router.md'}\n";
+    let router = "---\ninitialize:\n  - {proxy: '@target.md'}\n---\nStep router\n";
+    let mut staged = stage_proxy_pair(sequence, target_doc, true);
+    let sequence_path = staged.workspace.path().join("sequence.yaml");
+    fs::rename(&staged.md_file, &sequence_path).unwrap();
+    staged.md_file = sequence_path;
+    fs::write(staged.workspace.path().join("router.md"), router).unwrap();
+    staged
+}
 
 /// Run `claudine sequence --goose <doc>` in tmux and block until `events.log`
 /// holds `expected_lines` markers, or the run exits (so a run that
@@ -6456,8 +6461,7 @@ fn level2_lifecycle_sequence_step_proxy_to_looping_target_owns_the_loop() {
 
     // Routed: a two-step sequence, each step proxying to the same looping target.
     // Per step: 1 target-init + 3 provider-ran + 3 target-finalize; two steps → 14.
-    let routed = stage_proxy_pair(SEQ_LOOP_SOURCE, EQUIV_LOOP_TARGET, true);
-    fs::write(routed.workspace.path().join("router.md"), SEQUENCE_STEP_ROUTER).unwrap();
+    let routed = stage_sequence_proxy_pair(EQUIV_LOOP_TARGET);
     let routed_pane = run_sequence_until_settled(&routed, 14);
     let routed_lines = event_lines(&routed);
 
@@ -6514,8 +6518,7 @@ fn level2_lifecycle_sequence_step_proxy_rebuilds_target_launch_bundle() {
     // Routed: a two-step sequence, each step proxying to the pinned-model target.
     // Per step: sig=initialize, provider-ran, sig=success, env.MODEL, sig=finalize
     // = 5 markers; two steps → 10.
-    let routed = stage_proxy_pair(SEQ_MODEL_SOURCE, EQUIV_PINNED_MODEL_TARGET, true);
-    fs::write(routed.workspace.path().join("router.md"), SEQUENCE_STEP_ROUTER).unwrap();
+    let routed = stage_sequence_proxy_pair(EQUIV_PINNED_MODEL_TARGET);
     let routed_pane = run_sequence_until_settled(&routed, 10);
     let routed_lines = event_lines(&routed);
 
@@ -8140,9 +8143,11 @@ fn assert_diagnostic_cell(
     }
 }
 
-/// Run one fixture through all three routes and assert both halves of AC28: each
-/// cell is individually sound, and the three rendered diagnostics are identical.
-fn assert_route_equivalent_diagnostic(fixture: &DiagnosticFixture) {
+/// Compare diagnostics across routes, including any route-specific value source.
+fn assert_route_equivalent_diagnostic(
+    fixture: &DiagnosticFixture,
+    value_sources: Option<(&str, &str)>,
+) {
     let cells: Vec<(DiagnosticRoute, RouteDiagnostic)> = DiagnosticRoute::ALL
         .iter()
         .map(|route| (*route, run_diagnostic_route(*route, fixture)))
@@ -8152,12 +8157,7 @@ fn assert_route_equivalent_diagnostic(fixture: &DiagnosticFixture) {
         assert_diagnostic_cell(*route, fixture, diag);
     }
 
-    // The direct arm is the contract; the proxy arms must match it exactly.
-    // Everything route-specific was rendered above the identity header and is
-    // excluded by construction, so what is compared here is the diagnostic and
-    // nothing else.
-    //
-    // Compared with the word wrap undone: a proxied target resolves through the
+    // Compare with the word wrap undone: a proxied target resolves through the
     // launch directory and renders its physical spelling, which normalizes to
     // the same `<WS>` path but can wrap at a different column than the direct
     // route's argv spelling.
@@ -8166,10 +8166,17 @@ fn assert_route_equivalent_diagnostic(fixture: &DiagnosticFixture) {
         (unbordered, diagnostic_body(tail))
     }
     let (_, direct) = &cells[0];
+    let (header, direct_body) = reflowed(&direct.tail);
+    let proxy_body = if let Some((direct_source, proxy_source)) = value_sources {
+        assert!(direct_body.contains(direct_source), "{}", direct.pane);
+        direct_body.replace(direct_source, proxy_source)
+    } else {
+        direct_body
+    };
     for (route, diag) in &cells[1..] {
         assert_eq!(
             reflowed(&diag.tail),
-            reflowed(&direct.tail),
+            (header.clone(), proxy_body.clone()),
             "{route:?}: the same target failing the same way must produce the \
              same typed identity and the same actionable rendering as the direct \
              route (acceptance criterion 28); direct pane:\n{}\n\nrouted pane:\n{}",
@@ -8186,7 +8193,7 @@ fn assert_route_equivalent_diagnostic(fixture: &DiagnosticFixture) {
 fn level2_lifecycle_diagnostic_matrix_schema_failure_is_route_equivalent() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
-    assert_route_equivalent_diagnostic(&DIAG_SCHEMA_FAILURE);
+    assert_route_equivalent_diagnostic(&DIAG_SCHEMA_FAILURE, None);
 }
 
 /// **Acceptance criteria 24 and 28, invalid overlay.** An invalid `proxy.with`
@@ -8198,7 +8205,13 @@ fn level2_lifecycle_diagnostic_matrix_schema_failure_is_route_equivalent() {
 fn level2_lifecycle_diagnostic_matrix_invalid_overlay_is_route_equivalent() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
-    assert_route_equivalent_diagnostic(&DIAG_INVALID_OVERLAY);
+    assert_route_equivalent_diagnostic(
+        &DIAG_INVALID_OVERLAY,
+        Some((
+            "the command-line setter `count=not-a-number`",
+            "the `proxy` action's `with.count`",
+        )),
+    );
 
     // Anti-vacuity for this fixture specifically: the target authors no `count`,
     // so a run that never applied the overlay would fail as *missing* rather
@@ -8222,7 +8235,7 @@ fn level2_lifecycle_diagnostic_matrix_invalid_overlay_is_route_equivalent() {
 fn level2_lifecycle_diagnostic_matrix_preparation_failure_is_route_equivalent() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
-    assert_route_equivalent_diagnostic(&DIAG_PREPARATION_FAILURE);
+    assert_route_equivalent_diagnostic(&DIAG_PREPARATION_FAILURE, None);
 }
 
 // ── Review 7, finding 1: `initialize` precedes the schema verdict ───────────

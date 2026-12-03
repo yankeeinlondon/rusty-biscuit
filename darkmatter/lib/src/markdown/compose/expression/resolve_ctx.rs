@@ -12,13 +12,36 @@ use super::{ExpressionError, RemoteReadKind};
 use crate::markdown::compose::remote_fetch::{RemoteFetchFailure, RemoteFetchRuntime};
 
 /// Caller-owned identity retained after a schema-selected file value is projected.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CallerFileProvenance {
     pub property: String,
     pub reference: String,
     pub origin: biscuit_file::FileResolutionContext,
     pub candidate: PathBuf,
     pub candidate_provenance: biscuit_file::RootProvenance,
+}
+
+/// The caller file values a composition projected, keyed by the occurrence
+/// (`/spec`, `/inputs/0`) of the property that holds each one, with the
+/// caller's spelling and the context that spelled it.
+///
+/// A composition reports them ([`ComposeReport::caller_file_origins`]) so a
+/// host that evaluates expressions over the composed values outside the
+/// pipeline (a sequence list's `template:`) can attribute a file-reference
+/// failure of such a value to its caller
+/// ([`ResolutionContext::with_caller_file_origins`]). They change no
+/// resolution: the projected value is already the caller's file.
+///
+/// [`ComposeReport::caller_file_origins`]: crate::markdown::compose::ComposeReport::caller_file_origins
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CallerFileOrigins(pub(crate) HashMap<String, CallerFileProvenance>);
+
+impl CallerFileOrigins {
+    /// Whether no caller file value was projected.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 type ProviderQueryResult = Result<Value, ExpressionError>;
@@ -119,6 +142,15 @@ pub struct ResolutionContext {
     /// [`ExpressionError::Unavailable`](super::ExpressionError::Unavailable)
     /// under it (see [`passive`](crate::markdown::compose::passive)).
     pub(crate) passive: Option<crate::markdown::compose::passive::PassiveSession>,
+    /// The registrations list reads select host list kinds from, and the
+    /// list sources this evaluation path is rendering (see
+    /// [`lists::authority`](crate::markdown::lists::authority)).
+    pub(crate) lists: crate::markdown::lists::ListAuthority,
+    /// The request's schema-slot session, which a list read's `$state` and
+    /// `$schema` templates resolve through outside a slot's evaluation
+    /// (inside one, the evaluating slot's session and gate win). `None`
+    /// where the surface was given none.
+    pub(crate) slot_session: Option<Arc<crate::markdown::schemas::slots::SlotSession>>,
 }
 
 /// Unit tests that never resolve a file use an empty `cwd`.
@@ -157,7 +189,28 @@ impl ResolutionContext {
             slot_gate: None,
             editor: None,
             passive: None,
+            lists: Default::default(),
+            slot_session: None,
         }
+    }
+
+    /// Resolves the schema templates of the lists this context reads through
+    /// `session`, the command's one slot session, so their approvals and
+    /// pinned snapshots are the command's. Without one, a list preparation
+    /// builds a session for the request's own context (see
+    /// [`PreparedList::prepare`](crate::markdown::lists::PreparedList::prepare)).
+    #[must_use]
+    pub fn with_slot_session(mut self, session: Arc<crate::markdown::schemas::slots::SlotSession>) -> Self {
+        self.slot_session = Some(session);
+        self
+    }
+
+    /// Attributes a file read of a composed caller file value to its caller
+    /// ([`CallerFileOrigins`]), replacing any origins the context held.
+    #[must_use]
+    pub fn with_caller_file_origins(mut self, origins: &CallerFileOrigins) -> Self {
+        self.caller_file_provenance = origins.0.clone();
+        self
     }
 
     /// A context at `cwd` built the way the pre-request API did: the

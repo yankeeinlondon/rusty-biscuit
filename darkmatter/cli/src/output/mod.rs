@@ -163,11 +163,13 @@ pub fn output_diagnostic(code: &str, severity: Severity, message: &str) -> Diagn
         reference_details: None,
         data_location: None,
         grants_needed: None,
+        detail: None,
         schema_default: None,
         related: Vec::new(),
         hint: None,
         notes: Vec::new(),
         trail: darkmatter::findings::Trail::default(),
+        identity: Default::default(),
     }
 }
 

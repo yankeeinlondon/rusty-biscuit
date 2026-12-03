@@ -160,13 +160,18 @@ fn the_inventory_installs_whole_and_its_content_policy_copy_is_exact() {
         ("document.yaml", include_str!("../../../registration/document.yaml")),
         ("formal-sequence-file.yaml", include_str!("../../../registration/formal-sequence-file.yaml")),
         ("group.yaml", include_str!("../../../registration/group.yaml")),
+        ("group-catalog-document.yaml", include_str!("../../../registration/group-catalog-document.yaml")),
+        ("group-document.yaml", include_str!("../../../registration/group-document.yaml")),
         ("inline-composition.yaml", include_str!("../../../registration/inline-composition.yaml")),
         ("lifecycle-events.yaml", include_str!("../../../registration/lifecycle-events.yaml")),
         ("linking.yaml", include_str!("../../../registration/linking.yaml")),
         ("loop.yaml", include_str!("../../../registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../registration/current.yaml")),
         ("seq.yaml", include_str!("../../../registration/seq.yaml")),
         ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml")),
         ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
+        ("task-document.yaml", include_str!("../../../registration/task-document.yaml")),
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),
     ];
     // Loading refuses an import outside the listed members or the built-in
@@ -176,7 +181,7 @@ fn the_inventory_installs_whole_and_its_content_policy_copy_is_exact() {
     let mut triggers: Vec<String> =
         profile.triggers().iter().map(|trigger| trigger.path().file_name().unwrap().to_string_lossy().into_owned()).collect();
     triggers.sort();
-    assert_eq!(triggers, ["composition.yaml", "inline-composition.yaml", "sequence-document.yaml"]);
+    assert_eq!(triggers, ["composition.yaml", "group-catalog-document.yaml", "group-document.yaml", "inline-composition.yaml", "sequence-document.yaml", "task-document.yaml"]);
 
     assert_eq!(
         include_str!("../../../registration/content-policy.yaml"),
@@ -199,8 +204,10 @@ fn shared_events_alone_stay_darkmatters_and_a_misspelled_kind_selects_nothing() 
         ("lifecycle-events.yaml", include_str!("../../../registration/lifecycle-events.yaml")),
         ("linking.yaml", include_str!("../../../registration/linking.yaml")),
         ("loop.yaml", include_str!("../../../registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../registration/current.yaml")),
         ("seq.yaml", include_str!("../../../registration/seq.yaml")),
         ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml")),
         ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),
     ];
@@ -228,8 +235,10 @@ fn prompt_or_sections_selects_the_inline_union_and_each_arm_admits_only_null_for
         ("lifecycle-events.yaml", include_str!("../../../registration/lifecycle-events.yaml")),
         ("linking.yaml", include_str!("../../../registration/linking.yaml")),
         ("loop.yaml", include_str!("../../../registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../registration/current.yaml")),
         ("seq.yaml", include_str!("../../../registration/seq.yaml")),
         ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml")),
         ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),
     ];
@@ -273,8 +282,10 @@ fn a_sequence_document_selects_composition_and_its_sequence_trigger_and_types_it
         ("lifecycle-events.yaml", include_str!("../../../registration/lifecycle-events.yaml")),
         ("linking.yaml", include_str!("../../../registration/linking.yaml")),
         ("loop.yaml", include_str!("../../../registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../registration/current.yaml")),
         ("seq.yaml", include_str!("../../../registration/seq.yaml")),
         ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml")),
         ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),
     ];
@@ -283,7 +294,7 @@ fn a_sequence_document_selects_composition_and_its_sequence_trigger_and_types_it
     for valid in [
         "sequence: [plan, implement]\n",
         "sequence: ./steps.yaml\n",
-        "sequence:\n    - name: plan\n      prompt: ./plan.md\n      when: \"{{ true }}\"\n",
+        "sequence:\n    - name: plan\n      topic: review\n",
         "kind: sequence\nsequence: []\n",
         // A sequence document is never an inline composition, so it may carry
         // both keys the inline union tells apart.
@@ -296,7 +307,8 @@ fn a_sequence_document_selects_composition_and_its_sequence_trigger_and_types_it
     // A missing required key is reported on the root.
     assert_eq!(installed.problems("kind: sequence\n"), [""], "an explicit sequence kind requires `sequence`");
     assert_eq!(installed.problems("sequence:\n    - name: { a: 1 }\n"), ["/sequence/0/name"]);
-    assert_eq!(installed.problems("sequence:\n    - name: a\n      group: { tasks: [] }\n"), ["/sequence/0/group/tasks"]);
+    let (_, problems) = installed.yaml_problems("kind: sequence\nsequence:\n    - name: a\n      group: { tasks: [] }\n");
+    assert_eq!(problems, ["/sequence/0/group/tasks"]);
     // A removed key's problem points at its owner (the root), naming the key.
     assert_eq!(installed.problems("sequence: [plan]\nfail_fast: true\n"), [""]);
     assert_eq!(installed.problems("sequence: [plan]\nagent: { a: 1 }\n"), ["/agent"], "composition types its controls");
@@ -316,8 +328,10 @@ fn a_matching_sequence_layer_cannot_weaken_the_inline_union() {
         ("lifecycle-events.yaml", include_str!("../../../registration/lifecycle-events.yaml")),
         ("linking.yaml", include_str!("../../../registration/linking.yaml")),
         ("loop.yaml", include_str!("../../../registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../registration/current.yaml")),
         ("seq.yaml", include_str!("../../../registration/seq.yaml")),
         ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml")),
         ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),
     ];
@@ -361,8 +375,10 @@ fn a_formal_sequence_yaml_requires_an_inline_step_list() {
         ("lifecycle-events.yaml", include_str!("../../../registration/lifecycle-events.yaml")),
         ("linking.yaml", include_str!("../../../registration/linking.yaml")),
         ("loop.yaml", include_str!("../../../registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../registration/current.yaml")),
         ("seq.yaml", include_str!("../../../registration/seq.yaml")),
         ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml")),
         ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),
     ];
@@ -392,13 +408,18 @@ const ALL_MEMBERS: &Files<'_> = &[
     ("group.yaml", include_str!("../../../registration/group.yaml")),
     ("group-catalog-file.yaml", include_str!("../../../registration/group-catalog-file.yaml")),
     ("group-file.yaml", include_str!("../../../registration/group-file.yaml")),
+    ("group-catalog-document.yaml", include_str!("../../../registration/group-catalog-document.yaml")),
+    ("group-document.yaml", include_str!("../../../registration/group-document.yaml")),
     ("inline-composition.yaml", include_str!("../../../registration/inline-composition.yaml")),
     ("lifecycle-events.yaml", include_str!("../../../registration/lifecycle-events.yaml")),
     ("linking.yaml", include_str!("../../../registration/linking.yaml")),
     ("loop.yaml", include_str!("../../../registration/loop.yaml")),
+    ("current.yaml", include_str!("../../../registration/current.yaml")),
     ("seq.yaml", include_str!("../../../registration/seq.yaml")),
     ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
+    ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml")),
     ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
+    ("task-document.yaml", include_str!("../../../registration/task-document.yaml")),
     ("shared.yaml", include_str!("../../../registration/shared.yaml")),
     ("task-file.yaml", include_str!("../../../registration/task-file.yaml")),
 ];
@@ -457,6 +478,22 @@ fn a_group_catalog_file_types_each_entry_as_a_group() {
             ("kind: group-catalog\n", &[""]),
         ],
     );
+}
+
+#[test]
+fn referenced_markdown_kinds_select_only_their_own_trigger() {
+    let installed = Installed::new(ALL_MEMBERS);
+    for (frontmatter, trigger) in [
+        ("kind: task\nprompt: ./review.md\n", "task-document.yaml"),
+        ("kind: task\nsequence: [review]\n", "task-document.yaml"),
+        ("kind: group\nstart: [{say: hello}]\ntasks: [{name: review, shell: x}]\n", "group-document.yaml"),
+        ("kind: group-catalog\nprompt: metadata\nsequence: metadata\ngroups: []\n", "group-catalog-document.yaml"),
+        ("prompt: hello\n", "inline-composition.yaml"),
+        ("agent: goose\n", "composition.yaml"),
+    ] {
+        assert_eq!(installed.selected(frontmatter), [trigger], "{frontmatter}");
+        assert!(installed.problems(frontmatter).is_empty(), "{frontmatter}");
+    }
 }
 
 #[test]

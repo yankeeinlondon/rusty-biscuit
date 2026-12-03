@@ -3,8 +3,8 @@
 //! `current_root_migration_guard` proves only that the removed nesting did not
 //! return; this test proves the required pages actually explain the model:
 //!
-//! - the direct lazy-root spelling — `current.<key>` mirrors `ctx.<key>`,
-//!   with no nesting under the root;
+//! - the direct lazy-root spelling — `current.<key>` observes `ctx.<key>`
+//!   at event time (plus any host members), with no nesting under the root;
 //! - the variable/function pair rule, through its first pair
 //!   (`ctx.recent_commits` and `recent_commits(count)`);
 //! - the fixed-versus-refreshable distinction — repository metadata and
@@ -66,8 +66,8 @@ const PAGES: &[(&str, &[&str])] = &[
     (
         "darkmatter/docs/topics/darkmatter-expressions.md",
         &[
-            "| `current.*` | the same keys as `ctx.*`",
-            "`current` mirrors `ctx` key for key",
+            "| `current.*` | every `ctx.*` key, each observed when the reference is evaluated, plus any members the selected host adds",
+            "`current` has every key `ctx` has, each observed when the reference is evaluated. Without a host extension that is its whole shape",
             "`ctx.recent_commits` holds the last 10, captured at the start of execution; `recent_commits(count)` returns the newest `count`, evaluated at call time",
             "are fixed by the request's repository observation, made once when the request is created",
         ],

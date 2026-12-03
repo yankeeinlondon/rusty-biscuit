@@ -9,7 +9,7 @@ use crate::provider::{PROVIDERS_DISPLAY_ORDER, Provider, provider_info};
 use super::error::CompositionError;
 use super::types::{
     AgentHint, AgentResolutionState, EffectiveSelectionHints, InstalledProviderSnapshot, ModelHint,
-    ModelResolutionReason, ProviderPickerOption, ProviderPickerPlan, ProviderResolutionReason,
+    ModelInput, ModelResolutionReason, ProviderPickerOption, ProviderPickerPlan, ProviderResolutionReason,
     ResolutionMode, ResolvedExecutionTarget, SelectedProvider, SelectionReason,
 };
 
@@ -77,8 +77,6 @@ pub fn classify_agent_resolution(
     hints: &EffectiveSelectionHints,
     snapshot: &InstalledProviderSnapshot,
 ) -> AgentResolutionState {
-    // Explicit CLI provider is handled upstream; this classifies frontmatter
-    // hints only.
     let invalid = hints.agent_invalid.clone();
 
     match &hints.agent {
@@ -148,7 +146,6 @@ pub fn classify_agent_resolution(
 /// resolution failed. Model variables are read from `prepared`'s document
 /// environment ([`prepared_environment`]).
 pub fn resolve_target_non_tty(
-    explicit_provider: Option<Provider>,
     prepared: &super::types::PreparedComposition,
     snapshot: &InstalledProviderSnapshot,
     favorite: Option<Provider>,
@@ -156,7 +153,6 @@ pub fn resolve_target_non_tty(
 ) -> Result<ResolvedExecutionTarget, CompositionError> {
     let environment = prepared_environment(prepared);
     resolve_target_non_tty_with_env(
-        explicit_provider,
         &prepared.selection_hints,
         snapshot,
         favorite,
@@ -172,7 +168,6 @@ pub fn resolve_target_non_tty(
 /// frontmatter `model` hints (first recognized entry wins); it never rejects
 /// a hint. See [`resolve_model_with_catalog`].
 pub fn resolve_target_non_tty_with_catalog(
-    explicit_provider: Option<Provider>,
     prepared: &super::types::PreparedComposition,
     snapshot: &InstalledProviderSnapshot,
     favorite: Option<Provider>,
@@ -181,7 +176,6 @@ pub fn resolve_target_non_tty_with_catalog(
 ) -> Result<ResolvedExecutionTarget, CompositionError> {
     let environment = prepared_environment(prepared);
     resolve_target_non_tty_with_env(
-        explicit_provider,
         &prepared.selection_hints,
         snapshot,
         favorite,
@@ -199,7 +193,6 @@ pub fn resolve_target_non_tty_with_catalog(
 /// `{{env.AGENT}}` resolves to the chosen provider during body rendering.
 /// Model variables are read from the document's `environment`.
 pub fn resolve_target_non_tty_with_hints(
-    explicit_provider: Option<Provider>,
     hints: &EffectiveSelectionHints,
     snapshot: &InstalledProviderSnapshot,
     favorite: Option<Provider>,
@@ -208,7 +201,6 @@ pub fn resolve_target_non_tty_with_hints(
     environment: &DocumentEnvironment,
 ) -> Result<ResolvedExecutionTarget, CompositionError> {
     resolve_target_non_tty_with_env(
-        explicit_provider,
         hints,
         snapshot,
         favorite,
@@ -231,7 +223,6 @@ pub fn prepared_environment(prepared: &super::types::PreparedComposition) -> Doc
 }
 
 fn resolve_target_non_tty_with_env<E>(
-    explicit_provider: Option<Provider>,
     hints: &EffectiveSelectionHints,
     snapshot: &InstalledProviderSnapshot,
     favorite: Option<Provider>,
@@ -242,33 +233,17 @@ fn resolve_target_non_tty_with_env<E>(
 where
     E: Fn(&str) -> Option<String>,
 {
-    // 1. Explicit provider flag (highest priority)
-    if let Some(provider) = explicit_provider {
-        if snapshot.all_installed.contains(&provider) {
-            let (model, model_reason) =
-                resolve_model_with_env(provider, hints, cli_model, &env_lookup, catalog);
-            return Ok(ResolvedExecutionTarget {
-                provider,
-                provider_reason: ProviderResolutionReason::ExplicitFlag,
-                model,
-                model_reason,
-            });
-        }
-        return Err(CompositionError::NoRunnableProviders);
-    }
-
     if snapshot.runnable.is_empty() {
         return Err(CompositionError::NoRunnableProviders);
     }
 
-    // 2. Frontmatter agent hint
+    // The effective agent hint precedes the configured favorite.
     let provider = if let Some(ref hint) = hints.agent {
         resolve_agent_hint_non_tty(hint, snapshot)
     } else {
         None
     };
 
-    // 3. Config favorite
     let provider = provider.or_else(|| favorite.filter(|f| snapshot.runnable.contains(f)));
 
     let Some(provider) = provider else {
@@ -505,8 +480,16 @@ where
     E: Fn(&str) -> Option<String>,
 {
     // 1. CLI --model
-    if let Some(model) = cli_model {
+    if let Some(model) = cli_model.filter(|model| !model.is_empty()) {
         return (Some(model.to_string()), ModelResolutionReason::ExplicitCli);
+    }
+
+    if let Some(model) = resolve_hint(provider, hints.model.as_ref(), catalog) {
+        match hints.model_input {
+            ModelInput::Caller => return (Some(model), ModelResolutionReason::ExplicitCli),
+            ModelInput::With => return (Some(model), ModelResolutionReason::TaskWith),
+            ModelInput::Defined | ModelInput::Default => {}
+        }
     }
 
     // 2. Provider-specific env vars
@@ -526,30 +509,42 @@ where
         return (Some(value), ModelResolutionReason::GenericEnv);
     }
 
-    // 4. Frontmatter model. The document's declaration is always forwarded:
-    //    the provider is the authority on which ids it accepts, and the
-    //    catalog is a drift signal (Phase F ruling, 2026-07-06). A catalog
-    //    that recognizes none of a list's entries cannot demote the document
-    //    to the provider default; it only orders the list.
-    if let Some(ref hint) = hints.model {
-        match hint {
-            ModelHint::Single(model) => {
-                return (
-                    Some(model.clone()),
-                    ModelResolutionReason::FrontmatterSingle,
-                );
-            }
-            ModelHint::List(models) => {
-                let recognized = catalog.and_then(|catalog| catalog.first_valid(provider, models));
-                if let Some(model) = recognized.or_else(|| models.first().cloned()) {
-                    return (Some(model), ModelResolutionReason::FrontmatterList);
-                }
-            }
-        }
+    if let Some(model) = resolve_hint(provider, hints.model.as_ref(), catalog) {
+        let reason = match (hints.model_input, &hints.model) {
+            (ModelInput::Default, _) => ModelResolutionReason::DefaultValue,
+            (_, Some(ModelHint::List(_))) => ModelResolutionReason::FrontmatterList,
+            _ => ModelResolutionReason::FrontmatterSingle,
+        };
+        return (Some(model), reason);
     }
 
-    // 5. Provider default
     (None, ModelResolutionReason::ProviderDefault)
+}
+
+fn resolve_hint(provider: Provider, hint: Option<&ModelHint>, catalog: Option<&ModelCatalogService>) -> Option<String> {
+    match hint? {
+        ModelHint::Single(model) => Some(model.clone()),
+        ModelHint::List(models) => catalog.and_then(|catalog| catalog.first_valid(provider, models))
+            .or_else(|| models.first().cloned()),
+    }
+}
+
+/// Finish selection with the provider's passive default when tiers 1–5
+/// supplied no model. Unreadable candidates are returned once per invocation.
+pub fn resolve_configured_model(
+    target: &mut ResolvedExecutionTarget,
+    invocation: &crate::invocation_context::InvocationContext,
+    context: &crate::provider::DefaultModelContext<'_>,
+) -> Vec<crate::provider::UnreadableConfig> {
+    if !matches!(target.model_reason, ModelResolutionReason::ProviderDefault) {
+        return Vec::new();
+    }
+    let lookup = invocation.default_model(target.provider, context);
+    if let crate::provider::DefaultModelOutcome::Found { model, source } = &lookup.outcome {
+        target.model = Some(model.clone());
+        target.model_reason = ModelResolutionReason::ConfiguredDefault(source.clone());
+    }
+    invocation.default_models().take_unreported(&lookup)
 }
 
 /// Return the provider-specific environment variable names to check
@@ -588,7 +583,6 @@ fn resolve_agent_hint_non_tty(
 /// `InteractiveSelectionRequired` (the caller should show the picker).
 /// In non-TTY mode it resolves automatically.
 pub fn select_provider(
-    explicit_provider: Option<Provider>,
     prepared: &super::types::PreparedComposition,
     installed: &[Provider],
     excluded: &BTreeSet<Provider>,
@@ -601,7 +595,7 @@ pub fn select_provider(
         binary_paths: std::collections::BTreeMap::new(),
     };
 
-    let target = resolve_target_non_tty(explicit_provider, prepared, &snapshot, favorite, None)?;
+    let target = resolve_target_non_tty(prepared, &snapshot, favorite, None)?;
 
     let reason = match target.provider_reason {
         ProviderResolutionReason::ExplicitFlag => SelectionReason::ExplicitProvider,

@@ -1,0 +1,26 @@
+# A list document (`kind: list`): a YAML file whose `list` rows Darkmatter
+# renders into records, each row completed from `template` and checked
+# against `$state`.
+#
+# This definition is the closed root envelope only: it drives key completion
+# and the generic check of `md schema validate`. A row is either a string
+# (shorthand for `{ name: <string> }`) or a mapping with any keys, so rows,
+# `template` values, and the declarations are typed openly here; Darkmatter's
+# list checker judges row shape, reserved names, and what each declaration
+# holds.
+kind: yaml-schema
+description: |-
+    The definition of a `kind: list` document: a YAML file whose `list` rows
+    Darkmatter renders, each completed from `template` and checked against
+    `$state`.
+$schema:
+    kind: literal(list; required) -> the document kind that claims this definition
+    list: unknown[](required) -> the rows; each is a string (shorthand for a row whose `name` is that string) or a mapping. `[]` is a list with no rows
+    template: object -> default values every row starts from; a value may be an expression over the row
+    $state: schema -> the schema each completed row must satisfy (an inline mapping, a reference to a schema file, or a root union of those)
+    $schema: schema -> requirements on the values a caller passes to this list (an inline mapping or a reference to a schema file)
+    title: string -> a display title for the list
+    description: string -> what the list holds
+    tags: string[] -> labels for finding the list
+    metadata: object -> any other descriptive data; never read as rows or inputs
+    $constraints: { closed: true }

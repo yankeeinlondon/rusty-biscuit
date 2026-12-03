@@ -69,7 +69,7 @@ $schema:
         website: url
 ```
 
-The `$description` property gives you a place to describe the key/value object you're defining.
+The `$description` property gives you a place to describe the key/value object you're defining. It is a reserved key, not a property of the object, and it works the same way on a named type in a `types:` table. Its rules are in [Describing a Block Object](./language/objects-and-named-types.md#describing-a-block-object-description).
 
 
 ## Related Documents

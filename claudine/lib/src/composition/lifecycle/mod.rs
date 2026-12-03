@@ -162,18 +162,25 @@ fn claudine_parse_options<'a>(
 pub const LIFECYCLE_ARTIFACT_PATH: &str = "claudine/lib/generated/globals.lifecycle.json";
 
 /// Claudine's host lifecycle artifact: its event registry, its parse options
-/// (unknown verbs rejected, the embedded Playa effect names), versioned
-/// against its namespace catalog
-/// ([`darkmatter::lifecycle::host_profile::lifecycle_artifact`]).
+/// (unknown verbs rejected, the embedded Playa effect names), and every
+/// registered diagnostic code with its `detail` field names
+/// ([`crate::diagnostics::CODES`]), versioned against its namespace
+/// catalog
+/// ([`darkmatter::lifecycle::host_profile::lifecycle_artifact_with_errors`]).
 ///
 /// The `catalog_hash` is the one Darkmatter's namespace preparation computes
 /// over the inventory's namespace members and every bundled file their
 /// resolution reads
 /// ([`prepare_namespace_catalog`](crate::composition::schema::globals::prepare_namespace_catalog)),
-/// so it is the hash a reader of the published bundle checks. Generation
-/// reads only the compiled inventory, never the committed copy at
-/// [`LIFECYCLE_ARTIFACT_PATH`]; the root `just shipped-schemas` writes that
-/// copy, and a test keeps it fresh.
+/// so it is the hash a reader of the published bundle checks; that
+/// preparation resolves through the Simplified Schema and Darkmatter process
+/// registries. The event registry comes from [`claudine_registry`], whose
+/// host globals are read
+/// through [`claudine_globals`](crate::composition::schema::globals::claudine_globals):
+/// Claudine's compiled-in shipped artifact when accepted, else the catalog
+/// prepared from the namespace members. Generation never reads the committed
+/// copy at [`LIFECYCLE_ARTIFACT_PATH`]; the root `just shipped-schemas`
+/// writes that copy, and a test keeps it fresh.
 ///
 /// ## Errors
 ///
@@ -181,10 +188,13 @@ pub const LIFECYCLE_ARTIFACT_PATH: &str = "claudine/lib/generated/globals.lifecy
 /// do not prepare.
 pub fn lifecycle_artifact() -> Result<String, String> {
     let catalog = crate::composition::schema::globals::prepare_namespace_catalog()?;
-    Ok(darkmatter::lifecycle::host_profile::lifecycle_artifact(
+    let errors: Vec<(&str, &[&str])> =
+        crate::diagnostics::CODES.iter().map(|spec| (spec.code, spec.detail)).collect();
+    Ok(darkmatter::lifecycle::host_profile::lifecycle_artifact_with_errors(
         &claudine_parse_options(None, None),
         playa::SoundEffect::all_names(),
         &catalog.hash,
+        &errors,
     ))
 }
 

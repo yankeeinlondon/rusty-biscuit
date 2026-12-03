@@ -61,6 +61,30 @@ fn assert_refused_default(err: CompositionError, property: &str) {
 const DEFAULTED: &str = "---\n$schema:\n  n: number(required; default(3))\n---\nbody\n";
 
 #[test]
+fn stored_launch_checks_keep_defaults_beside_unrelated_validation_problems() {
+    let dir = TempDir::new().unwrap();
+    let source = make_source(&dir, "---\n$schema:\n  interactive: boolean(default(true))\n  n: number(min(5))\nn: 3\n---\n{{ 2 / 0 }}\n");
+    let options = PrepareOptions::new(crate::test_support::context());
+    let controls = authored_launch_controls(&source, &options, CompositionMode::ChainedDocument, &["interactive"], |_| true).unwrap();
+
+    assert!(!controls.defaults_unavailable);
+    let [applied] = controls.defaults.as_slice() else { panic!("expected one interactive default") };
+    assert_eq!(applied.path.segments(), ["interactive"]);
+    assert_eq!(applied.value, serde_json::Value::Bool(true));
+}
+
+#[test]
+fn an_aborted_default_pass_does_not_prove_other_defaults_are_absent() {
+    let dir = TempDir::new().unwrap();
+    let source = make_source(&dir, "---\n$schema:\n  n: number(required; min(5); default(3))\n  interactive: boolean(default(true))\n---\n{{ 2 / 0 }}\n");
+    let options = PrepareOptions::new(crate::test_support::context());
+    let controls = authored_launch_controls(&source, &options, CompositionMode::ChainedDocument, &["interactive"], |_| true).unwrap();
+
+    assert!(controls.defaults_unavailable);
+    assert!(controls.defaults.is_empty());
+}
+
+#[test]
 fn an_absent_required_default_is_never_collected_in_direct_compose() {
     let dir = TempDir::new().unwrap();
     let source = make_source(&dir, DEFAULTED);

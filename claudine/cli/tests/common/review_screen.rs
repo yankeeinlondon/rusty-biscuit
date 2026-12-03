@@ -14,7 +14,7 @@
 //! | 3 | `note` | `side_effect` | none |
 //! | 4 | `review` | `task` | `4 review` |
 //! | 5 | `build` | `group` (leg `member`) | `5 member` |
-//! | 6 | [`LONG_STEP_NAME`] | none (the body) | `6 …` |
+//! | 6 | `summary` | Markdown sequence with a [`LONG_STEP_NAME`] body row | `6 …` |
 //! | 7 | `stage-last` | `shell` | none |
 //!
 //! Every place a step can do work leaves evidence in the fixture: a fake
@@ -182,16 +182,19 @@ impl ReviewFixture {
         write(&cwd.join("task.yaml"), "kind: task\nprompt: \"./task-review.md\"\n");
         write(&cwd.join("member.md"), "Group member token STEP5-GROUP.\n");
         write(
-            &cwd.join("seq.md"),
-            &format!(
-                "---\n\
+            &cwd.join("summary.md"),
+            &format!("---\nsequence: [{LONG_STEP_NAME}]\n---\n\nBody token STEP6-BODY.\n"),
+        );
+        write(
+            &cwd.join("seq.yaml"),
+            "kind: sequence\n\
                  sequence:\n\
                  \x20   - name: stage-first\n\
                  \x20     shell: echo shell-first >> events.log\n\
                  \x20   - name: review\n\
                  \x20     prompt: \"./review.md\"\n\
                  \x20   - name: note\n\
-                 \x20     side_effect: {{ append_line: [\"events.log\", \"side-effect-ran\"] }}\n\
+                 \x20     side_effect: { append_line: [\"events.log\", \"side-effect-ran\"] }\n\
                  \x20   - name: review\n\
                  \x20     task: ./task.yaml\n\
                  \x20   - name: build\n\
@@ -200,12 +203,10 @@ impl ReviewFixture {
                  \x20         tasks:\n\
                  \x20             - name: member\n\
                  \x20               prompt: \"./member.md\"\n\
-                 \x20   - name: {LONG_STEP_NAME}\n\
+                 \x20   - name: summary\n\
+                 \x20     sequence: ./summary.md\n\
                  \x20   - name: stage-last\n\
-                 \x20     shell: echo shell-last >> events.log\n\
-                 ---\n\
-                 Body token STEP6-BODY.\n"
-            ),
+                 \x20     shell: echo shell-last >> events.log\n",
         );
 
         let marker = format!(
@@ -240,7 +241,7 @@ impl ReviewFixture {
         // screen still opens.
         let script = format!(
             "#!/bin/sh\nprintf '\\033[2J\\033[H'\ncd {cwd} || exit 1\n\
-             /usr/bin/env -i {variables} {claudine} sequence --yolo seq.md\n\
+             /usr/bin/env -i {variables} {claudine} sequence --yolo seq.yaml \"$@\"\n\
              printf '\\n{marker}:%s\\n' \"$?\"\n",
             cwd = quoted(&cwd),
             claudine = sh_quote(claudine_bin()),
@@ -258,12 +259,18 @@ impl ReviewFixture {
 
     /// Type the launcher into `harness`'s shell and wait for the screen.
     pub fn open<H: TerminalHarness>(&self, harness: &mut H) -> biscuit_test_harness::CapturedFrame {
+        self.launch(harness, false);
+        wait_for_pane_text(harness, SCREEN_HINT, SCREEN_TIMEOUT)
+    }
+
+    /// Type the launcher into the pane, optionally running without review.
+    pub fn launch<H: TerminalHarness>(&self, harness: &mut H, silent: bool) {
+        let flag = if silent { " --silent" } else { "" };
         harness
             .send_text(
-                format!("/bin/sh {}\n", sh_quote(&self.launcher.display().to_string())).as_bytes(),
+                format!("/bin/sh {}{flag}\n", sh_quote(&self.launcher.display().to_string())).as_bytes(),
             )
             .expect("send launcher");
-        wait_for_pane_text(harness, SCREEN_HINT, SCREEN_TIMEOUT)
     }
 
     /// Wait for `claudine` to exit and return the final frame's text and the
@@ -336,12 +343,12 @@ impl ReviewFixture {
         let launches = self.launches();
         assert!(
             launches.is_empty(),
-            "no provider may launch after the review screen is cancelled; launched: {launches:?}\n{frame}"
+            "no provider may launch; launched: {launches:?}\n{frame}"
         );
         assert_eq!(
             self.events(),
             Vec::<String>::new(),
-            "no shell or side-effect step may run after the review screen is cancelled\n{frame}"
+            "no shell or side-effect step may run\n{frame}"
         );
         self.assert_no_audio();
     }

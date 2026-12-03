@@ -363,6 +363,8 @@ registry_rows! {
         converts(ok("capitalize(true)", json!("True"))));
     kebab_case => row(ok(r#"kebab_case("Hello World")"#, json!("hello-world")), rejects_type("kebab_case([])"),
         converts(ok("kebab_case(2026)", json!("2026"))));
+    dasherize => row(ok(r#"dasherize("iTerm2 (Beta)")"#, json!("iterm2-beta")), rejects_type("dasherize([])"),
+        converts(ok("dasherize(2026)", json!("2026"))));
     snake_case => row(ok(r#"snake_case("Hello World")"#, json!("hello_world")), rejects_type("snake_case([])"),
         converts(ok("snake_case(2026)", json!("2026"))));
     camel_case => row(ok(r#"camel_case("hello world")"#, json!("helloWorld")), rejects_type("camel_case([])"),

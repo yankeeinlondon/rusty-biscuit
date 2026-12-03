@@ -1,5 +1,6 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/transclusion.rs
+source: darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
+assertion_line: 251
 expression: out
 ---
 ⤫ TransclusionError: invalid frontmatter assignment
@@ -15,3 +16,5 @@ expression: out
 ┃ Value: bogus
 ┃ 
 ┃ Error: expected JSON5 object
+┃ 
+┃ Write the assignment as set.NAME=<JSON5 value> or set={ … }.

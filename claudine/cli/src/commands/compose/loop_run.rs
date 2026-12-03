@@ -29,8 +29,10 @@ pub(crate) fn record_prep_substage(
 
 /// Emits non-fatal Darkmatter compose warnings to stderr, unless `--silent` is set.
 ///
-/// A tolerated file-reference failure keeps its stable `failure: <class>`
-/// row, as `md` renders it. Skipped schema triggers are shown through the
+/// A warning backed by a finding or a tolerated failure is shown as `md`
+/// shows it ([`ComposeWarning::terminal_markup`]), with its authored position
+/// and hint. A tolerated file-reference failure keeps its stable
+/// `failure: <class>` row. Skipped schema triggers are shown through the
 /// invocation's `trigger_findings` record instead ([`emit_trigger_warnings`]),
 /// so a loop iteration, retry, or proxy target that discovers the same
 /// trigger again never repeats its warning.
@@ -45,12 +47,13 @@ pub(crate) fn emit_compose_warnings(
         return;
     }
     for warning in warnings.iter().filter(|warning| warning.invalid_trigger_source().is_none()) {
-        let mut message = warning.message.clone();
-        if let Some(line) = warning.line_number {
-            message = format!("[{}] line {line}: {message}", warning.stage);
-        } else {
-            message = format!("[{}] {message}", warning.stage);
-        }
+        let markup = warning.terminal_markup(Some(crate::request::snapshot().request_dir()), false);
+        // `line_number` counts the body a stage was rewriting, so a warning
+        // that carries its own authored position does not show it.
+        let mut message = match warning.line_number {
+            Some(line) if markup == warning.message => format!("[{}] line {line}: {markup}", warning.stage),
+            _ => format!("[{}] {markup}", warning.stage),
+        };
         if let Some(failure) = warning.resolution_failure {
             message = format!(
                 "{message}\nfailure: {}",

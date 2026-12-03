@@ -1,0 +1,1060 @@
+# Agent Logging Research on Claude Code
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers the **log surfaces**, **record semantics**, and **time semantics** of Claude Code: where logs live on disk, how they are organized and archived, what record types they contain, and how their timestamps behave. It feeds Claudine's log ingestion and observability layers. Boundaries against sibling topics: the hooks topic owns lifecycle-event semantics, and the usage topic owns quota inspection — mention those surfaces here only where they explain a log record.
+
+## Document Structure
+
+Your job is to do detailed research into the **logging** features of the **Claude Code (_site: https://code.claude.com/docs/en/overview, repo: n/a_)**. You are expected to answer the following questions:
+
+- `## Introduction to Claude Code Logging` Section
+    - An overview of log _locations_ for Claude Code
+        - Go into details around how logs are organized, split, and archived
+    - Where the logs are kept in storage:
+        - JSONL
+        - SQLite DB
+        - etc.
+    - Whether or not a SQLite (or other) database is used for storing logs
+    - The major **types** of log messages that this provider distinguishes
+    - Any environment variables that relocate the log directories or alter what gets logged (config-dir overrides, verbosity/telemetry toggles, log-level settings)
+
+- `## Logging Schema` Section
+    - Try to identify an "official" schema that Claude Code has defined for their log output
+        - If found, document its location and then convert this into a Rust struct/enum
+    - If no "official" schema exists:
+        - Document that no official schema exists
+        - Look at any popular open sources projects which might have attempted to model a schema for the logs
+        - Check if you have read access to actual log files on the host computer, if you do then analyze them for patterns
+        - If neither community schemas exist nor do you have read access to the actual log files then state this
+        - Otherwise, build a representative schema using Rust struct/enum's
+- `## Informational Content versus Hook Events` Section
+    - Claudine's current implementation for logging has been leveraging the hook event's that we can plug into rather than an Agent's actual log files
+    - When do log files on the file system represent a better source? When do event logs represent a better source?
+    - Are there any other sources which might help us enrich the data we're getting?
+
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/agent-logging/claude.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - **Evidence requirement:** you have read access to `~/.claude` on this host. Inspect the *actual* log files/directories there and prefer what you observe over what documentation claims (`confidence: observed` beats `documented`). Real logs regularly contain surfaces, record types, and time formats the documentation omits.
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/agent-logging/claude.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "zai-coding-plan/glm-5.2"
+    - `has_official_schema` - set to "formal" if a formal schema exists, set to "informal" if an informal schema exists, otherwise set to "none"
+    - `schema_url` - if there is a formal or informal schema discovered then set the URL for the schemas definition (always prefer formal over informal); otherwise do not add this property
+    - `surfaces` - one record per **log surface** the provider writes (session transcripts, subagent transcripts, session/history indexes, prompt history, application logs, state databases, live metadata, statusline). For each record fill the fields defined in `_schema.yaml`:
+        - `path_*` values are **templates**, not literal paths — use placeholders like `{session_id}`, `{sanitized_cwd}`, `{pid}` and keep date-sharding visible (e.g. `sessions/YYYY/MM/DD/...`)
+        - `live_locked` - set true for any surface with live lock/WAL files (e.g. SQLite in WAL mode); these must never be copied or symlinked while the app runs
+        - `schema_versioning` - how the surface signals schema changes: an explicit version field in the data (`explicit_field`), a version suffix in the filename such as `logs_2.sqlite` (`filename_suffix`), or `none`
+    - `time_fields` - one record per **timestamp site** across the surfaces (including timestamps embedded in *filenames*). For each: the `site` (JSONPath-ish location or `filename`), the `unit` (`iso8601`/`unix_seconds`/`unix_millis`), the `zone` (`utc`/`local`/`embedded_offset`/`unspecified`), and your `confidence` (`source_code` > `observed` > `documented` > `inferred`)
+        - **you must answer unit and zone for every site** — if you cannot establish the zone, record `unspecified` with `confidence: inferred`; never omit the record
+    - `record_types` - one record per structured surface: the discriminator field (e.g. `type`) and the **observed** vocabulary of its values
+    - `has_desktop_app` - set as true/false based on whether the given provider not only has a CLI tool but also a desktop based application.
+    - `desktop_logs` - as a dictionary:
+        - `same_log_format` - set as a boolean value indicating whether the CLI and desktop apps write the same log format/schema or not
+        - `same_directory` - set as a boolean value indicating whether the CLI
+        and desktop apps share the same log file location or not
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/agent-logging/claude.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/agent-logging/claude.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Agent Logging Research on Codex CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers the **log surfaces**, **record semantics**, and **time semantics** of Codex CLI: where logs live on disk, how they are organized and archived, what record types they contain, and how their timestamps behave. It feeds Claudine's log ingestion and observability layers. Boundaries against sibling topics: the hooks topic owns lifecycle-event semantics, and the usage topic owns quota inspection — mention those surfaces here only where they explain a log record.
+
+## Document Structure
+
+Your job is to do detailed research into the **logging** features of the **Codex CLI (_site: https://developers.openai.com/codex/cli, repo: https://github.com/openai/codex_)**. You are expected to answer the following questions:
+
+- `## Introduction to Codex CLI Logging` Section
+    - An overview of log _locations_ for Codex CLI
+        - Go into details around how logs are organized, split, and archived
+    - Where the logs are kept in storage:
+        - JSONL
+        - SQLite DB
+        - etc.
+    - Whether or not a SQLite (or other) database is used for storing logs
+    - The major **types** of log messages that this provider distinguishes
+    - Any environment variables that relocate the log directories or alter what gets logged (config-dir overrides, verbosity/telemetry toggles, log-level settings)
+
+- `## Logging Schema` Section
+    - Try to identify an "official" schema that Codex CLI has defined for their log output
+        - If found, document its location and then convert this into a Rust struct/enum
+    - If no "official" schema exists:
+        - Document that no official schema exists
+        - Look at any popular open sources projects which might have attempted to model a schema for the logs
+        - Check if you have read access to actual log files on the host computer, if you do then analyze them for patterns
+        - If neither community schemas exist nor do you have read access to the actual log files then state this
+        - Otherwise, build a representative schema using Rust struct/enum's
+- `## Informational Content versus Hook Events` Section
+    - Claudine's current implementation for logging has been leveraging the hook event's that we can plug into rather than an Agent's actual log files
+    - When do log files on the file system represent a better source? When do event logs represent a better source?
+    - Are there any other sources which might help us enrich the data we're getting?
+
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/agent-logging/codex.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - **Evidence requirement:** you have read access to `~/.codex` on this host. Inspect the *actual* log files/directories there and prefer what you observe over what documentation claims (`confidence: observed` beats `documented`). Real logs regularly contain surfaces, record types, and time formats the documentation omits.
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/agent-logging/codex.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "zai-coding-plan/glm-5.2"
+    - `has_official_schema` - set to "formal" if a formal schema exists, set to "informal" if an informal schema exists, otherwise set to "none"
+    - `schema_url` - if there is a formal or informal schema discovered then set the URL for the schemas definition (always prefer formal over informal); otherwise do not add this property
+    - `surfaces` - one record per **log surface** the provider writes (session transcripts, subagent transcripts, session/history indexes, prompt history, application logs, state databases, live metadata, statusline). For each record fill the fields defined in `_schema.yaml`:
+        - `path_*` values are **templates**, not literal paths — use placeholders like `{session_id}`, `{sanitized_cwd}`, `{pid}` and keep date-sharding visible (e.g. `sessions/YYYY/MM/DD/...`)
+        - `live_locked` - set true for any surface with live lock/WAL files (e.g. SQLite in WAL mode); these must never be copied or symlinked while the app runs
+        - `schema_versioning` - how the surface signals schema changes: an explicit version field in the data (`explicit_field`), a version suffix in the filename such as `logs_2.sqlite` (`filename_suffix`), or `none`
+    - `time_fields` - one record per **timestamp site** across the surfaces (including timestamps embedded in *filenames*). For each: the `site` (JSONPath-ish location or `filename`), the `unit` (`iso8601`/`unix_seconds`/`unix_millis`), the `zone` (`utc`/`local`/`embedded_offset`/`unspecified`), and your `confidence` (`source_code` > `observed` > `documented` > `inferred`)
+        - **you must answer unit and zone for every site** — if you cannot establish the zone, record `unspecified` with `confidence: inferred`; never omit the record
+    - `record_types` - one record per structured surface: the discriminator field (e.g. `type`) and the **observed** vocabulary of its values
+    - `has_desktop_app` - set as true/false based on whether the given provider not only has a CLI tool but also a desktop based application.
+    - `desktop_logs` - as a dictionary:
+        - `same_log_format` - set as a boolean value indicating whether the CLI and desktop apps write the same log format/schema or not
+        - `same_directory` - set as a boolean value indicating whether the CLI
+        and desktop apps share the same log file location or not
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/agent-logging/codex.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/agent-logging/codex.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Agent Logging Research on Gemini CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers the **log surfaces**, **record semantics**, and **time semantics** of Gemini CLI: where logs live on disk, how they are organized and archived, what record types they contain, and how their timestamps behave. It feeds Claudine's log ingestion and observability layers. Boundaries against sibling topics: the hooks topic owns lifecycle-event semantics, and the usage topic owns quota inspection — mention those surfaces here only where they explain a log record.
+
+## Document Structure
+
+Your job is to do detailed research into the **logging** features of the **Gemini CLI (_site: https://geminicli.com/, repo: https://github.com/google-gemini/gemini-cli_)**. You are expected to answer the following questions:
+
+- `## Introduction to Gemini CLI Logging` Section
+    - An overview of log _locations_ for Gemini CLI
+        - Go into details around how logs are organized, split, and archived
+    - Where the logs are kept in storage:
+        - JSONL
+        - SQLite DB
+        - etc.
+    - Whether or not a SQLite (or other) database is used for storing logs
+    - The major **types** of log messages that this provider distinguishes
+    - Any environment variables that relocate the log directories or alter what gets logged (config-dir overrides, verbosity/telemetry toggles, log-level settings)
+
+- `## Logging Schema` Section
+    - Try to identify an "official" schema that Gemini CLI has defined for their log output
+        - If found, document its location and then convert this into a Rust struct/enum
+    - If no "official" schema exists:
+        - Document that no official schema exists
+        - Look at any popular open sources projects which might have attempted to model a schema for the logs
+        - Check if you have read access to actual log files on the host computer, if you do then analyze them for patterns
+        - If neither community schemas exist nor do you have read access to the actual log files then state this
+        - Otherwise, build a representative schema using Rust struct/enum's
+- `## Informational Content versus Hook Events` Section
+    - Claudine's current implementation for logging has been leveraging the hook event's that we can plug into rather than an Agent's actual log files
+    - When do log files on the file system represent a better source? When do event logs represent a better source?
+    - Are there any other sources which might help us enrich the data we're getting?
+
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/agent-logging/gemini.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - **Evidence requirement:** you have read access to `~/.gemini` on this host. Inspect the *actual* log files/directories there and prefer what you observe over what documentation claims (`confidence: observed` beats `documented`). Real logs regularly contain surfaces, record types, and time formats the documentation omits.
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/agent-logging/gemini.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "zai-coding-plan/glm-5.2"
+    - `has_official_schema` - set to "formal" if a formal schema exists, set to "informal" if an informal schema exists, otherwise set to "none"
+    - `schema_url` - if there is a formal or informal schema discovered then set the URL for the schemas definition (always prefer formal over informal); otherwise do not add this property
+    - `surfaces` - one record per **log surface** the provider writes (session transcripts, subagent transcripts, session/history indexes, prompt history, application logs, state databases, live metadata, statusline). For each record fill the fields defined in `_schema.yaml`:
+        - `path_*` values are **templates**, not literal paths — use placeholders like `{session_id}`, `{sanitized_cwd}`, `{pid}` and keep date-sharding visible (e.g. `sessions/YYYY/MM/DD/...`)
+        - `live_locked` - set true for any surface with live lock/WAL files (e.g. SQLite in WAL mode); these must never be copied or symlinked while the app runs
+        - `schema_versioning` - how the surface signals schema changes: an explicit version field in the data (`explicit_field`), a version suffix in the filename such as `logs_2.sqlite` (`filename_suffix`), or `none`
+    - `time_fields` - one record per **timestamp site** across the surfaces (including timestamps embedded in *filenames*). For each: the `site` (JSONPath-ish location or `filename`), the `unit` (`iso8601`/`unix_seconds`/`unix_millis`), the `zone` (`utc`/`local`/`embedded_offset`/`unspecified`), and your `confidence` (`source_code` > `observed` > `documented` > `inferred`)
+        - **you must answer unit and zone for every site** — if you cannot establish the zone, record `unspecified` with `confidence: inferred`; never omit the record
+    - `record_types` - one record per structured surface: the discriminator field (e.g. `type`) and the **observed** vocabulary of its values
+    - `has_desktop_app` - set as true/false based on whether the given provider not only has a CLI tool but also a desktop based application.
+    - `desktop_logs` - as a dictionary:
+        - `same_log_format` - set as a boolean value indicating whether the CLI and desktop apps write the same log format/schema or not
+        - `same_directory` - set as a boolean value indicating whether the CLI
+        and desktop apps share the same log file location or not
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/agent-logging/gemini.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/agent-logging/gemini.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Agent Logging Research on Goose CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers the **log surfaces**, **record semantics**, and **time semantics** of Goose CLI: where logs live on disk, how they are organized and archived, what record types they contain, and how their timestamps behave. It feeds Claudine's log ingestion and observability layers. Boundaries against sibling topics: the hooks topic owns lifecycle-event semantics, and the usage topic owns quota inspection — mention those surfaces here only where they explain a log record.
+
+## Document Structure
+
+Your job is to do detailed research into the **logging** features of the **Goose CLI (_site: https://block.github.io/goose/, repo: https://github.com/block/goose_)**. You are expected to answer the following questions:
+
+- `## Introduction to Goose CLI Logging` Section
+    - An overview of log _locations_ for Goose CLI
+        - Go into details around how logs are organized, split, and archived
+    - Where the logs are kept in storage:
+        - JSONL
+        - SQLite DB
+        - etc.
+    - Whether or not a SQLite (or other) database is used for storing logs
+    - The major **types** of log messages that this provider distinguishes
+    - Any environment variables that relocate the log directories or alter what gets logged (config-dir overrides, verbosity/telemetry toggles, log-level settings)
+
+- `## Logging Schema` Section
+    - Try to identify an "official" schema that Goose CLI has defined for their log output
+        - If found, document its location and then convert this into a Rust struct/enum
+    - If no "official" schema exists:
+        - Document that no official schema exists
+        - Look at any popular open sources projects which might have attempted to model a schema for the logs
+        - Check if you have read access to actual log files on the host computer, if you do then analyze them for patterns
+        - If neither community schemas exist nor do you have read access to the actual log files then state this
+        - Otherwise, build a representative schema using Rust struct/enum's
+- `## Informational Content versus Hook Events` Section
+    - Claudine's current implementation for logging has been leveraging the hook event's that we can plug into rather than an Agent's actual log files
+    - When do log files on the file system represent a better source? When do event logs represent a better source?
+    - Are there any other sources which might help us enrich the data we're getting?
+
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/agent-logging/goose.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - **Evidence requirement:** you have read access to `` on this host. Inspect the *actual* log files/directories there and prefer what you observe over what documentation claims (`confidence: observed` beats `documented`). Real logs regularly contain surfaces, record types, and time formats the documentation omits.
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/agent-logging/goose.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "zai-coding-plan/glm-5.2"
+    - `has_official_schema` - set to "formal" if a formal schema exists, set to "informal" if an informal schema exists, otherwise set to "none"
+    - `schema_url` - if there is a formal or informal schema discovered then set the URL for the schemas definition (always prefer formal over informal); otherwise do not add this property
+    - `surfaces` - one record per **log surface** the provider writes (session transcripts, subagent transcripts, session/history indexes, prompt history, application logs, state databases, live metadata, statusline). For each record fill the fields defined in `_schema.yaml`:
+        - `path_*` values are **templates**, not literal paths — use placeholders like `{session_id}`, `{sanitized_cwd}`, `{pid}` and keep date-sharding visible (e.g. `sessions/YYYY/MM/DD/...`)
+        - `live_locked` - set true for any surface with live lock/WAL files (e.g. SQLite in WAL mode); these must never be copied or symlinked while the app runs
+        - `schema_versioning` - how the surface signals schema changes: an explicit version field in the data (`explicit_field`), a version suffix in the filename such as `logs_2.sqlite` (`filename_suffix`), or `none`
+    - `time_fields` - one record per **timestamp site** across the surfaces (including timestamps embedded in *filenames*). For each: the `site` (JSONPath-ish location or `filename`), the `unit` (`iso8601`/`unix_seconds`/`unix_millis`), the `zone` (`utc`/`local`/`embedded_offset`/`unspecified`), and your `confidence` (`source_code` > `observed` > `documented` > `inferred`)
+        - **you must answer unit and zone for every site** — if you cannot establish the zone, record `unspecified` with `confidence: inferred`; never omit the record
+    - `record_types` - one record per structured surface: the discriminator field (e.g. `type`) and the **observed** vocabulary of its values
+    - `has_desktop_app` - set as true/false based on whether the given provider not only has a CLI tool but also a desktop based application.
+    - `desktop_logs` - as a dictionary:
+        - `same_log_format` - set as a boolean value indicating whether the CLI and desktop apps write the same log format/schema or not
+        - `same_directory` - set as a boolean value indicating whether the CLI
+        and desktop apps share the same log file location or not
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/agent-logging/goose.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/agent-logging/goose.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Agent Logging Research on Kimi Code CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers the **log surfaces**, **record semantics**, and **time semantics** of Kimi Code CLI: where logs live on disk, how they are organized and archived, what record types they contain, and how their timestamps behave. It feeds Claudine's log ingestion and observability layers. Boundaries against sibling topics: the hooks topic owns lifecycle-event semantics, and the usage topic owns quota inspection — mention those surfaces here only where they explain a log record.
+
+## Document Structure
+
+Your job is to do detailed research into the **logging** features of the **Kimi Code CLI (_site: https://moonshotai.github.io/kimi-cli/, repo: https://github.com/MoonshotAI/kimi-cli_)**. You are expected to answer the following questions:
+
+- `## Introduction to Kimi Code CLI Logging` Section
+    - An overview of log _locations_ for Kimi Code CLI
+        - Go into details around how logs are organized, split, and archived
+    - Where the logs are kept in storage:
+        - JSONL
+        - SQLite DB
+        - etc.
+    - Whether or not a SQLite (or other) database is used for storing logs
+    - The major **types** of log messages that this provider distinguishes
+    - Any environment variables that relocate the log directories or alter what gets logged (config-dir overrides, verbosity/telemetry toggles, log-level settings)
+
+- `## Logging Schema` Section
+    - Try to identify an "official" schema that Kimi Code CLI has defined for their log output
+        - If found, document its location and then convert this into a Rust struct/enum
+    - If no "official" schema exists:
+        - Document that no official schema exists
+        - Look at any popular open sources projects which might have attempted to model a schema for the logs
+        - Check if you have read access to actual log files on the host computer, if you do then analyze them for patterns
+        - If neither community schemas exist nor do you have read access to the actual log files then state this
+        - Otherwise, build a representative schema using Rust struct/enum's
+- `## Informational Content versus Hook Events` Section
+    - Claudine's current implementation for logging has been leveraging the hook event's that we can plug into rather than an Agent's actual log files
+    - When do log files on the file system represent a better source? When do event logs represent a better source?
+    - Are there any other sources which might help us enrich the data we're getting?
+
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/agent-logging/kimi.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - **Evidence requirement:** you have read access to `` on this host. Inspect the *actual* log files/directories there and prefer what you observe over what documentation claims (`confidence: observed` beats `documented`). Real logs regularly contain surfaces, record types, and time formats the documentation omits.
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/agent-logging/kimi.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "zai-coding-plan/glm-5.2"
+    - `has_official_schema` - set to "formal" if a formal schema exists, set to "informal" if an informal schema exists, otherwise set to "none"
+    - `schema_url` - if there is a formal or informal schema discovered then set the URL for the schemas definition (always prefer formal over informal); otherwise do not add this property
+    - `surfaces` - one record per **log surface** the provider writes (session transcripts, subagent transcripts, session/history indexes, prompt history, application logs, state databases, live metadata, statusline). For each record fill the fields defined in `_schema.yaml`:
+        - `path_*` values are **templates**, not literal paths — use placeholders like `{session_id}`, `{sanitized_cwd}`, `{pid}` and keep date-sharding visible (e.g. `sessions/YYYY/MM/DD/...`)
+        - `live_locked` - set true for any surface with live lock/WAL files (e.g. SQLite in WAL mode); these must never be copied or symlinked while the app runs
+        - `schema_versioning` - how the surface signals schema changes: an explicit version field in the data (`explicit_field`), a version suffix in the filename such as `logs_2.sqlite` (`filename_suffix`), or `none`
+    - `time_fields` - one record per **timestamp site** across the surfaces (including timestamps embedded in *filenames*). For each: the `site` (JSONPath-ish location or `filename`), the `unit` (`iso8601`/`unix_seconds`/`unix_millis`), the `zone` (`utc`/`local`/`embedded_offset`/`unspecified`), and your `confidence` (`source_code` > `observed` > `documented` > `inferred`)
+        - **you must answer unit and zone for every site** — if you cannot establish the zone, record `unspecified` with `confidence: inferred`; never omit the record
+    - `record_types` - one record per structured surface: the discriminator field (e.g. `type`) and the **observed** vocabulary of its values
+    - `has_desktop_app` - set as true/false based on whether the given provider not only has a CLI tool but also a desktop based application.
+    - `desktop_logs` - as a dictionary:
+        - `same_log_format` - set as a boolean value indicating whether the CLI and desktop apps write the same log format/schema or not
+        - `same_directory` - set as a boolean value indicating whether the CLI
+        and desktop apps share the same log file location or not
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/agent-logging/kimi.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/agent-logging/kimi.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Agent Logging Research on OpenCode CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers the **log surfaces**, **record semantics**, and **time semantics** of OpenCode CLI: where logs live on disk, how they are organized and archived, what record types they contain, and how their timestamps behave. It feeds Claudine's log ingestion and observability layers. Boundaries against sibling topics: the hooks topic owns lifecycle-event semantics, and the usage topic owns quota inspection — mention those surfaces here only where they explain a log record.
+
+## Document Structure
+
+Your job is to do detailed research into the **logging** features of the **OpenCode CLI (_site: https://opencode.ai, repo: https://github.com/anomalyco/opencode_)**. You are expected to answer the following questions:
+
+- `## Introduction to OpenCode CLI Logging` Section
+    - An overview of log _locations_ for OpenCode CLI
+        - Go into details around how logs are organized, split, and archived
+    - Where the logs are kept in storage:
+        - JSONL
+        - SQLite DB
+        - etc.
+    - Whether or not a SQLite (or other) database is used for storing logs
+    - The major **types** of log messages that this provider distinguishes
+    - Any environment variables that relocate the log directories or alter what gets logged (config-dir overrides, verbosity/telemetry toggles, log-level settings)
+
+- `## Logging Schema` Section
+    - Try to identify an "official" schema that OpenCode CLI has defined for their log output
+        - If found, document its location and then convert this into a Rust struct/enum
+    - If no "official" schema exists:
+        - Document that no official schema exists
+        - Look at any popular open sources projects which might have attempted to model a schema for the logs
+        - Check if you have read access to actual log files on the host computer, if you do then analyze them for patterns
+        - If neither community schemas exist nor do you have read access to the actual log files then state this
+        - Otherwise, build a representative schema using Rust struct/enum's
+- `## Informational Content versus Hook Events` Section
+    - Claudine's current implementation for logging has been leveraging the hook event's that we can plug into rather than an Agent's actual log files
+    - When do log files on the file system represent a better source? When do event logs represent a better source?
+    - Are there any other sources which might help us enrich the data we're getting?
+
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/agent-logging/opencode.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - **Evidence requirement:** you have read access to `~/.config/opencode` on this host. Inspect the *actual* log files/directories there and prefer what you observe over what documentation claims (`confidence: observed` beats `documented`). Real logs regularly contain surfaces, record types, and time formats the documentation omits.
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/agent-logging/opencode.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "zai-coding-plan/glm-5.2"
+    - `has_official_schema` - set to "formal" if a formal schema exists, set to "informal" if an informal schema exists, otherwise set to "none"
+    - `schema_url` - if there is a formal or informal schema discovered then set the URL for the schemas definition (always prefer formal over informal); otherwise do not add this property
+    - `surfaces` - one record per **log surface** the provider writes (session transcripts, subagent transcripts, session/history indexes, prompt history, application logs, state databases, live metadata, statusline). For each record fill the fields defined in `_schema.yaml`:
+        - `path_*` values are **templates**, not literal paths — use placeholders like `{session_id}`, `{sanitized_cwd}`, `{pid}` and keep date-sharding visible (e.g. `sessions/YYYY/MM/DD/...`)
+        - `live_locked` - set true for any surface with live lock/WAL files (e.g. SQLite in WAL mode); these must never be copied or symlinked while the app runs
+        - `schema_versioning` - how the surface signals schema changes: an explicit version field in the data (`explicit_field`), a version suffix in the filename such as `logs_2.sqlite` (`filename_suffix`), or `none`
+    - `time_fields` - one record per **timestamp site** across the surfaces (including timestamps embedded in *filenames*). For each: the `site` (JSONPath-ish location or `filename`), the `unit` (`iso8601`/`unix_seconds`/`unix_millis`), the `zone` (`utc`/`local`/`embedded_offset`/`unspecified`), and your `confidence` (`source_code` > `observed` > `documented` > `inferred`)
+        - **you must answer unit and zone for every site** — if you cannot establish the zone, record `unspecified` with `confidence: inferred`; never omit the record
+    - `record_types` - one record per structured surface: the discriminator field (e.g. `type`) and the **observed** vocabulary of its values
+    - `has_desktop_app` - set as true/false based on whether the given provider not only has a CLI tool but also a desktop based application.
+    - `desktop_logs` - as a dictionary:
+        - `same_log_format` - set as a boolean value indicating whether the CLI and desktop apps write the same log format/schema or not
+        - `same_directory` - set as a boolean value indicating whether the CLI
+        and desktop apps share the same log file location or not
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/agent-logging/opencode.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/agent-logging/opencode.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Agent Logging Research on Qwen CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers the **log surfaces**, **record semantics**, and **time semantics** of Qwen CLI: where logs live on disk, how they are organized and archived, what record types they contain, and how their timestamps behave. It feeds Claudine's log ingestion and observability layers. Boundaries against sibling topics: the hooks topic owns lifecycle-event semantics, and the usage topic owns quota inspection — mention those surfaces here only where they explain a log record.
+
+## Document Structure
+
+Your job is to do detailed research into the **logging** features of the **Qwen CLI (_site: https://qwenlm.github.io/qwen-code-docs/en/users/overview, repo: https://github.com/QwenLM/qwen-code_)**. You are expected to answer the following questions:
+
+- `## Introduction to Qwen CLI Logging` Section
+    - An overview of log _locations_ for Qwen CLI
+        - Go into details around how logs are organized, split, and archived
+    - Where the logs are kept in storage:
+        - JSONL
+        - SQLite DB
+        - etc.
+    - Whether or not a SQLite (or other) database is used for storing logs
+    - The major **types** of log messages that this provider distinguishes
+    - Any environment variables that relocate the log directories or alter what gets logged (config-dir overrides, verbosity/telemetry toggles, log-level settings)
+
+- `## Logging Schema` Section
+    - Try to identify an "official" schema that Qwen CLI has defined for their log output
+        - If found, document its location and then convert this into a Rust struct/enum
+    - If no "official" schema exists:
+        - Document that no official schema exists
+        - Look at any popular open sources projects which might have attempted to model a schema for the logs
+        - Check if you have read access to actual log files on the host computer, if you do then analyze them for patterns
+        - If neither community schemas exist nor do you have read access to the actual log files then state this
+        - Otherwise, build a representative schema using Rust struct/enum's
+- `## Informational Content versus Hook Events` Section
+    - Claudine's current implementation for logging has been leveraging the hook event's that we can plug into rather than an Agent's actual log files
+    - When do log files on the file system represent a better source? When do event logs represent a better source?
+    - Are there any other sources which might help us enrich the data we're getting?
+
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/agent-logging/qwen.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - **Evidence requirement:** you have read access to `` on this host. Inspect the *actual* log files/directories there and prefer what you observe over what documentation claims (`confidence: observed` beats `documented`). Real logs regularly contain surfaces, record types, and time formats the documentation omits.
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/agent-logging/qwen.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "zai-coding-plan/glm-5.2"
+    - `has_official_schema` - set to "formal" if a formal schema exists, set to "informal" if an informal schema exists, otherwise set to "none"
+    - `schema_url` - if there is a formal or informal schema discovered then set the URL for the schemas definition (always prefer formal over informal); otherwise do not add this property
+    - `surfaces` - one record per **log surface** the provider writes (session transcripts, subagent transcripts, session/history indexes, prompt history, application logs, state databases, live metadata, statusline). For each record fill the fields defined in `_schema.yaml`:
+        - `path_*` values are **templates**, not literal paths — use placeholders like `{session_id}`, `{sanitized_cwd}`, `{pid}` and keep date-sharding visible (e.g. `sessions/YYYY/MM/DD/...`)
+        - `live_locked` - set true for any surface with live lock/WAL files (e.g. SQLite in WAL mode); these must never be copied or symlinked while the app runs
+        - `schema_versioning` - how the surface signals schema changes: an explicit version field in the data (`explicit_field`), a version suffix in the filename such as `logs_2.sqlite` (`filename_suffix`), or `none`
+    - `time_fields` - one record per **timestamp site** across the surfaces (including timestamps embedded in *filenames*). For each: the `site` (JSONPath-ish location or `filename`), the `unit` (`iso8601`/`unix_seconds`/`unix_millis`), the `zone` (`utc`/`local`/`embedded_offset`/`unspecified`), and your `confidence` (`source_code` > `observed` > `documented` > `inferred`)
+        - **you must answer unit and zone for every site** — if you cannot establish the zone, record `unspecified` with `confidence: inferred`; never omit the record
+    - `record_types` - one record per structured surface: the discriminator field (e.g. `type`) and the **observed** vocabulary of its values
+    - `has_desktop_app` - set as true/false based on whether the given provider not only has a CLI tool but also a desktop based application.
+    - `desktop_logs` - as a dictionary:
+        - `same_log_format` - set as a boolean value indicating whether the CLI and desktop apps write the same log format/schema or not
+        - `same_directory` - set as a boolean value indicating whether the CLI
+        and desktop apps share the same log file location or not
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/agent-logging/qwen.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/agent-logging/qwen.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Agent Logging Research on Pi
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers the **log surfaces**, **record semantics**, and **time semantics** of Pi: where logs live on disk, how they are organized and archived, what record types they contain, and how their timestamps behave. It feeds Claudine's log ingestion and observability layers. Boundaries against sibling topics: the hooks topic owns lifecycle-event semantics, and the usage topic owns quota inspection — mention those surfaces here only where they explain a log record.
+
+## Document Structure
+
+Your job is to do detailed research into the **logging** features of the **Pi (_site: https://pi.dev/, repo: https://github.com/earendil-works/pi_)**. You are expected to answer the following questions:
+
+- `## Introduction to Pi Logging` Section
+    - An overview of log _locations_ for Pi
+        - Go into details around how logs are organized, split, and archived
+    - Where the logs are kept in storage:
+        - JSONL
+        - SQLite DB
+        - etc.
+    - Whether or not a SQLite (or other) database is used for storing logs
+    - The major **types** of log messages that this provider distinguishes
+    - Any environment variables that relocate the log directories or alter what gets logged (config-dir overrides, verbosity/telemetry toggles, log-level settings)
+
+- `## Logging Schema` Section
+    - Try to identify an "official" schema that Pi has defined for their log output
+        - If found, document its location and then convert this into a Rust struct/enum
+    - If no "official" schema exists:
+        - Document that no official schema exists
+        - Look at any popular open sources projects which might have attempted to model a schema for the logs
+        - Check if you have read access to actual log files on the host computer, if you do then analyze them for patterns
+        - If neither community schemas exist nor do you have read access to the actual log files then state this
+        - Otherwise, build a representative schema using Rust struct/enum's
+- `## Informational Content versus Hook Events` Section
+    - Claudine's current implementation for logging has been leveraging the hook event's that we can plug into rather than an Agent's actual log files
+    - When do log files on the file system represent a better source? When do event logs represent a better source?
+    - Are there any other sources which might help us enrich the data we're getting?
+
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/agent-logging/pi.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - **Evidence requirement:** you have read access to `~/.pi` on this host. Inspect the *actual* log files/directories there and prefer what you observe over what documentation claims (`confidence: observed` beats `documented`). Real logs regularly contain surfaces, record types, and time formats the documentation omits.
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/agent-logging/pi.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "zai-coding-plan/glm-5.2"
+    - `has_official_schema` - set to "formal" if a formal schema exists, set to "informal" if an informal schema exists, otherwise set to "none"
+    - `schema_url` - if there is a formal or informal schema discovered then set the URL for the schemas definition (always prefer formal over informal); otherwise do not add this property
+    - `surfaces` - one record per **log surface** the provider writes (session transcripts, subagent transcripts, session/history indexes, prompt history, application logs, state databases, live metadata, statusline). For each record fill the fields defined in `_schema.yaml`:
+        - `path_*` values are **templates**, not literal paths — use placeholders like `{session_id}`, `{sanitized_cwd}`, `{pid}` and keep date-sharding visible (e.g. `sessions/YYYY/MM/DD/...`)
+        - `live_locked` - set true for any surface with live lock/WAL files (e.g. SQLite in WAL mode); these must never be copied or symlinked while the app runs
+        - `schema_versioning` - how the surface signals schema changes: an explicit version field in the data (`explicit_field`), a version suffix in the filename such as `logs_2.sqlite` (`filename_suffix`), or `none`
+    - `time_fields` - one record per **timestamp site** across the surfaces (including timestamps embedded in *filenames*). For each: the `site` (JSONPath-ish location or `filename`), the `unit` (`iso8601`/`unix_seconds`/`unix_millis`), the `zone` (`utc`/`local`/`embedded_offset`/`unspecified`), and your `confidence` (`source_code` > `observed` > `documented` > `inferred`)
+        - **you must answer unit and zone for every site** — if you cannot establish the zone, record `unspecified` with `confidence: inferred`; never omit the record
+    - `record_types` - one record per structured surface: the discriminator field (e.g. `type`) and the **observed** vocabulary of its values
+    - `has_desktop_app` - set as true/false based on whether the given provider not only has a CLI tool but also a desktop based application.
+    - `desktop_logs` - as a dictionary:
+        - `same_log_format` - set as a boolean value indicating whether the CLI and desktop apps write the same log format/schema or not
+        - `same_directory` - set as a boolean value indicating whether the CLI
+        and desktop apps share the same log file location or not
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/agent-logging/pi.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/agent-logging/pi.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Agent Logging Research on Kilo Code
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers the **log surfaces**, **record semantics**, and **time semantics** of Kilo Code: where logs live on disk, how they are organized and archived, what record types they contain, and how their timestamps behave. It feeds Claudine's log ingestion and observability layers. Boundaries against sibling topics: the hooks topic owns lifecycle-event semantics, and the usage topic owns quota inspection — mention those surfaces here only where they explain a log record.
+
+## Document Structure
+
+Your job is to do detailed research into the **logging** features of the **Kilo Code (_site: https://kilo.ai/, repo: https://github.com/Kilo-Org/kilocode_)**. You are expected to answer the following questions:
+
+- `## Introduction to Kilo Code Logging` Section
+    - An overview of log _locations_ for Kilo Code
+        - Go into details around how logs are organized, split, and archived
+    - Where the logs are kept in storage:
+        - JSONL
+        - SQLite DB
+        - etc.
+    - Whether or not a SQLite (or other) database is used for storing logs
+    - The major **types** of log messages that this provider distinguishes
+    - Any environment variables that relocate the log directories or alter what gets logged (config-dir overrides, verbosity/telemetry toggles, log-level settings)
+
+- `## Logging Schema` Section
+    - Try to identify an "official" schema that Kilo Code has defined for their log output
+        - If found, document its location and then convert this into a Rust struct/enum
+    - If no "official" schema exists:
+        - Document that no official schema exists
+        - Look at any popular open sources projects which might have attempted to model a schema for the logs
+        - Check if you have read access to actual log files on the host computer, if you do then analyze them for patterns
+        - If neither community schemas exist nor do you have read access to the actual log files then state this
+        - Otherwise, build a representative schema using Rust struct/enum's
+- `## Informational Content versus Hook Events` Section
+    - Claudine's current implementation for logging has been leveraging the hook event's that we can plug into rather than an Agent's actual log files
+    - When do log files on the file system represent a better source? When do event logs represent a better source?
+    - Are there any other sources which might help us enrich the data we're getting?
+
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/agent-logging/kilo.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - **Evidence requirement:** you have read access to `~/.kilo` on this host. Inspect the *actual* log files/directories there and prefer what you observe over what documentation claims (`confidence: observed` beats `documented`). Real logs regularly contain surfaces, record types, and time formats the documentation omits.
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/agent-logging/kilo.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "zai-coding-plan/glm-5.2"
+    - `has_official_schema` - set to "formal" if a formal schema exists, set to "informal" if an informal schema exists, otherwise set to "none"
+    - `schema_url` - if there is a formal or informal schema discovered then set the URL for the schemas definition (always prefer formal over informal); otherwise do not add this property
+    - `surfaces` - one record per **log surface** the provider writes (session transcripts, subagent transcripts, session/history indexes, prompt history, application logs, state databases, live metadata, statusline). For each record fill the fields defined in `_schema.yaml`:
+        - `path_*` values are **templates**, not literal paths — use placeholders like `{session_id}`, `{sanitized_cwd}`, `{pid}` and keep date-sharding visible (e.g. `sessions/YYYY/MM/DD/...`)
+        - `live_locked` - set true for any surface with live lock/WAL files (e.g. SQLite in WAL mode); these must never be copied or symlinked while the app runs
+        - `schema_versioning` - how the surface signals schema changes: an explicit version field in the data (`explicit_field`), a version suffix in the filename such as `logs_2.sqlite` (`filename_suffix`), or `none`
+    - `time_fields` - one record per **timestamp site** across the surfaces (including timestamps embedded in *filenames*). For each: the `site` (JSONPath-ish location or `filename`), the `unit` (`iso8601`/`unix_seconds`/`unix_millis`), the `zone` (`utc`/`local`/`embedded_offset`/`unspecified`), and your `confidence` (`source_code` > `observed` > `documented` > `inferred`)
+        - **you must answer unit and zone for every site** — if you cannot establish the zone, record `unspecified` with `confidence: inferred`; never omit the record
+    - `record_types` - one record per structured surface: the discriminator field (e.g. `type`) and the **observed** vocabulary of its values
+    - `has_desktop_app` - set as true/false based on whether the given provider not only has a CLI tool but also a desktop based application.
+    - `desktop_logs` - as a dictionary:
+        - `same_log_format` - set as a boolean value indicating whether the CLI and desktop apps write the same log format/schema or not
+        - `same_directory` - set as a boolean value indicating whether the CLI
+        and desktop apps share the same log file location or not
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/agent-logging/kilo.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/agent-logging/kilo.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Agent Logging Research on Antigravity
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers the **log surfaces**, **record semantics**, and **time semantics** of Antigravity: where logs live on disk, how they are organized and archived, what record types they contain, and how their timestamps behave. It feeds Claudine's log ingestion and observability layers. Boundaries against sibling topics: the hooks topic owns lifecycle-event semantics, and the usage topic owns quota inspection — mention those surfaces here only where they explain a log record.
+
+## Document Structure
+
+Your job is to do detailed research into the **logging** features of the **Antigravity (_site: https://antigravity.google/product/antigravity-cli, repo: https://github.com/google-antigravity/antigravity-cli_)**. You are expected to answer the following questions:
+
+- `## Introduction to Antigravity Logging` Section
+    - An overview of log _locations_ for Antigravity
+        - Go into details around how logs are organized, split, and archived
+    - Where the logs are kept in storage:
+        - JSONL
+        - SQLite DB
+        - etc.
+    - Whether or not a SQLite (or other) database is used for storing logs
+    - The major **types** of log messages that this provider distinguishes
+    - Any environment variables that relocate the log directories or alter what gets logged (config-dir overrides, verbosity/telemetry toggles, log-level settings)
+
+- `## Logging Schema` Section
+    - Try to identify an "official" schema that Antigravity has defined for their log output
+        - If found, document its location and then convert this into a Rust struct/enum
+    - If no "official" schema exists:
+        - Document that no official schema exists
+        - Look at any popular open sources projects which might have attempted to model a schema for the logs
+        - Check if you have read access to actual log files on the host computer, if you do then analyze them for patterns
+        - If neither community schemas exist nor do you have read access to the actual log files then state this
+        - Otherwise, build a representative schema using Rust struct/enum's
+- `## Informational Content versus Hook Events` Section
+    - Claudine's current implementation for logging has been leveraging the hook event's that we can plug into rather than an Agent's actual log files
+    - When do log files on the file system represent a better source? When do event logs represent a better source?
+    - Are there any other sources which might help us enrich the data we're getting?
+
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/agent-logging/antigravity.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - **Evidence requirement:** you have read access to `~/.gemini/antigravity-cli` on this host. Inspect the *actual* log files/directories there and prefer what you observe over what documentation claims (`confidence: observed` beats `documented`). Real logs regularly contain surfaces, record types, and time formats the documentation omits.
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/agent-logging/antigravity.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "zai-coding-plan/glm-5.2"
+    - `has_official_schema` - set to "formal" if a formal schema exists, set to "informal" if an informal schema exists, otherwise set to "none"
+    - `schema_url` - if there is a formal or informal schema discovered then set the URL for the schemas definition (always prefer formal over informal); otherwise do not add this property
+    - `surfaces` - one record per **log surface** the provider writes (session transcripts, subagent transcripts, session/history indexes, prompt history, application logs, state databases, live metadata, statusline). For each record fill the fields defined in `_schema.yaml`:
+        - `path_*` values are **templates**, not literal paths — use placeholders like `{session_id}`, `{sanitized_cwd}`, `{pid}` and keep date-sharding visible (e.g. `sessions/YYYY/MM/DD/...`)
+        - `live_locked` - set true for any surface with live lock/WAL files (e.g. SQLite in WAL mode); these must never be copied or symlinked while the app runs
+        - `schema_versioning` - how the surface signals schema changes: an explicit version field in the data (`explicit_field`), a version suffix in the filename such as `logs_2.sqlite` (`filename_suffix`), or `none`
+    - `time_fields` - one record per **timestamp site** across the surfaces (including timestamps embedded in *filenames*). For each: the `site` (JSONPath-ish location or `filename`), the `unit` (`iso8601`/`unix_seconds`/`unix_millis`), the `zone` (`utc`/`local`/`embedded_offset`/`unspecified`), and your `confidence` (`source_code` > `observed` > `documented` > `inferred`)
+        - **you must answer unit and zone for every site** — if you cannot establish the zone, record `unspecified` with `confidence: inferred`; never omit the record
+    - `record_types` - one record per structured surface: the discriminator field (e.g. `type`) and the **observed** vocabulary of its values
+    - `has_desktop_app` - set as true/false based on whether the given provider not only has a CLI tool but also a desktop based application.
+    - `desktop_logs` - as a dictionary:
+        - `same_log_format` - set as a boolean value indicating whether the CLI and desktop apps write the same log format/schema or not
+        - `same_directory` - set as a boolean value indicating whether the CLI
+        and desktop apps share the same log file location or not
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/agent-logging/antigravity.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/agent-logging/antigravity.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it

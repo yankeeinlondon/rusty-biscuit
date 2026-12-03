@@ -1,0 +1,245 @@
+//! Authored positions for one report pass. Whole-document and selected-row
+//! key verdicts share a schema projection. Other diagnostics retain their
+//! exact lexical or projected YAML tokens and JSON value positions.
+
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use biscuit_file::json_lines::JsonLineRecord;
+use biscuit_file::serde_yaml_ng;
+use biscuit_file::yaml::{YamlLocations, YamlPathSegment};
+use biscuit_file::{JsonLocations, SourcePositions};
+use claudine::composition::sequence::data::SourceFormat;
+use claudine::composition::sequence::preflight::CheckedSource;
+use darkmatter::markdown::MappingOrders;
+use simplified_schema::{PositionMap, ValidationProblem};
+
+use super::{Check, DiagnosticSource, composition};
+
+#[derive(Default)]
+pub(super) struct Locations(RefCell<HashMap<PathBuf, Option<SourceLocations>>>);
+
+impl Locations {
+    pub(super) fn observed(&self, file: &Path, source: &CheckedSource<'_>) {
+        self.0.borrow_mut().entry(file.to_path_buf()).or_default().get_or_insert_with(|| {
+            let mut positions = SourceLocations::new(source.text, source.markdown.is_some(), Some(source.orders));
+            positions.json_lines = source.json_lines.cloned();
+            positions.yaml = source.yaml.cloned();
+            positions
+        });
+    }
+}
+
+struct SourceLocations {
+    text: Arc<str>,
+    markdown: bool,
+    orders: Option<Arc<MappingOrders>>,
+    coordinates: OnceCell<SourcePositions<Arc<str>>>,
+    json: OnceCell<Option<JsonLocations>>,
+    json_lines: Option<Arc<[JsonLineRecord]>>,
+    schema: OnceCell<PositionMap>,
+    yaml: Option<Arc<serde_yaml_ng::Value>>,
+    lexical: OnceCell<LexicalYaml>,
+}
+
+struct LexicalYaml {
+    span: std::ops::Range<usize>,
+    index: YamlLocations<Arc<str>>,
+    parsed: OnceCell<Option<serde_yaml_ng::Value>>,
+}
+
+impl SourceLocations {
+    fn new(text: &str, markdown: bool, orders: Option<&MappingOrders>) -> Self {
+        Self {
+            text: Arc::from(text), markdown, orders: orders.cloned().map(Arc::new), coordinates: OnceCell::new(), json: OnceCell::new(),
+            json_lines: None, schema: OnceCell::new(), yaml: None, lexical: OnceCell::new(),
+        }
+    }
+
+    fn coordinates(&self, offset: usize) -> Option<(usize, usize)> {
+        self.coordinates.get_or_init(|| SourcePositions::new(Arc::clone(&self.text))).position(offset)
+    }
+
+    fn json(&self, file: &Path, format: SourceFormat) -> Option<&JsonLocations> {
+        self.json.get_or_init(|| {
+            #[cfg(feature = "test-fixtures")]
+            claudine::composition::source_open_log::record_position_preparation(file);
+            let _ = file;
+            match format {
+                SourceFormat::Json | SourceFormat::Json5 => JsonLocations::json5(&self.text),
+                SourceFormat::LineDelimited => match &self.json_lines {
+                    Some(records) => JsonLocations::json_line_records(&self.text, records),
+                    None => JsonLocations::json_lines(&self.text),
+                },
+                SourceFormat::Yaml => None,
+            }
+        }).as_ref()
+    }
+
+    fn schema(&self, file: &Path) -> PositionMap {
+        self.schema.get_or_init(|| {
+            #[cfg(feature = "test-fixtures")]
+            claudine::composition::source_open_log::record_position_preparation(file);
+            let _ = file;
+            let Some(orders) = &self.orders else { return PositionMap::new() };
+            let (text, span, fallback_line) = if self.markdown {
+                let Ok(Some(block)) = biscuit_file::frontmatter::extract_frontmatter_block(&self.text) else {
+                    return PositionMap::new();
+                };
+                (Arc::clone(&self.text), block.yaml_span, 2)
+            } else {
+                let text = self.text.strip_prefix('\u{feff}')
+                    .map_or_else(|| Arc::clone(&self.text), Arc::from);
+                let len = text.len();
+                (text, 0..len, 1)
+            };
+            PositionMap::deferred_projection(text, span, Arc::clone(orders), Some(fallback_line))
+        }).clone()
+    }
+
+    fn locate(&self, file: &Path, path: &[YamlPathSegment], value: bool) -> Option<(usize, usize)> {
+        let format = SourceFormat::for_path(file);
+        if format != SourceFormat::Yaml {
+            let pointer = pointer(path);
+            // Fallback findings historically point at the JSON value even
+            // when they name a key. Schema key findings use the key token.
+            let offset = self.json(file, format)?.value_offset(&pointer)?;
+            return self.coordinates(offset);
+        }
+
+        let lexical = self.lexical.get_or_init(|| {
+            let span = if self.markdown {
+                biscuit_file::frontmatter::extract_frontmatter_block(&self.text).ok().flatten()
+                    .map_or(0..0, |block| block.yaml_span)
+            } else {
+                0..self.text.len()
+            };
+            let yaml = &self.text[span.clone()];
+            LexicalYaml {
+                span,
+                index: YamlLocations::new(Arc::from(yaml)),
+                parsed: OnceCell::new(),
+            }
+        });
+        let offset = if value {
+            lexical.index.value_offset(path).or_else(|| lexical.first_child_key(&self.text[lexical.span.clone()], self.yaml.as_deref(), path))
+        } else {
+            lexical.index.key_offset(path)
+        };
+        if let Some(offset) = offset {
+            return self.coordinates(lexical.span.start + offset);
+        }
+        let map = self.schema(file);
+        let (path, key) = match (value, path.split_last()) {
+            (true, _) => (path, None),
+            (false, Some((YamlPathSegment::Key(key), parent))) => (parent, Some(key.as_str())),
+            _ => return None,
+        };
+        let offset = map.exact_offset(&segments(path), key)?;
+        let bom = if self.markdown { 0 } else { usize::from(self.text.starts_with('\u{feff}')) * '\u{feff}'.len_utf8() };
+        self.coordinates(offset + bom)
+    }
+}
+
+impl LexicalYaml {
+    fn first_child_key(
+        &self, yaml: &str, observed: Option<&serde_yaml_ng::Value>, path: &[YamlPathSegment],
+    ) -> Option<usize> {
+        use serde_yaml_ng::Value as Yaml;
+        let mut node = observed.or_else(|| self.parsed.get_or_init(|| serde_yaml_ng::from_str(yaml).ok()).as_ref())?;
+        for segment in path {
+            node = match (segment, node) {
+                (YamlPathSegment::Key(key), Yaml::Mapping(map)) => map.get(key.as_str())?,
+                (YamlPathSegment::Index(index), Yaml::Sequence(items)) => items.get(*index)?,
+                _ => return None,
+            };
+        }
+        let Yaml::Mapping(map) = node else { return None };
+        let mut key_path = path.to_vec();
+        key_path.push(YamlPathSegment::Key(String::new()));
+        map.keys().filter_map(Yaml::as_str).filter_map(|key| {
+            key_path.last_mut()?.clone_from(&YamlPathSegment::Key(key.to_string()));
+            self.index.key_offset(&key_path)
+        }).min()
+    }
+}
+
+impl Check {
+    /// A source that cannot be read still carries a file-only finding.
+    fn with_locations<T>(&self, file: &Path, lookup: impl FnOnce(&SourceLocations) -> T) -> Option<T> {
+        let mut locations = self.locations.0.borrow_mut();
+        locations.entry(file.to_path_buf()).or_insert_with(|| {
+            if let Some(root) = self.root.as_ref().filter(|root| root.resolved_path == file) {
+                let mut source = SourceLocations::new(&root.original_text, !composition::is_yaml_source(file), Some(root.markdown.frontmatter().mapping_orders()));
+                source.yaml = self.root_yaml.clone();
+                return Some(source);
+            }
+            if let Some(prompt) = self.loaded.get(file) {
+                return Some(SourceLocations::new(&prompt.original_text, true, Some(prompt.markdown.frontmatter().mapping_orders())));
+            }
+            composition::read_local_text(file).ok().map(|text| SourceLocations::new(&text, !composition::is_yaml_source(file), None))
+        }).as_ref().map(lookup)
+    }
+
+    pub(super) fn position_map(&self, file: &Path) -> PositionMap {
+        self.with_locations(file, |source| source.schema(file)).unwrap_or_default()
+    }
+
+    pub(super) fn locate_schema_keys(&self, file: &Path, problems: &mut [ValidationProblem]) {
+        if problems.is_empty() {
+            return;
+        }
+        let format = SourceFormat::for_path(file);
+        if format == SourceFormat::Yaml {
+            self.position_map(file).locate_projected(problems);
+            return;
+        }
+        self.with_locations(file, |source| {
+            let Some(index) = source.json(file, format) else { return };
+            for problem in problems {
+                let Some(key) = &problem.offending_property else { continue };
+                let mut path = problem.instance_path.segments().to_vec();
+                path.push(key.clone());
+                let pointer = simplified_schema::JsonPointer::from_segments(path).as_pointer_string();
+                if let Some((line, column)) = index.key_offset(&pointer).and_then(|offset| source.coordinates(offset)) {
+                    problem.line = u32::try_from(line).ok();
+                    problem.column = u32::try_from(column).ok();
+                }
+            }
+        });
+    }
+
+    pub(super) fn locate_path(&self, file: &Path, path: &[YamlPathSegment], value: bool) -> DiagnosticSource {
+        let file_path = Some(file.to_path_buf());
+        let located = self.with_locations(file, |source| source.locate(file, path, value)).flatten();
+        match located {
+            Some((line, column)) => DiagnosticSource::at(file_path, line, column),
+            None => DiagnosticSource::file_only(file_path),
+        }
+    }
+
+    pub(super) fn locate_read_path(&self, file: &Path, mut path: &[YamlPathSegment]) -> Option<(usize, usize)> {
+        self.with_locations(file, |source| {
+            while let Some((_, parent)) = path.split_last() {
+                if let Some(location) = source.locate(file, path, true).or_else(|| source.locate(file, path, false)) {
+                    return Some(location);
+                }
+                path = parent;
+            }
+            None
+        }).flatten()
+    }
+}
+
+fn pointer(path: &[YamlPathSegment]) -> String {
+    simplified_schema::JsonPointer::from_segments(segments(path)).as_pointer_string()
+}
+
+pub(super) fn segments(path: &[YamlPathSegment]) -> Vec<String> {
+    path.iter().map(|segment| match segment {
+        YamlPathSegment::Key(key) => key.clone(),
+        YamlPathSegment::Index(index) => index.to_string(),
+    }).collect()
+}

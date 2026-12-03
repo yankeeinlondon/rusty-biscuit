@@ -343,7 +343,17 @@ impl<'d> TypeScope<'d> {
     /// Narrows `subject` with `narrow`, unless the subject is an unavailable
     /// global (narrowing never makes one readable) or the guard contradicts
     /// its incoming type.
+    ///
+    /// `narrow` sees the incoming shape with its acyclic stored named types
+    /// opened ([`Shape::with_references_opened`]), so it keeps or drops the
+    /// arms of a stored union as it would the same union written inline. A
+    /// guard that removes nothing leaves the shape as declared.
     fn refine(&self, subject: &Subject, origin: &GuardOrigin, narrow: impl FnOnce(&Shape) -> Shape) -> Self {
+        // `current` is observed afresh by every expression, so what a guard
+        // saw is no fact about the next read.
+        if projection::is_current(subject) {
+            return self.clone();
+        }
         let current = self.type_of(subject);
         if matches!(
             current.declared(),
@@ -351,7 +361,10 @@ impl<'d> TypeScope<'d> {
         ) {
             return self.clone();
         }
-        match current.refined(narrow(current.shape()), origin) {
+        let incoming = current.shape().with_references_opened(self.definitions());
+        let narrowed = narrow(&incoming);
+        let narrowed = if narrowed == incoming { current.shape().clone() } else { narrowed };
+        match current.refined(narrowed, origin) {
             Some(ty) if ty != current => self.push(Step::Fact {
                 subject: subject.clone(),
                 ty: Box::new(ty),

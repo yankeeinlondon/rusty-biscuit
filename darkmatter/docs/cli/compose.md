@@ -33,6 +33,13 @@ md compose doc.md | md
 md compose doc.md | md render --output html > doc.html
 ```
 
+Shell approval checks the contents of each `prologue:` and `epilogue:`
+before any frontmatter command runs. Use a known target such as
+`prologue: ./intro.md`. A target that depends on a frontmatter command,
+such as `prologue: '$(echo ./intro.md)'`, stops at preflight with
+`dm.transclusion.pending_section_target`. The same check applies to
+`md compose --shell`, which lists commands without running them.
+
 ## Reporting
 
 ### Usage
@@ -282,9 +289,11 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
 
   broken.md
     file not found in hyperlink  `./missing.md`  broken.md:3:5
+    hint: create missing.md, or correct the hyperlink reference
 
   child.md (transcluded at broken.md:5)
     file not found in image  `./nope.png`  child.md:2:1
+    hint: create nope.png, or correct the image reference
 
   Checked 4 references across 2 documents: 2 ok, 2 broken
   ```
@@ -297,10 +306,15 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
 - **An empty body** warns. When the composed body has nothing visible (the
   document has no body, the body is only whitespace, every block was left out
   by a false `when=` condition, or the body rendered to nothing), stderr
-  carries a `dm.compose.empty_body` warning after the document, saying which:
+  carries a `dm.compose.empty_body` warning after the document. It reports the
+  proven cause, names the file and any proven position, and suggests an edit.
+  When all composition established is that the result has no visible text,
+  add text to the body, `prologue:`, or `epilogue:`.
 
   ```text
   ⚠ the composed body is empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
+  at notes.md:5:1
+  hint: pass the values those conditions read, or add body content outside the conditional blocks
   ```
 
   The document is still written and the exit status is 0.
@@ -329,6 +343,7 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
 - **`--deny` selections** make diagnostics blocking. One found by passive analysis (the call check, reference validation, the lifecycle call check) stops compose before anything runs; one found by shell preparation, which walks every transcluded document whatever its `when=` (such as an invalid schema trigger only a skipped child holds), stops compose before any shell command is approved or runs; one found while composing stops compose before the document is written, without undoing effects that already ran. See [Policy Flags](./policy.md).
 
 - **Schema templates.** A document whose `$schema` (or matching trigger payload) holds `{{ … }}` [slots](../topics/schemas/schema-slots.md) is validated against the resolved schema. A data file committed, unchanged, in the schema's repository is read without asking; on a terminal, any other read whose target is written in the slot is asked about before anything runs, in the same batch as shell commands and before them (and on its own when no shell operation is enabled), with a numbered prompt offering this file or its folder, for this run or always, or a denial (see [Prompts](../topics/schemas/schema-slots.md#prompts)). A read whose target is computed (from `env`, say) is asked about when its slot evaluates. `--allow host=HOST` also allows a slot's reads of `http` and `https` URLs on that host for the run, unless a deny grant covers them. A data output never asks: an unapproved read fails the run (exit 1) with `dm.schema.slot_approval_required`, whose `grants_needed` names the grants that would allow it. The data files a slot read are in the envelope's `read_set`.
+- **List documents.** A `load_data` call that reads a [list document](../topics/list-documents.md) (`kind: list`, or a registered list kind such as Claudine's `kind: sequence`) returns its rendered rows, rendered for that call with the document's values and the run's read permissions; its templates run no shell command and no effect. A list that cannot be rendered fails the run (exit 1) with a `dm.list.*` code, located at the call (`source`) and in the list file (`data_location`), and runs the `failed` event, where `err.code` and `err.detail` identify it (see [Handling a list failure](../topics/list-documents.md#handling-a-list-failure)). The list file and everything its templates read are in the envelope's `read_set`.
 - Invalid JSON/JSON5 in `--state` returns an error.
 - Non-object JSON (array/string/number/etc.) in `--state` returns an error.
 - Transform failures return non-zero exit with error details.
@@ -357,6 +372,12 @@ for the document instead,
 with the reference findings first, then the others, then the checks that
 could not run, and a closing tally. The exit status is 1 either way.
 
+If the reference check and composition report the same missing file at
+the same inclusion site, the report shows one finding. Local aliases, such
+as a symbolic link and its target, share that identity. The report keeps
+the source paths supplied by each check, including Windows share paths.
+Two directives that include the same child each retain their own finding.
+
 Given `notes.md`, whose only block is excluded and includes a file that does
 not exist:
 
@@ -377,7 +398,7 @@ notes.md
   ✗ file not found in `::file`
       ::file ./missing.md
       at notes.md:6:1
-      hint: create missing.md, or correct the reference
+      hint: create missing.md, or correct the `::file` reference
   ⚠ the body would be empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
       at notes.md:5:1
       hint: pass the values those conditions read, or add body content outside the conditional blocks
@@ -432,7 +453,7 @@ flowchart TD
     ✗ file not found in `::file`
         ::file ./missing.md
         at call.md:6:1
-        hint: create missing.md, or correct the reference
+        hint: create missing.md, or correct the `::file` reference
     ✗ upper: no signature takes 3 arguments; expected upper(x: string | null): string | null
         at call.md:4:4
     ℹ not checked: schema, empty body (a call the check proves wrong stops the document first)
@@ -458,6 +479,26 @@ flowchart TD
 - An `--allow missing-*` recovery is applied first, as always: a document
   whose broken references are all recovered composes, and no combined report
   is printed.
+- With `--allow missing-transclusions`, a missing `::file ./excerpt.md`
+  produces one reference row with its original severity, location, and
+  suggested edit. Two inclusions of the same missing target produce
+  two rows. The report keeps those rows if a later check stops the command.
+  The rule is one row per occurrence, on every output (the human report,
+  `--output json`, a lifecycle run) and under either policy:
+
+  | Construct | Rows |
+  | --- | --- |
+  | `prologue: ./clip.md`, written or supplied with `--state`/`--set` | 1 |
+  | `prologue: [./clip.md, ./clip.md]` | 2 |
+  | `prologue: ./clip.md` and `epilogue: ./clip.md` | 2 |
+  | a child with a missing `::file`, included twice | 2, each naming its inclusion (`transcluded at doc.md:6`) |
+  | a `::map` over `[clip, clip-long, clip]` including `./{{ i }}.md` | 3 |
+
+  A supplied section a child inherits is a separate occurrence too: with
+  `--set '{"prologue": "./clip.md"}'`, a parent and the child it includes both
+  attempt the prologue, so the report has a row for each, told apart by the
+  inclusion it names. A child that fails later, or stops on a denied
+  warning, adds that failure and no second row for the targets it recovered.
 - Standard input has no reference check, so none of this applies to it.
 - A [lifecycle](#lifecycle-events) run checks references after
   `initialize`, and prints the combined report there, before its `failed`
@@ -489,6 +530,25 @@ finalize:
 - **Order.** `initialize`, then composition, then `composed`, then the
   document is written, then `finalize`. When composition or preflight fails,
   `failed` runs instead of `composed`, then `finalize`.
+- **What runs after `initialize` reads.** The reference check, the combined
+  report's checks, the shell audit, and composition all read the same state:
+  each value a `set` assigned, over the document's own value of that key; the
+  files `initialize` created or changed; and the document as it was loaded.
+  A frontmatter verb that rewrites the document itself (`set_frontmatter`
+  naming its own file) changes what later lifecycle actions read, not what is
+  composed. In this document the check looks for `./new.md`, and reports
+  `./new.md` once if it is missing; without the `set`, it looks for
+  `./old.md`:
+
+  ```markdown
+  ---
+  initialize:
+      - set: { fragment: ./new.md }
+  fragment: ./old.md
+  ---
+  ::file {{ fragment }}
+  ```
+
 - **Output.** In a Markdown run, stdout holds only the document: every
   communication action (`stdout`, `stderr`, `info`, `warn`, `success`, `message`)
   and all lifecycle command output go to stderr, in run order. A `stdout` action's

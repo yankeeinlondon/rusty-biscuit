@@ -180,8 +180,11 @@ it does at the top level.
 
 The same named form describes a property typed by a
 [shared named type](../../../simplified-schema/docs/topics/language/objects-and-named-types.md#shared-named-types),
-an acyclic object, dictionary, tuple, or list that the schema stores once
-because two or more places use it: `` `entry` is defined as: … ``. A stored
+an acyclic object, dictionary, tuple, or list that two or more places in
+the schema write: `` `entry` is defined as: … ``. The schema stores such a
+type once even when one place writes it, but in a Markdown document's
+frontmatter a type written once hovers as an inline type would
+(`Type: object`), so storing it changes nothing on screen. A stored
 **union**, recursive or shared, is the exception. It hovers exactly as the
 inlined union would, listing its alternatives as described under
 [Union-typed properties and list items](#union-typed-properties-and-list-items),

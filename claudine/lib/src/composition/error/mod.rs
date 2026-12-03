@@ -31,12 +31,16 @@ use crate::harness::ResolutionDetail;
 use crate::provider::Provider;
 use thiserror::Error;
 
+mod empty_prompt;
 mod lifecycle_authoring;
 mod lifecycle_preflight;
 mod site;
-pub use site::SequenceSite;
+pub use empty_prompt::{InlinePromptInput, prompt_body};
+pub use site::{SequenceSite, SequenceStateFinding, SettingOrigin};
 #[allow(missing_docs)]
 mod render;
+pub use render::LaunchTask;
+pub(crate) use render::unknown_current_member_in;
 use render::pointer_to_dotted;
 #[cfg(test)]
 use render::render_agent_resolution_failed_body;
@@ -291,9 +295,18 @@ pub enum CompositionError {
         property: String,
         /// Darkmatter's reason, without the generated body's position.
         message: String,
+        /// The failure's own next step (Darkmatter's remedy for the
+        /// directive that failed), which the block's hint and the dry run's
+        /// row both show.
+        remedy: String,
         /// A failing block command's shell failure, at `property`.
         #[source]
         command: Option<Box<ShellExpansionError>>,
+        /// Darkmatter's typed failure of a `::toc-linking` chain no
+        /// alternative of which resolves, kept so a host can tell it is the
+        /// same cause as another report of that directive. It names no
+        /// document and no line (`0`), as `message` names no position.
+        cause: Option<Box<MarkdownError>>,
     },
 
     /// No installed providers can run composition.
@@ -398,6 +411,50 @@ pub enum CompositionError {
         provider: String,
         /// Why the session resolved to interactive mode.
         source_kind: SessionInteractivitySource,
+        /// Who set the session interactive, when known.
+        origin: Option<Box<SettingOrigin>>,
+    },
+
+    /// An interactive session was given a wall-clock or step-silence timeout,
+    /// which an interactive session never honors.
+    #[error("interactive mode (from {source_kind}) cannot be used with {flag}")]
+    InteractiveTimeoutConflict {
+        /// Why the session resolved to interactive mode.
+        source_kind: SessionInteractivitySource,
+        /// The timeout named, `--timeout` or `--step-timeout`, whether the
+        /// flag, the frontmatter key, or the environment variable set it.
+        flag: &'static str,
+        /// Who set the session interactive, when known.
+        interactive_origin: Option<Box<SettingOrigin>>,
+        /// Who supplied the timeout: the flag, the document's key, or the
+        /// environment variable; `None` when unknown.
+        timeout_origin: Option<Box<SettingOrigin>>,
+    },
+
+    /// A provider argument forwarded after the composition file does not
+    /// fit the switch types researched for the provider the run resolved:
+    /// a value the switch needs, does not take, or takes only attached.
+    #[error("{0}")]
+    ProviderTailMismatch(super::ownership::TailMismatch),
+
+    /// The provider needs a model in a non-interactive run, and neither the
+    /// `-m` flag, the document, the provider's variables, nor its own
+    /// configuration supplied one.
+    // The text is the one the untyped refusal printed before this variant.
+    #[error(
+        "No model specified! {provider} requires a model in non-interactive mode.\n\
+         You can set one with any of the following methods:\n\
+         \n  • use the CLI switch --model <model>{}\
+         \n  • add a model entry to {provider}'s own configuration",
+        if env_vars.is_empty() { String::new() } else { format!("\n  • set {} to a valid model name", env_vars.join(" or ")) }
+    )]
+    ModelRequired {
+        /// The provider, as it is displayed.
+        provider: String,
+        /// The provider's model variables, any of which would supply one.
+        env_vars: Vec<String>,
+        /// Who chose the provider, when a document's `agent` did.
+        provider_origin: Option<Box<SettingOrigin>>,
     },
 
     /// Inline completion was requested without the active document's guard.
@@ -645,9 +702,7 @@ pub enum CompositionError {
     /// over concrete types — could never resolve the `HarnessError` behind it.
     ///
     /// `Display` is byte-identical to the `PreFlightFailed(e.to_string())` it
-    /// replaced, and the variant keeps the `composition.failed` catch-all:
-    /// giving the now-typed failure a code of its own is an `err.code` change,
-    /// which spec §D10 reserves for a separate specification.
+    /// replaced; `err.code` and `err.detail` are the `HarnessError`'s.
     ///
     /// [`PreFlightFailed`]: CompositionError::PreFlightFailed
     /// [`HarnessError`]: crate::harness::HarnessError
@@ -840,6 +895,8 @@ pub enum CompositionError {
         removed: String,
         /// What to write instead.
         replacement: String,
+        /// A retired read's authored position or property, when available.
+        site: Option<Box<SequenceSite>>,
     },
 
     /// A lifecycle stack, item, or body has an invalid shape (wrong type, an
@@ -1794,12 +1851,23 @@ pub enum CompositionError {
     },
 
     // -- Sequence errors -------------------------------------------------------
-    /// A sequence definition is not well formed: the `sequence` value's type,
-    /// a task's `sequence` value, or a list the walk could not read.
+    /// A sequence definition is not well formed.
     #[error("invalid sequence definition: {message}")]
     SequenceInvalid {
         /// What is wrong, naming the authored key.
         message: String,
+        /// Where it was authored.
+        site: Box<SequenceSite>,
+    },
+
+    /// A `sequence:` source has a type the reading route does not accept.
+    #[error("invalid `sequence:` source: expected {expected}, got {actual_type}",
+        expected = if *list_only { "a list" } else { "a list, a file reference, an expression, or a shell expansion" })]
+    SequenceSourceShape {
+        /// The authored value's type.
+        actual_type: &'static str,
+        /// A whole referenced document must provide a list.
+        list_only: bool,
         /// Where it was authored.
         site: Box<SequenceSite>,
     },
@@ -1875,6 +1943,22 @@ pub enum CompositionError {
         site: Box<SequenceSite>,
     },
 
+    /// A `kind: list` document a sequence read did not render, or a
+    /// `kind: sequence` file run directly with its rows under the retired
+    /// `list:` key: Darkmatter's typed `dm.list.*` failure, which speaks for the failure with its own
+    /// code and detail ([`ListError::find_in`] reaches it through this
+    /// variant's source).
+    ///
+    /// [`ListError::find_in`]: darkmatter::markdown::lists::ListError::find_in
+    #[error("{error}")]
+    SequenceList {
+        /// The list's failure.
+        #[source]
+        error: darkmatter::markdown::lists::ListError,
+        /// The list file and the authored property the failure names.
+        site: Box<SequenceSite>,
+    },
+
     /// An object step is missing the required `name` property.
     #[error("step {} is missing its required `name` property", index + 1)]
     SequenceStepNameMissing {
@@ -1938,35 +2022,83 @@ pub enum CompositionError {
         site: Box<SequenceSite>,
     },
 
-    /// A task option is meaningless for the step's chosen executable.
-    #[error("step {} sets `{field}`, which is not valid for a `{executable}` task", index + 1)]
-    SequenceInvalidTaskField {
-        /// Zero-based step index; prose shows it one-based.
-        index: usize,
-        /// The offending task-option field.
-        field: String,
-        /// The executable the step declared.
-        executable: String,
+    /// A task option its executable and authored form do not take: `with:`
+    /// on a `task:` reference, `loop:` beside a `sequence:` reference, any
+    /// option on a step that runs the document body.
+    #[error("`{option}` is not accepted on {}: {hint}", task_form(*executable, *inline))]
+    SequenceTaskOptionInvalid {
+        /// The option as authored.
+        option: String,
+        /// The executable the task declared; `None` for a step that runs the
+        /// document body.
+        executable: Option<super::sequence::model::ExecutableField>,
+        /// Whether the executable is an inline `sequence: [ … ]` list.
+        inline: bool,
+        /// Where the option belongs instead, or what to do without it.
+        hint: String,
+        /// Where it was authored: the option's own property.
+        site: Box<SequenceSite>,
+    },
+
+    /// An explicit `compose:` or `inline-compose:` task names a document of
+    /// another class, or a file that is not Markdown.
+    #[error(
+        "`{}:` cannot run `{reference}`: it is {}",
+        executable.key(),
+        class.map_or("not a Markdown document", super::document_class::DocumentClass::noun)
+    )]
+    SequenceOperationMismatch {
+        /// The executable the task declared.
+        executable: super::sequence::model::ExecutableField,
+        /// The target reference as written.
+        reference: String,
+        /// The resolved target file.
+        target: PathBuf,
+        /// The target's class; `None` for a format no task can run.
+        class: Option<super::document_class::DocumentClass>,
+        /// Where the executable was authored.
+        site: Box<SequenceSite>,
+    },
+
+    /// A task's `default-values:` is not a mapping, or names a reserved
+    /// sequence key.
+    #[error("invalid `default-values`: {problem}")]
+    SequenceDefaultValuesInvalid {
+        /// What is wrong.
+        problem: String,
+        /// The reserved key it names, when that is the problem.
+        key: Option<String>,
+        /// Where it was authored.
+        site: Box<SequenceSite>,
+    },
+
+    /// A `compose:`, `inline-compose:`, or `prompt:` target that is not a
+    /// plain file reference: a `-> offset` or `::operator` suffix, or a whole
+    /// `$( … )` expansion.
+    #[error("invalid `{}:` target `{authored}`: {problem}", executable.key())]
+    SequenceTaskTargetInvalid {
+        /// The executable the task declared.
+        executable: super::sequence::model::ExecutableField,
+        /// The target text as authored or resolved.
+        authored: String,
+        /// What is wrong.
+        problem: String,
         /// Where it was authored.
         site: Box<SequenceSite>,
     },
 
     /// A `kind: task` file or group leg names a key that is no field of its
     /// executable's task.
-    #[error(
-        "`{key}` is not a field of a `{}` task; expected one of {}",
-        executable.key(),
-        allowed.join(", ")
-    )]
+    #[error("`{key}` is not a field of a `{}` task", executable.key())]
     SequenceUnknownTaskField {
         /// The key as authored.
         key: String,
         /// The task's executable.
         executable: super::sequence::model::ExecutableField,
-        /// The fields that executable's task accepts.
+        /// The unoccupied fields that executable's task accepts here.
         allowed: Vec<String>,
-        /// The closest allowed field, when one is near
-        /// ([`darkmatter::catalog::suggest_strings`]).
+        /// The nearest declared spelling, when that field can be added to
+        /// the authored task.
         suggestion: Option<String>,
         /// Where it was authored.
         site: Box<SequenceSite>,
@@ -2120,40 +2252,13 @@ pub enum CompositionError {
         site: Box<SequenceSite>,
     },
 
-    /// A lenient (foreign-data) item was `null`.
+    /// An item was explicitly `null`, in either an authored or a data list.
     #[error("sequence item {} is null; every item must be a scalar or an object", index + 1)]
     SequenceNullItem {
         /// Zero-based item index.
         index: usize,
         /// Where it was authored.
         site: Box<SequenceSite>,
-    },
-
-    /// A step's normalized state failed its owner's `$state` schema.
-    ///
-    /// `index` is zero-based within the owning list (prose shows it
-    /// one-based), so `source_path` and `container` (the list's authored
-    /// path: `sequence`, or `sequence[1].sequence` for a nested container)
-    /// are what tell two owners' first steps apart.
-    #[error(
-        "step {} (`{id}`) failed schema validation at `{property}`: {message} \
-         (`$state` of `{container}` in {source_path})",
-        index + 1,
-        source_path = biscuit_file::to_forward_slash_string(source_path)
-    )]
-    SequenceStateSchemaViolation {
-        /// Zero-based step index.
-        index: usize,
-        /// The step's generated id.
-        id: String,
-        /// The failing property path.
-        property: String,
-        /// The validation message.
-        message: String,
-        /// The file declaring the `$state` (and the list it types).
-        source_path: PathBuf,
-        /// The authored path of the typed list in `source_path`.
-        container: String,
     },
 
     /// A sequence declaration (`$schema`, `$state`, or `template`) written
@@ -2271,6 +2376,41 @@ pub enum CompositionError {
         path: PathBuf,
         /// The file, with `sequence` as the missing property.
         site: Box<SequenceSite>,
+    },
+
+    /// A Markdown sequence row or its template declares a task action.
+    #[error("Markdown sequence declares a `{property}` action{location}", location = row.map_or_else(|| " in its template".into(), |row| match name { Some(name) => format!(" on row {row} ({name})"), None => format!(" on row {row}") }))]
+    MarkdownRowAction {
+        /// The Markdown sequence consuming these states.
+        document: PathBuf,
+        /// The file contributing the row or template.
+        source_path: PathBuf,
+        /// The authored action key.
+        property: String,
+        /// The one-based ordinal, absent for a template.
+        row: Option<usize>,
+        /// The row's authored string name, when available.
+        name: Option<String>,
+        /// The action key or source expression.
+        site: Box<SequenceSite>,
+        /// The other end of a file reference, when available.
+        related: Option<Box<SequenceSite>>,
+    },
+
+    /// A Markdown sequence has no authored prompt source to run for its rows.
+    #[error("Markdown sequence declares no prompt source")]
+    MarkdownSequenceWithoutAction {
+        /// The authored sequence declaration.
+        site: Box<SequenceSite>,
+    },
+
+    /// A data list was dispatched as an executable.
+    #[error("a whole `kind: list` document cannot run as an executable")]
+    ListNotRunnable {
+        /// The resolved list's kind declaration.
+        site: Box<SequenceSite>,
+        /// The authoring document and its dispatch property, if any.
+        related: Option<Box<SequenceSite>>,
     },
 
     /// A construct that preflight recognizes but v1 deliberately does not run.
@@ -2661,11 +2801,11 @@ pub enum CompositionError {
     },
 
     /// A task `with:` key targets a reserved key: a generated step field or
-    /// one of the executor-owned `seq`, `group`, and `loop` views.
+    /// executor-owned sequence bindings and declarations.
     #[error(
         "`with.{key}` in {task} targets a reserved key; generated step fields and \
          `seq`, `group`, and `loop` are executor-owned, and the sequence declarations \
-         `$state` and `template` are not values"
+         `$state`, `template`, and `default-values` cannot be assigned here"
     )]
     SequenceTaskWithReserved {
         /// A label locating the task.
@@ -2729,12 +2869,13 @@ pub enum CompositionError {
 
     /// A `sequence` document authored `interactive: true` in its frontmatter.
     ///
-    /// Sequences are serial automation; interactive mode must be requested
-    /// per-invocation with the `--interactive` flag instead.
+    /// Sequences are serial automation. No flag overrides the key: it is
+    /// refused with `--interactive` and `--no-interactive` alike, so the
+    /// remedy removes it before choosing a session mode for a run.
     #[error(
-        "`interactive: true` is not allowed in a sequence document ({}); \
-         use `compose` or `inline-compose` for dialog-shaped prompts, \
-         or pass `--interactive` to override a single sequence run",
+        "`interactive: true` is not allowed in a sequence document ({}), \
+         with or without `--interactive`; remove the key, then choose a session \
+         mode per run or per task",
         path.display()
     )]
     SequenceInteractiveRejected {
@@ -2800,21 +2941,6 @@ pub enum CompositionError {
         property: String,
         /// The container that owns the loop.
         owner: LoopOwner,
-    },
-
-    /// `loop` on a task that cannot own one. Only an inline nested sequence's
-    /// task entry carries `loop:`; `hint` names where this loop belongs.
-    #[error(
-        "`{property}` is not accepted here ({source_path}): {hint}",
-        source_path = biscuit_file::to_forward_slash_string(source_path)
-    )]
-    TaskLoopMisplaced {
-        /// The file that holds the task.
-        source_path: PathBuf,
-        /// The authored path of the misplaced key (`sequence[0].loop`).
-        property: String,
-        /// Where the loop belongs instead.
-        hint: String,
     },
 
     /// A task's `when:` guard is not a non-empty string holding a valid
@@ -3190,6 +3316,8 @@ pub enum CompositionError {
         /// declaration order. Empty when the underlying validator did not
         /// expose structured locations.
         problems: Vec<String>,
+        /// The validator's individual problems when available.
+        violations: Vec<simplified_schema::ValidationProblem>,
         /// The resolution failure class of each problem that is a failed
         /// file reference, in problem order; each renders as a `failure:`
         /// row.
@@ -3337,27 +3465,21 @@ pub enum CompositionError {
         query: String,
     },
 
-    /// Composition succeeded but produced an empty body.
+    /// Composition succeeded but produced an empty prompt.
     ///
     /// The Markdown composed cleanly (no transclusion or shell-expansion
     /// failures), but the prompt is empty; `cause` says why. Sending the result to a provider
     /// CLI would surface as `"Input must be provided ..."` from the provider
     /// rather than naming the real cause, so the composition layer short-
     /// circuits here with an actionable error.
-    #[error(
-        "composed prompt body is empty for {}{}",
-        biscuit_file::to_forward_slash_string(source_path),
-        if provided_overrides.is_empty() {
-            String::new()
-        } else {
-            format!(" (provided: {})", provided_overrides.join(", "))
-        }
-    )]
+    #[error("{}", empty_prompt::empty_prompt_message(source_path, *inline_input, cause, provided_overrides))]
     ComposedBodyEmpty {
         /// The prompt file that produced the empty body.
         source_path: PathBuf,
         /// Composition mode in effect when the body was produced.
         mode: super::types::CompositionMode,
+        /// The winning input for inline composition.
+        inline_input: Option<InlinePromptInput>,
         /// Top-level keys of `key=value` / `--set` overrides applied during
         /// composition, in declaration order. Useful for telling the user
         /// which variables were actually visible to `::block when=…`
@@ -3468,6 +3590,17 @@ pub enum MarkdownLoadCause {
 /// construct that referenced it, or `file` while no caller has said.
 fn source_noun(field: Option<super::sequence::model::ExecutableField>) -> &'static str {
     field.map_or("file", super::sequence::model::ExecutableField::noun)
+}
+
+/// The authored form a [`CompositionError::SequenceTaskOptionInvalid`] names.
+fn task_form(executable: Option<super::sequence::model::ExecutableField>, inline: bool) -> String {
+    use super::sequence::model::ExecutableField;
+    match executable {
+        None => "a step that runs the document body".into(),
+        Some(ExecutableField::Sequence) if inline => "an inline `sequence: [ … ]` task".into(),
+        Some(ExecutableField::Sequence) => "a `sequence:` reference task".into(),
+        Some(field) => format!("a `{}:` task", field.key()),
+    }
 }
 
 /// The operation a [`CompositionError::SequenceSourceParse`] failed in.
@@ -3599,13 +3732,30 @@ pub enum SequenceExpressionCause {
 /// Where a `$( … )` sequence source failed.
 #[derive(Error, Debug)]
 pub enum SequenceShellCause {
-    /// The command was rejected by the shell-approval gate.
+    /// The shell-approval gate failed for a reason outside the approval
+    /// family ([`Self::Refused`]), such as invalid `permissions`.
     ///
     /// Carried unboxed on purpose: `as_diagnostic` cannot downcast through a
     /// `Box`, so boxing this would render an approval denial as a generic
     /// `Error:` line instead of its own diagnostic.
     #[error(transparent)]
     Approval(#[from] crate::harness::HarnessError),
+    /// The shell-approval gate refused the command for a reason the approval
+    /// family names: the user declined it, the built-in blacklist refuses
+    /// it, or no handler could ask.
+    ///
+    /// `refusal` is the [`CompositionError::ShellCommandDenied`] or
+    /// [`CompositionError::ShellApprovalUnavailable`] pre-flight raises for
+    /// the same refusal, whose code and detail the wrapper carries
+    /// (`composition.shell_approval` with `reason`); the message stays the
+    /// gate's own.
+    #[error("{harness}")]
+    Refused {
+        /// The approval family's typed refusal.
+        refusal: Box<CompositionError>,
+        /// What the approval gate reported.
+        harness: crate::harness::HarnessError,
+    },
     /// The approved command could not be spawned.
     #[error(transparent)]
     Spawn(#[from] std::io::Error),
@@ -3966,6 +4116,64 @@ pub struct SequenceMissingPropertiesEntry {
 }
 
 impl CompositionError {
+    /// The remedy for [`CompositionError::SequenceInteractiveRejected`],
+    /// which its block and the dry run's row both give: the key is refused
+    /// under every flag, so it goes first.
+    pub const SEQUENCE_INTERACTIVE_REMEDY: &'static str = "remove `interactive` from the sequence document; \
+         then choose a session mode for one run with `--interactive` or `--no-interactive`, \
+         or for one task with `interactive` in its prompt document or its `with:`";
+
+    /// The remedy for [`CompositionError::ProviderTailMismatch`], which its
+    /// block and the dry run's row both give.
+    pub const PROVIDER_TAIL_REMEDY: &'static str = "pass the provider arguments after `--` to forward them as written";
+
+    /// The typed `composition.model_required` refusal of `provider`, whose
+    /// model variables would each supply a model; `provider_origin` is the
+    /// document `agent` that chose it, when one did.
+    #[must_use]
+    pub fn model_required(provider: Provider, provider_origin: Option<SettingOrigin>) -> Self {
+        CompositionError::ModelRequired {
+            provider: provider.to_string(),
+            env_vars: crate::provider::provider_info(provider).model_env_vars.iter().map(|var| (*var).to_string()).collect(),
+            provider_origin: provider_origin.map(Box::new),
+        }
+    }
+
+    /// The next step for a refusal a launch makes before it spawns the
+    /// provider (`InlineInteractiveUnsupported`, `InteractiveTimeoutConflict`,
+    /// `ProviderTailMismatch`, `ModelRequired`): what its block's hint says,
+    /// and what the dry run's row for the same cause carries. `None` for any
+    /// other error.
+    #[must_use]
+    pub fn launch_remedy(&self) -> Option<String> {
+        // A session `-i` made interactive is changed by dropping the flag:
+        // `interactive: false` does not outrank it.
+        let non_interactive = |source: &SessionInteractivitySource| match source {
+            SessionInteractivitySource::InteractiveFlag => "run it without `--interactive`",
+            _ => "run it non-interactively (`--no-interactive`, or `interactive: false`)",
+        };
+        Some(match self.presented() {
+            CompositionError::InlineInteractiveUnsupported { source_kind, .. } => {
+                format!("{}, or choose another provider", non_interactive(source_kind))
+            }
+            CompositionError::InteractiveTimeoutConflict { source_kind, .. } => {
+                format!("drop the timeout, or {}", non_interactive(source_kind))
+            }
+            CompositionError::ProviderTailMismatch(_) => Self::PROVIDER_TAIL_REMEDY.to_string(),
+            CompositionError::ModelRequired { env_vars, .. } => {
+                let variables = env_vars.iter().map(|var| format!("`{var}`")).collect::<Vec<_>>();
+                if variables.is_empty() {
+                    "pass `-m <model>`, or add `model:` to the prompt's frontmatter".to_string()
+                } else {
+                    format!("pass `-m <model>`, set {}, or add `model:` to the prompt's frontmatter", variables.join(" or "))
+                }
+            }
+            _ => return None,
+        })
+    }
+}
+
+impl CompositionError {
     /// The error a display wrapper presents: through
     /// [`Self::WithFrontmatter`], [`Self::LifecycleEvaluationAlreadyEmitted`],
     /// and [`Self::CheckFailed`], which change how an error is shown but not
@@ -3980,23 +4188,58 @@ impl CompositionError {
         }
     }
 
+    /// The typed `::toc-linking` failure a composition or its approval
+    /// discovery met, looking through [`Self::presented`], a `::map`/
+    /// `::filter` copy, and an inline prompt's flattened directive failure;
+    /// `None` for any other error.
+    #[must_use]
+    pub fn toc_linking_failure(&self) -> Option<&darkmatter::markdown::compose::TocLinkingError> {
+        fn within(error: &MarkdownError) -> Option<&darkmatter::markdown::compose::TocLinkingError> {
+            match error {
+                MarkdownError::TocLinking(toc) => Some(toc),
+                MarkdownError::InIteration(failure) => within(&failure.error),
+                _ => None,
+            }
+        }
+        match self.presented() {
+            Self::ComposeFailed(error) | Self::PreFlightDiscoveryFailed(error) => within(error),
+            Self::InlinePromptDirectiveFailed { cause: Some(error), .. } => within(error),
+            _ => None,
+        }
+    }
+
+    /// An [`Self::InlinePromptDirectiveFailed`] keeping Darkmatter's typed
+    /// `cause`; any other error is unchanged.
+    #[must_use]
+    pub(crate) fn with_directive_cause(mut self, error: MarkdownError) -> Self {
+        if let Self::InlinePromptDirectiveFailed { cause, .. } = &mut self {
+            *cause = Some(Box::new(error));
+        }
+        self
+    }
+
     /// The site of a `Sequence…` error, looking through its display wrappers
     /// ([`Self::presented`]); `None` for any other error.
     #[must_use]
     pub fn sequence_site(&self) -> Option<&SequenceSite> {
         match self.presented() {
             Self::SequenceInvalid { site, .. }
+            | Self::SequenceSourceShape { site, .. }
             | Self::SequenceEmpty { site, .. }
             | Self::SequenceReferenceResolution { site, .. }
             | Self::SequenceSourceRead { site, .. }
             | Self::SequenceSourceParse { site, .. }
             | Self::SequenceExternalWrongType { site, .. }
+            | Self::SequenceList { site, .. }
             | Self::SequenceStepNameMissing { site, .. }
             | Self::SequenceStepNameWrongType { site, .. }
             | Self::SequenceReservedTemplateKey { site, .. }
             | Self::SequenceExclusiveExecutable { site, .. }
             | Self::SequenceReservedStateKey { site, .. }
-            | Self::SequenceInvalidTaskField { site, .. }
+            | Self::SequenceTaskOptionInvalid { site, .. }
+            | Self::SequenceOperationMismatch { site, .. }
+            | Self::SequenceDefaultValuesInvalid { site, .. }
+            | Self::SequenceTaskTargetInvalid { site, .. }
             | Self::SequenceSourceSyntax { site, .. }
             | Self::SequenceUnknownOperator { site, .. }
             | Self::SequenceOperatorArity { site, .. }
@@ -4014,6 +4257,9 @@ impl CompositionError {
             | Self::SequenceNestedSequence { site, .. }
             | Self::SequenceUnsupportedConstruct { site, .. }
             | Self::SequenceUndefined { site, .. }
+            | Self::MarkdownRowAction { site, .. }
+            | Self::MarkdownSequenceWithoutAction { site, .. }
+            | Self::ListNotRunnable { site, .. }
             | Self::SequenceTaskPromptLaunch { site, .. }
             | Self::SequenceStepNotExecutable { site, .. }
             | Self::SequenceGroupCatalogLookup { site, .. }
@@ -4047,17 +4293,22 @@ impl CompositionError {
     fn sequence_site_mut(&mut self) -> Option<&mut SequenceSite> {
         match self {
             Self::SequenceInvalid { site, .. }
+            | Self::SequenceSourceShape { site, .. }
             | Self::SequenceEmpty { site, .. }
             | Self::SequenceReferenceResolution { site, .. }
             | Self::SequenceSourceRead { site, .. }
             | Self::SequenceSourceParse { site, .. }
             | Self::SequenceExternalWrongType { site, .. }
+            | Self::SequenceList { site, .. }
             | Self::SequenceStepNameMissing { site, .. }
             | Self::SequenceStepNameWrongType { site, .. }
             | Self::SequenceReservedTemplateKey { site, .. }
             | Self::SequenceExclusiveExecutable { site, .. }
             | Self::SequenceReservedStateKey { site, .. }
-            | Self::SequenceInvalidTaskField { site, .. }
+            | Self::SequenceTaskOptionInvalid { site, .. }
+            | Self::SequenceOperationMismatch { site, .. }
+            | Self::SequenceDefaultValuesInvalid { site, .. }
+            | Self::SequenceTaskTargetInvalid { site, .. }
             | Self::SequenceSourceSyntax { site, .. }
             | Self::SequenceUnknownOperator { site, .. }
             | Self::SequenceOperatorArity { site, .. }
@@ -4075,6 +4326,9 @@ impl CompositionError {
             | Self::SequenceNestedSequence { site, .. }
             | Self::SequenceUnsupportedConstruct { site, .. }
             | Self::SequenceUndefined { site, .. }
+            | Self::MarkdownRowAction { site, .. }
+            | Self::MarkdownSequenceWithoutAction { site, .. }
+            | Self::ListNotRunnable { site, .. }
             | Self::SequenceTaskPromptLaunch { site, .. }
             | Self::SequenceStepNotExecutable { site, .. }
             | Self::SequenceGroupCatalogLookup { site, .. }
@@ -4104,6 +4358,33 @@ impl CompositionError {
             Self::WithFrontmatter { inner, .. } | Self::CheckFailed { cause: inner, .. } => inner.sequence_site_mut(),
             _ => None,
         }
+    }
+
+    /// The other authored location involved in a sequence refusal.
+    pub fn sequence_related_site(&self) -> Option<&SequenceSite> {
+        match self.presented() {
+            Self::MarkdownRowAction { related, .. } | Self::ListNotRunnable { related, .. } => related.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Identifies one state finding independently of its rendered message or
+    /// the report subject that encountered it.
+    pub fn sequence_state_finding(&self) -> Option<SequenceStateFinding> {
+        let (code, row, property) = match self.presented() {
+            Self::MarkdownRowAction { row, property, .. } => ("composition.markdown_row_action", *row, Some(property.clone())),
+            Self::MarkdownSequenceWithoutAction { .. } => ("composition.markdown_sequence_without_action", None, None),
+            Self::ListNotRunnable { .. } => ("composition.list_not_runnable", None, None),
+            _ => return None,
+        };
+        let without_task = |site: &SequenceSite| SequenceSite { task: None, ..site.clone() };
+        Some(SequenceStateFinding {
+            code,
+            site: without_task(self.sequence_site()?),
+            related: self.sequence_related_site().map(without_task),
+            row,
+            property,
+        })
     }
 
     /// A [`Self::SequenceUndefined`] for the file run as a sequence.
@@ -4404,38 +4685,51 @@ impl CompositionError {
     /// This is used for source-load failures where parsing failed before a
     /// [`ResolvedCompositionSource`] could be built.
     pub fn enrich_frontmatter_text(self, source_text: &str, stderr_is_tty: bool) -> Self {
+        self.enrich_supplied_frontmatter(source_text, &Default::default(), stderr_is_tty)
+    }
+
+    /// [`Self::enrich_frontmatter_text`] for a failure judged on values the
+    /// run layered over the document. `supplied` names the top-level keys a
+    /// caller setter, a task's `with:`, a `proxy.with:`, or a lifecycle
+    /// `set` won: the document's line for one holds the value it displaced,
+    /// so no excerpt is focused on such a property, its `$schema`
+    /// declaration included (the surrounding context would show that line).
+    pub fn enrich_supplied_frontmatter(
+        self,
+        source_text: &str,
+        supplied: &std::collections::BTreeSet<String>,
+        stderr_is_tty: bool,
+    ) -> Self {
         if matches!(self, CompositionError::WithFrontmatter { .. }) {
             return self;
         }
         let Some(spec) = self.frontmatter_block_spec() else {
             return self;
         };
+        let authored = |property: &str| !supplied.contains(top_level_key(property));
         let excerpt = match spec {
             FrontmatterHighlight::Line(line) => {
                 FrontmatterExcerpt::capture_line(source_text, line, stderr_is_tty)
             }
-            FrontmatterHighlight::Property(property) => {
-                FrontmatterExcerpt::capture(source_text, &property, stderr_is_tty)
-            }
+            FrontmatterHighlight::Property(property) => authored(&property)
+                .then(|| FrontmatterExcerpt::capture(source_text, &property, stderr_is_tty))
+                .flatten(),
             FrontmatterHighlight::Properties(properties) => {
+                let properties: Vec<_> = properties.into_iter().filter(|property| authored(property)).collect();
                 FrontmatterExcerpt::capture_properties(source_text, &properties, stderr_is_tty)
             }
             FrontmatterHighlight::SchemaProperties(properties) => {
-                FrontmatterExcerpt::capture_schema_properties(
-                    source_text,
-                    &properties,
-                    stderr_is_tty,
-                )
+                let properties: Vec<_> = properties.into_iter().filter(|property| authored(property)).collect();
+                FrontmatterExcerpt::capture_schema_properties(source_text, &properties, stderr_is_tty)
             }
             FrontmatterHighlight::SchemaSpan {
                 property,
                 span_start,
-            } => FrontmatterExcerpt::capture_schema_span(
-                source_text,
-                property.as_deref(),
-                span_start,
-                stderr_is_tty,
-            ),
+            } => authored("$schema")
+                .then(|| {
+                    FrontmatterExcerpt::capture_schema_span(source_text, property.as_deref(), span_start, stderr_is_tty)
+                })
+                .flatten(),
         };
         match excerpt {
             Some(excerpt) => CompositionError::WithFrontmatter {
@@ -4634,6 +4928,11 @@ impl CompositionError {
 }
 
 pub use darkmatter::lifecycle::LifecycleEvaluationReason;
+
+/// The top-level frontmatter key a dotted property path (`a.b[0]`) is under.
+fn top_level_key(property: &str) -> &str {
+    property.split(['.', '[']).next().unwrap_or(property)
+}
 
 /// What a frontmatter-rooted error's excerpt should focus on.
 ///

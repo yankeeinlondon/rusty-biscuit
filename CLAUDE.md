@@ -158,6 +158,7 @@ completed` when the schedule or runners change.
 - recipes you should find in nearly every package-area include:
     - `just test` - runs all L1 tests for this package area
     - `just test-l2` - runs all L2 tests for this package area
+    - `just test-slice '<filterset>'` - runs a narrow slice of the L1 suite on the same build as `just test`, one slice per host at a time; use it instead of ad hoc `cargo nextest run` while iterating
     - `just lint` - runs linter over source code in this package area
     - `just install` - install the primary binary in the package area (if there is one)
     - etc.

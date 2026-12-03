@@ -4,8 +4,8 @@ kind: canonical-documentation
 
 # Sequences in Claudine
 
-A **sequence** runs an ordered list of *steps*. Each step composes and executes
-one unit of work, and later steps can see what earlier steps produced.
+A **sequence** runs an ordered list of *steps*. Each step runs one unit of
+work, and later steps can see what earlier steps produced.
 
 Use a sequence when work must happen in order, and a group when independent
 tasks can run concurrently. Either can contain the other. Each container has
@@ -19,11 +19,74 @@ or a dictionary keyed by leg name for a group. Read the active container through
 claudine sequence <file> [key=value ...]
 ```
 
+## Run one Markdown action for each state
+
+Put the prompt in a Markdown document and give each row a name. Other row
+fields are available through `seq`.
+
+```markdown
+---
+sequence:
+    - name: draft
+      audience: maintainers
+    - name: publish
+      audience: users
+---
+Prepare the {{ seq.name }} notes for {{ seq.audience }}.
+```
+
+A non-null document-level `prompt:` uses inline composition. A body,
+`prologue:`, or `epilogue:` supplies the compose prompt when `prompt:` is
+absent or null. An empty list still requires a prompt source. The code
+`composition.markdown_sequence_without_action` points to the `sequence:`
+declaration when the source is missing. With an inline list, expression,
+shell source, or explicit data selection, Claudine can check for a declared
+prompt before `initialize`. For a whole-file reference, it checks when
+preflight reads and classifies the file. A whole `kind: sequence` file
+or an unkinded file with a top-level `sequence:` keeps its executable tasks
+and can run without a Markdown prompt.
+
+Keep executable fields such as `shell:` and `prompt:` in YAML tasks.
+Claudine reports `composition.markdown_row_action` on every offending
+Markdown row or template key it can observe, including a key set to null.
+A YAML task can call the Markdown document with either `prompt: ./review.md`
+or `sequence: ./review.md`. The child runs its own container lifecycle and
+returns the array of row outputs. For example, save the Markdown above
+as `review.md` and call it from this YAML workflow.
+
+```yaml
+kind: sequence
+sequence:
+    - name: review
+      prompt: ./review.md
+    - name: check
+      shell: just check
+```
+
+The child starts with its authored frontmatter and inherits the caller's
+values. Properties declared `isolated` by either document stay at the call
+edge. Explicit task inputs under `with:` and invocation setters can supply
+an isolated property.
+
+Use `claudine sequence ./review.md --dry-run --json` to check the
+sequence without launching it. Each forbidden key gets its own diagnostic
+at the original row. A refused row has no prompt preview, and the report
+can still preview a readable sibling. Markdown state rows that depend on
+`initialize` writes or on a shell command stay deferred. If a Markdown
+document calls a whole executable workflow, supply its inputs as setters
+to preview its tasks. For example, if the caller sets `research_prompt`
+in `initialize`, run `claudine sequence ./fleet.md --dry-run research_prompt=./research.md`.
+An authored inline row or
+template action is refused before lifecycle entry. A forbidden key first
+found while evaluating a sequence expression is reported in preflight,
+after `initialize` and before any row runs. A local list finding names
+both the source key and the Markdown reference that uses it.
+
 ## Container grammar
 
 A task can declare a nested `sequence:` list or a file reference using the
-same `-> offset` and `::operator` suffixes as a sequence source. It is
-exclusive with `prompt`, `shell`, `side_effect`, `group`, and `task`.
+same `-> offset` and `::operator` suffixes as a sequence source. Use it
+as the task's only [executable field](#steps-and-tasks).
 
 ```yaml
 sequence:
@@ -67,90 +130,52 @@ sequence:
 
 ### What a referenced sequence reads
 
-A sequence referenced by file is a document: its events, its conditions, its
-`set` values, its lifecycle `shell` commands, and its steps read its own
-frontmatter, so it behaves the same whether you run it directly or reference
-it. Given `child.md`:
+A child starts with the state it authors. Its caller supplies its live
+frontmatter, the call's `with:` values, and scoped defaults. The same
+[precedence](#task-inputs-with) applies to an inline child, a `sequence:`
+file call, or a `prompt:` call into a sequence. The child passes its
+resulting state on to its own tasks.
+
+Start with a nested sequence:
 
 ```yaml
----
-local_value: child-value
-start: [{ stdout: "{{ local_value }}" }]
-sequence: []
----
+# plan.yaml
+kind: sequence
+rank: 2
+sequence:
+    - name: inspect
+      sequence:
+          - name: show
+            shell: "echo {{ rank }}"
 ```
 
-both `claudine sequence child.md` and a root with
-`sequence: [{ name: child, sequence: child.md }]` print `child-value`, even
-when the root declares its own `local_value`. Values reach a referenced
-sequence the way they reach a referenced prompt document. Lowest precedence
-first:
-
-1. the referenced document's own properties, as its `$schema` prepares them
-   (see below)
-2. invocation setters (`--set`, shorthand `key=value`)
-3. runtime writes made so far, by the caller or by the sequence itself
-
-The caller's authored frontmatter is not among them: a property only the root
-declares reads as `null` inside the referenced sequence. To pass a value down,
-write it at run time with `set`, or supply it with `--set`. A `set` inside the
-referenced sequence is a runtime write, so the caller sees it afterward.
-
-This holds however the document is reached: run directly, named by the root's
-own `sequence: child.yaml`, as a nested task, a group leg, a `kind: task`
-file, or as the target of a container `proxy`. A step authored in
-`child.yaml` reads `child.yaml`'s values everywhere: its `when:` guard, its
-`shell` command (both when pre-flight approves it and when it runs), and the
-state its task runs in. Given `sub/child.yaml`:
+To move the list out, keep the call's name and change its executable to
+`sequence: ./inspect.yaml`. Put the same list in the new file:
 
 ```yaml
+# inspect.yaml
 kind: sequence
-rank: 1
 sequence:
     - name: show
       shell: "echo {{ rank }}"
 ```
 
-`claudine sequence sub/child.yaml`, a root holding `rank: 9` and
-`sequence: sub/child.yaml`, and a root holding `rank: 9` and
-`sequence: [{ name: n, sequence: sub/child.yaml }]` all print `1`. A step
-that reads a property only the root defines fails pre-flight as missing on
-every route, as it does when the child runs directly.
+Both calls print `2`. An authored `rank: 1` in `inspect.yaml` is
+overridden by the inherited `2`. If the child also declares
+`$schema: {rank: number(isolated)}`, it keeps its `1`. To explicitly
+supply `3` to that child, write `with: {rank: 3}` beside the file call.
+The same inputs are visible in the child's lifecycle events, loop controls,
+and steps. A call-site override stays inside the child. A runtime `set`
+writes back to the invocation, so the enclosing sequence sees it afterward.
 
-A referenced document's `$schema` describes that document: its required
-properties are caller inputs, collected with the root's (see
-[Requiring caller input](#requiring-caller-input)), and its values are
-converted before its `template:` reads them. Its `template:` reads the same
-three layers and nothing else, so a key none of them defines stays undefined
-and the template's own fallback applies. Given `sub/child.yaml`:
-
-```yaml
-kind: sequence
-template:
-    who: "{{ reviewer || 'none' }}"
-sequence:
-    - name: work
-      shell: "echo {{ seq.who }}"
-```
-
-a root that writes `reviewer: leaked` and references `sub/child.yaml` prints
-`none`, exactly as running the child directly does. To parameterize a shared
-step list from the document that references it, write the value in the root's
-`initialize`, a runtime write the referenced template reads:
-
-```yaml
----
-sequence: "@claudine/docs/research/_provider-tasks.yaml"
-initialize:
-    - set:
-          research_prompt: "@claudine/docs/research/hooks/_research.md"
----
-```
-
-A dry run fires no lifecycle events, so under `--dry-run` that write is not
-made and the template reads nothing for it. Supply the value as a setter to
-preview such a sequence (`research_prompt=…`); in a real run the
-`initialize` write, the higher layer, still wins.
+An informal list referenced from a Markdown root supplies state rows to
+that Markdown document's action. For example, `sequence: ./names.yaml`
+with `[{name: Anne}]` renders `{{ seq.name }}` as `Anne` in the owning
+Markdown body. A whole `kind: sequence` file, or an unkinded mapping
+with `sequence:`, has its own executable sequence scope. Its templates
+read its effective frontmatter. A research fleet can supply a template
+input such as `research_prompt` through its root `initialize`; to
+preview without firing the hook, pass `research_prompt=…` as a setter.
 
 A referenced document is prepared, and judged by its own `$schema`, each time
 it runs, not only when the sequence launches. Its events and steps read its
@@ -164,7 +189,7 @@ property an `initialize` write feeds reads the new value from `start` on.
 Pre-flight binds a `shell` command to the same prepared values, so
 `shell: "echo {{ who }}"` under `$schema: { who: string(default(ada)) }` is
 approved, and runs, as `echo ada` on every route. The schema
-then judges the three layers as they stand at that moment, so a value an
+then judges the effective inputs as they stand at that moment, so a value an
 earlier task wrote is checked too. Given `sub/check.yaml`:
 
 ```yaml
@@ -248,26 +273,9 @@ sibling failure and Ctrl-C cleanup.
 
 ## The two meanings of `prompt`
 
-Read this before anything else. `prompt` means different things at two adjacent
-levels, and the distinction is load-bearing:
-
-| Level | Value | Meaning |
-|---|---|---|
-| **Document** (frontmatter root) | prose string | Flips the whole sequence to **inline-compose**: the composed `prompt` is the agent prompt, and the provider's reply replaces the document body on disk. In a YAML sequence file, which has no body, the agent edits the file's properties and the file stays YAML ([inline steps of a YAML sequence file](../composition.md#inline-steps-of-a-yaml-sequence-file)). |
-| **Step / task** | file reference | Names a **prompt document** to compose and execute for that step. |
-
-```yaml
----
-prompt: "Summarize {{ seq.name }}."   # ← document level: prose, inline-compose
-sequence:
-    - name: alpha
-      prompt: "@prompts/review.md"      # ← step level: a file reference
----
-```
-
-The two never occur at the same level, and their value types differ, so
-Claudine can always tell them apart. The name was kept because `prompt` is
-entrenched in inline-compose throughout the CLI and docs.
+A Markdown document's root `prompt:` supplies inline prompt text, such as
+`prompt: "Summarize {{ seq.name }}."`. A YAML task's `prompt:` names a
+Markdown file to run, such as `prompt: ./review.md`.
 
 ## Steps and tasks
 
@@ -279,7 +287,9 @@ A task declares **exactly one** executable field:
 
 | Field | Runs |
 |---|---|
-| `prompt: <file-ref>` | The referenced Markdown document (inline-compose if *that* document is configured for it, otherwise a normal compose) |
+| `compose: <file-ref>` | The referenced compose document, composed and sent to the agent; any other [document class](#document-classes) is refused |
+| `inline-compose: <file-ref>` | The referenced inline-compose document, run inline; any other [document class](#document-classes) is refused |
+| `prompt: <file-ref>` | The referenced compose document, inline-compose document, or child sequence, as determined by its [document class](#document-classes) |
 | `shell: <string \| string[]>` | One or more shell commands |
 | `side_effect: <action>` | One Darkmatter side effect, written as a one-verb lifecycle dictionary in short or long form (`side_effect: { set_frontmatter: ["state.md", "status", "done"] }`) |
 | `group: <group-ref \| inline group>` | A [group](#groups) |
@@ -288,45 +298,169 @@ A task declares **exactly one** executable field:
 
 Declaring two is a typed error naming both fields.
 
-A step with **no** executable runs the **default action**: it composes the
-source document's Markdown body. A step **with** one runs that instead of the
-body. A source with no body — a `kind: sequence` YAML file invoked directly —
-simply requires every step to carry an executable.
+A step with **no** executable composes a prompt from its document. At the top
+level that is the invocation document, even when `sequence: ./tasks.yaml`
+loads the rows from a separate file. A nested body step uses its enclosing
+Markdown sequence document. Authored `prologue:` and `epilogue:` sections can supply
+the entire prompt, including for a top-level step in an invoked YAML document.
+The list file still owns its rows, schema, and sequence state. A dry run uses
+these same prompt and list boundaries. Body steps take caller setters and
+document state. Put `with:` on a `prompt:` task to supply that task's inputs.
 
-Optional task fields: `name`, `with:`
-(frontmatter values for a `prompt` document; see
-[Task inputs](#task-inputs-with)), `timeout:` (per shell command),
-`operation:`, `flow:`, and `when:` (any task with an executable; see
-[Task guards](#task-guards-when)). A field that cannot affect the
-chosen executable — say `with:` on a `shell:` task — is a typed error, not a
-silent no-op.
+### Task options by executable
+
+Optional task fields include `name`, `with:`
+(frontmatter values for the task's target; see
+[Task inputs](#task-inputs-with)), `default-values:` (fallback values for
+the target), `timeout:` (per shell command), `operation:`, `flow:`, and
+`when:` (any task with an executable; see [Task guards](#task-guards-when)).
+Which options a task takes depends on its executable and on how that
+executable is written:
+
+| Executable or step form | `name` | `when` | `with` | `default-values` | `operation`, `flow` | `timeout` | `loop`, container events, `$schema`, `$state`, `template` |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `compose: <file-ref>` | yes | yes | yes | yes | yes | no | no |
+| `inline-compose: <file-ref>` | yes | yes | yes | yes | yes | no | no |
+| `prompt: <file-ref>` targeting a compose or inline-compose document | yes | yes | yes | yes | yes | no | no |
+| `prompt: <file-ref>` targeting a child sequence | yes | yes | yes | yes | no | no | no |
+| `sequence: <file-ref>` | yes | yes | yes | yes | no | no | no |
+| `sequence: [ … ]` (inline list) | yes | yes | yes | yes | no | no | yes |
+| `shell: <cmd \| cmd[]>` | yes | yes | no | no | no | yes | no |
+| `side_effect: <action>` | yes | yes | no | no | no | no | no |
+| `group: <group-ref \| inline group>` | yes | yes | no | no | no | no | no |
+| `task: <file-ref>` | yes | yes | no | no | no | no | no |
+| no executable (runs the document body) | yes | no | no | no | no | no | no |
+
+A group leg follows the row of its own executable, with the same call
+precedence over the group's start snapshot. When `prompt:` resolves to a
+sequence, Claudine ignores any `operation` and `flow` defaults from the group.
+A `task:` reference is
+fixed where it is written: put `with:`, `default-values:`, and the other
+options inside the `kind: task` file, beside its executable.
+
+Any other option is refused with `composition.task_option_invalid`, located
+at the option, before its value is judged. For example, this task file fails
+at `sequence[0].with`, not with a complaint that `5` is not a mapping:
 
 ```yaml
----
+kind: sequence
 sequence:
-    - name: alpha            # no executable → composes this document's body
+    - name: build
+      task: ./build-task.yaml
+      with: 5          # composition.task_option_invalid: a `task:` takes `name` and `when`
+```
+
+An option is refused by presence, so `with: null` on a `task:` is refused
+too. A retired task key (`setup:`, `teardown:`, `execution:`, `fail_fast:`)
+keeps its removed-key error, which names its replacement, and container
+events and declarations keep their own placement errors.
+
+Write `default-values:` as a mapping on a sequence document or a task that
+accepts the option. Omit it or write `default-values: {}` to supply no
+fallbacks. An entry such as `default-values: {model: null}` supplies no
+fallback for that key. A null or other non-mapping declaration, or a
+reserved key such as `seq`, `index`, or `template`, produces
+`composition.default_values_invalid`. See [Task inputs](#task-inputs-with)
+for precedence and examples.
+
+```yaml
+kind: sequence
+sequence:
+    - name: alpha
+      prompt: ./research.md
       topic: parsing
     - name: run-tests
       shell: just test
     - name: review
       prompt: "@prompts/review.md"
+      topic: parsing
       with:
           topic: "{{ seq.topic }}"
     - name: build-phase
       group: build-group@my-catalog.yaml
----
-Work on {{ seq.topic }}.
 ```
+
+### Document classes
+
+A `compose:` or `inline-compose:` task runs only the kind of document it
+names. Claudine reads the class from the target's file format and its own
+authored frontmatter, never from values a caller passes; a key holding
+`null` counts as absent.
+
+| Runnable class or list source | How it is recognized | `compose:` | `inline-compose:` | `prompt:` | `sequence:` |
+| --- | --- | --- | --- | --- | --- |
+| Compose document | Markdown with neither `sequence` nor `prompt` | runs it | refused | composes it | refused |
+| Inline-compose document | Markdown with `prompt` and no `sequence` | refused | runs it inline | runs it inline | refused |
+| Compose sequence | Markdown with `sequence` and no `prompt` | refused | refused | calls the sequence | calls the sequence |
+| Inline sequence | Markdown with `sequence` and `prompt` | refused | refused | calls the sequence | calls the sequence |
+| Whole list document | YAML with `kind: list` | `composition.list_not_runnable` | `composition.list_not_runnable` | `composition.list_not_runnable` | `composition.list_not_runnable` |
+| Data sequence | YAML (`.yaml`, `.yml`, or no extension), JSON, JSON5, JSONL, NDJSON | refused | refused | calls the sequence | calls the sequence |
+
+An unsupported file format is refused. The table describes whole-file calls.
+A `sequence:` offset or operator can select data out of a source. A refusal is
+`composition.operation_mismatch`, located at the executable, in the dry run
+and in the real run's pre-flight alike:
+
+```yaml
+# review.yaml
+kind: sequence
+sequence:
+    - name: review
+      compose: ./notes.md      # notes.md has `prompt:`, so it is an inline-compose document
+```
+
+```text
+$ claudine sequence review.yaml --dry-run
+Dry run of review.yaml (no commands run)
+
+task review (sequence[0])
+  ✗ `compose:` cannot run `./notes.md`: it is an inline-compose document
+      at review.yaml:5:16
+      hint: Run it with `inline-compose:`, or `prompt:` to dispatch by
+            class.
+```
+
+The `--json` report names the row's code, `composition.operation_mismatch`,
+and the error's `detail.class` names the class it found (`compose`,
+`inline-compose`, `compose-sequence`, `inline-sequence`, `data-sequence`, or
+`null` for an unsupported format).
+
+Change the key to `inline-compose:` (or `prompt:`, which follows the class).
+Only presence decides the class: `prompt: 5` still makes an inline-compose
+document, and the value's type is then judged where the document is
+prepared. A `sections:` key does not yet select inline-compose.
+
+The target of `compose:`, `inline-compose:`, and `prompt:` is a plain file
+reference. `sequence:`'s `-> offset` and `::operator` suffixes are refused
+there (`composition.task_target_invalid`), and so is a whole `$( … )`
+expansion; an `->` or `::` inside quotes or inside `{{ … }}` is ordinary text.
+
+A task target can come from a frontmatter expression. Claudine classifies a
+target as soon as it can resolve the path. For example, the second task here
+resolves its target after the first task sets it.
+
+```yaml
+sequence:
+    - name: pick
+      side_effect: { set: { next: ./checks.yaml } }
+    - name: run
+      sequence: "{{ next }}"
+```
+
+At its turn the expression must produce a file reference. The resolved
+target goes through the same class, cycle, and shell approval checks as a
+literal target. Use `sequence:` if the reference selects an offset or uses
+an operator. A dry run reports a target it cannot read yet as
+`dm.check.not_checked`.
 
 ### Task inputs (`with:`)
 
-A prompt task's `with:` sets top-level frontmatter values on the document the
-task runs, for that run only. It is the same word, and the same rules, as the
-`with:` on `proxy`, `retry`, and `prep`
-([Passing values with `with:`](flow-control-reference.md#passing-values-with-with)).
+Use a task’s `with:` to set top-level frontmatter for the document or
+sequence it calls. Those values apply to that call.
 
 ```yaml
-# sequences/review.md
+# sequences/review.yaml
+kind: sequence
 sequence:
     - name: review
       prompt: "@prompts/_reviews/feature-review.md"
@@ -339,25 +473,81 @@ sequence:
   state (step values, `seq.*`, runtime `set` writes, `ctx.*`, `env.*`); a
   group leg reads the group's start snapshot. A value that is exactly one
   `{{ … }}` keeps the expression's type; text around a span makes a string.
+  If an expression needs a task-time value such as `seq.outputs`,
+  preflight defers reads of that input until the task can evaluate it.
   The first value that fails stops the task before its document is composed
   (`LifecycleWithEvaluationFailed`, located at the task's `with`).
-- **Precedence**, lowest first: the task document's own frontmatter, `with`,
-  the caller's setters (`agent=codex`, `--set`), runtime `set` writes, and
-  the generated `seq`/`group`/`loop` roots. A `with` key naming one of those
-  roots or a generated step field (`index`, `outputs`, …) is refused.
-- **Relative files resolve from the file that wrote them**: the sequence
-  document for an inline task, the `kind: task` or `kind: group` file for a
-  task written there. Only values the document's schema types as `file` are
-  resolved; other strings stay strings.
-- **Only on `prompt:` tasks.** On `shell:`, `side_effect:`, `group:`,
-  `task:`, or nested `sequence:` it is a typed error naming `with`. A
+- **Precedence.** The task’s `with:` wins over live caller values, which win
+  over the target’s authored values. The caller’s live state includes its
+  own frontmatter, CLI setters, and runtime writes in that order. When
+  those layers leave a property unset, Claudine tries the task’s
+  `default-values:`, the nearest sequence’s defaults outward through its
+  ancestors, a prompt’s document-local defaults, then schema defaults.
+- **Isolation.** Claudine combines the caller's isolated keys, the
+  target's isolated keys and Darkmatter's baseline isolation. The
+  combined set filters inherited frontmatter, CLI setters, runtime
+  `set` writes, and inherited fallback entries. Explicit `with:`
+  can still supply those keys. `seq`, `group`, `loop`,
+  generated fields such as `index`, and sequence declarations are
+  reserved.
+- **Relative file inputs keep their authoring directory.** If
+  `tasks/pick.yaml` writes `set: {spec: ./spec.md}`, a later document that
+  types `spec` as `file` reads `tasks/spec.md`. Defaults and `with:` inputs
+  also resolve from the file that supplies them. CLI setters resolve from
+  the launch directory. Values typed as ordinary strings stay strings.
+- **Where to write it.** Use it beside `compose:`, `inline-compose:`,
+  `prompt:`, or `sequence:`. A child sequence’s own defaults take
+  precedence over incoming defaults for the tasks it calls. On `shell:`,
+  `side_effect:`, `group:`, or `task:` the option is refused. A
   `task: file` reference cannot carry one beside it; put `with:` inside the
-  task file.
+  task file beside its executable. The dry-run report names that file when
+  it suggests supplying an input there.
 - **Shape.** `with:` must be a mapping of static keys: `null`, a list, or a
   scalar is `LifecycleWithNotMapping`, one whole-value
   `with: "{{ payload }}"` is `LifecycleWithWholeMapping`, and a key holding
   `{{ … }}` or `$( … )` is `LifecycleWithDynamicKey`. `with: {}` is the same
   as no `with`.
+
+Preflight refuses reserved keys in `with:`, including generated fields such
+as `index`, lexical bindings such as `seq`, and declarations such as
+`default-values`. For example, `with: {seq: review}` produces
+`composition.task_with_reserved` at `with.seq`. When handling the error in
+a lifecycle stack that receives it, match the code and use `err.detail.key`
+to name the input to rename.
+
+```yaml
+failure:
+  - when: "err.code == 'composition.task_with_reserved'"
+    then:
+      - say: "Rename the input {{ err.detail.key }}."
+```
+
+For a direct prompt task, the first defined value wins in this order.
+The caller's live state uses runtime writes over CLI setters over authored
+values. Models have their own [selection tiers](../composition.md#model-resolution).
+
+```mermaid
+flowchart TD
+    A["1. Explicit task with"] --> B["2. Live caller state"]
+    B --> C["3. Child's authored frontmatter"]
+    C --> D["4. Task default-values"]
+    D --> E["5. Sequence defaults, nearest first"]
+    E --> P["Prompt's local default-values, if present"]
+    P --> F["6. Child's schema defaults"]
+```
+
+A null entry in the mapping clears the defined value, so lookup starts
+with the fallback layers. Here `review` uses `claude` even when the prompt authors an agent
+of its own.
+
+```yaml
+agent: codex
+default-values: { agent: claude }
+sequence:
+    - name: review
+      prompt: ./review.md
+      with: { agent: null }
+```
 
 `params:` is not a task field. On a step it is ordinary step data, read as
 `seq.params` like any other key.
@@ -383,6 +573,24 @@ the target's effective schema decides whether and how to resolve them. See
 for eager files, missing lazy files, remote URLs, and ambiguous file/string
 unions.
 
+A `with:` value replaces the document's own, so a finding about it never
+points at the line it replaced. If `review.md` writes `prologue: ./intro.md`
+and the task passes `with: { prologue: ./clip.md }`, a missing `./clip.md` is
+reported, in the dry run and the real run alike, at `review.md` with no line,
+and its message ends by naming the supplier: "the value came from the
+task's `with.prologue`". A
+caller setter (`prologue=./clip.md`) is named the same way, as the
+command-line setter. Remove the `with:` entry and the same missing target is
+reported at `review.md`'s own `prologue:` value.
+
+Every check made before a task runs reads the value the task will compose
+with, by the precedence above: the dry run, and the real run's pre-flight,
+which approves the prompt's shell commands. With
+`with: { target: ./missing.md, word: draft }` on a task whose prompt holds
+`::file {{ target }}`, running
+`claudine sequence s.yaml target=./intro.md word=final` never reads
+`missing.md`, and pre-flight approves `::shell echo final`.
+
 ### Task guards (`when:`)
 
 A `when:` beside a task's executable decides, at that task's turn, whether the
@@ -399,17 +607,23 @@ sequence:
 ```
 
 - **Where it goes.** On every sequence step and group leg that has an
-  executable (`prompt:`, `shell:`, `side_effect:`, `group:`, `sequence:`, or
-  `task:`), beside that executable. A step without an executable, which runs
-  the document body, takes no guard (`WhenMisplaced`: "`when` guards a task
+  executable (`compose:`, `inline-compose:`, `prompt:`, `shell:`,
+  `side_effect:`, `group:`, `sequence:`, or `task:`), beside that
+  executable. A step without an executable, which runs the document body,
+  takes no guard (`composition.task_option_invalid`: "`when` guards a task
   and goes beside its executable; a step that runs the document body takes no
   guard"). A `when:` at a sequence document's root, or on a group object, is
-  also an error; put it beside `group:` on the task.
+  also an error (`WhenMisplaced`); put it beside `group:` on the task.
 - **What it must be.** A non-empty string that parses as a condition
   expression, the same surface as a lifecycle item's `when`. `null`, a
   boolean, a number, a list, a map, `""`, or an unparsable expression is a
   typed error naming the task's property (`sequence[0].when`). It is a task
-  option, never step state.
+  option, never step state. The shipped schema types it `expression` on
+  every step and leg, so the editor treats it as it treats a lifecycle
+  `when`: completion and hover for what it reads (`current.claudine_pid`
+  included), and an empty or unparsable guard, or a call such as
+  `keys(current.claudine_pid)`, is flagged while you type. A `when` key under
+  `with:` is data the task passes on, not a guard.
 - **What it reads.** Live state at the task's turn: the task's frontmatter
   values (document values, caller setters, and runtime `set` writes), `seq`,
   `loop`, and `group`. Truthiness is a lifecycle `when`'s. A guard is
@@ -570,13 +784,15 @@ settles.
 
 Rejected with a typed error naming the offending key:
 
-- executable and task keys — `prompt`, `shell`, `side_effect`, `group`, `sequence`, `task`,
-  `setup`, `teardown`, `with`, `when`, `timeout`, `operation`, `flow`. A step key
+- executable and task keys — `compose`, `inline-compose`, `prompt`, `shell`,
+  `side_effect`, `group`, `sequence`, `task`, `setup`, `teardown`, `with`,
+  `default-values`, `when`, `timeout`, `operation`, `flow`. A step key
   named `with` or `when` is always read as the task option, never as step
   data; `params` is not on this list, so it is ordinary step data
 - generated state keys — `id`, `is_first`, `is_last`, `index`, `count`, `previous`, `next`, `outputs`, `run_id`
 - runtime roots — `seq`, `group`, `loop`
-- sequence declarations — `$state` and `template`, and `$schema` on any step
+- sequence declarations — `$state`, `template`, and `default-values`, and
+  `$schema` on any step
   but an inline container's task; they are a typed placement error (see
   [Where declarations may appear](#where-declarations-may-appear))
 
@@ -597,8 +813,9 @@ sequence: <file-ref> [-> <offset.path>] [::<operator>(<args>)]
   the suffix is parsed, and resolution is relative to the **authoring
   document's** context: implicit paths check its directory before the repository
   root, while explicit `./`/`../` paths stay pinned to its directory.
-- `->` is a dot-notation **offset** into the document. YAML/JSON/JSON5 only; a
-  typed error on JSONL/NDJSON, whose root is always the list.
+- `->` is a dot-notation **offset** into a YAML, JSON, or JSON5 document or
+  Markdown frontmatter. JSONL and NDJSON always expose their records as the
+  root list and refuse offsets.
 - `::` is an **operator** on the resolved list. Exactly one per reference.
 - Expression (`{{ … }}`) and shell (`$( … )`) sources produce lists directly and
   take no suffix. A value is an expression source when it is exactly one
@@ -637,7 +854,7 @@ sequence: things.yaml -> colors.data::template(color + '-is-great')
 
 ### Data formats
 
-YAML, JSON, JSON5, JSONL, and NDJSON all work and normalize identically.
+YAML, JSON, JSON5, JSONL, NDJSON, and Markdown frontmatter can supply rows.
 JSONL/NDJSON take operators but never an offset:
 
 ```yaml
@@ -651,6 +868,150 @@ the last value, the error names the file, the key, and the object's path
 NDJSON. JSON5 comments remain ordinary content, and a valid next JSONL record
 is unaffected by an error report about an earlier one.
 
+### List documents (`kind: list`)
+
+A local YAML file whose `kind` is `list` is a **list document**: a list of
+rows with an optional `template:`, `$state`, and `$schema`, written once and
+read by any document. Darkmatter defines the format and renders it; see
+[List documents](darkmatter/docs/topics/list-documents.md) for the file
+format and [Loading data](darkmatter/docs/topics/loading-data.md#lists) for
+`load_data`. When a Markdown sequence references a list document whole, its
+document action runs once per rendered row.
+
+```yaml
+# roster.yaml
+kind: list
+template:
+    slug: "{{ name }}-notes"
+    file: "{{ slug }}.md"
+    about: "{{ topic }}"
+list:
+    - WezTerm
+    - name: Ghostty
+      slug: ghost
+```
+
+```markdown
+---
+topic: terminals
+sequence: ./roster.yaml
+---
+Write {{ seq.file }} about {{ seq.about }}.
+```
+
+The two steps are `WezTerm` (`slug: WezTerm-notes`, `file: WezTerm-notes.md`)
+and `Ghostty` (`slug: ghost`, `file: ghost.md`), and both have
+`about: terminals`. A row's `id`, `index`, `count`, `is_first`, `is_last`,
+and `sequence_id` are the step's usual [state](#step-state).
+
+The list document uses the referencing sequence’s prepared inputs.
+
+- **Its templates and `$schema` read the referencing document's values**:
+  its prepared frontmatter, with `--set` values and `initialize` writes
+  included. A key that document's schema marks `isolated` is not passed
+  down, so in the example a `title` the document isolates is `null` in the
+  list.
+- **It is data, never a sequence document.** It brings no lifecycle events,
+  no document values, and no `sequence:` of its own. A `sequence:` key in it
+  is an unknown root key (`dm.list.invalid_root`), and no Claudine schema
+  selects a document that declares `kind: list`, whatever Claudine keys it
+  writes.
+- **Its `$state` judges the same row `load_data` returns.** No run field
+  is added for validation, so a closed `$state` that declares `name`, `id`,
+  `index`, `count`, `is_first`, and `is_last` accepts the row on both
+  readers, and one that requires `sequence_id` fails on both. The step
+  still carries the run's `sequence_id` once it is planned.
+- **An offset or operator reads it as plain data.**
+  `sequence: ./roster.yaml -> list` reads the `list` rows as written, with
+  no template filled, like any other YAML file.
+- **Only YAML is a list document.** A Markdown or JSON file that declares
+  `kind: list` is read as ordinary data.
+- **Direct dispatch is refused.** `claudine sequence ./roster.yaml` reports
+  `composition.list_not_runnable` at `kind:`. An executable task targeting
+  the whole file reports the same code and identifies the calling property.
+
+A list that cannot be rendered fails the run with its `dm.list.*` code,
+unchanged; Claudine adds no code of its own. The error names the list file
+and the property, such as `list[1].id` for the pointer `/list/1/id`, and
+`err.detail` carries the fields Darkmatter documents for that code (see
+[List errors](darkmatter/docs/topics/loading-data.md#list-errors)).
+A dry run reports every bad row, each at its row, and still checks the rows
+that render.
+
+A `{{ … }}` slot in the list's `$state` or `$schema` that reads a file or
+URL is decided like a document `$schema` slot. Under `permissions` that
+`ask` about the read, `claudine sequence` asks you once for the whole run,
+on a terminal that can prompt. A read nobody allowed fails the run with
+`composition.schema_slot_failed`, and `err.detail.slot_code` names the
+slot's own code. A dry run never asks; it reports the list as not checked.
+The same holds when a `{{ … }}` sequence source or a `::map`/`::template`
+operator reads the list with `load_data`
+(`sequence: "{{ map(load_data('./roster.yaml'), row => row.name) }}"`):
+the read is asked about once for the run, and a read nobody allowed is
+`composition.schema_slot_failed`.
+
+A list or sequence-source expression that runs out of the expression
+iteration budget fails with Darkmatter's `dm.iteration.visit_limit` or
+`dm.iteration.expansion_limit`, also when a callback such as `map(…)` met
+the limit.
+
+```yaml
+blocked:
+    - when: "err.code == 'composition.schema_slot_failed' && err.detail.slot_code == 'dm.schema.slot_approval_required'"
+      then:
+          - say: "The roster's schema needs a file read approved; run it on a terminal."
+```
+
+A list is rendered before any task starts, so its failure runs the root's
+`blocked` and `finalize` stacks, never `failure`:
+
+```yaml
+blocked:
+    - when: "err.code == 'dm.list.requirement'"
+      then:
+          - say: "The roster needs {{ err.detail.key }}; set it with --set and try again."
+```
+
+#### Reading a whole file: list, sequence document, or data
+
+A Markdown sequence can read a whole `kind: list` file as states. YAML
+executables that target the whole list report `composition.list_not_runnable`
+at its `kind:` key and relate the calling property. A reference with an
+offset reads the selected data without the file's list declarations.
+
+| The reference | Read as | What runs |
+| --- | --- | --- |
+| `sequence: ./roster.yaml`, the file declares `kind: list` | a list document | Darkmatter renders the rows under the referencing document's values; each row is a step of the referencing sequence |
+| `sequence: ./steps.yaml`, the file declares `kind: sequence`, or has no `kind` and a root `sequence:` | a sequence document | the file runs as a sequence of its own: its values, `$schema`, events, and rows that carry executables (see [What a referenced sequence reads](#what-a-referenced-sequence-reads)) |
+| either file with an offset or operator (`./roster.yaml -> list`, `::map(…)`) | data | the rows as written, with the [lenient](#strictness-depends-on-provenance) rules and no template |
+
+Both whole-file routes render their rows with the same renderer, so moving
+an inline list into a `kind: list` file gives the same steps: string
+shorthand, ordered `template:` defaults, generated fields, then `$state`
+(see [How a list is normalized](#how-a-list-is-normalized)). They differ in
+whose values the templates read: a list document reads the document that
+references it, and a sequence document reads its own.
+
+`load_data` reads the same files without running anything:
+
+- `load_data('./roster.yaml')` of a `kind: list` file returns the rendered
+  rows.
+- `load_data('./steps.yaml')` of a `kind: sequence` file returns the
+  rendered rows in any document Claudine composes, from the registration
+  compiled into Claudine. In `md` and DMLS it returns the rendered rows
+  once Claudine's format 4 registration is installed, and the mapping as
+  written under format 3 (see
+  [Upgrading an installation to format 4](claudine/docs/cli/registrations.md#upgrading-an-installation-to-format-4)).
+  A rendered row keeps its executable and task options (`prompt`, `with`,
+  …) as values and gets no run state: `sequence_id`, `run_id`, `previous`,
+  `next`, and `outputs` exist only in a run, so a `$state` that requires
+  one fails the read with `dm.list.state` and `err.detail.reason`
+  `execution_only`.
+
+Darkmatter's [List documents](darkmatter/docs/topics/list-documents.md)
+page is the full reference for authoring a list, its rendering rules, and
+every `dm.list.*` error.
+
 ### String list formats
 
 A string source is classified in this order: Markdown list markers (ordered or
@@ -661,6 +1022,25 @@ parsing is delimiter-aware, so quoted delimiters and escaped quotes survive.
 ```yaml
 sequence: "{{ ctx.dirty_files }}"    # typed arrays bypass classification entirely
 sequence: "$(ls -1 src)"             # the command must be approved at preflight
+```
+
+A `$( … )` list's command is approved like every other shell command, after
+the root's `initialize` and before any task. When approval refuses it, the
+command does not run, no task starts, and the run exits with status 1 after
+the root's `blocked` and `finalize` stacks. The error is
+`composition.shell_approval`, the code every approval refusal has, and
+`err.detail.reason` says why: `blacklisted` (the built-in blacklist refuses
+the command whatever is approved), `denied` (you declined it when asked), or
+`no_handler` (it needed approval and nothing could ask, as in a run without
+a terminal). `err.detail.property` is `sequence`, and `err.msg` names the
+source:
+
+```yaml
+sequence: "$(ls -1 tasks)"
+blocked:
+  - when: "err.code == 'composition.shell_approval' && err.detail.reason == 'no_handler'"
+    then:
+      - say: "The task list needs approval; run the sequence from a terminal."
 ```
 
 ### Strictness depends on provenance
@@ -748,20 +1128,54 @@ sequence:
 
 #### How a list is normalized
 
-Normalization runs in a fixed order: scalar shorthand (`- blue`) expands to
-`{name: blue}` first, then `template:` fills in, then the generated fields
-(`id`, `index`, `is_first`, …) are added, and `$state` validates the finished
-state last. So `desc` is ordinary authored state by the time `id` and `index`
-are made, and a `template:` default reaches a scalar step exactly as it
-reaches an object one. Executable keys and task options (`prompt`, `with`,
-`when`, …) are not part of the state `$state` judges.
+A sequence document's inline list is rendered by the same renderer as a
+[list document](#list-documents-kind-list), so a list behaves the same
+whether it sits in the document or in its own file. Rendering runs in a
+fixed order:
 
-A `$state` failure names the step's zero-based index, its id, the failing
-property, and which declaration it failed:
+1. Claudine checks each authored step before any template runs: a `null` or
+   non-object step, a removed key (`fail_fast`), a `name` that is not a
+   string, a missing `name` that no `template:` supplies, and a reserved
+   state key (`index`, `seq`, …) each fail with Claudine's own error.
+2. Scalar shorthand (`- blue`) expands to `{name: blue}`.
+3. `template:` fills each step's missing keys **in the order the template
+   lists them**. A default reads the step's own fields and every default
+   filled before it, so a later default can build on an earlier one.
+4. The name is checked (a blank `name` fails with `dm.list.invalid_name`),
+   and the generated fields (`id`, `index`, `is_first`, …) are added.
+5. `$state` validates the finished state last.
+
+```yaml
+template:
+    slug: "{{ name }}-notes"
+    file: "{{ slug }}.md"      # reads the `slug` filled above it
+sequence:
+    - WezTerm                  # slug: WezTerm-notes, file: WezTerm-notes.md
+    - name: Ghostty
+      slug: ghost              # file: ghost.md
+```
+
+So `desc` is ordinary authored state by the time `id` and `index` are made,
+and a `template:` default reaches a scalar step exactly as it reaches an
+object one. A default that reads a key the template fills later, or its own
+key, reads it as unset; write the defaults in the order they depend on each
+other. A step that writes a key as `null` keeps the `null`: a default fills
+only a key the step leaves out. Executable keys and task options (`prompt`,
+`with`, `when`, …) are not part of the state `$state` judges.
+
+A `$state` that requires `sequence_id` still validates: the run's token is
+laid over the state `$state` judges, though a step never authors it. This
+holds for an inline list and a sequence document only. A `kind: list` file
+is data, so its `$state` is judged without `sequence_id`, exactly as
+`load_data` judges it (see [list documents](#reading-a-whole-file-list-sequence-document-or-data)).
+
+A `$state` failure is `dm.list.state`. It names the step's one-based row, its
+id, the failing property as a JSON pointer, and the file that declares the
+list:
 
 ```text
-sequence step 0 (`a`) failed schema validation at `color`: "color" is a
-required property (`$state` of `sequence` in /work/root.md)
+row 1 does not satisfy `$state`: "color" is a required property
+(/work/root.md at `/sequence/0`)
 ```
 
 Validation is passive: `$state` reports problems but never changes the
@@ -779,7 +1193,16 @@ reads, lowest precedence first:
    and its derived properties have been computed;
 2. invocation setters (`--set`, `key=value`);
 3. runtime writes the root's `initialize` made;
-4. the step's own fields, which shadow all of the above.
+4. the step's own fields and the defaults already filled, which shadow all
+   of the above.
+
+A key the document's schema marks `isolated` is not passed to its templates,
+exactly as it is not passed to a list document it references. A template
+runs no shell commands and calls no function with an effect: a string
+template that writes `$( … )` fails with `dm.list.template_shell` before any
+step is filled, a call such as `has_alias()` fails the template, and a
+template expression that fails is `dm.list.template_expression`, naming the
+row and the template key.
 
 ```yaml
 kind: sequence
@@ -798,14 +1221,27 @@ import (`Step@./types.yaml`), or a template's file read resolves from the
 folder of the document that declares it, not from the folder you run
 `claudine` in and not from a referring document's folder.
 
+A file you supply for a property the schema types `file(…)` is the
+exception: it was resolved from the folder you supplied it in before any
+template runs. With `$schema: { data: file(required) }` and
+`template: { who: "{{ load_data(data).who }}" }`, running
+`claudine sequence lists/flow.yaml data=data.json` reads the `data.json` in
+your folder, never one beside `lists/flow.yaml`, and the same holds for a
+`kind: list` document the sequence references. When that file is missing,
+the error names `data.json` as you wrote it.
+
 `$state` accepts every form `$schema` does: an inline mapping, a file
 reference, a named-type import, or a union of these. A malformed or
-unloadable declaration is an error even when the list is empty:
+unloadable declaration is `dm.list.invalid_declaration`, even when the list
+is empty:
 
 ```text
-sequence declaration `$state` (/work/d.yaml) could not be loaded: could not
-resolve $schema reference `nope`
+`$state` does not resolve: could not resolve $schema reference `nope`
+(/work/d.yaml at `/$state`)
 ```
+
+These `dm.list.*` codes, and the `err.detail` each carries, are the ones a
+list document reports (see [List documents](#list-documents-kind-list)).
 
 #### Each sequence owns its own declarations
 
@@ -841,10 +1277,11 @@ sequence:
 ```
 
 An inline container's `$state` and `template:` behave like a root's: they
-fill and type the container's own children, and a template reads the
-enclosing document's **prepared** values (the same list as above: defaults
-applied, derived properties computed, values converted), then the setters
-and the root's `initialize` writes, then the child's own fields. This holds
+fill and type the container's own children. The template reads the
+container's folded inputs, which include the enclosing document's **prepared**
+values, setters, and root `initialize` writes subject to schema isolation.
+Explicit `with:` values override those inputs. The child's own step fields
+override template defaults. This holds
 wherever the container sits: directly in a document, as a group leg, in a
 `kind: task` file, or inside a whole document another one references, whose
 own prepared values it then reads. A value that is absent, or written as
@@ -868,10 +1305,11 @@ sequence:
 #### An inline container's `$schema` is a check at its turn
 
 An inline container's `$schema` does not declare new caller inputs. It is a
-check of the values the container can see **when it is reached**: the
-enclosing document's values, the caller's setters, and every runtime `set`
-written so far, including by earlier tasks. So an earlier task can supply
-what a later container requires:
+check of the child values visible **when it is reached**, including
+explicit `with:` inputs and earlier runtime `set` writes inherited through
+the call. An `isolated` property in the declaration keeps implicit inputs
+from crossing either edge of the child, and an explicit `with:` can still
+supply it. An earlier task can supply an ordinary required value:
 
 ```yaml
 sequence:
@@ -977,6 +1415,15 @@ reference, like an inline list, and never activates the selected file's
 `$schema`, `$state`, `template:`, or lifecycle. Foreign data keeps the
 lenient rules in [Strictness depends on provenance](#strictness-depends-on-provenance).
 
+A YAML sequence root can select executable tasks. For example,
+`sequence: ./data/steps.yaml -> items` can read an item whose
+`sequence: ./child.yaml` calls a child next to the root sequence. A selected
+row may also contain an inline child sequence, a group, or a `prompt:` call.
+When a selected container starts, Claudine rereads its declaration from the
+data file and keeps its planned child roster and approvals.
+For executable rows produced by an expression, the invocation keeps the
+evaluated row values for later execution.
+
 #### From authored file to running steps
 
 ```mermaid
@@ -1028,8 +1475,12 @@ What a reread does pick up is described there: container events, `variables`,
 and the inline `$schema` check, judged at the next entry without reopening
 command approval.
 
-The retired external `kind: sequence` + `list:` form is **gone**. Use
-`sequence:`.
+The retired `kind: sequence` + `list:` form is **gone**. Rename `list:` to
+`sequence:` to run the steps, or set `kind: list` to read the file as a
+data list. Every route says so at the `list:` key: `claudine sequence
+./roster.yaml` and its `--dry-run` with `dm.list.invalid_root` (reason
+`wrong_rows_key`), as `load_data` and `md schema validate` do, and a
+`sequence: ./roster.yaml` reference with its own wrong-structure error.
 
 ## Execution
 
@@ -1037,8 +1488,9 @@ Sequence execution is two phases.
 
 ### Phase 1 — Static preflight
 
-After the root sequence’s shell-free `initialize`, and before children start,
-Claudine walks the **entire task graph**:
+Claudine checks known task shapes and agent hints before the root
+sequence’s `initialize`. It walks the full graph before children start,
+including sources made available by `initialize`:
 
 - **Dynamic sources resolve exactly once.** The resulting step list is a
   snapshot; it never re-evaluates mid-run, even if the environment changes.
@@ -1047,14 +1499,11 @@ Claudine walks the **entire task graph**:
   document. Reference cycles are rejected with the complete active chain. Reusing a
   sequence later is legal, as is nesting distinct groups from the same catalog.
   Catalog entries appear as `catalog.json#group-name` in cycle diagnostics.
-- **Every task's provider is predicted** from its own `agent`, the same way its
-  launch chooses it: its prompt document's frontmatter, then its `with:`, then
-  the caller's setters. A sequence whose tasks all name providers runs with no
-  document-level `agent` and no review screen; a task with none (`null`
-  counts as none; an `agent: []` fails here, because an agent list needs at
-  least one entry) takes the
-  nearest enclosing sequence document's `agent`, and only a task left without
-  one opens the review screen (or fails the run without a terminal). A task
+- **Every task's provider is predicted** from the same call inputs used at
+  launch. Explicit `with.agent` wins over the caller’s live agent, which
+  wins over the target’s `agent`. A missing or cleared agent can use
+  `default-values.agent`. A task that still needs an agent can enter review
+  on a terminal. A headless or `--silent` run fails before task one. A task
   naming a provider that is not installed fails here, before any task launches,
   even behind a false `when:`. A hint that reads a later value (`seq.outputs`,
   `loop`, `group`, `current`, a key a lifecycle `set` writes, or a `$( … )`) is
@@ -1063,7 +1512,7 @@ Claudine walks the **entire task graph**:
   here like an uninstalled provider. A plain value (no `{{ … }}` or
   `$( … )`) is predicted as written, with nothing evaluated. Prediction runs
   nothing and composes nothing. Each step's status line names the provider that
-  ran. See [`claudine sequence` → Choosing providers](../../cli/sequence.md#choosing-providers).
+  ran. See [Choosing providers](claudine/docs/cli/sequence.md#choosing-providers).
 - **Schemas validate and missing properties aggregate** across all steps, all
   referenced prompt documents, and every owning sequence document (the root
   and each referenced one), with one interactive collection pass. Each owner's
@@ -1242,7 +1691,8 @@ task that edits a later container's file. Here the `added` step never runs,
 even though its command is already approved:
 
 ```yaml
-# root.md frontmatter
+# root.yaml
+kind: sequence
 sequence:
   - name: rewrite
     side_effect: { append_line: [child.yaml, "  - { name: added, shell: echo child }"] }
@@ -1275,6 +1725,31 @@ expression such as `{{ frontmatter('state.md', 'status') }}`.
 step*: recorded in the summary and routed to the enclosing container
 `failure` handler. Without recovery, the sequence stops; document-level
 `fail_fast` is rejected.
+
+#### A task that cannot launch
+
+A `prompt:` task whose provider refuses to start fails with the code of that
+refusal, not a generic one: an OpenCode task with no model is
+`composition.model_required`, an interactive task with a `timeout:` is
+`composition.interactive_timeout_conflict`. The message still names the task
+(`task 'child' could not run prompt …`); `err.code`, `err.category`, and
+`err.detail` are the refusal's own, so a handler can pick out one cause:
+
+```yaml
+kind: sequence
+sequence:
+  - name: child
+    prompt: child.md   # child.md sets agent: opencode
+failure:
+  - when: "err.code == 'composition.model_required'"
+    then:
+      - append_line: [needs-model.txt, "{{ err.detail.provider }} needs a model"]
+```
+
+Here the run still stops with exit `1`, and `needs-model.txt` gets the line
+`OpenCode needs a model`. The task never launched, so there is nothing to
+`retry`; set a model (`--model`, `model:` in `child.md`, or `OPENCODE_MODEL`)
+and run again.
 
 ## The output array
 
@@ -1402,6 +1877,12 @@ sequence:
       group: build-group@my-catalog.yaml
 ```
 
+You can write either file as YAML or as Markdown frontmatter. For example,
+`group: build-group@my-catalog.md` selects `build-group` from `groups:` in the
+frontmatter of `my-catalog.md`. Both forms use the same group and leg fields.
+The CLI reports the keys of the selected group and its reached tasks. DMLS
+validates all entries when you open the catalog.
+
 ### Group fields
 
 | Field | Meaning |
@@ -1412,7 +1893,7 @@ sequence:
 | `tasks` (required, ≥1) | Concurrent legs, each with a unique, nonempty string `name` |
 | `max_parallel` | Cap on simultaneous tasks. Integer ≥ 1. |
 | `fail_fast` | Boolean, default `true`; stops admission on failure and cancels running legs that declare `cancelled` |
-| `operation` / `flow` | Defaults for the group's tasks; task-level values override |
+| `operation` / `flow` | Defaults for legs that run a compose or inline-compose document. Options on those legs take precedence. |
 
 A single-task group is legitimate — it is the honest way to get a semantic name
 or `variables` scoping around one task.
@@ -1520,6 +2001,14 @@ dictionary; see [Composition Looping](./looping.md#results-of-a-looping-primitiv
 An external `task:` reference is exclusive with the other executables and is an
 immutable expansion of a `kind: task` file. Overrides at the referencing site
 are rejected.
+
+Use `task: ./review-task.md` to reference a Markdown file with `kind: task`
+and the task's fields in its frontmatter. That mapping has the same closed
+schema as a YAML task file. For example, `wth:` beside `prompt:` is an error
+with a suggestion to use `with:` at the authored key.
+On a task with an inline `sequence:`, an authored `$schema` checks that
+container's inputs at its turn. The task file's own keys still follow the
+registered task schema.
 
 Task `setup:` and `teardown:` are removed grammar, even when their values are
 empty or null. For a prompt task, put `initialize`, `start`, and `finalize` on
@@ -1637,9 +2126,21 @@ group:
   graphical editor (`code --wait`); a terminal editor such as `vim` fails the
   action before the file is created. Write `edit: { file: …, gui: true }` in
   a leg. See [Lifecycle → Edit Actions](lifecycle.md#edit-actions).
-- **Write-back collisions** — two tasks whose `prompt` documents are
-  inline-compose targets of the same file (or of the sequence source itself) is a
-  typed **preflight** error. Racing write-backs are never legal.
+- **Write-back collisions** — preflight reports two parallel legs with
+  inline write-back to the same file. The mode comes from the full
+  graph's prompt registrations, so two nested body steps can read the
+  same Markdown document. If an admitted `prompt:` task registers that
+  document for inline write-back, both legs claim the same target.
+  For example, if two parallel groups conflict on different files, the
+  first group's collision stops a real run even when a later task registers
+  its target. If that later task belongs to a group rejected for
+  `max_parallel: 0`, it supplies no registration. The real run stops at
+  the first remaining collision or graph refusal in preflight order. The
+  report shows each established conflicting file once per group. Give the
+  parallel legs distinct targets, or put writers that share a target in one
+  nested `sequence:`.
+  The invocation document also occupies its own target when it uses
+  inline composition.
 - **Process isolation** — each task runs as an independent child with
   spawn-level environment and working directory. Claudine never mutates process
   environment or CWD on behalf of one task while siblings run. A leg's
@@ -1691,8 +2192,10 @@ to, and composes each prompt task against the state it has before the run.
 A value the run writes before a task composes is not read as settled (see
 [What a dry run reads as known only at launch](#what-a-dry-run-reads-as-known-only-at-launch)).
 The report goes to stderr, the previews
-to stdout, and the exit status is `2` when any finding is an error or a
-warning, else `0`. `--json` replaces both with one JSON report on stdout.
+to stdout. The exit status is `0` for a clean or info-only report, `1`
+for warnings alone, and `2` for any error or a usage error. `--json`
+replaces both streams with one JSON report on stdout, including a
+`models` array with each predicted task's provider, model and source.
 See [claudine sequence — Dry run](claudine/docs/cli/sequence.md#dry-run) for the
 report's layout.
 
@@ -1700,18 +2203,20 @@ Nothing runs, even with `--yolo`:
 
 | Element | In a dry run |
 |---|---|
-| `shell:` task | Not run. Reported as not checked; its command is not approved. |
+| `shell:` task | Not run. Reported as not checked; its command is not approved. A command the built-in blacklist refuses, exact or templated, is an error row under the task (`composition.shell_approval`), as the real run refuses it before any task starts. |
 | `side_effect:` task | Not run. Reported as not checked; no file is written and no runtime `set` is applied. |
-| `$( … )` value, `::shell` line, `::shell-block` | Not run. Left as written in the preview, marked `[not evaluated in a dry run]`, and reported as not checked, together with anything that reads its value. |
-| A list built by `$( … )` | Not run, so its tasks are reported as not checked. |
-| `loop:` | No pass runs and no gate, condition, or action is evaluated. |
+| `$( … )` value, `::shell` line, `::shell-block` | Not run. Left as written in the preview, marked `[not evaluated in a dry run]`, and reported as not checked, together with anything that reads its value. A `::shell` line or lifecycle `shell` action the built-in blacklist refuses is an error row (`composition.shell_approval`); a frontmatter `$( … )` value it refuses is reported as `dm.shell.failure`. |
+| A list built by `$( … )` | Not run, so its tasks are reported as not checked. A command the built-in blacklist refuses is an error row at the root (`composition.shell_approval`), as the real run refuses it before any task starts. |
+| `loop:` | No pass runs and no gate, condition, or action is evaluated. The pre-run probe of a looping root binds no `loop`, so there `loop.count` reads as `null` and `loop.count + 1` is the error the real run stops at. |
 | Task `when:` | Not evaluated; the task is checked as if it runs. |
 | Inline container `$schema` | Its syntax is checked; the values it judges at its turn are not, and it is reported as not checked. The root's and referenced documents' `$schema`, every `$state`, and missing inputs are judged as in a live run. |
-| A sequence document whose own values or `$schema` fail | One error under the document (or the `sequence:` task that reached it). Its prompt tasks' inputs and previews, and its body steps' previews, are reported as not checked, since a live run stops at that verdict before they run. |
-| Lifecycle events | None fire. A value an event would `set` is known only at launch: what reads it is not checked (see below). A required input the root's `initialize` writes with a literal `set` is reported as not checked, not missing. A file the root's `initialize` creates is not checked, not missing (see [Files the root's `initialize` creates](#files-the-roots-initialize-creates)). |
+| A sequence document whose own values or `$schema` fail | One error under the document (or the `sequence:` task that reached it). Its prompt tasks' inputs and previews, and its body steps' previews, are reported as not checked, since a live run stops at that verdict before they run. A failure of the invocation document's own values that only the launch environment decides (`prompt: "{{ env.AGENT == 'goose' ? 'Read.' : 10 / 0 }}"`) is left to the pre-run probe of each root step instead, as a live run leaves that verdict to it. |
+| Lifecycle events | None fire. A value an event would `set` is known only at launch: what reads it is not checked (see below). A required input the root's `initialize` writes with a literal `set` is reported as not checked, not missing. A file the root's `initialize` creates is not checked, not missing (see [Files the root's `initialize` creates](#files-the-roots-initialize-creates)). A schema check of a property the root's `initialize` assigns is `not checked` even when the value held before that stack passes. |
 | `prep` | Targets do not run. |
 | Remote `::file` or `::code` | Fetched when the configured `network` permission allows the host, with nothing cached; a denied host is the same refusal a real run reports. |
+| Provider arguments | A provider switch written before `--` that the chosen provider cannot take, such as `-c x=y` for `claude`, are an error row under the task (`composition.provider_tail_mismatch`), as the real run refuses them before launch. Arguments after `--` are forwarded as written and never checked. |
 | Provider | Chosen by the same rules as a real run, and never launched. The finding lists each source it read; see [claudine sequence — Choosing providers](claudine/docs/cli/sequence.md#choosing-providers). |
+| Launch environment | `env.AGENT` and `ctx.agent` name the chosen provider. `ctx.model` names the predicted model or displays `default`. The preview supplies `env.MODEL` for a predicted model from Tiers 1–5 and `env.YOLO` for `--yolo`. These bindings are available in passes whose real stage has a chosen provider: the pre-run probe of each root step (that step's provider), a root body step and a `prompt:` task at their turn, and a task's input check. The inclusion walk and a `prompt:` document's shell approval discovery run before any provider is chosen and bind none. |
 | Files | Nothing is written: no configuration, cache, approval record, or `inline-compose` write-back. |
 
 #### What a dry run reads as known only at launch
@@ -1728,6 +2233,8 @@ The dry run cannot know them, so a check that reads one is reported as
 | `seq.run_id` | | yes |
 | `loop.*` inside a looping container or document | `::block when="loop.count >= 1"` | yes |
 | `group.*` inside a group (a leg of an inline group, a group file, or a catalog entry, at any depth below it) | `::block when="group.topic == 'research'"` | yes: the group binds it only when it starts, from `variables` it reads again then. Outside every group the read is the scope error both runs refuse |
+| The provider and model of a task decided at launch | `::block when="env.AGENT == 'goose'"` under `with: { agent: "{{ choice }}" }` | yes, for `env.AGENT`, `env.MODEL`, `ctx.agent`, and `ctx.model` |
+| A group leg's default `operation`, read by a looping `prompt:` document | `env.OPERATION` | yes; a task's own `operation:` is known |
 | The step's position and neighbors | `seq.index`, `seq.name`, `seq.is_last`, `seq.previous` | no: the plan fixes them |
 | A literal value | `with: { topic: a }` beside a write of another key | no |
 
@@ -1754,13 +2261,37 @@ block as written, marked `[not evaluated in a dry run]`, with one
 writes an unrelated key instead, `topic` is known and the empty prompt is
 the proven error the real run also stops at.
 
+A `with:` value that fails over values the dry run already knows is not one
+of these. An unknown function, a call that cannot bind, or an operation its
+values refuse fails the task at its turn, so the dry run reports it at the
+entry:
+
+```yaml
+sequence:
+  - name: review
+    prompt: ./review.md
+    with:
+      size: "{{ nosuchfn(1) }}"   # error: `sequence[0].with.size` could not be resolved
+```
+
+It reports this even when `size=…` on the command line replaces what the
+prompt reads, because the task's turn still evaluates the entry. It reports
+nothing when the failure could be cured before the turn: the value reads a
+key the run writes, `env`, or `ctx`; it fails reading a file or a remote; or
+the task has a `when:` guard.
+
 The rule is the same one that decides a provider at launch: a key counts as
 written when any lifecycle stack, side effect, or document the walk reads
 may `set` it, whatever its position, so a document's own `success` writing
 a key it reads also leaves that read unchecked. Two checks keep the value
-as it is before the run, because a real run makes them before any task:
+as it is before any task, because a real run makes them before any task:
 an inclusion's target (`::file ./{{ topic }}.md` must exist when the
-sequence starts) and a sequence document's own `$schema`. When the
+sequence starts) and a sequence document's own `$schema`. The root's own
+`initialize` runs before even those, so a key it assigns is known only at
+launch there too: with `topic: old` and
+`initialize: [{ set: { topic: new } }]`, the dry run leaves
+`::file ./{{ topic }}.md` `not checked` rather than reporting `./old.md`
+missing, while a key only a task writes is still read as it is. When the
 sequence starts no step has a position yet, so an inclusion target that
 reads `seq.index` reads it as unset: `::file ./{{ seq.index == 2 ? 'a' :
 'missing' }}.md` is checked as `./missing.md`, as the real run checks it. A group value is
@@ -1768,31 +2299,71 @@ likewise unset then: `::file ./{{ group.topic }}.md` in a group leg is
 checked as `./.md` and reported missing, as the real run reports it, even
 when the group's `topic` names a file that exists. A standalone
 `compose` or `inline-compose` composes the document with its own values,
-which its `initialize` writes do not change, so those dry runs judge them
-as written. A *file* that `initialize` creates is different: see the next
-section.
+which its `initialize` `set` writes do not change, so those dry runs judge
+them as written. A frontmatter verb that rewrites the document itself is
+different: the real command rereads the file after `initialize`, so a key
+it writes is known only at launch. Given `ready: false`,
+`initialize: [{ set_frontmatter: [doc.md, ready, true] }]`, and a body
+wholly guarded by `::block when="ready"`, the dry run leaves the block
+`not checked` rather than calling the prompt empty; the same write to
+another file keeps the empty-body error. The same holds for a field the
+command reads by name from the reread document rather than through an
+expression:
+
+- a rewritten `prologue:` or `epilogue:` names no target in the dry run,
+  so `prologue: ./missing.md` with
+  `initialize: [{ set_frontmatter: [doc.md, prologue, ./intro.md] }]` is a
+  `not checked` transclusion, not a missing file; the document's other
+  inclusions are still checked;
+- a rewritten inline `prompt:` is the run's to know, so an empty
+  `prompt: ""` that `initialize` fills is a `not checked` frontmatter
+  value, not an empty prompt;
+- a rewritten `ignore_invalid:` decides only at launch whether a missing
+  inclusion stops the run, so the document's failing inclusions are
+  `not checked`;
+- a rewritten `interactive:` decides only at launch whether the session is
+  interactive, so a provider that needs a model only in a non-interactive
+  run (OpenCode) has its model requirement `not checked`, and so do the
+  refusals of an interactive session (an inline composition the provider
+  cannot capture, a requested timeout), unless `--interactive`,
+  `--no-interactive`, or an `interactive=` setter decides the session
+  instead.
+
+The document may be named `doc.md` or `./doc.md`, or by a `{{ … }}` target
+that could name it. A field the command decides from the document before
+its `initialize` runs keeps its old verdict in both runs: a rewritten
+`agent` or `model` (provider selection), `$schema` (the pre-launch schema check), or a
+sequence's root `sequence:` list is refused on the value the file holds. A
+`merge_frontmatter` of a value (`"{{ patch }}"`) names its keys only when
+it runs, so the document's inputs and preview are both `not checked`, and
+so is every field above; an object literal (`"{{ {ready: true} }}"`) names
+them. A sequence's root body step is still
+judged on the old value: the real run's pre-run probe composes it first
+and stops there. A *file* that `initialize` writes is different too: see
+the next section.
 
 #### Files the root's `initialize` creates
 
 A real run runs the root document's `initialize` before it reads anything
 else, so a file that event creates exists by the time an inclusion, a task
-file, a schema, or a data read needs it, and a file it appends to already
-holds the new lines. The dry run runs no event, so it looks for those
-writes in the stack instead: each `ensure_file`, `append_line`, or
-`append_jsonl`, including one under a `when:` branch. A verdict that depends
+file, a schema, or a data read needs it, and a file whose contents it
+changes (an append or a frontmatter rewrite) already holds the new
+contents. The dry run runs no event, so it looks for those writes in the
+stack instead: each `ensure_file`, `append_line`, `append_jsonl`, or
+frontmatter verb (`set_frontmatter`, …), including one under a `when:`
+branch. A verdict that depends
 on what such a file holds, or on whether it exists, is reported as
 `ℹ not checked`, known only at launch, instead of being judged on the file
 as it is now:
 
 ```yaml
----
+kind: sequence
 agent: claude
 initialize:
   - ensure_file: [gen/notes.md, "Notes."]
 sequence:
   - name: review
     prompt: review.md        # review.md has `::file gen/notes.md`
----
 ```
 
 ```text
@@ -1815,6 +2386,7 @@ What each effect changes decides which verdicts wait:
 |---|---|---|
 | `ensure_file` | its existence and content | nothing: the effect leaves an existing file as it is |
 | `append_line`, `append_jsonl` | its existence and content | its content; it still exists, so `file_exists` stays `true` |
+| `set_frontmatter`, `merge_frontmatter`, `delete_frontmatter`, `increment_frontmatter`, `decrement_frontmatter`, `append_frontmatter`, `prepend_frontmatter` | nothing: the effect refuses an absent file, so it is still missing | its content; it still exists |
 
 For example, a root that appends a row to an existing, blank
 `gen/rows.jsonl` leaves `::block when="length(load_data('gen/rows.jsonl')) > 0"`
@@ -1825,11 +2397,68 @@ reads the rows the append adds.
 
 The rules that decide what counts:
 
-- **Only the root's `initialize` counts**: the sequence document's, or the
-  document's own for `compose` and `inline-compose`. A prompt's own
-  `initialize` and an earlier task run after the sequence pre-flight has
-  read every inclusion, so a file they would create is still missing in
-  both runs (see [Phase 1 — Static preflight](#phase-1--static-preflight)).
+- **Only the root's `initialize` counts before any task runs**: the
+  sequence document's, or the document's own for `compose` and
+  `inline-compose`. A prompt's own `initialize` and an earlier task run
+  after the sequence pre-flight has checked the invocation document's and
+  explicit prompt tasks' inclusions, so an inclusion that requires a file
+  at that boundary still fails if the file is missing (see
+  [Phase 1 — Static preflight](#phase-1--static-preflight)).
+- **An earlier task's writes count at a later task's turn.** A
+  `side_effect:`, the lifecycle events of an earlier `prompt:` task's
+  document, and every event of an earlier group or nested sequence run
+  before the tasks after it, so the checks a real run makes only when a
+  later task starts (its `with:` values, its inputs, and its preview)
+  leave a read of that file `not checked`:
+
+  ```yaml
+  sequence:
+    - name: writer
+      side_effect:
+        ensure_file: [gen/facts.md, Generated]
+    - name: reader
+      prompt: reader.md   # ::block when="file_exists('gen/facts.md')"
+  ```
+
+  The reader's block is `not checked` instead of making the prompt empty.
+  Each `with:` value is judged on its own: when two tasks, or two keys of
+  one task, bind the same `{{ file_exists('gen/facts.md') }}`, every one
+  of them is known only at its task's turn. The same holds for a file the
+  root's `initialize` writes, where an `agent` such a value selects, and
+  the model check that depends on it, are decided at launch too. Provider
+  selection itself runs before any task, so an `agent` that reads a file
+  only an earlier task writes is judged on the file as it is then, in both
+  runs.
+  The write must come first in the list: a reader before its writer, a
+  writer of another file, and a static `::file gen/facts.md` of a file
+  that does not exist when the sequence starts are judged as they are in
+  both runs. A writer's destination written with `{{ … }}` is treated as
+  every file its literal text allows. A shell command's writes are not
+  known, and a group's legs, which run together, see only the legs listed
+  before them.
+- **Events that fire before a task count at its turn too.** The root's
+  `start` runs after the pre-flight and before task one, so every task's
+  own checks read its writes, while the pre-flight's reads (a static
+  `::file`) do not. A group's or nested sequence's `initialize` and `start`
+  run before its children, so every child and leg reads their writes:
+
+  ```yaml
+  sequence:
+    - name: box
+      start: [{ ensure_file: [gen/facts.md, Generated] }]
+      sequence:
+        - name: reader
+          prompt: reader.md   # ::block when="file_exists('gen/facts.md')"
+  ```
+
+  A container's other events (`success`, `blocked`, `failure`,
+  `cancelled`, `finalize`, its `loop` gate) run after its children, so
+  only the tasks after the container read their writes, whichever outcome
+  the run takes. The root's `success` and `finalize` run after every task
+  and reach none.
+  A nested body step reads its prompt at its own turn. If its container's
+  `initialize` adds a `prologue:` to the same Markdown file, the dry run
+  leaves that section unchecked and can still check known body text.
 - **A file is matched by the entry it names**, not by its spelling:
   `./gen/../gen/notes.md`, a path through a symbolic link, or another case
   on a case-insensitive volume all name the same file.
@@ -1842,7 +2471,10 @@ The rules that decide what counts:
   (`target: gen/notes.md` and `ensure_file: ["{{ target }}", "Notes."]` is
   the file `gen/notes.md`). It is resolved only when it reads nothing the
   event alone knows: no function call, no `ctx` or `env`, no value a `set`
-  in the stack writes, and no value that is itself a `{{ … }}` or `$( … )`.
+  in the stack writes, no value a frontmatter verb in the stack writes into
+  the document itself (`set_frontmatter: [doc.md, dest, gen/notes.md]`
+  before `ensure_file: ["{{ dest }}", …]`), and no value that is itself a
+  `{{ … }}` or `$( … )`.
 - **A target the dry run cannot resolve claims no file**, but no file it
   could create is reported missing, and no file it could append to is
   judged on its current bytes. Its literal text bounds where that is:
@@ -1864,7 +2496,57 @@ unchecked, so the exit status `2` never comes from a verdict on it:
 | Pass | What it composes | State it reads | Example it refuses |
 |---|---|---|---|
 | Shell approval discovery | every `prompt:` task's document: its frontmatter values, `::shell` directives, and the inline `prompt` | no `seq`, `loop`, or `group` yet: each reads as `null` | `ready: "{{ length(seq.outputs) > 0 ? 'yes' : 'no' }}"`: `length` of `null` (`dm.expression.evaluation_failure`) |
-| The pre-run probe of each root step | a root step with no executable composes the root's body | the step's position, no outputs yet, the root `initialize` writes, and nothing a task writes | a body wholly guarded by `::block when="length(seq.outputs) > 0"`, or by a key a prompt task's `success` writes: the empty body (`dm.compose.empty_body`) |
+| The pre-run probe of each root step | the invocation document, for every root step: its body (or its inline `prompt`), `prologue:`, and `epilogue:`; a step that names its own executable accepts an empty body | the step's position, no outputs yet, the root `initialize` writes, and nothing a task writes; no `loop`, so `loop.*` reads as `null` | a body wholly guarded by `::block when="length(seq.outputs) > 0"`, or by a key a prompt task's `success` writes: the empty body (`dm.compose.empty_body`) |
+
+The probe composes the invocation document even when every task names its
+own `prompt:`, so what it proves there is an error row under the document,
+located at the directive or the `prologue:`/`epilogue:` value, and the run
+stops before any task. A step without an executable can compose a section
+as its entire prompt. For example, a sequence with `prologue: ./intro.md`
+and a step that only declares `name: review` previews the text of
+`intro.md` even when the invocation has no body. A section the root's
+`initialize` creates stays unchecked in the dry run.
+
+A Markdown state sequence probes its document action at each row's position.
+
+```markdown
+---
+first: 0
+second: 0
+sequence: [one, two]
+---
+
+{{ seq.index == 1 ? 10 / first : 1 }}
+
+{{ seq.index == 2 ? 10 / second : 1 }}
+```
+
+The dry run reports both divisions, one at state `one` (`sequence[0]`)
+and one at state `two` (`sequence[1]`). The live run stops at the first
+refusal. Correcting `first` leaves only the second. A missing inclusion
+the root's `initialize` creates stays unchecked in the dry run.
+
+When the document's own values fail their checks (an inline
+`prompt: "{{ 10 / divisor }}"` with `divisor: 0` is evaluated as a value),
+the real run stops at that verdict before it composes, so the dry run
+reports the composition at each position as
+`ℹ not checked: composition (seq.md failed its own checks)`. Its
+inclusions do not depend on that verdict, and a real run's pre-flight walks
+them first, so a missing `::file` in the inline `prompt`, or in a task's own
+prompt, is still an error row beside it.
+
+An unavailable task list also leaves the invocation document's known
+inclusions available to check. For example, a command-backed list is
+unchecked, while a missing `::file` target in the invocation is still an
+error when the captured file-read policy permits the check.
+A loaded sequence document also keeps its independent schema findings.
+For example, `mode: true` has its own finding beside `sequence: null` when
+the document supplies the whole list to another sequence.
+
+A document the run reads only for its
+tasks (a referenced sequence, a root `sequence: sub.md` source, a group
+file, a group catalog) is not composed, so a directive in its body is not
+checked.
 
 The approval pass reads every `seq` member as `null`, the step's position
 included: `step: "{{ seq.index + 1 }}"` in a prompt's frontmatter stops the
@@ -1876,6 +2558,12 @@ from the prompt), and for no other. The approval pass does not evaluate
 `::block` conditions, so a prompt guarded by `seq.outputs` stays conditional; a probe that reads a key the
 root's `initialize` writes leaves it unchecked, since the dry run does not
 run `initialize`.
+
+If a prompt file composes to nothing at the task's turn, the live failure
+names the file, explains the cause, and suggests an edit. For example, if
+`::block when="review"` guards the entire body and `review` is false, the
+failure names the condition and its line. Set `review: true` or add text
+outside the block to give the task a prompt.
 
 Both passes read a value the dry run cannot know as unknown, as the preview
 does: a missing input, a `with:` value known only at the task's turn
@@ -1892,8 +2580,11 @@ built from a value it does not evaluate as composition will is refused
 whatever that value turns out to be: a shell probe (`has_alias(…)`), a
 lazy `current.*` read, a frontmatter `$( … )` value, or a frontmatter
 value that reads one. The dry run reports that refusal as the run's error
-(`dm.shell.failure`, "dynamic command shape"), for a `prompt:` task and for
-a root step composing the root's body alike:
+(`dm.shell.failure`, "dynamic command shape"), for a `prompt:` task, a root
+step composing the root's body, and the probe at every other step's
+position alike. The refusal is about the shape, not what the composition
+evaluates, so a `{{ 10 / divisor }}` beside it is still composed and
+reported too:
 
 ```markdown
 ---
@@ -2012,10 +2703,10 @@ just-in-time validation still finds a required property missing, the normal
 behavior applies: interactive collection in a serial TTY context, a typed error
 otherwise. Arrange for earlier tasks to `set` what later tasks require.
 
-**Each step is its own composition, so each step reaches its own completion
-verdict.** A step that ends with a `required` property missing or a value of the
-wrong type fails at that step and stops the sequence — the schema
-describes the document and its lifecycle, not the sequence as a whole. A
+**Each step that composes a document reaches its own completion verdict.**
+A composition that ends with a `required` property missing or a value of
+the wrong type fails at that step. An unhandled failure stops the sequence.
+The schema describes the composition document and its lifecycle. A
 property that is only meant to accumulate across steps must therefore not be
 declared `required`. Values supplied transiently — a caller `key=value`, step
 state, or a `proxy.with` overlay — count toward the verdict exactly as they
@@ -2024,9 +2715,12 @@ count everywhere else, and are still never written to the source. See
 
 ## Operations
 
-Any step may define `operation`, whose value becomes the `OPERATION`
-environment variable for that step — the same dimension the `--operation` CLI
-switch sets, and a reportable field in Claudine's logs.
+Set `operation` on a `compose:` or `inline-compose:` task, or on a
+`prompt:` task that targets either kind of composition document. Claudine
+exports the value as `OPERATION` for that task and records it in its logs.
+The task's value takes precedence over `--operation` on the command line.
+The [task options table](#task-options-by-executable) shows which calls
+accept `operation` and `flow`.
 
 ## Remaining planned behavior
 
@@ -2041,10 +2735,11 @@ implemented.
 
 ## Container lifecycle and recovery
 
-Try the [executable container example](../../examples/sequence-containers.md)
+Try the [executable container example](claudine/docs/examples/sequence-containers.yaml)
 for a sequence containing both a nested sequence and a group.
 
-Root sequences initialize before static preflight. Nested containers initialize
+Claudine checks statically reachable task agents before root initialization,
+then revisits the plan with the initializer’s writes. Nested containers initialize
 when reached and prepare just before their children start. A body-only step
 composes the sequence document body without entering another lifecycle.
 

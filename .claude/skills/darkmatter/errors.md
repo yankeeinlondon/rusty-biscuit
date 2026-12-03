@@ -106,10 +106,31 @@ A value the document did not author must not be blamed on the document.
 | `Effective { .. }` | Late-binding text with no stable locus | nothing |
 
 - The pipeline's `attribute_frontmatter_failure` rewrites a frontmatter
-  interpolation failure on a key a `--set` override supplied with
-  ``MarkdownError::with_supplier("a command-line override (`--set`)")``. Other
-  failures are anchored to the document (`into_anchored`, then
-  `with_on_disk_source`, which passes a `Supplied` source through unchanged).
+  interpolation failure on a setter's value, or on a key a supplier won
+  (`Markdown::value_supplier`: `--set`, data override, `--state`, directive
+  `set`), with `MarkdownError::with_supplier(<its noun>)`. Other failures are
+  anchored to the document (`into_anchored`, then `with_on_disk_source`,
+  which passes a `Supplied` source through unchanged).
+- A value filled below a mapping the document wrote (`--state` or an
+  inherited parent value, deep-merged) is recorded by path
+  (`Markdown::value_supplier_at`, `ValueWinners::supplied_at`); a child's
+  inherited values name `the including document`. `holds_supplied_value`
+  makes `authored_key_line` give no line for a key holding one.
+- **Never locate a supplied key by name.** The document's line for it holds
+  the displaced value. Section values go through
+  `transclusion/section_site.rs`; a key line comes from
+  `shell_expansion::types::authored_key_line`; frontmatter shell failures are
+  unplaced from `FrontmatterProvenance::is_supplied`
+  (`unplace_supplied`); schema problems and key advice lose their position in
+  `schema_validation.rs::attributed_to_supplier`; a reference row's wording
+  is `report_diagnostics::reference_issue_row`. The guard
+  `lib/tests/l1/section_site_guard.rs` pins the locator callers; public tests
+  are `section_value_origin.rs` and `supplied_value_origin.rs`.
+- A host that lays values over a document (Claudine) applies the same rule to
+  its own locators and excerpts
+  (`CompositionError::enrich_supplied_frontmatter`,
+  `Check::supplied_value_source`, `caller_supplier` with the proxy and retry
+  overlay, whose `AnchoredOverlay::supplier` names the action).
 - `supplier` is a noun phrase that completes "The value came from …". The
   variant is generic, so a consumer can name another supplier (Claudine names
   the agent).
@@ -138,6 +159,38 @@ not from `BlockError`s:
   for projecting an older diagnostic. Add context with `with_source`,
   `with_trail`, `with_related`, `with_note`, never by formatting it into
   `message`.
+- **Remedies.** One table per family: `remedy()` on `TransclusionError`,
+  `PageBlockError`, `ConditionError`, `TocLinkingError`, `FileLinksError`,
+  and `MarkdownError::remedy()` delegating to them. These cover frontmatter
+  parse and fence, file load, URL fetch, and interpolation
+  (`blocks::interpolation_remedy`). The status block shows
+  `errors::remedy_hint(&remedy)`, and `leaf_diagnostic` sets `hint` from
+  the same function. Never add a `.hint("…")` to one of these blocks, or a
+  second hint table.
+  - The remedy is chosen from the typed `findings::AuthoredConstruct`
+    (`Reference(ReferenceSyntax) | Body | Host(HostConstruct)`) on the site
+    or the `TargetNotFound`. Remedies are never chosen by the variant alone.
+  - A body directive's site names its directive through
+    `InclusionSite::written_by(kind)`.
+- **Tolerated failures.** Build their warnings only with
+  `ComposeWarning::from_failure(stage, code, message, &error)`.
+  - `warning_diagnostic` overlays the failure record's hint, notes, and
+    reference evidence, and debug-asserts that the hint is non-empty.
+  - A `ComposeWarning::new` for a typed failure drops its fix.
+  - When the recovery makes the failure's own advice inapplicable (a shell
+    timeout already allowed), replace it with
+    `with_recovery_hint(hint)`; never build the warning without the failure.
+  - A hint is offered only when it works: `UnsupportedFileType` suggests
+    `::code` only for a UTF-8 target, and the missing-target builder never
+    asks to create a directory.
+  - A host shows these warnings through `ComposeWarning::terminal_markup`
+    (`md compose`, `md render`, Claudine's `emit_compose_warnings`), never
+    `warning.message` alone.
+  - Guard: `lib/tests/l1/remedy_guard.rs`.
+- **Reference identity.** `findings::reference::missing_document` returns an
+  `UnidentifiedReference`. It reaches a sink only through
+  `identified_by_reference()` or `identified_by(key)`, and the sink
+  debug-asserts that every `dm.reference.*` record has an identity.
 - **Sink.** `FindingSink::register_subject` (authored order), `push`
   (dedups equivalent findings per subject), `not_checked` (one
   `dm.check.not_checked` info row, `related` = the blocking finding when

@@ -217,16 +217,17 @@ fn load_data_fetches_on_allow_refuses_on_deny_and_defers_on_ask() {
     }
 }
 
-/// A remote `::file`, `::code`, and `prologue`: one decision for every
-/// transclusion, the dry run under `ask` leaving each directive as written.
+/// Remote directives and sections share the network decision. A deferral
+/// retains a section's key so a host can tell which contribution is unknown.
 #[test]
 fn remote_transclusion_fetches_on_allow_refuses_on_deny_and_defers_on_ask() {
     let documents = [
-        ("/child.md", "Before.\n\n::file {url}\n", "Remote child."),
-        ("/snippet.rs", "Before.\n\n::code {url}\n", "fn remote() {}"),
-        ("/child.md", "---\nprologue: {url}\n---\nBody.\n", "Remote child."),
+        ("/child.md", "Before.\n\n::file {url}\n", "Remote child.", None),
+        ("/snippet.rs", "Before.\n\n::code {url}\n", "fn remote() {}", None),
+        ("/child.md", "---\nprologue: {url}\n---\nBody.\n", "Remote child.", Some("prologue")),
+        ("/child.md", "---\nepilogue: {url}\n---\nBody.\n", "Remote child.", Some("epilogue")),
     ];
-    for (route, template, fetched) in documents {
+    for (route, template, fetched, key) in documents {
         for (setting, dry_run) in [("allow", true), ("deny", true), ("deny", false), ("ask", true), ("ask", false)] {
             let server = Responder::start();
             let fixture = Fixture::new(setting);
@@ -253,6 +254,7 @@ fn remote_transclusion_fetches_on_allow_refuses_on_deny_and_defers_on_ask() {
                     let approvals = run.approvals(&url);
                     assert_eq!(approvals.len(), 1, "{cell}: {:?}", run.deferrals);
                     assert_eq!(approvals[0].construct, DeferredConstruct::Transclusion, "{cell}");
+                    assert_eq!(approvals[0].key.as_deref(), key, "{cell}");
                     assert_eq!(server.requests(), 0, "{cell}");
                 }
                 _ => {

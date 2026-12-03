@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 use tempfile::TempDir;
 
+use darkmatter::markdown::lists::ListErrorCode;
 use crate::composition::error::CompositionError;
 use crate::composition::sequence::model::SequencePlan;
 use crate::composition::sequence::{reserved, resolve_sequence_plan};
@@ -127,26 +128,19 @@ fn declaration_shapes_are_judged_by_presence_on_an_empty_list() {
     }
 }
 
-/// A well-shaped `$state` that fails to parse or resolve is a load error
-/// carrying the schema layer's typed cause, on an empty list too.
+/// A well-shaped `$state` that fails to parse or resolve is the shared
+/// `dm.list.invalid_declaration` carrying the schema layer's typed cause, on
+/// an empty list too, located at the reference or the malformed field.
 #[test]
 fn an_unloadable_state_schema_fails_an_empty_list() {
     let dir = TempDir::new().unwrap();
-    for extra in ["$state: ./missing.schema.yaml\n", "$state:\n  rank: \"number(\"\n"] {
+    for (extra, property) in [("$state: ./missing.schema.yaml\n", "/$state"), ("$state:\n  rank: \"number(\"\n", "/$state/rank")] {
         let error = direct(&dir, extra, "[]").unwrap_err();
-        match &error {
-            CompositionError::SequenceDeclarationLoad { property, source_path, .. } => {
-                assert_eq!(property, "$state");
-                assert!(source_path.ends_with("s.yaml"), "{}", source_path.display());
-            }
-            other => panic!("{extra}: expected SequenceDeclarationLoad, got {other:?}"),
-        }
+        let declaration = crate::test_support::list_failure(&error, ListErrorCode::InvalidDeclaration);
+        assert_eq!((declaration.property(), declaration.key()), (property, Some("$state")), "{extra}");
+        assert!(declaration.source_file().unwrap().ends_with("s.yaml"));
         // The cause stays downcastable to the schema layer's own error.
-        let cause = std::error::Error::source(&error).expect("typed cause");
-        let schema_error = cause
-            .downcast_ref::<simplified_schema::SchemaError>()
-            .or_else(|| cause.downcast_ref::<Box<simplified_schema::SchemaError>>().map(AsRef::as_ref));
-        assert!(schema_error.is_some(), "{extra}: {cause}");
+        schema_cause(&error);
     }
 }
 
@@ -239,27 +233,19 @@ fn task_declaration_shapes_are_located_at_the_task() {
 fn state_violations_name_the_step_and_the_declaring_owner() {
     let dir = TempDir::new().unwrap();
     let error = direct(&dir, "$state:\n  color: string(required)\n", "[{ name: blue, color: blue }, red]").unwrap_err();
-    match &error {
-        CompositionError::SequenceStateSchemaViolation { index, id, property, source_path, container, .. } => {
-            assert_eq!((*index, id.as_str(), property.as_str()), (1, "red", "color"));
-            assert_eq!(container, "sequence");
-            assert!(source_path.ends_with("s.yaml"));
-        }
-        other => panic!("expected SequenceStateSchemaViolation, got {other:?}"),
-    }
+    let state = crate::test_support::list_failure(&error, ListErrorCode::State);
+    assert_eq!((state.row(), state.id(), state.key()), (Some(2), Some("red"), Some("color")));
+    assert_eq!(state.property(), "/sequence/1", "a missing field is placed at the row that could supply it");
+    assert!(state.source_file().unwrap().ends_with("s.yaml"));
     let text = error.to_string();
-    assert!(text.starts_with("step 2 (`red`) failed schema validation at `color`:"), "{text}");
-    assert!(text.contains("(`$state` of `sequence` in "), "{text}");
+    assert!(text.contains("row 2 does not satisfy `$state`"), "{text}");
 
     // A referenced document's violation names that document, not the referrer.
     write(&dir, "sub/child.yaml", "kind: sequence\n$state:\n  rank: number(required)\nsequence: [alpha]\n");
     let referrer = write(&dir, "ref.md", "---\nsequence: sub/child.yaml\n---\nBody\n");
-    match resolve_file(&referrer).unwrap_err() {
-        CompositionError::SequenceStateSchemaViolation { source_path, .. } => {
-            assert!(source_path.ends_with("sub/child.yaml"), "{}", source_path.display());
-        }
-        other => panic!("expected SequenceStateSchemaViolation, got {other:?}"),
-    }
+    let error = resolve_file(&referrer).unwrap_err();
+    let source_path = crate::test_support::list_failure(&error, ListErrorCode::State).source_file().unwrap();
+    assert!(source_path.ends_with("sub/child.yaml"), "{}", source_path.display());
 }
 
 /// A relative `$state` reference resolves beside the declaring document,
@@ -274,10 +260,8 @@ fn a_state_reference_resolves_in_the_declaring_documents_context() {
 
     write(&dir, "sub/bad.yaml", "kind: sequence\n$state: ./state.schema.yaml\nsequence: [{ name: a, rank: x }]\n");
     let referrer = write(&dir, "bad.md", "---\nsequence: sub/bad.yaml\n---\nBody\n");
-    assert!(matches!(
-        resolve_file(&referrer).unwrap_err(),
-        CompositionError::SequenceStateSchemaViolation { ref property, .. } if property == "/rank"
-    ));
+    let error = resolve_file(&referrer).unwrap_err();
+    assert_eq!(crate::test_support::list_failure(&error, ListErrorCode::State).property(), "/sequence/0/rank");
 }
 
 // -- Value routes -----------------------------------------------------------
@@ -294,6 +278,10 @@ fn declaration_writes_are_detected_by_their_root() {
         ("templates", None),
         ("$schema", None),
         ("state", None),
+        ("default-values", Some("default-values")),
+        ("default-values.agent", Some("default-values")),
+        ("default-values[0]", Some("default-values")),
+        ("default-valuesx", None),
     ] {
         assert_eq!(reserved::declaration_written_by(key), expected, "{key}");
         assert_eq!(reserved::is_declaration_write(key), expected.is_some(), "{key}");
@@ -361,7 +349,8 @@ impl Homes {
 
 /// The schema layer's error behind a declaration load failure.
 fn schema_cause(error: &CompositionError) -> &simplified_schema::SchemaError {
-    let cause = std::error::Error::source(error).expect("a typed cause");
+    let list = std::error::Error::source(error).expect("the list failure");
+    let cause = list.source().expect("a typed cause");
     cause
         .downcast_ref::<simplified_schema::SchemaError>()
         .or_else(|| cause.downcast_ref::<Box<simplified_schema::SchemaError>>().map(AsRef::as_ref))
@@ -390,27 +379,24 @@ fn every_state_form_resolves_from_the_declaring_document() {
         if state != "{}" && !state.starts_with('[') {
             let bad = good.replace("rank: 1", "rank: x").replace("color: red", "color: green").replace("../eager/brief.md", "./brief.md");
             assert!(
-                matches!(homes.resolve(state, &bad), Err(CompositionError::SequenceStateSchemaViolation { .. })),
+                matches!(homes.resolve(state, &bad), Err(CompositionError::SequenceList { ref error, .. }) if error.code() == ListErrorCode::State),
                 "{state} judged the row"
             );
         }
     }
 
-    // Unloadable forms keep their owner and the schema layer's cause.
-    for state in [
-        "./state.schema.yaml",
-        "{ color: shade@../schemas/missing.yaml }",
-        "{ color: tint@../schemas/types.yaml }",
-        "[{ rank: number }, ../schemas/missing.yaml]",
+    // Unloadable forms keep their owner and the schema layer's cause, at
+    // the reference or field the resolver recorded.
+    for (state, property) in [
+        ("./state.schema.yaml", "/$state"),
+        ("{ color: shade@../schemas/missing.yaml }", "/$state/color"),
+        ("{ color: tint@../schemas/types.yaml }", "/$state/color"),
+        ("[{ rank: number }, ../schemas/missing.yaml]", "/$state/1"),
     ] {
         let error = homes.resolve(state, "[]").unwrap_err();
-        match &error {
-            CompositionError::SequenceDeclarationLoad { property, source_path, .. } => {
-                assert_eq!(property, "$state", "{state}");
-                assert!(source_path.ends_with("decl/s.yaml"), "{state}: {}", source_path.display());
-            }
-            other => panic!("{state}: expected SequenceDeclarationLoad, got {other:?}"),
-        }
+        let declaration = crate::test_support::list_failure(&error, ListErrorCode::InvalidDeclaration);
+        assert_eq!(declaration.property(), property, "{state}");
+        assert!(declaration.source_file().unwrap().ends_with("decl/s.yaml"), "{state}");
         let cause = schema_cause(&error).to_string();
         let named = if state.contains("tint") { "tint" } else if state.contains("missing") { "missing.yaml" } else { "state.schema.yaml" };
         assert!(cause.contains(named), "{state}: {cause}");
@@ -433,11 +419,9 @@ fn a_referenced_documents_unloadable_state_is_owned_by_that_document() {
     write(&dir, "sub/child.yaml", "kind: sequence\n$state: ./state.schema.yaml\nsequence: [{ name: a, rank: 3 }]\n");
     let referrer = write(&dir, "ref.md", "---\nsequence: sub/child.yaml\n---\nBody\n");
     let error = resolve_file(&referrer).unwrap_err();
-    let CompositionError::SequenceDeclarationLoad { property, source_path, .. } = &error else {
-        panic!("expected SequenceDeclarationLoad, got {error:?}");
-    };
-    assert_eq!(property, "$state");
-    assert!(source_path.ends_with("sub/child.yaml"), "{}", source_path.display());
+    let declaration = crate::test_support::list_failure(&error, ListErrorCode::InvalidDeclaration);
+    assert_eq!(declaration.property(), "/$state");
+    assert!(declaration.source_file().unwrap().ends_with("sub/child.yaml"));
     assert!(schema_cause(&error).to_string().contains("state.schema.yaml"), "{error}");
 }
 
@@ -476,24 +460,21 @@ fn the_state_validator_judges_every_field_shape_passively() {
     // Absent, explicit null, whole-field wrong type, mixed and entirely
     // invalid elements.
     for (field, value, property) in [
-        ("color", None, "color"),
-        ("rank", None, "rank"),
-        ("color", Some(json!(null)), "/color"),
-        ("rank", Some(json!(null)), "/rank"),
-        ("color", Some(json!(["red"])), "/color"),
-        ("rank", Some(json!("high")), "/rank"),
-        ("tags", Some(json!("x")), "/tags"),
-        ("meta", Some(json!([])), "/meta"),
-        ("tags", Some(json!(["x", {}])), "/tags/1"),
-        ("tags", Some(json!([{}, []])), "/tags/0"),
+        ("color", None, "/sequence/0"),
+        ("rank", None, "/sequence/0"),
+        ("color", Some(json!(null)), "/sequence/0/color"),
+        ("rank", Some(json!(null)), "/sequence/0/rank"),
+        ("color", Some(json!(["red"])), "/sequence/0/color"),
+        ("rank", Some(json!("high")), "/sequence/0/rank"),
+        ("tags", Some(json!("x")), "/sequence/0/tags"),
+        ("meta", Some(json!([])), "/sequence/0/meta"),
+        ("tags", Some(json!(["x", {}])), "/sequence/0/tags/1"),
+        ("tags", Some(json!([{}, []])), "/sequence/0/tags/0"),
     ] {
         let row = edited(field, value.clone());
-        match resolve(&row).unwrap_err() {
-            CompositionError::SequenceStateSchemaViolation { index, property: found, .. } => {
-                assert_eq!((index, found.as_str()), (0, property), "{field}={value:?}");
-            }
-            other => panic!("{field}={value:?}: expected a state violation, got {other:?}"),
-        }
+        let error = resolve(&row).unwrap_err();
+        let state = crate::test_support::list_failure(&error, ListErrorCode::State);
+        assert_eq!((state.row(), state.key(), state.property()), (Some(1), Some(field), property), "{field}={value:?}");
     }
 }
 
@@ -521,7 +502,7 @@ fn a_formal_yaml_sequence_is_judged_by_the_prepared_kind() {
 
     let unclaimed = write(&dir, "plain.yaml", "description: [not, text]\nsequence: [alpha]\n");
     assert!(resolve_file(&unclaimed).unwrap().is_some(), "a YAML file claiming no kind is not judged by it");
-    let markdown = write(&dir, "doc.md", "---\nkind: sequence\ndescription: [not, text]\nsequence: [alpha]\n---\n");
+    let markdown = write(&dir, "doc.md", "---\nkind: sequence\ndescription: [not, text]\nsequence: [alpha]\n---\nBody.\n");
     assert!(resolve_file(&markdown).unwrap().is_some(), "a Markdown document is not a formal YAML file");
     write(&dir, "child.yaml", "kind: sequence\nsequence: [alpha]\n");
     assert!(direct(&dir, "description: [not, text]\n", "child.yaml").unwrap().is_some(), "a reference keeps the runtime grammar");

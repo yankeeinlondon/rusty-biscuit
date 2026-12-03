@@ -91,8 +91,13 @@ one `target/`.
 Use `just sweep [host|all]` to prune Cargo build artifacts and
 `just sweep-status [host|all]` to see projected free space, cleanup savings, and the schedule.
 Omit the host to run locally, pass an SSH destination, or use `all` for this
-machine and configured `BUILD_*` destinations. Use `just install-sweep` to register
-the local scheduler. See `docs/kache-strategy.md` for the cleanup policies.
+machine and configured `BUILD_*` destinations. A sweep covers every live
+worktree of the repository (primary first) unless roots are named
+(`bash scripts/sweep.sh [--dry-run] ROOT...`); a remote host runs the caller's
+sweep scripts against its own checkout. Use `just install-sweep` from any
+worktree to register the local scheduler; it anchors in the primary checkout
+and refuses when the primary's scripts are older. See `docs/kache-strategy.md`
+for the cleanup policies, preview output, and schedule repair.
 
 ## Git Interaction
 

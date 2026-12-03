@@ -3,7 +3,7 @@ source: claudine/cli/tests/l1/dry_run_check.rs
 expression: envelope
 ---
 {
-  "file": "/work/seq.md",
+  "file": "/work/seq.yaml",
   "outcome": "failure",
   "diagnostics": [
     {
@@ -11,7 +11,7 @@ expression: envelope
       "severity": "error",
       "message": "the prompt file does not exist",
       "source": {
-        "file": "/work/seq.md",
+        "file": "/work/seq.yaml",
         "line": 5,
         "column": 13,
         "inserted": false
@@ -25,9 +25,9 @@ expression: envelope
       "reference": "./missing.md",
       "failure": "no-match",
       "included_via": [],
-      "base": "/work/seq.md",
+      "base": "/work/seq.yaml",
       "resolved": "/work/missing.md",
-      "hint": "create missing.md before a real run, or correct the reference",
+      "hint": "create missing.md before a real run, or correct the `prompt:` reference",
       "trail": [
         {
           "kind": "host",
@@ -50,7 +50,7 @@ expression: envelope
         {
           "message": "the prompt file does not exist",
           "source": {
-            "file": "/work/seq.md",
+            "file": "/work/seq.yaml",
             "line": 5,
             "column": 13,
             "inserted": false
@@ -79,7 +79,7 @@ expression: envelope
         {
           "message": "the prompt file does not exist",
           "source": {
-            "file": "/work/seq.md",
+            "file": "/work/seq.yaml",
             "line": 5,
             "column": 13,
             "inserted": false
@@ -100,5 +100,6 @@ expression: envelope
     "errors": 1,
     "warnings": 0,
     "info": 2
-  }
+  },
+  "models": []
 }

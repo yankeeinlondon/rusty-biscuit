@@ -169,3 +169,50 @@ fn a_cached_body_past_the_allowance_stops_the_pass() {
     assert!(matches!(outcome(&observations), PropertyOutcome::Pending(PendingReason::Exhausted)), "{observations:?}");
     assert!(observations.exhausted);
 }
+
+fn allow_file(path: &Path) -> Grant {
+    Grant { decision: GrantDecision::Allow, target: GrantTarget::File(path.to_path_buf()), scope: GrantScope::Once }
+}
+
+/// A recognized list is read and parsed through the guarded path, but no
+/// template runs: the property is pending ([`PendingReason::ListRows`]) and
+/// the call carries its declaration's rows type, only when it names a
+/// literal file with no contract. A plain YAML array is still observed.
+#[test]
+fn a_list_read_is_typed_by_its_declaration_and_never_rendered() {
+    let remote = Remote::new();
+    let list = remote.root.join("roster.yaml");
+    // A template that would fail if it ran: an undefined function.
+    std::fs::write(&list, "kind: list\ntemplate:\n    slug: '{{ no_such_function(name) }}'\nlist: [a]\n").unwrap();
+    let observations = remote.observe(vec![allow_file(&list)], "load_data('./roster.yaml')");
+    assert!(matches!(outcome(&observations), PropertyOutcome::Pending(PendingReason::ListRows)), "{observations:?}");
+    let calls = &observations.properties[0].calls;
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].values.is_empty());
+    let rows = calls[0].list_rows.as_ref().expect("the declaration types the call");
+    let declaration = crate::markdown::lists::ListDeclaration::from_document(
+        serde_yaml_ng::from_str::<serde_json::Value>(&std::fs::read_to_string(&list).unwrap()).unwrap().as_object().unwrap(),
+        &list,
+        &crate::markdown::lists::ListKind::Builtin,
+    )
+    .unwrap();
+    assert_eq!(*rows, crate::markdown::lists::rows_shape(&declaration));
+    assert!(observations.observations.iter().any(|observation| observation.entry.ends_with("roster.yaml")), "the read is observed");
+
+    // A contract or a dynamic file leaves the call untyped, still pending.
+    for expression in ["load_data('./roster.yaml', 'object[]')", "load_data('./' + 'roster.yaml')"] {
+        let observations = remote.observe(vec![allow_file(&list)], expression);
+        assert!(matches!(outcome(&observations), PropertyOutcome::Pending(PendingReason::ListRows)), "{expression}");
+        assert!(observations.properties[0].calls.iter().all(|call| call.list_rows.is_none()), "{expression}");
+    }
+
+    // A denied list is refused before it is read, with no facts.
+    let observations = remote.observe(Vec::new(), "load_data('./roster.yaml')");
+    assert!(matches!(outcome(&observations), PropertyOutcome::Pending(PendingReason::ReadRefused)), "{observations:?}");
+    assert!(observations.properties[0].calls.iter().all(|call| call.list_rows.is_none()));
+
+    // Ordinary YAML data keeps its observed value.
+    std::fs::write(&list, "- a\n- b\n").unwrap();
+    let observations = remote.observe(vec![allow_file(&list)], "load_data('./roster.yaml')");
+    assert!(matches!(outcome(&observations), PropertyOutcome::Observed { value, .. } if *value == json!(["a", "b"])), "{observations:?}");
+}

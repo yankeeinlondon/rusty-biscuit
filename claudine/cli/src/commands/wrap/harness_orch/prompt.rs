@@ -41,6 +41,9 @@ pub(crate) fn materialized_harness_prompt_from_prepared(
         live_frontmatter,
         runtime_state,
         loop_values: prepared.input_layers.loop_values.clone(),
+        // A preparation made without a cell had no attempt to read; the
+        // spawn then publishes into this fresh one.
+        attempt_pid: prepared.attempt_pid.clone().unwrap_or_default(),
     }
 }
 
@@ -117,9 +120,20 @@ fn active_overlay(state: &HarnessPromptState) -> std::borrow::Cow<'_, claudine::
     match state.pending_retry_overlay.as_ref() {
         None => std::borrow::Cow::Borrowed(&state.overlay),
         Some(retry) => std::borrow::Cow::Owned(state.overlay.layered(
-            &claudine::composition::AnchoredOverlay::new(retry.clone(), state.file_resolution_context()),
+            &claudine::composition::AnchoredOverlay::retry(retry.clone(), state.file_resolution_context()),
         )),
     }
+}
+
+/// The top-level keys the run layers over this document's next read: the
+/// caller's values, the active overlay (a pending `retry.with` included), and
+/// every runtime write. The document's line for one holds the value it
+/// displaced.
+pub(super) fn supplied_keys(state: &HarnessPromptState) -> std::collections::BTreeSet<String> {
+    let mut supplied = state.input_layers.supplied_keys();
+    supplied.extend(active_overlay(state).values().keys().cloned());
+    supplied.extend(state.runtime_state.mutation_keys());
+    supplied
 }
 
 /// Read `path` fresh from disk and merge `overlay` into its authored
@@ -235,6 +249,9 @@ fn harness_prepare_options(
         // retry, resume, or in-place adoption composes it exactly as the first
         // preparation did, plus a pending `retry.with:` overlay on top.
         proxy_overlay: overlay,
+        // The attempt this read composes for: its frontmatter and body read
+        // `current.agent_pid` from the cell the attempt's spawn fills.
+        attempt_pid: Some(state.attempt_pid.clone()),
         ..claudine::composition::PrepareOptions::new(input_layers.file_resolution_context.clone())
     });
     if let Some((context, file_resolution)) = propagated {
@@ -423,6 +440,7 @@ pub(super) fn materialize_harness_prompt_selecting(
         runtime_state: std::sync::Arc::clone(&state.runtime_state),
         loop_values,
         mcp_body_tags,
+        attempt_pid: state.attempt_pid.clone(),
     }, retained))
 }
 
@@ -485,6 +503,7 @@ pub(crate) fn bootstrap_harness_prompt(
         runtime_state: std::sync::Arc::clone(&state.runtime_state),
         loop_values: bootstrap.input_layers.loop_values,
         mcp_body_tags: Vec::new(),
+        attempt_pid: state.attempt_pid.clone(),
     }))
 }
 

@@ -22,7 +22,7 @@
     "<event>": [ … ]              # hook actions; a written list needs at least one
   matchers:
     "<event>": "expr or regex"
-  preferred_agent: claude         # `favorite_agent` is accepted too
+  preferred_agent: claude         # initial provider highlighted in review
   canonical_provider: claude      # the provider whose skills/commands/agents are the source of truth
   prompt_for_missing: false       # ask on a TTY for missing required document values
   steering:
@@ -40,6 +40,10 @@
   `steering` reads as `{ automatic: { enabled: true } }`.
 - **Empty values are errors**: an event list `[]`, a blank matcher `""`, or
   a blank TTS `provider`. Leave the key out instead.
+
+`preferred_agent` (also spelled `favorite_agent`) seeds provider
+review. For headless selection, supply `agent` through frontmatter,
+a setter or an applicable default.
 
 ### Repository overrides
 
@@ -214,8 +218,10 @@ registration carries.
     - ~/.claudine/registrations/darkmatter/manifest.yaml
 ```
 
-- **Setup order and upgrades.** Setup publishes the format 3 bundle first
-  (upgrading an older format 1 or format 2 installation in place, writing
+- **Setup order and upgrades.** Setup publishes the bundle first, in the
+  installed format (a format 4 bundle stays format 4; a fresh home gets
+  format 3), upgrading an older format 1 or format 2 installation in place
+  to format 3 (writing
   `manifest.yaml` last; a failed publish stops setup before anything else is
   written), then writes Claudine's config and the `permissions` handshake,
   then adds the `register` entry (replacing the old
@@ -224,8 +230,7 @@ registration carries.
   `~/.claudine/darkmatter-host*` files. It never edits a repository's
   `.darkmatter.yaml`.
 - **Don't edit the published files.** `md` and DMLS check each member (and
-  any derived `.facts.json` companion) against the format 3 manifest's
-  digest; one edited, missing, or half-written file makes them refuse the
+  any derived `.facts.json` companion) against the manifest's digest; one edited, missing, or half-written file makes them refuse the
   whole registration with a `dm.host.registration` warning. `claudine doctor`
   reports a missing file or companion (or an unsupported manifest format
   version) as an `error` and a modified file or companion as a `warn`;
@@ -236,9 +241,12 @@ registration carries.
   (`kind`, `filepath`, 16-digit XXH64 `hash`, and optional `name`), covering
   `manifest`, `lifecycle`, `schema-trigger`, `schema`, `yaml-schema`,
   `namespace-schema`, `expression-schema`, `mutation-schema`, and
-  `expression-facts`. `claudine registrations publish` rewrites only the
-  files that differ, writes `manifest.yaml` last, prints the file list as
-  JSON, and never edits `~/.darkmatter.yaml`. `just install` runs it for
+  `expression-facts`. `claudine registrations publish` installs format 4
+  (the `kind: sequence` definition also declares `list-rendering`, so `md`
+  and DMLS can read a sequence file as a list; a Darkmatter that reads only
+  format 3 refuses it whole), rewrites only the files that differ, writes
+  `manifest.yaml` last, prints the file list as JSON, and never edits
+  `~/.darkmatter.yaml`. `just install` runs it for
   you. If the `register` entry itself is gone, run `claudine doctor --fix`
   or add it back by hand.
 - **Change a Claudine key's type** with a `kind: schema-trigger` file in a
@@ -246,3 +254,5 @@ registration carries.
   with the document's own `$schema`. Both apply above Claudine's schemas. A
   same-named copy of a Claudine file there is just another trigger: it
   doesn't replace Claudine's.
+
+::file ../../topics/default-models.md interpolate=false

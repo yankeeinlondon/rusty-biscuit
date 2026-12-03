@@ -60,9 +60,19 @@ judges its shape twice. Tests: `envelope_admission.rs`,
 
 Host registration members have one *structural* admission,
 `member_envelope.rs` (`admit_member`/`admit_member_text` →
-`AdmittedMember {kind, name}` or `MemberRefusal {kind, field, absent, message}`;
+`AdmittedMember {kind, name, list_rendering}` or
+`MemberRefusal {kind, field, below, absent, message}`;
 `absent` marks an omitted required key, which a reader locates at the
-document's mapping rather than at a value):
+document's mapping rather than at a value; `below` holds the segments under
+`field` for a nested refusal). `admit_member_in`/`admit_member_text_in` take
+the manifest's format: format 4 (`LIST_RENDERING_FORMAT`) admits a
+`yaml-schema`'s `list-rendering` (`ListRendering`, the shape and cross-field
+rules only), and the format-less entry points admit as format 3, which
+refuses it. Because the compiled `yaml-schema` envelope is closed,
+Darkmatter prepares such a member with
+`parse_standalone_schema_document_setting_aside(source, path, &["list-rendering"])`
+(`Admission::SettingAside`, `envelope::admit_recognized_setting_aside`).
+Tests: `list_rendering_envelope.rs`. The admission covers:
 the four member kinds' closed key sets and value types, std +
 `serde_yaml_ng` only because Claudine's `build.rs` includes it by `#[path]`
 (the library reaches it as `simplified_schema::member_envelope`). Darkmatter's
@@ -97,8 +107,12 @@ discovery and matching (`triggers/`), the schema roots (`roots.rs`), and whole
 YAML documents (`yaml_documents/`: `load.rs`, `select.rs`, `registry.rs`'s
 `KindRegistry`, `semantic.rs`'s kind checks). A host supplies only its inputs:
 its `ShippedSources` and its prepared shipped definitions (`KindHost`;
-`prepare_shipped_definitions(sources)` when it records none). Darkmatter
-passes `kind_host()`, records the prepared definitions in its own shipped
+`prepare_shipped_definitions(sources)` when it records none, or
+`prepare_shipped_definitions_from(documents, sources)` over a table that
+appends its own definitions). Darkmatter passes `kind_host()`, ships
+`ENVELOPE_DEFINITIONS` then its own `list.yaml`
+(`shipped::kind_definition_documents`, the one table generation, acceptance,
+and the fallback read), records the prepared definitions in its own shipped
 artifact (`kind_definitions`), and keeps the adaptation of a selected schema
 into its `EffectiveSchema`/`ValidationReport` (`YamlContract`, `YamlValidation`,
 `Route`). Its user docs: the "YAML documents" section of
@@ -128,7 +142,12 @@ into its `EffectiveSchema`/`ValidationReport` (`YamlContract`, `YamlValidation`,
 - **Namespace files** (`kind: namespace-schema`) are catalog inputs only.
   `simplified/standalone.rs::parse_namespace_schema_document` admits the
   envelope and refuses explicit `null` for `description`/`types` (the
-  definition cannot: an optional property admits `null`); whole-YAML loading
+  definition cannot: an optional property admits `null`), and reads the
+  optional `extend` exactly into `NamespaceSchemaDocument::extend` (only a
+  `YamlValue::Bool`; `null`, a soft-converted `"true"`, numbers, and
+  collections are refused at its value span; `admits_top_level_key` admits it
+  on this envelope only). Which roots may be extended is the host's rule
+  (Darkmatter: `current` only); whole-YAML loading
   reaches the same refusal through the `namespace-schema` kind check
   (`prepare_namespace_document`, see above).
   `resolve.rs::resolve_namespace_payload` resolves `$schema` beside the

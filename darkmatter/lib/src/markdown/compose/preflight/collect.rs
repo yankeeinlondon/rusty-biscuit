@@ -27,7 +27,7 @@ use crate::markdown::compose::ComposeSource;
 use crate::markdown::compose::DeferredCapabilities;
 use crate::markdown::compose::frontmatter_interpolation::interpolate_frontmatter_best_effort;
 use crate::markdown::compose::frontmatter_shell_expansion::{
-    directive_reachable_pipelines, parse_shell_value, scan_frontmatter,
+    directive_reachable_pipelines, parse_shell_value, scan_frontmatter, unplace_supplied, unplaced_supplied,
 };
 use crate::markdown::compose::prepare_frontmatter_for_compose;
 use crate::markdown::compose::value_origin::FrontmatterProvenance;
@@ -39,7 +39,7 @@ use simplified_schema::expression::ObjectEntry;
 use crate::markdown::compose::icmp::PlannedIcmpProbe;
 use crate::markdown::compose::shell_expansion::policy::normalize_command;
 use crate::markdown::compose::shell_expansion::types::{
-    ShellCommandEntry, ShellCommandOrigin, ShellDirective, ShellExpansionError, frontmatter_key_line,
+    ShellCommandEntry, ShellCommandOrigin, ShellDirective, ShellExpansionError, authored_key_line, frontmatter_key_line,
 };
 use crate::markdown::compose::shell_expansion::template::{ModeRequirement, ShellCandidate};
 use crate::markdown::compose::shell_expansion::template::candidate::{CandidateScope, derived_deferred_keys};
@@ -444,6 +444,9 @@ fn collect_document(
     // login shell (R8) or compose nested content: `as_markdown` records what
     // it was given, and that content is walked below like a child.
     let mut discovery = options.clone();
+    if options.is_enabled(ComposeOperation::FrontmatterShellExpansion) && discovery.pending_shell_inputs.is_none() {
+        discovery.pending_shell_inputs = Some(HashSet::new());
+    }
     discovery.suppress_shell_probes = true;
     discovery.nested_compose = NestedComposeSlot::discover();
     discovery.icmp = options.icmp.discovering();
@@ -569,7 +572,20 @@ fn collect_document(
     // so the approval set is exactly what can execute.
     // Where each byte of the prepared body was written, for a directive's
     // parse failure.
+    let pending_sections = std::mem::take(&mut prepared_report.pending_sections);
+    let child_options = prepared_report.pending_shell_outputs.take().map(|pending| {
+        let mut child_options = options.clone();
+        child_options.pending_shell_inputs = Some(pending);
+        child_options
+    });
+    let options = child_options.as_ref().unwrap_or(options);
     let prepared_origin = prepared_report.body_origin.take();
+    // The keys of this document's state its children never inherit, as the
+    // compose pass derives them.
+    let isolated_keys = prepared_report
+        .isolated_keys
+        .take()
+        .unwrap_or_else(|| std::sync::Arc::clone(crate::markdown::schemas::darkmatter_baseline_isolated_keys()));
     let body_data = prepared_report.body_data.unwrap_or_else(|| {
         crate::markdown::compose::body_origin::DataRanges::none_for(prepared.content())
     });
@@ -621,6 +637,7 @@ fn collect_document(
     let mut with_setters = markdown.clone();
     let mut prepared_provenance = prepare_frontmatter_for_compose(&mut with_setters, options);
     crate::markdown::compose::setters::apply_setter_plan_for_preflight(&mut with_setters, options, &mut prepared_provenance)?;
+    crate::markdown::compose::util::apply_data_defaults(&mut with_setters, options, &mut prepared_provenance);
     let mut pending = pending_shell_literals(&prepared, &prepared_provenance, &prepared_ctx);
     pending.extend(still_inherited_pending(&prepared, &inherited.pending));
     let for_children = InheritedDiscovery {
@@ -981,7 +998,7 @@ fn collect_document(
         // A target failure names the directive's opener in its file.
         let inclusion = || {
             let opener = crate::markdown::compose::site_scope::DirectiveSite::of_span(scan_document, scan_origin, &directive.span);
-            transclusion::InclusionSite::of_directive(scan_document, &opener)
+            transclusion::InclusionSite::of_directive(scan_document, &opener).map(|site| site.written_by(directive.kind))
         };
         let at_directive = |error: transclusion::TransclusionError| error.at_inclusion(inclusion());
         // A copy whose item produced no target has nothing to resolve.
@@ -1003,7 +1020,7 @@ fn collect_document(
                 directive.line,
                 scan_ctx.clone(),
             ) {
-                // A file the run's initializer appends to is not walked;
+                // A file the run's initializer changes is not walked;
                 // composition leaves it unchecked.
                 Ok(transclusion::ResolvedTarget::File { path, .. }) if transclusion::changed_before_read(options, &path) => continue,
                 Ok(transclusion::ResolvedTarget::File { path, resolved, .. }) => {
@@ -1038,7 +1055,7 @@ fn collect_document(
             directive.line,
             scan_ctx.clone(),
         ) {
-            // A file the run's initializer appends to is not walked;
+            // A file the run's initializer changes is not walked;
             // composition leaves it unchecked.
             Ok(transclusion::ResolvedTarget::File { path, .. }) if transclusion::changed_before_read(options, &path) => continue,
             Ok(r) => r,
@@ -1071,6 +1088,7 @@ fn collect_document(
                         let child_options = transclusion::markdown_child_options(
                             options,
                             &child_state_data,
+                            &isolated_keys,
                             &directive.options,
                             &path,
                             transclusion::source_opening(&directive.raw_target, &resolved),
@@ -1152,9 +1170,10 @@ fn collect_document(
     // ── `::toc-linking` targets (resolved, never read) ─────────────
     // The chain's selection rule is composition's: the first existing
     // alternative wins, a trailing `false` suppresses, and otherwise the
-    // first alternative's failure class is the error.
+    // first alternative's failure class is the error. In a dry run, a chain
+    // whose selection the run's initializer may change is selected only by
+    // the run, as in composition and the reference graph.
     if options.is_enabled(ComposeOperation::TocLinking) {
-        // Each failure names this document, as the compose pass does.
         // Each failure names this document, and the line it was written on,
         // as the compose pass does.
         let in_document = |error: crate::markdown::compose::TocLinkingError| {
@@ -1163,6 +1182,18 @@ fn collect_document(
         for directive in crate::markdown::compose::toc_linking::parse_directives_in(prepared.content(), Some(&body_data))
             .map_err(in_document)?
         {
+            if let Some(session) = options.passive_session()
+                && crate::markdown::compose::toc_linking::changed_at_launch(
+                    &directive,
+                    &options.source,
+                    &transclusion_opts,
+                    prepared.source_context_for_errors(),
+                    session,
+                )
+                .is_some()
+            {
+                continue;
+            }
             if let Some((raw_target, path)) = crate::markdown::compose::toc_linking::resolve_target_chain(
                 &directive,
                 &options.source,
@@ -1191,8 +1222,12 @@ fn collect_document(
         }
     }
 
-    let refs =
-        transclusion::parse_frontmatter_refs(prepared.frontmatter().as_map(), markdown.frontmatter_error_context())?;
+    let refs = transclusion::parse_frontmatter_refs_observing(
+        &prepared,
+        markdown.frontmatter_error_context(),
+        &options.source,
+        options.passive_session(),
+    )?;
     // Refcount bumps, not subtree deep-clones (Finding 16): each entry is the
     // same `Arc` already held by the corresponding edge.
     let mut children: Vec<std::sync::Arc<super::PreflightGraphNode>> =
@@ -1200,12 +1235,26 @@ fn collect_document(
     let values = refs.prologue.iter().enumerate().map(|(index, value)| ("prologue", index, value));
     for (key, index, reference) in values.chain(refs.epilogue.iter().enumerate().map(|(index, value)| ("epilogue", index, value))) {
         // A target failure names the key, or the list entry, that wrote it.
-        let inclusion = || transclusion::InclusionSite::of_frontmatter_value(markdown, key, index, reference);
-        let at_value = |error: transclusion::TransclusionError| error.at_inclusion(inclusion());
+        // The prepared copy records who won the key, so a supplied value is
+        // never placed at the document's displaced one.
+        let inclusion = || transclusion::InclusionSite::of_section_value(&prepared, key, index, reference);
+        let at_value = |error: transclusion::TransclusionError| match crate::findings::SectionKey::named(key) {
+            Some(section) => error
+                .in_section(section, transclusion::section_supplier(&prepared, key))
+                .at_inclusion(inclusion()),
+            None => error.at_inclusion(inclusion()),
+        };
+        if let Some(pending) = pending_sections.iter().find(|entry| entry.key == key && entry.index == index) {
+            let site = transclusion::InclusionSite::of_section_value(&prepared, key, index, &pending.authored);
+            return Err(transclusion::TransclusionError::PendingSectionTarget {
+                section: key,
+                dependency: pending.dependency.clone(),
+            }.at_inclusion(site).into());
+        }
         // A dry run's value it could not produce names no target, as in
         // composition.
         if let Some((session, reason)) =
-            options.passive_session().and_then(|session| Some((session, session.deferred_reference(reference)?)))
+            options.passive_session().and_then(|session| Some((session, session.section_read_deferral(reference, false)?)))
         {
             session.record(crate::markdown::compose::passive::Deferral {
                 construct: crate::markdown::compose::passive::DeferredConstruct::Transclusion,
@@ -1251,6 +1300,7 @@ fn collect_document(
                 let child_options = transclusion::markdown_child_options(
                     options,
                     &child_state_data,
+                    &isolated_keys,
                     &transclusion::BlockOptions::default(),
                     &path,
                     Some(crate::markdown::compose::context::options::SourceOpening {
@@ -1317,6 +1367,7 @@ fn collect_document(
         let mut nested_options = transclusion::inherited_child_options(
             options,
             &child_state_data,
+            &isolated_keys,
             &transclusion::BlockOptions::default(),
         );
         nested_options.source = root.0.clone();
@@ -1396,6 +1447,7 @@ fn scan_one_frontmatter(
     let mut fm_clone = markdown.clone();
     let mut provenance = prepare_frontmatter_for_compose(&mut fm_clone, options);
     crate::markdown::compose::setters::apply_setter_plan_for_preflight(&mut fm_clone, options, &mut provenance)?;
+    crate::markdown::compose::util::apply_data_defaults(&mut fm_clone, options, &mut provenance);
     let mut preflight_exclude_keys = options.exclude_keys.clone();
     preflight_exclude_keys.insert("$schema".to_string());
     let mut best_effort_missing_context = None;
@@ -1448,7 +1500,7 @@ fn scan_one_frontmatter(
     if let Err(error) =
         detect_dynamic_frontmatter_command_shape(fm_clone.frontmatter(), &provenance, &scan_ctx)
     {
-        return Err(best_effort_missing_context.unwrap_or(error));
+        return Err(best_effort_missing_context.unwrap_or_else(|| unplaced_supplied(error, &provenance)));
     }
 
     let candidates = scan_frontmatter(
@@ -1521,7 +1573,11 @@ fn scan_one_frontmatter(
             fm_clone.frontmatter(),
             options,
             &scan_ctx,
-        )?;
+        )
+        .map_err(|mut error| {
+            unplace_supplied(&mut error, &provenance);
+            error
+        })?;
 
         for pipeline in pipelines {
             let executable = pipeline
@@ -2311,7 +2367,7 @@ fn detect_unevaluated_dependency_shape(
         let Some(text) = value.as_str() else { continue };
         let origin = || ShellCommandOrigin::Frontmatter {
             key: key.clone(),
-            line: frontmatter_key_line(ctx, key),
+            line: authored_key_line(markdown, ctx, key),
         };
         for location in ExpressionFinder::find_all_plain(text) {
             let Ok(expression) = parse(&location.expression) else { continue };

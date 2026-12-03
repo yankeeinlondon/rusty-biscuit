@@ -23,6 +23,7 @@ use biscuit_terminal::terminal::Terminal;
 use color_eyre::eyre::{Report, Result};
 use darkmatter::markdown::Markdown;
 use biscuit_file::FileResolutionContext;
+use darkmatter::markdown::lists::{ListError, ListReason};
 use darkmatter::markdown::schemas::{CALLABLE_CATALOG_CODE, DarkmatterSchemas, EffectiveSchema, Route, SchemaLayers, YamlOutcome};
 use simplified_schema::triggers::{InvalidTriggerFinding, TriggerSource};
 use simplified_schema::yaml_documents::LoadedYamlDocument;
@@ -47,6 +48,8 @@ enum FileOutcome {
         /// Absent required properties the verdict accepted through their
         /// schema default, in validator order.
         defaults: Vec<AppliedDefault>,
+        /// A list document's structural findings, located in its text.
+        list_findings: Vec<ListFinding>,
         schema_label: Option<String>,
         layers: AppliedLayers,
     },
@@ -68,6 +71,13 @@ enum FileOutcome {
     /// (`dm.schema.callable_catalog`): `at` is the failing declaration in
     /// the document, `related` the other locations the failure involves.
     CallableCatalog { error: Box<SchemaError>, at: CatalogMark, related: Vec<CatalogMark> },
+}
+
+/// One structural finding of a list document (`dm.list.*`), with the
+/// 1-based line and column of its token, counted as a problem's are.
+struct ListFinding {
+    error: ListError,
+    position: Option<(u32, u32)>,
 }
 
 /// One location of a [`FileOutcome::CallableCatalog`] failure, converted
@@ -658,6 +668,7 @@ fn validate_one(
             problems: report.problems,
             advisories: report.advisories,
             defaults: report.defaults,
+            list_findings: Vec::new(),
             schema_label,
             layers: AppliedLayers::for_markdown(summary.layers, &md, baseline),
         },
@@ -737,6 +748,7 @@ fn validate_yaml(api: &DarkmatterSchemas, opened: &OpenedArgument, request: &MdR
                 problems: Vec::new(),
                 advisories: Vec::new(),
                 defaults: Vec::new(),
+                list_findings: Vec::new(),
                 schema_label: None,
                 layers: AppliedLayers::default(),
             },
@@ -744,11 +756,17 @@ fn validate_yaml(api: &DarkmatterSchemas, opened: &OpenedArgument, request: &MdR
         ),
         Ok(YamlOutcome::Validated(validation)) => {
             let callable = matches!(&validation.route, Route::Kind(kind) if is_callable_kind(kind));
+            let list_findings = validation
+                .list_findings
+                .iter()
+                .map(|error| ListFinding { error: error.clone(), position: validation.list_finding_position(error) })
+                .collect();
             let outcome = FileOutcome::Validated {
                 report_valid: validation.report.valid,
                 problems: validation.report.problems,
                 advisories: validation.report.advisories,
                 defaults: validation.report.defaults,
+                list_findings,
                 layers: AppliedLayers {
                     document: Some(DocumentSchema::Definition(validation.definition.clone())),
                     ..AppliedLayers::default()
@@ -935,6 +953,7 @@ fn render_pretty(
             report_valid: false,
             problems,
             advisories,
+            list_findings,
             ..
         } => {
             let header = format!(
@@ -943,6 +962,9 @@ fn render_pretty(
             push_row(out, &Prose::new(header).with_verbosity(verbose).render(terminal));
             for problem in problems {
                 push_problem_bullet(out, problem, terminal);
+            }
+            for finding in list_findings {
+                push_list_finding_bullet(out, finding, terminal);
             }
             for advisory in advisories {
                 push_advisory_bullet(out, advisory, terminal);
@@ -1154,6 +1176,23 @@ fn push_problem_bullet(out: &mut String, problem: &ValidationProblem, terminal: 
     }
 }
 
+/// A list finding: its pointer, code, message, and position.
+fn push_list_finding_bullet(out: &mut String, finding: &ListFinding, terminal: &Terminal) {
+    let property = strip_pointer_prefix(finding.error.property());
+    let property = if property.is_empty() { "root" } else { property };
+    let location = match finding.position {
+        Some((line, column)) => format!(" <dim>(at line {line}, column {column})</dim>"),
+        None => String::new(),
+    };
+    let bullet = format!(
+        "    - <inverse>{}</inverse> <dim>[{}]</dim> {}{location}",
+        escape_prose(property),
+        finding.error.code(),
+        escape_prose(finding.error.message()),
+    );
+    push_row(out, &Prose::new(bullet).with_line_breaks(LineBreaks::Hard).render(terminal));
+}
+
 /// When `jsonschema` reports a `Required` failure, the message already starts
 /// with the quoted property name (e.g. `"name" is a required property`). Since
 /// we now surface that name as the bullet prefix, strip the duplicate from the
@@ -1206,10 +1245,11 @@ fn file_record(file: &Path, outcome: &FileOutcome, findings: &[InvalidTriggerFin
             problems,
             advisories,
             defaults,
+            list_findings,
             schema_label,
             layers,
         } => {
-            let problems_json: Vec<serde_json::Value> = problems
+            let mut problems_json: Vec<serde_json::Value> = problems
                 .iter()
                 .map(|p| {
                     let mut problem = json!({
@@ -1233,6 +1273,7 @@ fn file_record(file: &Path, outcome: &FileOutcome, findings: &[InvalidTriggerFin
                     problem
                 })
                 .collect();
+            problems_json.extend(list_findings.iter().map(list_finding_record));
             warnings_json.extend(advisories.iter().map(|advisory| {
                 json!({
                     "source": advisory.source(),
@@ -1360,6 +1401,28 @@ fn applied_default_record(applied: &AppliedDefault) -> serde_json::Value {
         record["schema_file"] = file.to_string_lossy().into_owned().into();
     }
     record
+}
+
+/// A list finding's problem record: its pointer, message, and position
+/// as a schema problem's, plus its `dm.list.*` code and typed detail.
+fn list_finding_record(finding: &ListFinding) -> serde_json::Value {
+    let error = &finding.error;
+    let kind = match error.reason() {
+        Some(ListReason::Missing) => "missing",
+        Some(ListReason::Null | ListReason::WrongType) => "type",
+        _ => "invalid",
+    };
+    serde_json::json!({
+        "path": error.property(),
+        // As a schema problem's: only a missing value names its property.
+        "property": (kind == "missing").then(|| error.key()).flatten(),
+        "message": error.message(),
+        "kind": kind,
+        "line": finding.position.map(|(line, _)| line),
+        "column": finding.position.map(|(_, column)| column),
+        "code": error.code().as_str(),
+        "detail": error.detail(),
+    })
 }
 
 /// Stable lowercase token for a problem's kind, used in a data output; a YAML

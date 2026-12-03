@@ -212,11 +212,11 @@ record this output prints.
 | `actual_type` | for a call argument, the argument's type; for a contract mismatch, the kind of value found; otherwise `null` |
 | `span` | `{ "start", "end" }`, the byte range of the failing construct in `source.file`; otherwise `null` |
 | `iteration_path` | for a failure while a `::map` or `::filter` body was being processed, the position of each item, outermost first, as `{ "collection", "position" }` (a number for an index, a string for a key), one per iteration frame of the [trail](#trail); otherwise `[]` |
-| `data_location` | for `dm.data.malformed` and `dm.data.contract_mismatch`, and for a `dm.schema.*` problem on a frontmatter property whose value one `load_data` call returned directly, where in the loaded data file the problem is; see [Data location](#data-location). Absent, not `null`, on every other diagnostic |
+| `data_location` | for `dm.data.malformed`, `dm.data.contract_mismatch`, and a `dm.list.*` failure of a rendered list, and for a `dm.schema.*` problem on a frontmatter property whose value one `load_data` call returned directly, where in the loaded data file the problem is; see [Data location](#data-location). Absent, not `null`, on every other diagnostic |
 | `grants_needed` | for `dm.schema.slot_approval_required`, the approvals any one of which would allow the schema slot's read, in prompt order, as `{ "kind", "target", "scope" }` (`kind` is `file` or `url`; `target` is the file's path or the exact URL; `scope` is `once`, allow for this run, or `persisted`, "always allow" a file by saving it to `permissions.file-read`); see [Schema Slots](../topics/schemas/schema-slots.md#failures). Absent, not `null`, on every other diagnostic |
 | `schema_default` | for a `dm.schema.*` problem with a value a schema default supplied (a required property the document left out, filled from its `default(...)`), where that default is declared, as `{ "path", "schema_location", "schema_file" }`: `path` is the dotted property path, `schema_location` the JSON Pointer of the `default` keyword (for example `/properties/doc/default`), and `schema_file` the schema file that declares the default (for a default inside a type imported with `Name@file`, that import's file, not the importing schema), omitted for the document's inline schema or a compiled-in one. No authored text holds such a value, so `source` names the document with a `null` line and column. Absent, not `null`, on every other diagnostic |
 | `related` | other locations involved in the problem, as `{ "message", "source" }`: the other declarations of a host registration conflict, or the finding that stopped a `dm.check.not_checked` record's check. Each `source` carries its own file and coordinates. Omitted when the diagnostic has no related location |
-| `hint` | how to fix the problem, as one sentence, such as `"create renderers/_frontmatter.md before a real run, or correct the reference"`. Omitted when the producer has no fix to suggest |
+| `hint` | how to fix the problem, as one sentence, such as `"create renderers/_frontmatter.md before a real run, or correct the `prompt:` reference"`. Omitted when the producer has no fix to suggest |
 | `notes` | supporting lines a person reads under the message, in order, such as each link of a provider selection chain. Unlike `related`, a note has no location of its own. Omitted when empty |
 | `trail` | how the problem was reached, outermost first: the transclusions, `::map`/`::filter` items, and host constructs (such as a Claudine task) on the way to it; see [Trail](#trail). Omitted when there are none, and on commands other than `md compose` and `md render` unless a host frame is in it |
 
@@ -414,15 +414,18 @@ classified by what failed:
 | `dm.expression.parse_failure` | an expression does not parse, including a `when=` condition on `::file` or `::block`; located at the directive's opener |
 | `dm.expression.evaluation_failure` | an expression fails to evaluate; located when the expression is authored in the file |
 | `dm.expression.unknown_function` | an expression calls a function that does not exist |
+| `dm.expression.unknown_current_member` | an expression reads a `current` member the document's host does not have, such as `current.claudine_pidd` or the removed `current.ctx.cwd`, in a body span, a `when=` condition, frontmatter, or a `::map`/`::filter` callback (which keeps its `iteration_path`); DMLS reports the same code as you type |
 | `dm.data.*` | a `load_data` call fails on its data or its contract (`malformed`, `contract_mismatch`, `not_a_container`, `row_shape_conflict`, `unsupported_format`, `this_import_rejected`, `invalid_options`); a missing or unreadable data file is `dm.expression.evaluation_failure`, as for any read-side function; see [Data errors](#data-errors) |
+| `dm.list.*` | a `load_data` call read a [list document](../topics/list-documents.md) that cannot be rendered; see [List errors](../topics/loading-data.md#list-errors) |
 | `dm.directive.parse_failure` | a `::` directive does not parse (located at its opener in the file as written; a `::shell-block`'s own option or command is `dm.shell.failure`), a block marker has no partner (located at the marker), or a `prologue`/`epilogue` is not a string or a list of strings (located at its key's line) |
 | `dm.toc_linking.invalid_level`, `dm.toc_linking.invalid_cleanup`, `dm.toc_linking.invalid_filter` | a `::toc-linking` `level=` names no level from `h1` to `h6`, a `cleanup=` names an unknown service, or a `keep=`/`filter=` pattern does not compile; a target chain that resolves nothing is `dm.reference.failure`, and a target that cannot be read `dm.input.read_failure` |
 | `dm.file_links.invalid_depth`, `dm.file_links.missing_source`, `dm.file_links.not_a_directory`, `dm.file_links.invalid_glob` | a `::file-links` `--depth` is not a non-negative integer, the directive is in a document with no source file, a `--dir` target is not a directory, or its glob is invalid, leaves the file tree, or cannot be rooted; a `--dir` target that does not exist is `dm.reference.failure`, and a directory that cannot be read `dm.input.read_failure` |
-| `dm.collection.*` | a `::map` or `::filter` fails (`malformed`, `untyped_map_source`, `untyped_filter_source`, `invalid_source`, `pattern_mismatch`, `invalid_sort_key`, `callback_failed`), located at the directive opener or the failing callback; a static defect is reported once, with `iteration_path: []` |
+| `dm.collection.*` | a `::map` or `::filter` fails (`malformed`, `untyped_map_source`, `untyped_filter_source`, `invalid_source`, `pattern_mismatch`, `invalid_sort_key`, `callback_failed`), located at the directive opener or the failing callback; a callback that fails on an unknown `current` member is `dm.expression.unknown_current_member` instead; a static defect is reported once, with `iteration_path: []` |
 | `dm.iteration.visit_limit`, `dm.iteration.expansion_limit` | a request ran past `--max-iteration-visits` or `--max-expansion-bytes`; located at the authored text whose work was being paid for: the collection opener for a visit, the copied body text, or the `{{ }}`, `::shell`, `::shell-block`, or `::file` whose output was being inserted (a cached child that is included again is located at the including `::file`) |
 | `dm.shell.failure` | a shell command fails, times out, or is refused, or a `::shell-block`'s option or command does not parse (located at that line in the file that holds the block) |
 | `dm.reference.missing_transclusion` | a `::file` or `::code` target matches no file; a target that exists but cannot be read is `dm.input.read_failure` |
 | `dm.transclusion.remote_needs_approval` | a remote `::file`, `::code`, or `prologue`/`epilogue` URL was not fetched because `permissions.network` is `ask` and the run did not allow its host (`--allow host=HOST`); no request is sent |
+| `dm.transclusion.pending_section_target` | a `prologue:` or `epilogue:` target depends on frontmatter command output, which is unavailable to shell approval preflight |
 | `dm.transclusion.failure` | a transclusion fails for another reason (such as a cycle, an unsupported file type, or a URL while remote execution is disabled); a warning under `ignore_invalid: true`, located at the directive or value that wrote the target. A tolerated child failure that has no code of its own (such as a child whose frontmatter does not parse) is reported with this code too, at the including directive |
 | `dm.reference.failure` | a file reference does not resolve or is invalid (such as a bare `@`), from `md compose`, `md validate refs`, and `md graph` alike; a link's or image's record (`[x](@)`, reason `invalid file reference`) names the link's line and column; an inclusion's record names the directive or `prologue`/`epilogue` value that wrote the target, in the file that wrote it (a child's included), and so does the warning when a `::file` tolerates a child's failure |
 | `dm.compose.parameter_binding` | a supplied value does not bind to its parameter |
@@ -694,6 +697,31 @@ flowchart TD
 | `dm.data.invalid_options` | an [option](../topics/loading-data.md#options) value cannot be used (a `delimiter` that is not one ASCII character other than a double quote, CR, or LF), a TSV read is given a delimiter other than a tab, a `header` list is empty or holds an empty or repeated name, or `delimiter` or `header` is given for a format other than CSV and TSV. The message names the key | no |
 | `dm.data.malformed` | the content does not parse under its format's rules: invalid syntax, trailing text, an empty JSON or JSON5 file, a number the format cannot hold exactly, several YAML documents, a YAML duplicate key, non-string key, or tag, a TOML duplicate key, a CSV or TSV quote error or ragged row, CSV or TSV header names that collide or convert to nothing as camelCase keys, a `header` list whose length is not the first record's width, or a local file that is not valid UTF-8 | yes |
 | `dm.data.contract_mismatch` | the data parsed but does not fit `as` | yes, on each record but the overflow record |
+
+A [list](../topics/loading-data.md#lists) that cannot be rendered fails with
+a `dm.list.*` code (listed on
+[List errors](../topics/loading-data.md#list-errors)). Its record's
+`data_location` names the list file and the authored property's pointer
+(`/list/1`, `/template/slug`), with a `line` and `column` when the pointer
+names a value written in that file, and a row failure adds the note
+`row N of the list`. Its `source` is the `load_data` call, as for any
+expression failure (fields not about the list are left out here):
+
+```json
+{
+  "code": "dm.list.invalid_row",
+  "severity": "error",
+  "source": { "file": "doc.md", "line": 1, "column": 1 },
+  "data_location": { "file": "rows.yaml", "pointer": "/list/1", "line": 4, "column": 7 },
+  "notes": ["row 2 of the list"]
+}
+```
+
+A `dm.data.contract_mismatch` on a rendered list points at what produced
+each value: the row field as written, the template key, or the row of a
+generated field. The read set lists the list file and every file its
+templates and declarations read, on success and on failure. How a list
+renders and fails is on [List Documents](../topics/list-documents.md).
 
 ### Contract errors
 

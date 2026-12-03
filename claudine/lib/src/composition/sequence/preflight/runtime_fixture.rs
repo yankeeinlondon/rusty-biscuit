@@ -7,6 +7,31 @@
 use super::*;
 use darkmatter::markdown::compose::EffectiveStateBuilder;
 
+pub(crate) fn write_sequence_fixture(dir: &Path, name: &str, values: &[(&str, Value)]) -> String {
+    let mut text = String::from("kind: sequence\n");
+    for (key, value) in values {
+        text.push_str(&format!("{key}: {value}\n"));
+    }
+    let path = dir.join(name);
+    std::fs::write(&path, text).unwrap();
+    path.display().to_string()
+}
+
+pub(crate) fn load_sequence_fixture(path: &str) -> Result<ResolvedCompositionSource, CompositionError> {
+    let file = Path::new(path);
+    if !crate::composition::resolve::is_yaml_source(file) {
+        return crate::composition::resolve_fixture_source(path);
+    }
+    let original_text = std::fs::read_to_string(file).unwrap();
+    let (markdown, _) = crate::composition::resolve::load_yaml_document_from_text(file, &original_text)?;
+    Ok(ResolvedCompositionSource {
+        original_ref: path.to_string(),
+        resolved_path: file.to_path_buf(),
+        original_text,
+        markdown,
+    })
+}
+
 pub(crate) struct RuntimeFixture {
     pub source: ResolvedCompositionSource,
     originals: HashMap<PathBuf, Value>,
@@ -30,7 +55,7 @@ impl RuntimeFixture {
         for entry in std::fs::read_dir(directory).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() { self.read_documents(&path); continue; }
-            if !matches!(path.extension().and_then(|ext| ext.to_str()), Some("yaml" | "yml" | "json" | "json5")) { continue; }
+            if !matches!(path.extension().and_then(|ext| ext.to_str()), Some("yaml" | "yml" | "json" | "json5" | "jsonl" | "ndjson")) { continue; }
             let Ok(loaded) = super::super::data::load_document(&path) else { continue };
             let path = canonical(&path);
             self.originals.insert(path.clone(), loaded.value.clone());
@@ -38,6 +63,7 @@ impl RuntimeFixture {
             sanitize(&mut value);
             self.documents.insert(path, Arc::new(ReferencedDocument {
                 text: Vec::new(), value, orders: Arc::new(loaded.orders),
+                markdown: None, yaml: None, json_lines: None,
                 checked: std::sync::Mutex::new(Vec::new()), catalog_index: std::sync::OnceLock::new(),
             }));
         }
@@ -64,8 +90,9 @@ impl RuntimeFixture {
     }
 
     fn restore(&self, task: &mut PreflightTask, loader: &mut Loader<'_>, in_group: bool) -> Result<(), CompositionError> {
-        let root = &self.originals[&canonical(&task.origin_path)];
-        if let Some(raw) = root.pointer(task.authored.pointer()) {
+        let file = task.authored.selected_path().unwrap_or(&task.origin_path);
+        let root = &self.originals[&canonical(file)];
+        if let Some(raw) = task.authored.object(root)? {
             task.setup = raw.get("setup").cloned();
             task.teardown = raw.get("teardown").cloned();
         }
@@ -80,14 +107,17 @@ impl RuntimeFixture {
         loader.collect_lifecycle_shell(task, &scope)?;
         if let PreflightAction::Group(group) = &mut task.action {
             let group_root = &self.originals[&canonical(&group.origin_path)];
-            let raw = if group_root.get("kind").and_then(Value::as_str) == Some("group") {
-                Some(group_root)
+            let authored = task.authored.child("group");
+            let inline;
+            let execution = if group_root.get("kind").and_then(Value::as_str) == Some("group") {
+                group_root.get("execution")
             } else if group_root.get("kind").and_then(Value::as_str) == Some("group-catalog") {
-                group_root.get("groups").and_then(|groups| groups.get(&group.name))
+                group_root.get("groups").and_then(|groups| groups.get(&group.name)).and_then(|group| group.get("execution"))
             } else {
-                group_root.pointer(task.authored.child("group").pointer())
+                inline = authored.object(root)?;
+                inline.as_ref().and_then(|group| group.get("execution"))
             };
-            group.execution = match raw.and_then(|raw| raw.get("execution")).and_then(Value::as_str) {
+            group.execution = match execution.and_then(Value::as_str) {
                 Some("parallel") => GroupExecution::Parallel,
                 _ => GroupExecution::Serial,
             };

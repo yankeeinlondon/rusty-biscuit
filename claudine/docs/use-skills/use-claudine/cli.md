@@ -95,21 +95,25 @@ They take every wrapper switch above, plus:
 
 | Switch | Effect |
 |---|---|
-| `--provider <P>` or `--claude`, `--codex`, `--gemini`, `--goose`, `--kimi`, `--opencode`, `--qwen` | choose the provider (beats frontmatter `agent`) |
+| `--provider <P>` or `--claude`, `--codex`, `--gemini`, `--goose`, `--kimi`, `--opencode`, `--qwen` | set `agent` for the Markdown invocation, or set `default-values.agent` for a data sequence |
+| `--model <MODEL>` | define the Markdown caller model or set `default-values.model` for a data sequence |
 | `--exclude <P>` | remove a provider from automatic selection (repeatable) |
 | `--no-interactive` | force non-interactive |
 | `--set '<JSON5 object>'` | override frontmatter (once; setters beat it) |
-| `--dry-run` | check the document and print each composed prompt to stdout, with every problem found on stderr. Runs nothing (no provider, command, lifecycle event, question, or write); exits `2` on any error or warning, else `0` |
-| `--json` | with `--dry-run`, print one JSON report (`file`, `outcome`, `diagnostics`, `summary`) on stdout instead |
+| `--dry-run` | check the document and print each composed prompt to stdout, with findings on stderr. Runs no provider, command, or lifecycle event and writes nothing. Exits `2` for errors, `1` for warnings alone, and `0` for an informational or clean report |
+| `--json` | with `--dry-run`, print one JSON report (`file`, `outcome`, `diagnostics`, `summary`, `models`) on stdout |
 | `--max-iterations <N>` | loop cap override |
 | `--on-rate-limit pause\|abort\|continue` | rate-limit policy for loops (`abort` exits 75) |
 
 - **Arguments.**
-  - The first bare word that isn't a setter is the file. It must come
-    before any provider switch.
+  - The first positional argument that isn't a setter names the file.
+    Claudine flags can appear before or after it, before the first `--`.
   - Later bare words become `argv`, an array of strings.
   - Setters are `key=value`. The value is parsed as JSON5 (`count=3` is a
     number) and falls back to a string. A setter beats `--set`.
+  - A provider flag plus an `agent` setter, or `--model` plus a
+    `model` setter, exits 2 with `usage.invalid_argument`. Setters
+    passed with `--set` count too.
   - Everything after `--` goes to the agent untouched.
 - **File references.** `./x.md`, a bare `x.md` (the launch folder, then the
   repository root), `&x.md` (repository root; quote it in the shell), `^x.md`,
@@ -169,8 +173,9 @@ Reports never show configuration values or permission contents.
 - `--json` prints one array of `{id, severity, summary, detail, fixable}`
   objects; branch on `id`, `severity`, and `fixable`, not on the wording.
 - `--fix` repairs only two rows: `registration` (republishes Claudine's
-  format 3 schema bundle under `~/.claudine/registrations/darkmatter/` —
-  upgrading an older format 1 or format 2 installation in place, writing
+  schema bundle under `~/.claudine/registrations/darkmatter/` in the
+  installed format, 3 or 4 — upgrading an older format 1 or format 2
+  installation in place to format 3, writing
   `manifest.yaml` last, and restoring missing or modified members including
   any derived `expression-facts` companion — writes the `register` entry in
   an existing `~/.darkmatter.yaml` and drops any entry still naming the

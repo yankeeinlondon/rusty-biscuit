@@ -7,6 +7,7 @@ use biscuit_file::{FileReference, FileResolutionContext, MagicPathTier, PathPosi
 use darkmatter::findings::reference::DocumentResolution;
 use darkmatter::markdown::compose::{ComposeSource, RequestSnapshot};
 use darkmatter::markdown::{Markdown, MarkdownError};
+use serde_json::Value;
 
 use super::error::{CompositionError, MarkdownLoadCause};
 use super::types::ResolvedCompositionSource;
@@ -164,6 +165,12 @@ pub fn resolve_composition_source_in_context(
     file_ref: &str,
     context: &FileResolutionContext,
 ) -> Result<ResolvedCompositionSource, CompositionError> {
+    let path = resolve_source_path(file_ref, context)?;
+    load_markdown_source(file_ref, path)
+}
+
+/// Resolve a top-level composition argument before selecting its document loader.
+pub fn resolve_source_path(file_ref: &str, context: &FileResolutionContext) -> Result<PathBuf, CompositionError> {
     // Phase 3 (2026-05-09-slow-prep): instrument the file-reference
     // resolution phase so trace inspection / `--perf` reporting can see
     // when the `biscuit-file` resolver dominates compose prep cost.
@@ -177,7 +184,7 @@ pub fn resolve_composition_source_in_context(
 
     // A top-level document argument is the user's own request: no read
     // permission governs it, so every location is admitted.
-    let resolved_path = match darkmatter::findings::reference::resolve_document(&reference, context, |_| {
+    let path = match darkmatter::findings::reference::resolve_document(&reference, context, |_| {
         Ok::<(), std::convert::Infallible>(())
     }) {
         DocumentResolution::Found(path) => path,
@@ -199,6 +206,11 @@ pub fn resolve_composition_source_in_context(
         }
     };
 
+    Ok(path)
+}
+
+/// Load a previously resolved Markdown argument.
+pub fn load_markdown_source(file_ref: &str, resolved_path: PathBuf) -> Result<ResolvedCompositionSource, CompositionError> {
     // Validate markdown extension
     let ext = resolved_path
         .extension()
@@ -270,6 +282,52 @@ pub fn load_yaml_document(path: &Path) -> Result<Markdown, CompositionError> {
         path: path.to_path_buf(),
         source: MarkdownLoadCause::Yaml(e),
     })?;
+    yaml_as_frontmatter(path, &yaml)
+}
+
+/// Returns the parsed YAML of `path` and its frontmatter view, so callers
+/// locating diagnostics can reuse the authored YAML value.
+///
+/// ## Errors
+///
+/// As [`load_yaml_document`] when the text does not parse as a YAML mapping.
+pub fn load_yaml_document_from_text(
+    path: &Path, text: &str,
+) -> Result<(Markdown, biscuit_file::Yaml), CompositionError> {
+    let yaml = biscuit_file::Yaml::from_str(text).map_err(|e| CompositionError::MarkdownLoad {
+        path: path.to_path_buf(),
+        source: MarkdownLoadCause::Yaml(e),
+    })?;
+    let markdown = yaml_as_frontmatter(path, &yaml)?;
+    Ok((markdown, yaml))
+}
+
+/// Project a sequence's data root onto a bodyless document. A bare list is
+/// exposed as `sequence`; its order index still addresses the original rows.
+pub fn load_sequence_data_from_text(
+    path: &Path, text: &str,
+) -> Result<(Markdown, Option<biscuit_file::Yaml>), CompositionError> {
+    use super::sequence::data::{self, SourceFormat};
+    let (loaded, yaml) = if SourceFormat::for_path(path) == SourceFormat::Yaml {
+        let (loaded, yaml) = data::load_yaml_data(path, text)?;
+        (loaded, Some(yaml))
+    } else {
+        (data::load_document_from_text(path, text)?, None)
+    };
+    let root = match loaded.value {
+        Value::Object(root) => root,
+        items @ Value::Array(_) => serde_json::Map::from_iter([("sequence".into(), items)]),
+        _ => return Err(CompositionError::SequenceExternalWrongType {
+            path: path.to_path_buf(),
+            problem: "a sequence file must contain a mapping with `sequence:` or a list of rows".into(),
+            site: Box::new(super::SequenceSite::file(path)),
+        }),
+    };
+    let document = super::sequence::source::whole_document_source(path, &root, &loaded.orders)?;
+    Ok((document.markdown, yaml))
+}
+
+fn yaml_as_frontmatter(path: &Path, yaml: &biscuit_file::Yaml) -> Result<Markdown, CompositionError> {
     let json_value = yaml.as_json().map_err(|e| CompositionError::MarkdownLoad {
         path: path.to_path_buf(),
         source: MarkdownLoadCause::Yaml(e),
@@ -448,11 +506,10 @@ pub fn reload_authored_source(
             path: source.resolved_path.clone(),
             source: MarkdownLoadCause::Read(e),
         })?;
-    let markdown = if is_yaml_source(&source.resolved_path) {
-        load_yaml_document(&source.resolved_path)?
-    } else {
-        Markdown::try_from(source.resolved_path.as_path())
-            .map_err(|e| map_load_error(&source.resolved_path, e))?
+    let markdown = match super::classify_document(&source.resolved_path, None) {
+        Some(super::DocumentClass::DataSequence) => load_sequence_data_from_text(&source.resolved_path, &original_text)?.0,
+        _ => Markdown::try_from(source.resolved_path.as_path())
+            .map_err(|e| map_load_error(&source.resolved_path, e))?,
     };
 
     Ok(ResolvedCompositionSource {

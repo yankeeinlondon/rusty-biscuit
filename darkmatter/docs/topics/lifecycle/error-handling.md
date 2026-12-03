@@ -283,9 +283,11 @@ finalize:
 | `cause` | The next diagnostic in the chain, or `null`. |
 
 Every field but `msg` is present only when the host can classify the failure.
-`md` does not classify failures yet, so under `md compose` those fields are
-`null` and `msg` is the field to use. Under a host that classifies, branch on
-the stable fields:
+Under `md compose` the one classified family is a
+[list document](../list-documents.md#handling-a-list-failure) failure
+(`dm.list.*`, with its typed `detail`); for every other failure those fields
+are `null` and `msg` is the field to use. Under a host that classifies, branch
+on the stable fields:
 
 ```yaml
 # under a classifying host

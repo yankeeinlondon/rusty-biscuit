@@ -480,6 +480,24 @@ pub fn value_read_roots(value: &Value) -> Vec<String> {
     roots.into_iter().map(|read| read.root).collect()
 }
 
+/// Whether a target authored in the body depends on an unresolved
+/// frontmatter value. Bare reads shadowed by a collection local are resolved.
+pub(crate) fn reads_pending_target(
+    target: &str,
+    pending: &HashSet<String>,
+    scope: Option<&crate::markdown::compose::expression::LexicalScope>,
+) -> bool {
+    ExpressionFinder::find_all_plain(target).iter().any(|location| {
+        let Ok(expr) = parse(&location.expression) else { return false };
+        let mut reads = Vec::new();
+        read_roots(&expr, &mut reads);
+        reads.iter().any(|read| {
+            pending.contains(&read.root)
+                && (read.frontmatter || scope.is_none_or(|scope| scope.resolve(&read.root).is_none()))
+        })
+    })
+}
+
 /// Whether `expr` reads any of `roots` as a global, not through `fm.`.
 pub(crate) fn reads_global_root(expr: &Expr, roots: &[&str]) -> bool {
     let mut reads = Vec::new();

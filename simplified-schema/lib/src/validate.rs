@@ -36,9 +36,10 @@ use jsonschema::{
 use serde_json::{Map, Value};
 
 use super::{
-    FileReferenceDiagnostic, JsonPointer, ValidationProblem, ValidationProblemCode,
+    FileReferenceDiagnostic, JsonPointer, ValidationEvidence, ValidationProblem, ValidationProblemCode,
     ValidationProblemKind, errors::SchemaError, format, scope::SchemaScope,
 };
+use super::validation::ScalarRejection;
 
 pub use super::positions::{PositionMap, build_position_map};
 
@@ -1186,8 +1187,104 @@ fn build_problem(
         offending_properties,
         file_reference,
         caller_file: None,
+        evidence: validation_evidence(err),
         default: None,
     }
+}
+
+fn validation_evidence(err: &jsonschema::ValidationError<'_>) -> Option<ValidationEvidence> {
+    match err.kind() {
+        ValidationErrorKind::MinItems { limit } => Some(ValidationEvidence::MinimumItems(*limit)),
+        ValidationErrorKind::Minimum { limit } => Some(ValidationEvidence::MinimumNumber(limit.clone())),
+        ValidationErrorKind::Pattern { pattern } => Some(ValidationEvidence::Pattern(pattern.clone())),
+        ValidationErrorKind::AnyOf { context } | ValidationErrorKind::OneOfNotValid { context } => {
+            if matches!(err.kind(), ValidationErrorKind::AnyOf { .. })
+                && let Some(arms) = union_scalar_rejections(context, err.instance_path().as_str())
+            {
+                return Some(ValidationEvidence::UnionScalarRejections(arms));
+            }
+            if union_type_mismatch(context, err.instance_path().as_str()) {
+                return Some(ValidationEvidence::UnionTypeMismatch);
+            }
+            union_missing_required(context, err.instance_path().as_str())
+                .map(|property| ValidationEvidence::UnionMissingRequired(property.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+fn union_scalar_rejections(
+    context: &[Vec<jsonschema::ValidationError<'static>>],
+    path: &str,
+) -> Option<Vec<Vec<ScalarRejection>>> {
+    if context.is_empty() {
+        return None;
+    }
+    context.iter().map(|arm| {
+        if arm.is_empty() {
+            return None;
+        }
+        arm.iter().map(|error| {
+            if error.instance_path().as_str() != path {
+                return None;
+            }
+            match error.kind() {
+                ValidationErrorKind::Type { kind: TypeKind::Single(kind) } => Some(ScalarRejection::Type(kind.as_str())),
+                ValidationErrorKind::Minimum { limit } => Some(ScalarRejection::MinimumNumber(limit.clone())),
+                ValidationErrorKind::Pattern { pattern } => Some(ScalarRejection::Pattern(pattern.clone())),
+                _ => None,
+            }
+        }).collect()
+    }).collect()
+}
+
+fn union_type_mismatch(context: &[Vec<jsonschema::ValidationError<'static>>], path: &str) -> bool {
+    !context.is_empty() && context.iter().all(|arm| arm.iter().any(|error| {
+        error.instance_path().as_str() == path && match error.kind() {
+            ValidationErrorKind::Type { .. } => true,
+            ValidationErrorKind::Constant { expected_value } => different_json_type(error.instance(), expected_value),
+            ValidationErrorKind::Enum { options } => options.as_array().is_some_and(|options| {
+                !options.is_empty() && options.iter().all(|option| different_json_type(error.instance(), option))
+            }),
+            ValidationErrorKind::AnyOf { context } | ValidationErrorKind::OneOfNotValid { context } => {
+                union_type_mismatch(context, path)
+            }
+            _ => false,
+        }
+    }))
+}
+
+fn different_json_type(left: &Value, right: &Value) -> bool {
+    std::mem::discriminant(left) != std::mem::discriminant(right)
+}
+
+fn union_missing_required<'a>(
+    context: &'a [Vec<jsonschema::ValidationError<'static>>],
+    path: &str,
+) -> Option<&'a str> {
+    let at_node = |error: &jsonschema::ValidationError<'_>| error.instance_path().as_str() == path;
+    let mut missing = None;
+    for arm in context {
+        if arm.iter().any(|error| at_node(error) && matches!(error.kind(), ValidationErrorKind::Type { .. })) {
+            continue;
+        }
+        let [only] = arm.as_slice() else { return None };
+        if !at_node(only) {
+            return None;
+        }
+        let property = match only.kind() {
+            ValidationErrorKind::Required { property } => property.as_str()?,
+            ValidationErrorKind::AnyOf { context } | ValidationErrorKind::OneOfNotValid { context } => {
+                union_missing_required(context, path)?
+            }
+            _ => return None,
+        };
+        if missing.is_some_and(|held| held != property) {
+            return None;
+        }
+        missing = Some(property);
+    }
+    missing
 }
 
 /// Maps a `jsonschema::ValidationErrorKind` onto the fine-grained
@@ -2008,6 +2105,7 @@ const NON_ASSERTING_KEYWORDS: &[&str] = &[
     "x-darkmatter-eager",
     "x-darkmatter-example",
     "x-darkmatter-generated",
+    crate::simplified::DARKMATTER_ISOLATED_KEYWORD,
     "x-darkmatter-suggest",
     "x-darkmatter-category",
     "x-darkmatter-operands",
@@ -2355,17 +2453,27 @@ fn anchor_hash(base_dir: Option<&Path>, fallback: Option<&Path>, judged_in: &Jud
 ///   `removed(<replacement>)` declaration becomes one
 ///   [`ValidationProblemCode::RemovedKey`] problem at the owning object, with
 ///   the replacement as its hint;
-/// - an [`ValidationProblemCode::UnknownKey`] problem gains a
-///   `did you mean` hint when one declared key of the object it names is
-///   near the offending key ([`crate::validation::suggest::nearest`]), and
-///   otherwise a hint to remove the key or use one of the declared keys
-///   ([`removal_hint`]).
+/// - an [`ValidationProblemCode::UnknownKey`] problem gains advice about a
+///   nearby declared key, subject to the object's placement metadata. If
+///   there is no eligible candidate, it offers removal (and an unscoped
+///   object can also list its declared keys).
 ///
 /// The schemas consulted are the object schemas the instance location
 /// reaches through references and the union arms its value can select
 /// ([`schema_nodes_at`]); an arm that cannot hold an object contributes no
 /// candidates.
 pub fn annotate_key_problems(root: &Value, instance: &Value, problems: &mut [ValidationProblem]) {
+    annotate_key_problems_with_authored(root, instance, instance, problems);
+}
+
+/// Settles key problems while choosing rename placement from the mapping
+/// the author can edit. Validation and union selection still use `instance`.
+pub(crate) fn annotate_key_problems_with_authored(
+    root: &Value,
+    instance: &Value,
+    authored: &Value,
+    problems: &mut [ValidationProblem],
+) {
     use crate::validation::{REMOVED_KEYS_ANNOTATION, suggest};
     let scope = SchemaScope::new(root);
     for problem in problems.iter_mut() {
@@ -2376,14 +2484,37 @@ pub fn annotate_key_problems(root: &Value, instance: &Value, problems: &mut [Val
                     continue;
                 };
                 let declared = declared_keys(&objects);
+                let map = authored.pointer(&problem.path).and_then(Value::as_object);
+                let can_write = |key: &str| map.is_some_and(|map| !map.contains_key(key));
+                if let Some(placement) = key_advice_scope(&objects) {
+                    let defaults = placement.defaults_at(authored, &segments);
+                    let hints: Vec<_> = problem.offending_properties.iter().map(|key| {
+                        let hint = suggest::nearest(key, declared.iter().copied())
+                            .and_then(|near| placement_hint(&placement, map?, defaults, key, near))
+                            .unwrap_or_else(|| removal_hint(std::slice::from_ref(key), &[]));
+                        (key, hint)
+                    }).collect();
+                    problem.hint = match hints.as_slice() {
+                        [] => None,
+                        [(_, hint)] => Some(hint.clone()),
+                        many => Some(many.iter().map(|(key, hint)| format!("`{key}`: {hint}")).collect::<Vec<_>>().join("; ")),
+                    };
+                    continue;
+                }
                 let pairs: Vec<(String, &str)> = problem
                     .offending_properties
                     .iter()
-                    .filter_map(|key| Some((key.clone(), suggest::nearest(key, declared.iter().copied())?)))
+                    .filter_map(|key| {
+                        let near = suggest::nearest(key, declared.iter().copied()).filter(|near| can_write(near))?;
+                        Some((key.clone(), near))
+                    })
                     .collect();
                 problem.hint = match pairs.as_slice() {
                     [] if problem.offending_properties.is_empty() => None,
-                    [] => Some(removal_hint(&problem.offending_properties, &declared)),
+                    [] => {
+                        let available: Vec<_> = declared.into_iter().filter(|key| can_write(key)).collect();
+                        Some(removal_hint(&problem.offending_properties, &available))
+                    }
                     [(_, only)] if problem.offending_properties.len() == 1 => Some(suggest::did_you_mean(only)),
                     many => Some(
                         many.iter()
@@ -2450,6 +2581,8 @@ fn removal_hint(offending: &[String], declared: &[&str]) -> String {
 /// [`ValidationProblemCode::NearMissKey`] problem for each undeclared key of
 /// an object whose schema opts in with `$advise-unknown-keys`, when exactly
 /// one declared key is closest to it ([`crate::validation::suggest::unique_nearest`]).
+/// The hint uses the authored object's available fields and any placement
+/// rules the declaration specifies.
 ///
 /// A key is never advised on when the object's schemas declare it (removed
 /// keys included), when an intentional pattern property matches it, or when
@@ -2463,13 +2596,14 @@ pub fn key_advice(root: &Value, instance: &Value) -> Vec<ValidationProblem> {
     }
     let scope = SchemaScope::new(root);
     let mut segments = Vec::new();
-    advise_at(&scope, vec![root], instance, &mut segments, &mut out);
+    advise_at(&scope, vec![root], instance, instance, &mut segments, &mut out);
     out
 }
 
 fn advise_at<'a>(
     scope: &SchemaScope<'a>,
     nodes: Vec<&'a Value>,
+    authored: &Value,
     value: &Value,
     segments: &mut Vec<String>,
     out: &mut Vec<ValidationProblem>,
@@ -2489,6 +2623,7 @@ fn advise_at<'a>(
                 Some(object.get(ADVISE_UNKNOWN_KEYS_ANNOTATION)?.as_array()?.iter().filter_map(Value::as_str).collect())
             });
             if let Some(excluded) = excluded {
+                let placement = std::cell::OnceCell::new();
                 let declared = declared_keys(&objects);
                 let patterns: Vec<fancy_regex::Regex> = objects
                     .iter()
@@ -2506,8 +2641,21 @@ fn advise_at<'a>(
                     {
                         continue;
                     }
-                    if let Some(near) = suggest::unique_nearest(key, declared.iter().copied()) {
-                        out.push(near_miss_problem(segments, key, near));
+                    if let Some(near) = suggest::unique_nearest(key, declared.iter().copied())
+                        && !map.contains_key(near)
+                    {
+                        let hint = match placement.get_or_init(|| {
+                            key_advice_scope(&objects).map(|placement| {
+                                let defaults = placement.defaults_at(authored, segments);
+                                (placement, defaults)
+                            })
+                        }) {
+                            Some((placement, defaults)) => placement_hint(placement, map, *defaults, key, near),
+                            None => Some(suggest::did_you_mean(near)),
+                        };
+                        if let Some(hint) = hint {
+                            out.push(near_miss_problem(segments, key, near, hint));
+                        }
                     }
                 }
             }
@@ -2520,7 +2668,7 @@ fn advise_at<'a>(
                     continue;
                 }
                 segments.push(key.clone());
-                advise_at(scope, next, child, segments, out);
+                advise_at(scope, next, authored, child, segments, out);
                 segments.pop();
             }
         }
@@ -2531,7 +2679,7 @@ fn advise_at<'a>(
             }
             for (index, item) in items.iter().enumerate() {
                 segments.push(index.to_string());
-                advise_at(scope, next.clone(), item, segments, out);
+                advise_at(scope, next.clone(), authored, item, segments, out);
                 segments.pop();
             }
         }
@@ -2539,7 +2687,35 @@ fn advise_at<'a>(
     }
 }
 
-fn near_miss_problem(segments: &[String], key: &str, near: &str) -> ValidationProblem {
+fn key_advice_scope(objects: &[&Value]) -> Option<crate::validation::KeyAdviceScope> {
+    objects.iter().find_map(|object| {
+        serde_json::from_value(object.get(crate::validation::KEY_ADVICE_SCOPE_ANNOTATION)?.clone()).ok()
+    })
+}
+
+/// The nearest spelling is selected before placement is checked. A second
+/// spelling farther away is not evidence that the author meant another key.
+fn placement_hint(
+    placement: &crate::validation::KeyAdviceScope,
+    map: &Map<String, Value>,
+    defaults: Option<&Map<String, Value>>,
+    original: &str,
+    candidate: &str,
+) -> Option<String> {
+    if placement.admits_rename(map, defaults, original, candidate) {
+        return Some(crate::validation::suggest::did_you_mean(candidate));
+    }
+    if !map.contains_key(candidate)
+        && let Some(selector) = placement.referenced_list_option(map, defaults, candidate)
+    {
+        return Some(format!(
+            "`{candidate}` belongs beside an inline `{selector}:` list. Put it in the referenced document if it owns an inline list, or use an inline list here"
+        ));
+    }
+    None
+}
+
+fn near_miss_problem(segments: &[String], key: &str, candidate: &str, hint: String) -> ValidationProblem {
     let instance_path = JsonPointer::from_segments(segments.to_vec());
     ValidationProblem {
         path: instance_path.as_pointer_string(),
@@ -2557,8 +2733,9 @@ fn near_miss_problem(segments: &[String], key: &str, near: &str) -> ValidationPr
         offending_properties: vec![key.to_string()],
         file_reference: None,
         caller_file: None,
+        evidence: Some(ValidationEvidence::NearMissKey { candidate: candidate.to_string() }),
         default: None,
-        hint: Some(crate::validation::suggest::did_you_mean(near)),
+        hint: Some(hint),
     }
 }
 
@@ -2635,6 +2812,25 @@ mod tests {
                 "name": { "type": "string" }
             }
         })
+    }
+
+    /// Property metadata beside a narrowed union's `$ref` or `anyOf` asserts
+    /// nothing, so the selected arm is used as is; a real assertion beside it
+    /// still applies (the control).
+    #[test]
+    fn property_metadata_beside_a_union_adds_no_all_of() {
+        let arm = json!({ "type": "string" });
+        for beside in [
+            json!({ "$ref": "#/$defs/steps", "description": "d", "x-darkmatter-isolated": true }),
+            json!({ "anyOf": [{ "type": "null" }, arm.clone()], "x-darkmatter-isolated": true, "x-darkmatter-generated": true }),
+        ] {
+            assert_eq!(arm_with_assertions_beside(&arm, &[&beside]), arm, "{beside}");
+        }
+        let asserting = json!({ "$ref": "#/$defs/steps", "x-darkmatter-isolated": true, "minLength": 1 });
+        assert_eq!(
+            arm_with_assertions_beside(&arm, &[&asserting]),
+            json!({ "allOf": [arm, { "x-darkmatter-isolated": true, "minLength": 1 }] })
+        );
     }
 
     #[test]
@@ -3484,6 +3680,20 @@ mod tests {
         assert!(without_reader.get("anyOf").is_none(), "{without_reader}");
     }
 
+    /// A wrapper that clones the root for its sibling assertions keeps the
+    /// whole `$defs` table; only the bare-arm projection prunes it.
+    #[test]
+    fn root_union_wrapper_with_sibling_assertions_keeps_every_definition() {
+        let defs = json!({"used": {"type": "string"}, "unused": {"type": "number"}});
+        let arm = json!({"properties": {"name": {"$ref": "#/$defs/used"}}});
+        let wrapped = wrap_arm_as_root_schema(&arm, &json!({"anyOf": [arm], "required": ["name"], "$defs": defs}));
+        assert_eq!(wrapped["$defs"], defs);
+        assert_eq!(wrapped["allOf"], json!([arm]));
+
+        let bare = wrap_arm_as_root_schema(&arm, &json!({"anyOf": [arm], "$defs": defs}));
+        assert_eq!(bare["$defs"], json!({"used": defs["used"]}), "a bare arm still prunes");
+    }
+
     #[cfg(feature = "file")]
     #[test]
     fn root_union_preserves_arm_index_for_file_format_message() {
@@ -3551,6 +3761,7 @@ mod tests {
             offending_properties: Vec::new(),
             file_reference: None,
             caller_file: None,
+            evidence: None,
             default: None,
         }
     }

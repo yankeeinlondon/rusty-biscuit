@@ -4,10 +4,12 @@
 //! The reader under test is Darkmatter's payload loader
 //! ([`Registry::load_over`] over the shared `simplified_schema::shipped`
 //! decoder, whose document and header matrices simplified-schema's suite
-//! covers). Its default outcome for an invalid artifact is a refusal of the
-//! whole artifact with a `FallbackReason` and a JSON pointer; no entry of it
-//! is exposed, and each consumer prepares its item from the compiled text,
-//! with results equal to the accepted artifact's. Listed exception: a `null`
+//! covers). Invalid data is refused with a `FallbackReason` and a JSON
+//! pointer, and each refused item is prepared from the compiled text, with
+//! results equal to the accepted artifact's. A refusal at load (layout,
+//! header, or payload member list) refuses the whole artifact: no entry of it
+//! is exposed. A section refused on first read refuses only the views that
+//! read it; the other sections still serve. Listed exception: a `null`
 //! catalog `description` is a valid record (`None`), while an absent one is
 //! malformed.
 //!
@@ -123,7 +125,9 @@ fn shipped_artifact_is_fresh() {
     let _ = include_str!("../../../../simplified-schema/lib/src/origin.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/resolve.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/resolve/graph.rs");
+    let _ = include_str!("../../../../simplified-schema/lib/src/resolve/presentation.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/resolve/recursive.rs");
+    let _ = include_str!("../../../../simplified-schema/lib/src/resolve/recursive/substitute.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/shipped/mod.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/shipped/records.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/shipped/wire.rs");
@@ -259,6 +263,18 @@ fn cold_accepted_lookups_prepare_nothing_and_skip_the_baseline_check() {
 
 // ── Fallback: a refused artifact prepares each item from text ───────────────
 
+/// Compact JSON of a served or prepared value, for order-sensitive equality.
+fn compact<T: serde::Serialize + ?Sized>(value: &T) -> String {
+    serde_json::to_string(value).expect("serializable")
+}
+
+/// The served global catalog as its compact record. `GlobalCatalog` equality
+/// ignores the order inside each global's definition and table.
+fn globals_view(registry: &Registry) -> String {
+    use darkmatter::markdown::schemas::catalog::{DARKMATTER_CATALOG_PATH, GlobalCatalogRecord};
+    compact(&GlobalCatalogRecord::of(DARKMATTER_CATALOG_PATH, registry.global_catalog()))
+}
+
 /// Loads `bytes` over `lower`, checks the refusal (of the whole artifact,
 /// or of the section a consumer reads), and checks that every fallback view
 /// equals the accepted artifact's and that a validation through the
@@ -280,6 +296,13 @@ fn assert_falls_back(bytes: Option<&[u8]>, lower: LowerArtifact, reason: Fallbac
     assert_eq!(refused.inline_baseline(), accepted.inline_baseline());
     assert_eq!(refused.function_catalog(), accepted.function_catalog());
     assert_eq!(refused.effect_catalog(), accepted.effect_catalog());
+    // The equalities above ignore member order inside each map; the compact
+    // forms do not.
+    assert_eq!(globals_view(&refused), globals_view(&accepted));
+    assert_eq!(compact(refused.baseline_json_schema()), compact(accepted.baseline_json_schema()));
+    assert_eq!(compact(refused.inline_baseline()), compact(accepted.inline_baseline()));
+    assert_eq!(compact(refused.function_catalog()), compact(accepted.function_catalog()));
+    assert_eq!(compact(refused.effect_catalog()), compact(accepted.effect_catalog()));
     let claims = |registry: &Registry| -> Vec<(String, Vec<String>)> {
         registry
             .shipped_kind_registry()
@@ -329,6 +352,21 @@ fn malformed_json_falls_back() {
 fn a_source_mismatch_falls_back() {
     let bytes = edited(|value| value["header"]["sources"][0]["digest"] = json!("0000000000000000"));
     assert_falls_back(Some(&bytes), current_lower(), FallbackReason::SourceMismatch, "/header/sources/0/digest");
+}
+
+#[test]
+fn a_version_1_artifact_falls_back_to_the_compiled_baseline() {
+    // An artifact written before the compact wire is refused at its header
+    // (nothing of it is decoded), and the baseline prepared from text equals
+    // the accepted one (`assert_falls_back` compares every view).
+    let bytes = edited(|value| value["header"]["wire_version"] = json!(1));
+    assert_falls_back(Some(&bytes), current_lower(), FallbackReason::UnsupportedWireVersion, "/header/wire_version");
+    let refused = Registry::load_over(Some(&bytes), current_lower());
+    assert_eq!(refused.refusal().map(|refusal| refusal.pointer.as_deref()), Some(Some("/header/wire_version")));
+    assert!(!refused.baseline_is_accepted());
+    let accepted = Registry::load(Some(CHECKED_IN));
+    assert_eq!(refused.baseline_json_schema(), accepted.baseline_json_schema());
+    assert_eq!(compact(refused.baseline_json_schema()), compact(accepted.baseline_json_schema()));
 }
 
 #[test]
@@ -404,8 +442,11 @@ fn a_custom_shipped_sources_under_darkmatter_s_paths_is_parsed_not_served() {
     assert!(shipped::registry().named_types().is_some(), "the process artifact is accepted");
     let custom = ShippedSources::new("darkmatter:", "darkmatter/schemas/partials", DOCUMENTS).with_prepared(&shipped::NAMED_TYPES);
     let resolved = simplified_schema::resolve::prepare_embedded_schema("host/main.yaml", DOCUMENTS, custom).expect("resolves");
+    // `t` stores its object once; the stored body is the custom text's.
     let member = resolved.json_schema["properties"]["t"].to_string();
-    assert!(member.contains("\"string\"") && !member.contains("\"integer\""), "the custom text typed `t`: {member}");
+    assert!(member.contains("\"#/$defs/timing\""), "`t` references the stored type: {member}");
+    let body = resolved.json_schema["$defs"]["timing"].to_string();
+    assert!(body.contains("\"string\"") && !body.contains("\"integer\""), "the custom text typed `t`: {body}");
 }
 
 // ── Payload record validators ───────────────────────────────────────────────
@@ -519,7 +560,7 @@ fn the_generator_checks_emits_and_writes() {
     std::fs::write(&artifact, CHECKED_IN).unwrap();
     assert_eq!(run_generator(&["--check"], &artifact, lower, generated), (0, Vec::new(), String::new()));
     let (code, stdout, _) = run_generator(&[], &artifact, b"stale lower", generated);
-    assert_eq!((code, stdout.as_slice()), (0, fresh().1.artifact()), "emitting checks no lower artifact");
+    assert_eq!((code, stdout.as_slice()), (0, fresh().1.artifact()), "emitting does not require the compiled-in lower artifact to equal fresh generation");
     std::fs::write(&artifact, b"stale").unwrap();
     assert_eq!(run_generator(&["--write"], &artifact, lower, generated).0, 0);
     assert_eq!(std::fs::read(&artifact).unwrap(), fresh().1.artifact());

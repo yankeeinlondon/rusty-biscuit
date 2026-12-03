@@ -204,8 +204,9 @@ fn comparison<'d>(
         (Some(subject), None) => against_operand(scope, &subject, literal_operand(right), equal, origin),
         (None, Some(subject)) => against_operand(scope, &subject, literal_operand(left), equal, origin),
         (Some(left), Some(right)) => {
-            let left_values = scope.type_of(&left).shape().finite_values();
-            let right_values = scope.type_of(&right).shape().finite_values();
+            let values = |subject| scope.type_of(subject).shape().with_references_opened(scope.definitions()).finite_values();
+            let left_values = values(&left);
+            let right_values = values(&right);
             let scope = against_values(scope, &left, right_values, equal, origin);
             against_values(&scope, &right, left_values, equal, origin)
         }

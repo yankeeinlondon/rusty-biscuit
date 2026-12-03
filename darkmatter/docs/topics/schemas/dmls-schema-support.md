@@ -49,7 +49,9 @@ All three are covered below, and the [coverage matrix](#coverage-matrix) gives t
 
 ## How DMLS Assembles the Effective Schema
 
-Before any schema intelligence can fire, DMLS must decide *which* schema applies. It reproduces the compose precedence described in [Authoring Schemas](./authoring-schemas.md#schema-layering) — nothing schema-related is editor-specific:
+Before any schema intelligence can fire, DMLS must decide *which* schema applies. A registered host can designate a standalone data kind for Markdown frontmatter. The host registers a YAML definition for the kind and a trigger whose sole match condition requires that literal `kind:`. The trigger payload also declares the literal. DMLS uses the kind definition for the full mapping, including any `$schema` field. For example, in a registered Claudine `kind: task` document, `$schema` can check a nested sequence's inputs at runtime. The editor uses the task kind's closed schema for the file's keys.
+
+Other Markdown documents use the compose precedence described in [Authoring Schemas](./authoring-schemas.md#schema-layering).
 
 ```mermaid
 flowchart TD
@@ -104,8 +106,9 @@ the file kinds a registration may carry:
 
 | Kind | Claudine's files | What they do in the editor |
 |---|---|---|
-| `schema-trigger` | `composition.yaml`, `inline-composition.yaml`, `sequence-document.yaml` | select a Claudine document by their `match:` (a lifecycle event, `prompt`, `agent`, `model`, `sequence`, …) and type its frontmatter |
-| `yaml-schema` | `formal-sequence-file.yaml` | judges a whole YAML file with `kind: sequence` |
+| `schema-trigger` | `composition.yaml`, `inline-composition.yaml`, `sequence-document.yaml` | select a composition or sequence document by its frontmatter |
+| `schema-trigger` | `task-document.yaml`, `group-document.yaml`, `group-catalog-document.yaml` | select Markdown frontmatter that declares `kind: task`, `kind: group`, or `kind: group-catalog` |
+| `yaml-schema` | `formal-sequence-file.yaml`, `task-file.yaml`, `group-file.yaml`, `group-catalog-file.yaml` | define the sequence, task, group, and group catalog contracts |
 | `namespace-schema` | `seq.yaml`, `loop.yaml`, `group.yaml` | declare the `seq`, `loop`, and `group` globals for completion, hover, and expression checks |
 | `schema` (types only) | `action.yaml`, `document.yaml`, `shared.yaml`, … | the types the files above import |
 
@@ -281,6 +284,7 @@ a host manifest, or runs anything. See
 | The root `$schema` does not resolve, or names a definition that fails | `dm.schema.prepare` (or the declaration's own code) on the `$schema` value; a failure inside the referenced file is related information in that file |
 | The document does not meet its schema | the frontmatter codes, ranged the same way: a missing key on its parent mapping, an undeclared key on the key, a type or constraint failure on the value. A missing required key and an undeclared key are **errors** in either strict mode or not, since no compose step can supply or strip them |
 | A Darkmatter kind's own checks (`schema`, `schema-trigger`, `yaml-schema`) | `dm.schema.kind_check` errors, located where the library located them (for a trigger, on the bad `$path` glob) |
+| A list document (`kind: list`, or a registered host's list kind) whose structure is wrong: an unknown root key, a missing or non-array rows property, a row that is neither a name nor a mapping, a bad or missing `name`, a reserved key, or a malformed `template`, `$state`, or `$schema` | one error per finding under its `dm.list.*` code (the code a `load_data` call would fail with), on the key of an unknown or reserved key, on the mapping that lacks a missing value, otherwise on the value. The definition's own problem at the same place is not repeated. Nothing a declaration names is read and no template runs; see [Checking a list without rendering it](../list-documents.md#checking-a-list-without-rendering-it) |
 | A callable catalog (`kind: expression-schema` or `kind: mutation-schema`) whose callables fail the catalog reader (a folded-name collision, a reused built-in name, a missing or disagreeing category, `narrows(...)` in a mutation; a duplicate overload is a type-definition error at the later overload) | one `dm.schema.callable_catalog` error per failure at the failing declaration, with the conflicting declaration as related information; the file stays claimed by its kind and never falls back to a root `$schema`. The editor and `md schema validate` run the same reader, so both report the same errors |
 
 Each problem is published once, and the selected definition is the only
@@ -459,7 +463,7 @@ Diagnostics are **push-based** (`textDocument/publishDiagnostics`): DMLS compute
 | `dm.schema.missing_required`                                   | a required key is absent — **strict mode only**                                                       |
 | `dm.schema.unknown_key`                                        | a key the schema does not declare is present                                                          |
 | `dm.schema.removed_key`                                        | a key declared `removed(<replacement>)` is present; the message carries the replacement                |
-| `dm.schema.near_miss_key`                                      | **warning**: an undeclared key on an object that opts in with `$advise-unknown-keys` is near one declared key |
+| `dm.schema.near_miss_key`                                      | **warning**: an undeclared key on an opted-in object is near one declared key, with advice for the authored placement |
 | `dm.schema.invalid_file_reference`                             | a `file(...)`-typed value failed to parse or resolve (a well-formed reference to a file that does not exist is not reported in the editor; `md` still rejects a missing `file(eager)` target) |
 | `dm.schema.invalid_suggestion`                                 | a `suggest(...)` candidate is invalid metadata for its target schema                                  |
 | `dm.schema.missing_simplified_envelope`                        | reserved: a referenced bare property map lacking an envelope; the loader now rejects such a file instead |
@@ -468,6 +472,7 @@ Diagnostics are **push-based** (`textDocument/publishDiagnostics`): DMLS compute
 | `dm.expression.malformed` / `dm.expression.unknown_function`   | expression-typed frontmatter values that do not parse or call an unknown function (errors)            |
 | `dm.expression.undeclared_property`                            | an expression reads an undeclared document property (advisory warning; the property is valid)         |
 | `dm.expression.undeclared_member`                              | an expression reads a member its value's known object type does not declare (advisory warning)        |
+| `dm.expression.unknown_current_member`                         | a dotted `current` read names a member the document's host does not have (error)                      |
 
 The severity policy follows one guiding principle: *diagnose edit-time problems, not compose-time ones*. A document is a template; values arrive at compose time via CLI `--set`, seeds, `$(...)` expansion, or an interactive prompt. So:
 
@@ -711,8 +716,10 @@ tree:
 
   A leaf below the recursion (`value` at level 3) hovers exactly as it does
   at the top: its type, presence, and description. A
-  [shared](../../../../simplified-schema/docs/topics/language/objects-and-named-types.md#shared-named-types) acyclic type, stored once
-  because two or more places use it, hovers in the same named form. A stored
+  [shared](../../../../simplified-schema/docs/topics/language/objects-and-named-types.md#shared-named-types) acyclic type that two or more
+  places in the schema write hovers in the same named form. A structured
+  type written at one place is stored once too, but hovers as an inline type
+  would (`Type: object`), exactly as before such types were stored. A stored
   union, recursive or shared, instead lists its alternatives exactly as the
   inlined union does (see
   [Union-typed properties and list items](../../../dmls/docs/hover.md#union-typed-properties-and-list-items)).

@@ -1,9 +1,10 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/transclusion.rs
+source: darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
+assertion_line: 213
 expression: out
 ---
 ⤫ TransclusionError: re-leveling failed
 ┃ 
 ┃ would push past H6
 ┃ 
-┃ Check that transcluded headings do not push past H6.
+┃ Keep transcluded headings from moving past level 6.

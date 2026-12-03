@@ -61,7 +61,7 @@ fn dry_run(fixture: &CliProcessFixture) -> (Option<i32>, Value) {
         .env("PROVIDER_MARKER", marker(fixture))
         .env_remove("OPENCODE_MODEL")
         .env_remove("MODEL")
-        .args(["sequence", "seq.md", "--dry-run", "--json"])
+        .args(["sequence", "seq.yaml", "--dry-run", "--json"])
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -75,7 +75,7 @@ fn real_run(fixture: &CliProcessFixture) -> (Option<i32>, String) {
     let output = fixture
         .command()
         .env("PROVIDER_MARKER", marker(fixture))
-        .args(["sequence", "seq.md"])
+        .args(["sequence", "seq.yaml"])
         .output()
         .unwrap();
     (output.status.code(), strip_ansi(&String::from_utf8_lossy(&output.stderr)))
@@ -120,7 +120,7 @@ fn codes(envelope: &Value) -> Vec<String> {
 /// writes `pick: goose` first.
 fn frontmatter_agent_files(written: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", "---\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n---\n".into()),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n".into()),
         ("writer.md", writer(written)),
         ("reader.md", "---\npick: nosuch\nagent: \"{{ pick }}\"\n---\n\nRead.\n".into()),
     ]
@@ -153,8 +153,8 @@ fn a_frontmatter_agent_beside_an_unrelated_write_is_refused_in_both_runs() {
 fn chained_with_files(written: &str) -> Vec<(&'static str, String)> {
     vec![
         (
-            "seq.md",
-            "---\npick: claude\nmid: \"{{ pick }}\"\nchoice: \"{{ mid }}\"\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: plain.md\n    with: { agent: \"{{ choice }}\" }\n---\n".into(),
+            "seq.yaml",
+            "kind: sequence\npick: claude\nmid: \"{{ pick }}\"\nchoice: \"{{ mid }}\"\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: plain.md\n    with: { agent: \"{{ choice }}\" }\n".into(),
         ),
         ("writer.md", writer(written)),
         ("plain.md", "Plain.\n".into()),
@@ -198,8 +198,8 @@ fn a_with_agent_chain_beside_an_unrelated_write_is_refused_in_both_runs() {
 fn late_model_files(model: &str) -> Vec<(&'static str, String)> {
     vec![
         (
-            "seq.md",
-            "---\nagent: opencode\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n---\n".into(),
+            "seq.yaml",
+            "kind: sequence\ndefault-values: {agent: opencode}\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n".into(),
         ),
         ("writer.md", writer("pick")),
         ("reader.md", format!("---\n{model}---\n\nRead.\n")),
@@ -234,8 +234,8 @@ fn a_late_model_under_a_settled_provider_leaves_only_the_model_unchecked() {
 #[test]
 fn a_nested_reader_under_an_enclosing_agent_is_unchecked() {
     let files = vec![
-        ("seq.md", "---\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: outer\n    sequence: ./child.md\n---\n".to_string()),
-        ("child.md", "---\nagent: goose\nsequence:\n  - name: reader\n    prompt: reader.md\n---\n".to_string()),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: outer\n    sequence: ./child.yaml\n".to_string()),
+        ("child.yaml", "kind: sequence\ndefault-values: {agent: goose}\nsequence:\n  - name: reader\n    prompt: reader.md\n".to_string()),
         ("writer.md", writer("pick")),
         ("reader.md", "---\npick: nosuch\nagent: \"{{ pick }}\"\n---\n\nRead.\n".to_string()),
     ];

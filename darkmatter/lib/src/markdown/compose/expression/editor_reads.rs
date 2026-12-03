@@ -60,6 +60,9 @@ pub enum PendingReason {
     Exhausted,
     /// The observation was canceled.
     Canceled,
+    /// A recognized list document: the editor reads its declaration but
+    /// never renders its rows, so the call has no observed value.
+    ListRows,
 }
 
 impl std::fmt::Display for PendingReason {
@@ -74,6 +77,7 @@ impl std::fmt::Display for PendingReason {
             Self::Cycle => f.write_str("properties read each other"),
             Self::Exhausted => f.write_str("the editor's work allowance ran out"),
             Self::Canceled => f.write_str("the observation was canceled"),
+            Self::ListRows => f.write_str("a list's rows are rendered only when the document is composed"),
         }
     }
 }
@@ -306,6 +310,10 @@ pub(crate) struct CallValues {
     /// `header: false`, judged from the bound arguments
     /// ([`note_read_mode`]).
     pub(crate) headerless_uncontracted: bool,
+    /// The declaration-only type of the rows of a list it read, when the
+    /// call names a literal file with no contract ([`note_list_rows`]); a
+    /// list read is never rendered, so it returns no value.
+    pub(crate) list_rows: Option<crate::markdown::compose::expression::scope::Shape>,
 }
 
 thread_local! {
@@ -316,6 +324,47 @@ thread_local! {
     /// uncontracted read: set by the handler as it returns, taken by the
     /// evaluator for that same node ([`take_read_mode`]).
     static HEADERLESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The rows type of the list the `load_data` call that just stopped
+    /// read: set by the handler, taken by the evaluator for that same node
+    /// ([`take_list_rows`]).
+    static LIST_ROWS: std::cell::RefCell<Option<crate::markdown::compose::expression::scope::Shape>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Records, from a `load_data` handler stopping at a recognized list while
+/// a [`collecting_calls`] scope runs, the declaration-only type of the rows
+/// that list renders.
+pub(crate) fn note_list_rows(rows: crate::markdown::compose::expression::scope::Shape) {
+    LIST_ROWS.set(Some(rows));
+}
+
+/// Takes the rows type [`note_list_rows`] left, resetting it.
+pub(crate) fn take_list_rows() -> Option<crate::markdown::compose::expression::scope::Shape> {
+    LIST_ROWS.take()
+}
+
+/// Notes that the `load_data` node `node` read a list whose rows have the
+/// type `rows`, when a [`collecting_calls`] scope is running. A node that
+/// read several lists (in a callback) keeps the union.
+pub(crate) fn note_list_call(node: &simplified_schema::expression::ast::Expr, rows: crate::markdown::compose::expression::scope::Shape) {
+    CALLS.with_borrow_mut(|calls| {
+        let Some(calls) = calls.as_mut() else {
+            return;
+        };
+        let address = std::ptr::from_ref(node).addr();
+        let index = match calls.iter().position(|(known, _)| *known == address) {
+            Some(index) => index,
+            None => {
+                calls.push((address, CallValues::default()));
+                calls.len() - 1
+            }
+        };
+        let facts = &mut calls[index].1;
+        facts.list_rows = Some(match facts.list_rows.take() {
+            Some(known) => known.union(&rows),
+            None => rows,
+        });
+    });
 }
 
 /// Records, from a successful `load_data` handler while a

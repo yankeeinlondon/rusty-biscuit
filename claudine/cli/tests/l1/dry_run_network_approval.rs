@@ -191,8 +191,8 @@ fn sequence_load_data(setting: &str) {
     let server = Responder::start();
     let fixture = fixture(setting);
     fs::write(fixture.cwd().join("ask.md"), format!("---\nagent: claude\n---\n{}", load_data_body(&server))).unwrap();
-    fs::write(fixture.cwd().join("seq.md"), "---\nsequence:\n  - name: ask\n    prompt: ./ask.md\n---\nBody.\n").unwrap();
-    assert_cell(setting, &server, dry_run(&fixture, "sequence", "seq.md"), 1, DENIED_HOST);
+    fs::write(fixture.cwd().join("seq.yaml"), "kind: sequence\nsequence:\n  - name: ask\n    prompt: ./ask.md\n").unwrap();
+    assert_cell(setting, &server, dry_run(&fixture, "sequence", "seq.yaml"), 1, DENIED_HOST);
 }
 
 /// A remote `::file` and `::code` in one prompt: two fetches under `allow`.
@@ -228,8 +228,16 @@ fn compose_schema_slot(setting: &str) {
     let (code, envelope) = dry_run(&fixture, "compose", "doc.md");
     if setting == "deny" {
         let rows = rows(&envelope);
-        assert!(rows.iter().any(|(code, _, _)| code == "dm.schema.slot_network_denied"), "{rows:#?}");
-        assert!(!rows.iter().any(|(code, _, _)| code == "dm.schema.slot_approval_required" || code == "dm.check.not_checked"), "the typed refusal alone: {rows:#?}");
+        let errors: Vec<_> = rows.iter().filter(|(_, severity, _)| severity == "error")
+            .map(|(code, _, _)| code.as_str()).collect();
+        assert_eq!(errors, ["dm.schema.slot_network_denied"], "{rows:#?}");
+        for check in ["launch controls", "timeouts"] {
+            let prefix = format!("not checked: {check} (");
+            assert!(rows.iter().any(|(code, severity, message)| {
+                code == "dm.check.not_checked" && severity == "info" && message.starts_with(&prefix)
+            }), "{rows:#?}");
+        }
+        assert!(!rows.iter().any(|(code, _, _)| code == "dm.schema.slot_approval_required"), "{rows:#?}");
     }
     assert_cell(setting, &server, (code, envelope), 1, "`permissions.network` is `deny`");
 }

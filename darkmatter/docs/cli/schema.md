@@ -61,10 +61,10 @@ type from); the key is absent when there are none. The file itself is never chan
 A problem whose fix the schema proves also carries a `hint` (absent
 otherwise), and the formatted output shows it on a `hint:` line under the
 problem. A key the schema declares `removed(<replacement>)` is a removed-key
-problem (`kind` `invalid`) whose hint is the replacement; an unknown key near one declared key
-gets `` did you mean `name`? ``, and one near none gets
-``remove `zzz`, or use one of `name`, `tags` `` (the object's declared keys in
-declaration order, at most eight, then `…`):
+problem (`kind` `invalid`) whose hint is the replacement. An unknown key
+can get ``did you mean `name`?`` when the authored object can take `name`.
+Otherwise the hint offers removal and can list up to eight available keys
+in declaration order, as in ``remove `zzz`, or use one of `name`, `tags` ``.
 
 ```json
 { "kind": "invalid", "property": "fail_fast", "path": "", "line": 3, "column": 1,
@@ -119,6 +119,40 @@ A baseline that cannot be loaded leaves nothing to validate:
 A clean success has only `files`. A record that could not be validated names why in
 `error`: `file_reference`, `frontmatter_parse`, `yaml_parse`, `schema`, or `slots`. See
 [JSON Output](../topics/schemas/definition.md#json-output) for every record field.
+
+### List documents
+
+A [list document](../topics/list-documents.md) (`kind: list`, or a registered host's
+list kind such as Claudine's `kind: sequence`) is judged by its definition and also gets
+the structural list checks: the root keys, the rows property, each row's type, name, and
+reserved keys, the shape of `template`, `$state`, and `$schema`, and each inline `$state` or
+`$schema` mapping as the schema parser reads it (a malformed field is one problem at that
+field, a bad union arm one at that arm, never repeated on the carrier). Nothing a
+declaration names is read and no template runs, so a `$schema` requirement or a row's
+`$state` is left to a `load_data` call. Each finding is a problem in the file's record,
+labeled with its `dm.list.*` code and located at the token it is about:
+
+```text
+$ md schema validate roster.yaml
+- ✗ the document roster.yaml failed schema validation:
+    - list/1 [dm.list.invalid_row] row 2 must be a name or a mapping, got a number (at line 4, column 7)
+```
+
+In a data output, a list problem has the usual problem fields plus `code` and the
+code's `detail` (the same fields a lifecycle handler reads as `err.detail`; see
+[List errors](../topics/loading-data.md#list-errors)). Its `kind` is `missing` for a
+missing value, `type` for a `null` or wrong-typed one, and `invalid` otherwise, and
+`property` is set only for a missing value:
+
+```json
+{ "path": "/list/1", "property": null, "kind": "type", "line": 4, "column": 7,
+  "message": "row 2 must be a name or a mapping, got a number",
+  "code": "dm.list.invalid_row",
+  "detail": { "source": "/work/roster.yaml", "property": "/list/1", "row": 2, "id": null,
+              "key": null, "reason": "wrong_type" } }
+```
+
+The definition's own problem at the same place is not repeated, and the run exits 1.
 
 ### Schema templates
 

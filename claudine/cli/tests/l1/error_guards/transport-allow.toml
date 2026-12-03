@@ -349,6 +349,62 @@ The YAML kind definitions during artifact generation and the once-per-process fa
 
 [[allow]]
 shape = "format_context"
+file = "lib/src/composition/schema/shipped/pool.rs"
+symbol = "PoolBuilder::intern"
+tag = "retained"
+reason = """
+Pooling the prepared payload during artifact generation. The serializer error or digest collision is named with the pool, digest, or trigger path into the shared generation contract, which is String-carrying across all three owners (see the `prepare_payload` entry); the message is printed by the `shipped_schemas` developer command only and never reaches a runtime refusal."""
+
+[[allow]]
+shape = "format_context"
+file = "lib/src/composition/schema/shipped/pool.rs"
+symbol = "pool_definitions"
+tag = "retained"
+reason = """
+Pooling the prepared payload during artifact generation. The serializer error or digest collision is named with the pool, digest, or trigger path into the shared generation contract, which is String-carrying across all three owners (see the `prepare_payload` entry); the message is printed by the `shipped_schemas` developer command only and never reaches a runtime refusal."""
+
+[[allow]]
+shape = "format_context"
+file = "lib/src/composition/schema/shipped/pool.rs"
+symbol = "pool"
+tag = "retained"
+reason = """
+Pooling the prepared payload during artifact generation. The serializer error or digest collision is named with the pool, digest, or trigger path into the shared generation contract, which is String-carrying across all three owners (see the `prepare_payload` entry); the message is printed by the `shipped_schemas` developer command only and never reaches a runtime refusal."""
+
+[[allow]]
+shape = "format_context"
+file = "lib/src/composition/schema/shipped.rs"
+symbol = "generate"
+tag = "retained"
+reason = """
+The fresh candidate's read-back during artifact generation. The `Refusal` (reason, pointer, coordinates, detail) is rendered whole into the shared generation contract, which is String-carrying across all three owners (see the `prepare_payload` entry); the message is printed by the `shipped_schemas` developer command and the freshness test only."""
+
+[[allow]]
+shape = "to_string_collapse"
+file = "lib/src/composition/schema/shipped/pool.rs"
+symbol = "restore_json_schema"
+tag = "retained"
+reason = """
+A root `$defs` digest that does not decode while an accepted artifact's section is read. The shared section contract (`simplified_schema::shipped::RecordError`) is a JSON pointer and a message with no typed source; the refusal falls back to preparing the compiled text and is rendered only by the `shipped_schemas` developer command, never to a document author."""
+
+[[allow]]
+shape = "to_string_collapse"
+file = "lib/src/composition/schema/shipped/pool.rs"
+symbol = "restore_definitions"
+tag = "retained"
+reason = """
+A repeated identity or `$defs` key while an accepted artifact's typed definitions are rebuilt. The shared section contract (`simplified_schema::shipped::RecordError`) is a JSON pointer and a message with no typed source, so the `DefinitionTableError` contributes its index to the pointer and its text to the message; the refusal falls back to preparing the compiled text and is rendered only by the `shipped_schemas` developer command."""
+
+[[allow]]
+shape = "format_context"
+file = "lib/src/composition/schema/shipped/pool.rs"
+symbol = "restore_definitions"
+tag = "retained"
+reason = """
+A repeated identity or `$defs` key while an accepted artifact's typed definitions are rebuilt: the `DefinitionTableError`'s index locates the refusal's JSON pointer in the shared section contract (`simplified_schema::shipped::RecordError`), which has no typed source; the refusal falls back to preparing the compiled text."""
+
+[[allow]]
+shape = "format_context"
 file = "lib/src/composition/inventory/walk.rs"
 symbol = "walk"
 tag = "retained"

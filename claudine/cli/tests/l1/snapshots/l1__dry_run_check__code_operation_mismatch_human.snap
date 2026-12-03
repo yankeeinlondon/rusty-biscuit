@@ -1,0 +1,14 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: human.stderr
+---
+Dry run of seq.yaml (no commands run)
+
+task review (sequence[0])
+  ✗ `compose:` cannot run `./notes.md`: it is an inline-compose document
+      at seq.yaml:4:14
+      hint: Run it with `inline-compose:`, or `prompt:` to dispatch by
+            class.
+  ℹ not checked: provider, inputs (the task could not be read)
+
+Dry run found 1 error and 0 warnings; 2 checks not run. Previewed 0 of 1 task.

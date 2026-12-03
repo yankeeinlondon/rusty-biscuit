@@ -308,6 +308,19 @@ pub enum MismatchKind {
     AttachedOnly,
 }
 
+impl MismatchKind {
+    /// The stable snake_case slug projected to `err.detail.reason`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingValue => "missing_value",
+            Self::ExtraValue => "extra_value",
+            Self::TooFewValues { .. } => "too_few_values",
+            Self::AttachedOnly => "attached_only",
+        }
+    }
+}
+
 impl fmt::Display for TailMismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let place = if self.command_path.is_empty() {

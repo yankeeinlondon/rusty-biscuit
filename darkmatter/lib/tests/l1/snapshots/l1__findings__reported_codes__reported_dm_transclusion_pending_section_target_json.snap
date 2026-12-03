@@ -1,0 +1,33 @@
+---
+source: darkmatter/lib/tests/l1/findings.rs
+assertion_line: 752
+expression: "portable(&json, &root)"
+---
+{
+  "diagnostics": [
+    {
+      "code": "dm.transclusion.pending_section_target",
+      "severity": "error",
+      "message": "the `prologue:` target depends on `prologue`, whose command output is unavailable before approval",
+      "source": {
+        "file": "[ROOT]/work/doc.md",
+        "line": 2,
+        "column": 11,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": {
+        "start": 14,
+        "end": 36
+      },
+      "iteration_path": [],
+      "hint": "write a static file reference in `prologue:` so pre-flight can check its contents"
+    }
+  ],
+  "counts": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  }
+}

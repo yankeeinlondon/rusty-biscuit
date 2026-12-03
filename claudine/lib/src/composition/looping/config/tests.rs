@@ -223,7 +223,7 @@ fn fail_fast_in_any_shape_is_a_removed_key() {
     for value in [json!(true), json!(false), json!(null), json!("false")] {
         let source = make_source(&[("loop", json!({"while": "true", "fail_fast": value}))]);
         let err = resolve_loop_config(&source).unwrap_err();
-        let CompositionError::RemovedGrammar { path, removed, replacement, source_path } = &err else {
+        let CompositionError::RemovedGrammar { path, removed, replacement, source_path, .. } = &err else {
             panic!("expected RemovedGrammar for {value}, got {err:?}");
         };
         assert_eq!(path, "loop.fail_fast");

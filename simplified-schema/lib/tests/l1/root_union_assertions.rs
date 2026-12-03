@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use biscuit_file::FileResolutionContext;
 use serde_json::{Value, json};
+use simplified_schema::resolve::presentation::with_legacy_sharing;
 use simplified_schema::{
     Prepared, SchemaError, SimplifiedSchema, ValidationFailure, ValidationProblemCode, ValidationSuccess,
 };
@@ -176,6 +177,68 @@ fn generated_root_union_keeps_its_arm_diagnostics() {
     };
     assert!(problems.iter().all(|problem| problem.arm_index == Some(0)), "{problems:?}");
     assert!(problems.iter().any(|problem| problem.path == "/name" || problem.property.as_deref() == Some("name")));
+}
+
+/// The `(path, code, arm)` of each problem, or `None` when `input` is
+/// accepted, under strict then soft validation.
+type Verdict = Option<Vec<(String, ValidationProblemCode, Option<usize>)>>;
+
+fn verdicts(schema: &SimplifiedSchema, input: &Value) -> [Verdict; 2] {
+    let verdict = |result: Result<ValidationSuccess<'_>, ValidationFailure>| {
+        result.err().map(|failure| {
+            failure.problems().iter().map(|problem| (problem.path.clone(), problem.code, problem.arm_index)).collect()
+        })
+    };
+    [verdict(schema.validate_strict(input)), verdict(schema.validate_soft(input))]
+}
+
+/// A generated root union whose first arm uses a union of objects once: the
+/// union is stored, and each verdict is the one the union written in place
+/// gives, reported in the arm its `kind` selects.
+#[test]
+fn generated_root_union_keeps_its_arm_diagnostics_through_a_union_stored_for_one_use() {
+    let text = "$schema:\n  - kind: literal(a; required)\n    pick: Choice(required)\n  - kind: literal(b; required)\n    \
+                size: number(required)\ntypes:\n  Choice:\n    - \"{ tag: literal(x), n: number(required) }\"\n    - \
+                \"{ tag: literal(y), s: string(required) }\"\n";
+    let stored = SimplifiedSchema::try_from(text).expect("generated root union");
+    let lowered = stored.to_json_schema().expect("lowers");
+    assert_eq!(lowered["anyOf"][0]["properties"]["pick"], json!({"$ref": "#/$defs/Choice"}));
+    assert!(lowered["$defs"]["Choice"]["anyOf"].is_array(), "{lowered}");
+
+    let missing = ValidationProblemCode::MissingRequired;
+    let cases: [(Value, Verdict); 7] = [
+        (json!({"kind": "a"}), Some(vec![(String::new(), missing, Some(0))])),
+        (
+            json!({"kind": "a", "pick": null}),
+            Some(vec![("/pick".to_string(), ValidationProblemCode::ConstraintViolation, Some(0))]),
+        ),
+        (json!({"kind": "a", "pick": {"tag": "x", "n": 1}}), None),
+        (json!({"kind": "a", "pick": {"tag": "y", "s": "t"}}), None),
+        (json!({"kind": "b", "size": 1}), None),
+        (json!({"kind": "b"}), Some(vec![(String::new(), missing, Some(1))])),
+        // Checked below: the inner union's problems stay in the first arm.
+        (json!({"kind": "a", "pick": {"tag": "y", "s": {}}}), None),
+    ];
+    for (input, expected) in cases {
+        let [strict, soft] = verdicts(&stored, &input);
+        assert_eq!(strict, soft, "{input}");
+        if input["pick"].get("s").is_some_and(Value::is_object) {
+            let problems = strict.unwrap_or_else(|| panic!("{input} is refused"));
+            assert!(problems.iter().all(|problem| problem.2 == Some(0)), "{problems:?}");
+            assert!(
+                problems.contains(&("/pick/s".to_string(), ValidationProblemCode::TypeMismatch, Some(0))),
+                "{problems:?}"
+            );
+        } else {
+            assert_eq!(strict, expected, "{input}");
+        }
+        let inline = with_legacy_sharing(|| {
+            let inline = SimplifiedSchema::try_from(text).expect("generated root union");
+            assert!(inline.to_json_schema().expect("lowers").get("$defs").is_none(), "written in place");
+            verdicts(&inline, &input)
+        });
+        assert_eq!(verdicts(&stored, &input), inline, "{input}");
+    }
 }
 
 /// A problem on a property the root declares beside `anyOf` carries that

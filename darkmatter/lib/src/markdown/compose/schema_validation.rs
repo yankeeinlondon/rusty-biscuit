@@ -182,6 +182,8 @@ pub(crate) fn run(markdown: &mut Markdown, options: &crate::markdown::compose::C
 /// Request-owned schema state assembled once before frontmatter interpolation.
 pub(crate) struct PreparedSchemas {
     schemas: Option<DarkmatterSchemas>,
+    /// [`Self::isolated_keys_for`], taken once.
+    isolated_keys: std::sync::OnceLock<std::sync::Arc<std::collections::BTreeSet<String>>>,
 }
 
 /// The effective schema composing `markdown` under `request` validates
@@ -223,6 +225,18 @@ pub fn effective_schema_for(
 }
 
 impl PreparedSchemas {
+    /// Judges the data defaults `options` installed after these schemas were
+    /// prepared ([`ComposeOptions::with_data_defaults`](crate::markdown::compose::ComposeOptions::with_data_defaults))
+    /// from the contexts that authored them, as every other caller value is.
+    pub(crate) fn adopt_data_defaults(&mut self, options: &crate::markdown::compose::ComposeRequest) {
+        if options.data_default_winners.is_empty() {
+            return;
+        }
+        if let Some(schemas) = self.schemas.take() {
+            self.schemas = Some(schemas.with_caller_input_records(&caller_input_records(options)));
+        }
+    }
+
     /// Judges the file values `projection` installed below a top-level property
     /// from the contexts that authored them, in every later validation.
     pub(crate) fn adopt_supplied_values(&mut self, projection: &CallerProjection) {
@@ -241,6 +255,62 @@ impl PreparedSchemas {
         self.schemas.as_ref().map_or_else(Vec::new, |schemas| schemas.pending_templates_for(markdown))
     }
 
+    /// The keys a child of `markdown` never inherits implicitly: its
+    /// effective schema's isolated keys
+    /// ([`DarkmatterSchemas::isolated_keys_for`]) and always Darkmatter's
+    /// baseline ones, even when the request does not validate against the
+    /// baseline or the document's schema cannot be resolved.
+    ///
+    /// Taken once per document, at the first call: callers ask after the
+    /// document's frontmatter is settled (its effective state is built), and
+    /// every child the document nests reads the same set.
+    ///
+    /// [`DarkmatterSchemas::isolated_keys_for`]: crate::markdown::schemas::DarkmatterSchemas::isolated_keys_for
+    pub(crate) fn isolated_keys_for(&self, markdown: &Markdown) -> std::sync::Arc<std::collections::BTreeSet<String>> {
+        std::sync::Arc::clone(self.isolated_keys.get_or_init(|| self.compute_isolated_keys(markdown)))
+    }
+
+    fn compute_isolated_keys(&self, markdown: &Markdown) -> std::sync::Arc<std::collections::BTreeSet<String>> {
+        isolated_keys_with_baseline(self.schemas.as_ref(), markdown)
+    }
+
+    /// [`Self::isolated_keys_for`] as the lists `markdown`'s expressions read
+    /// see them: the set already taken, else one computed from the document
+    /// as it is now when a list first asks, so a document that reads no list
+    /// resolves nothing for it.
+    pub(crate) fn list_isolated_keys(&self, markdown: &Markdown) -> crate::markdown::lists::IsolatedKeys {
+        use crate::markdown::lists::IsolatedKeys;
+        if let Some(keys) = self.isolated_keys.get() {
+            return IsolatedKeys::known(std::sync::Arc::clone(keys));
+        }
+        let Some(schemas) = self.schemas.clone() else {
+            return IsolatedKeys::known(std::sync::Arc::clone(crate::markdown::schemas::darkmatter_baseline_isolated_keys()));
+        };
+        let markdown = markdown.clone();
+        IsolatedKeys::deferred(move || isolated_keys_with_baseline(Some(&schemas), &markdown))
+    }
+}
+
+/// `schemas`' isolated keys for `markdown` joined with Darkmatter's baseline
+/// ones (the baseline's alone without `schemas`).
+fn isolated_keys_with_baseline(
+    schemas: Option<&DarkmatterSchemas>,
+    markdown: &Markdown,
+) -> std::sync::Arc<std::collections::BTreeSet<String>> {
+    let baseline = crate::markdown::schemas::darkmatter_baseline_isolated_keys();
+    let Some(schemas) = schemas else {
+        return std::sync::Arc::clone(baseline);
+    };
+    let keys = schemas.isolated_keys_for(markdown);
+    if baseline.is_subset(&keys) {
+        return keys;
+    }
+    let mut union = keys.as_ref().clone();
+    union.extend(baseline.iter().cloned());
+    std::sync::Arc::new(union)
+}
+
+impl PreparedSchemas {
     /// The schema triggers discovery skipped as invalid, in discovery order;
     /// empty when discovery did not run.
     pub(crate) fn discovery_findings(&self) -> &[simplified_schema::triggers::InvalidTriggerFinding] {
@@ -422,7 +492,7 @@ pub(crate) fn prepare_schemas(
 ) -> MarkdownResult<PreparedSchemas> {
     let has_document_schema = markdown.frontmatter().as_map().contains_key("$schema");
     if !has_document_schema && options.baseline_schema.is_none() && !options.trigger_schemas {
-        return Ok(PreparedSchemas { schemas: None });
+        return Ok(PreparedSchemas { schemas: None, isolated_keys: std::sync::OnceLock::new() });
     }
 
     let path = source_path(markdown, options);
@@ -430,7 +500,7 @@ pub(crate) fn prepare_schemas(
         .frontmatter()
         .as_map()
         .get("description")
-        .and_then(|value| value.as_str().map(String::from));
+        .and_then(|value| value.as_str().map(Box::from));
     let prepare_error = |summary: String, source| MarkdownError::SchemaValidationFailed {
         path: path.clone(),
         problems: Vec::new(),
@@ -510,6 +580,7 @@ pub(crate) fn prepare_schemas(
 
     Ok(PreparedSchemas {
         schemas: Some(schemas),
+        isolated_keys: std::sync::OnceLock::new(),
     })
 }
 
@@ -587,7 +658,7 @@ pub(crate) fn run_with_registry(
         .frontmatter()
         .as_map()
         .get("description")
-        .and_then(|v| v.as_str().map(String::from));
+        .and_then(|v| v.as_str().map(Box::from));
 
     // Build the effective schema once; the same instance is reused for the
     // eager-`file` rewrite pass after validation accepts the instance.
@@ -686,7 +757,8 @@ pub(crate) fn run_with_registry(
         compose_report.add_schema_advisory(advisory, consumer);
     }
     for advice in &report.key_advice {
-        compose_report.add_warning(crate::markdown::compose::ComposeWarning::schema_key_advice(advice, &path));
+        let advice = attributed_to_supplier(advice.clone(), markdown, options);
+        compose_report.add_warning(crate::markdown::compose::ComposeWarning::schema_key_advice(&advice, &path));
     }
 
     // Defer only the problems on values a later stage resolves; `deferral`
@@ -781,7 +853,7 @@ pub(crate) fn run_with_registry(
             !deferral.defers_problem(p, &report.deferred, fm_map, data)
         })
         .cloned()
-        .map(|problem| attributed_to_setter(reported_from_caller_origin(problem, options), options))
+        .map(|problem| attributed_to_supplier(reported_from_caller_origin(problem, options), markdown, options))
         .collect();
 
     if !report.valid && !composition_independent.is_empty() {
@@ -800,7 +872,7 @@ pub(crate) fn run_with_registry(
     if let Some(problem) = projection.unprojected.as_deref() {
         return Err(MarkdownError::SchemaValidationFailed {
             path,
-            problems: vec![attributed_to_setter(problem.clone(), options)],
+            problems: vec![attributed_to_supplier(problem.clone(), markdown, options)],
             summary: "frontmatter did not satisfy the schema".to_string(),
             description,
             source: None,
@@ -1102,7 +1174,7 @@ pub(crate) fn validate_typed_shell_values(
         .frontmatter()
         .as_map()
         .get("description")
-        .and_then(|v| v.as_str().map(String::from));
+        .and_then(|v| v.as_str().map(Box::from));
     let report = schemas
         .validate_with_authored(markdown, options.schema_phase, &authored_view(markdown, options, filled))
     .map_err(|err| MarkdownError::SchemaValidationFailed {
@@ -1119,7 +1191,7 @@ pub(crate) fn validate_typed_shell_values(
         .filter(|problem| {
             top_level_pointer_segment(&problem.path).is_some_and(|name| keys.contains(&name))
         })
-        .map(|problem| attributed_to_setter(problem, options))
+        .map(|problem| attributed_to_supplier(problem, markdown, options))
         .collect();
     if problems.is_empty() {
         return Ok(());
@@ -1241,7 +1313,7 @@ pub(crate) fn verify_projection_stability(
                     .frontmatter()
                     .as_map()
                     .get("description")
-                    .and_then(|value| value.as_str().map(String::from)),
+                    .and_then(|value| value.as_str().map(Box::from)),
                 source: Some(Box::new(err)),
                 expression_origins: Default::default(),
             });
@@ -1272,7 +1344,7 @@ pub(crate) fn prepare_caller_projection(
                     .frontmatter()
                     .as_map()
                     .get("description")
-                    .and_then(|value| value.as_str().map(String::from)),
+                    .and_then(|value| value.as_str().map(Box::from)),
                 source: Some(Box::new(err)),
                 expression_origins: Default::default(),
             });
@@ -1288,13 +1360,13 @@ pub(crate) fn prepare_caller_projection(
     .map_err(|failure| {
         MarkdownError::SchemaValidationFailed {
             path: source_path(markdown, options),
-            problems: vec![attributed_to_setter(*failure.problem, options)],
+            problems: vec![attributed_to_supplier(*failure.problem, markdown, options)],
             summary: "frontmatter did not satisfy the schema".to_string(),
             description: markdown
                 .frontmatter()
                 .as_map()
                 .get("description")
-                .and_then(|value| value.as_str().map(String::from)),
+                .and_then(|value| value.as_str().map(Box::from)),
             source: None,
             expression_origins: Default::default(),
         }
@@ -1426,17 +1498,43 @@ fn resolve_caller_file_overrides(
     Ok(resolved)
 }
 
-/// `problem`, named for the setter that supplied its value. A key a data override
-/// supplied never took the setter's value.
-fn attributed_to_setter(
+/// The steps of a JSON pointer from the frontmatter root, each a mapping key.
+fn pointer_segments(pointer: &str) -> Vec<ValuePathSegment> {
+    pointer
+        .split('/')
+        .skip(1)
+        .map(|segment| ValuePathSegment::Key(segment.replace("~1", "/").replace("~0", "~")))
+        .collect()
+}
+
+/// `problem`, named for whoever supplied its value: a setter covering it, else
+/// the supplier that won its value in `markdown`
+/// ([`Markdown::value_supplier_at`]). A supplied value has no position, because
+/// the document's line there holds the value it displaced, or none. A key a
+/// data override supplied never took a setter's value.
+fn attributed_to_supplier(
     mut problem: ValidationProblem,
+    markdown: &Markdown,
     options: &crate::markdown::compose::ComposeRequest,
 ) -> ValidationProblem {
     let data_owned = top_level_pointer_segment(&problem.path).is_some_and(|name| {
         options.data_overrides.as_ref().and_then(serde_json::Value::as_object).is_some_and(|data| data.contains_key(&name))
     });
-    if !data_owned {
-        options.setters.attribute_problem(&mut problem);
+    if !data_owned && options.setters.attribute_problem(&mut problem) {
+        return problem;
+    }
+    // A missing or unknown-key problem names its key apart from the mapping
+    // that holds it.
+    let mut path = pointer_segments(&problem.path);
+    let supplier = markdown.value_supplier_at(&path).or_else(|| {
+        let key = problem.property.as_ref().or_else(|| problem.offending_properties.first())?;
+        path.push(ValuePathSegment::Key(key.clone()));
+        markdown.value_supplier_at(&path)
+    });
+    if let Some(supplier) = supplier {
+        problem.message = format!("{} (the value came from {})", problem.message, supplier.noun());
+        problem.line = None;
+        problem.column = None;
     }
     problem
 }
@@ -1769,16 +1867,23 @@ fn classify_caller_overrides(
 /// Without explicit records, every override is a caller value: authored
 /// (`--set`) and data alike. Origin decides whether a value is scanned for
 /// templates, not where a relative path in it points.
+///
+/// A data default the document took displaces the record of the input it
+/// replaced (an explicit `null`), so its file references resolve from the
+/// default's own origin.
 fn caller_input_records(options: &crate::markdown::compose::ComposeRequest) -> crate::markdown::compose::CallerInputRecords {
-    if !options.caller_input_records().is_empty() {
-        return options.caller_input_records().clone();
-    }
-    crate::markdown::compose::caller_input_records_for_overrides(
-        // The later a layer, the higher its precedence.
-        [&options.set_overrides, &options.setter_bindings.whole_keys, &options.data_overrides].into_iter().flatten(),
-        options.resolution_context(),
-        options.file_ref_fallback_dir.as_deref(),
-    )
+    let mut records = if options.caller_input_records().is_empty() {
+        crate::markdown::compose::caller_input_records_for_overrides(
+            // The later a layer, the higher its precedence.
+            [&options.set_overrides, &options.setter_bindings.whole_keys, &options.data_overrides].into_iter().flatten(),
+            options.resolution_context(),
+            options.file_ref_fallback_dir.as_deref(),
+        )
+    } else {
+        options.caller_input_records().clone()
+    };
+    records.extend(options.data_default_winners.iter().map(|(key, record)| (key.clone(), record.clone())));
+    records
 }
 
 /// The context each caller-supplied property was authored in, for the
@@ -2570,6 +2675,7 @@ fn caller_projection_failure(
                 origin: origin.clone(),
                 candidate,
             }),
+            evidence: None,
             default: None,
         }),
     }
@@ -3333,7 +3439,7 @@ mod tests {
                 description: Some(desc),
                 ..
             } => {
-                assert_eq!(desc, "My doc");
+                assert_eq!(&*desc, "My doc");
             }
             other => panic!("expected SchemaValidationFailed with description, got {other:?}"),
         }
@@ -3439,6 +3545,7 @@ mod tests {
                 offending_properties: Vec::new(),
                 file_reference: None,
                 caller_file: None,
+                evidence: None,
                 default: None,
             };
             deferral.defers_problem(&problem, &[], &frontmatter, &data)

@@ -21,9 +21,11 @@ When Claudine operates as a wrapper (`claudine <provider>`), it injects several 
 
 `CLAUDINE_PID` is Claudine's own process ID. It is set in the provider environment **before** spawn so the provider and downstream consumers (logs, reports) can correlate back to the wrapper process.
 
-### `AGENT_PID`
+### The provider's process ID (`agent_pid`)
 
-`AGENT_PID` is **not** injected into the provider environment. It represents the immediate child PID returned by `std::process::Command::spawn()` and is only available to Claudine-controlled contexts **after** a successful spawn. The provider process is not required to receive this value.
+There is no `AGENT_PID` environment variable: Claudine never injects one into the provider environment and never reads one. The provider's process ID is the immediate child PID returned by `std::process::Command::spawn()`, known only to Claudine **after** a successful spawn, and it is recorded as the `agent_pid` field of the log records described below.
+
+A composition document reads the same two IDs through expressions, not the environment: `current.claudine_pid` and `current.agent_pid`. Those are read from the running Claudine process and the current attempt's provider, never from `CLAUDINE_PID` or `AGENT_PID`; see [Context Variables — Process IDs in `current`](state-management/context-variables.md#process-ids-in-current).
 
 ## PID Fields in JSONL Logs
 

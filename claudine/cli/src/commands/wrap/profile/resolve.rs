@@ -7,33 +7,26 @@
 //! Both are pure resolution logic with no provider-trait dispatch, so they sit
 //! beside the trait module rather than inside it.
 
-use std::path::PathBuf;
-
 use claudine::provider::{COMMON_VALUE_TAKING_FLAGS, PromptArgConventions};
 use color_eyre::eyre::{Result, bail, eyre};
 
 use super::{PromptSource, WrapperProfile, has_flag};
 
-/// A provider's own configured default model, as read from its configuration
-/// by [`WrapperProfile::configured_default_model`].
+/// A provider's own configured default model, read passively.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ConfiguredModel {
     pub(crate) model: String,
-    /// The file the `model` entry was read from, for the preamble and for
-    /// error attribution.
-    pub(crate) path: PathBuf,
+    pub(crate) source: claudine::provider::DefaultModelSource,
 }
 
 /// Where the launched model came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ModelSource {
-    /// An explicit model: the composition's resolved model or the direct
-    /// wrapper's `--model`.
+    /// The direct wrapper's `--model`.
     CliSwitch(String),
     /// One of the provider's catalog `model_env_vars`.
     ProviderEnv { var: &'static str, model: String },
-    /// The provider's own configured default, read by
-    /// [`WrapperProfile::configured_default_model`].
+    /// The provider's own configured default.
     ConfigDefault(ConfiguredModel),
 }
 
@@ -56,7 +49,7 @@ impl ModelSource {
             ),
             Self::ConfigDefault(configured) => format!(
                 "<dim><i>using the </i><b>{model}</b><i> because this is the default configured in <blue>{}</blue></i></dim>",
-                configured.path.display()
+                configured.source
             ),
         }
     }
@@ -66,7 +59,7 @@ impl ModelSource {
             Self::CliSwitch(_) => "the --model CLI switch".to_string(),
             Self::ProviderEnv { var, .. } => format!("the {var} environment variable"),
             Self::ConfigDefault(configured) => {
-                format!("the config file {}", configured.path.display())
+                format!("the config file {}", configured.source)
             }
         }
     }
@@ -94,23 +87,10 @@ pub(crate) fn resolve_model_source(
 }
 
 /// The pre-launch error for a provider that requires a model in
-/// non-interactive mode when no source supplied one.
+/// non-interactive mode when no source supplied one: the typed
+/// `composition.model_required` refusal.
 pub(crate) fn no_model_error(provider: claudine::provider::Provider) -> color_eyre::eyre::Error {
-    let env_vars = claudine::provider::provider_info(provider).model_env_vars;
-    let env_hint = if env_vars.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "\n  • set {} to a valid model name",
-            env_vars.join(" or ")
-        )
-    };
-    eyre!(
-        "No model specified! {provider} requires a model in non-interactive mode.\n\
-         You can set one with any of the following methods:\n\
-         \n  • use the CLI switch --model <model>{env_hint}\
-         \n  • add a model entry to {provider}'s own configuration"
-    )
+    color_eyre::eyre::Report::new(claudine::composition::CompositionError::model_required(provider, None))
 }
 
 /// Extract a prompt from raw passthrough args, returning the cleaned

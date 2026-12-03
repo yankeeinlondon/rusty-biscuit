@@ -1,39 +1,43 @@
 #!/usr/bin/env bash
-# Schedule scripts/sweep.sh on a Linux host. Counterpart to
+# Scheduled runner for the Unix Cargo sweep on Linux and WSL2, and the entry
+# point for installing, removing, and inspecting its schedule. Counterpart to
 # scripts/windows-cargo-sweep.ps1, which schedules the native Windows policy
-# against C:\ and does not see a WSL2 guest's filesystem at all.
+# and does not see a WSL2 guest's filesystem at all.
 #
 # Usage: linux-cargo-sweep.sh <run|install|uninstall|status> [ROOT ...]
 #
-# Prefers a systemd *user* timer and falls back to cron. The distinction that
-# matters is missed runs: a dev host is routinely powered off at 04:00, and a
-# plain cron entry simply skips those days -- which is how a host reaches 92%
-# full with a sweep policy nominally in place. `Persistent=true` runs the timer
-# on next boot instead. Cron remains the fallback for hosts without a usable
-# systemd user instance (build-linux: `~/.config` is a read-only CIFS mount).
+# `run` sweeps every live worktree of this checkout's repository, or only the
+# given ROOTs, and appends the result to the log. sweep-schedule.py owns the
+# registration: a systemd user timer where a user manager is usable, because
+# a dev host is routinely off at 04:00 and `Persistent=true` catches up the
+# missed run on next boot, else cron (build-linux: `~/.config` is a read-only
+# CIFS mount).
+# sweep-schedule-contract: 1
 set -euo pipefail
-
-readonly UNIT_NAME="rusty-biscuit-sweep"
-readonly CRON_MARKER="# rusty-biscuit-sweep (managed by scripts/linux-cargo-sweep.sh)"
 
 script_dir=$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 repo_root=$(CDPATH= cd -- "$script_dir/.." && pwd -P)
 log_path="${SWEEP_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/rusty-biscuit-sweep.log}"
 
-# Unit files go under XDG_DATA_HOME rather than XDG_CONFIG_HOME because on this
-# family of hosts `~/.config` is a CIFS mount: units parked there vanish from
-# systemd's view whenever the share is down at boot. `~/.local/share` is local
-# disk and is an equally valid user-unit search path.
-unit_dir="${XDG_DATA_HOME:-$HOME/.local/share}/systemd/user"
+# Copies stdin to the file $1, or to stdout without one, and keeps reading
+# after a write fails, so a sink that stops accepting output (a full log
+# volume, a closed scheduler pipe) never stops the cleanup writing into it.
+# Returns 1 after naming the lost history on stderr.
+relay() {
+    local reason
+    if [[ $# -gt 0 ]]; then
+        reason=$(cat 2>&1 >> "$1") && return 0
+    else
+        { reason=$(cat 2>&1 >&3) && return 0; } 3>&1
+    fi
+    cat > /dev/null
+    reason=${reason##*: }
+    echo "sweep: history unavailable: could not write to ${1:-the scheduler output}: ${reason:-the output was closed}" >&2 || true
+    return 1
+}
 
 operation="${1:-status}"
 shift || true
-roots=("$@")
-[[ ${#roots[@]} -gt 0 ]] || roots=("$repo_root")
-
-have_systemd_user() {
-    command -v systemctl > /dev/null 2>&1 && systemctl --user show-environment > /dev/null 2>&1
-}
 
 case "$operation" in
     run)
@@ -43,104 +47,54 @@ case "$operation" in
         # too, and so a relocated CARGO_HOME still resolves.
         # shellcheck source=scripts/cargo-path.sh
         source "$script_dir/cargo-path.sh"
+        # Without ROOTs the policy discovers the worktrees from this checkout.
+        [[ $# -gt 0 ]] || cd -- "$repo_root"
 
-        mkdir -p "$(dirname "$log_path")"
+        # Unavailable history never stops the cleanup: skipping it would let
+        # the disk fill, which is the failure this whole script exists to
+        # prevent. The run's output then goes to the scheduler (journal or cron
+        # mail), and a nonzero exit keeps the lost history visible as the last
+        # result.
+        history=$log_path
+        if ! reason=$({ mkdir -p -- "$(dirname -- "$log_path")" && : >> "$log_path"; } 2>&1); then
+            echo "sweep: history unavailable: could not append to $log_path: ${reason##*: }" >&2 || true
+            history=""
+        fi
+        # sweep-schedule.py reads the newest bracketed block's outcome line
+        # and exit status as cron's last result, and as the systemd timer's
+        # when the block's start falls within that run.
+        set +e
         {
             echo "=== $(date -Is) ==="
-            "$script_dir/sweep.sh" "${roots[@]}" 2>&1
-        } >> "$log_path"
+            bash "$script_dir/sweep.sh" "$@" 2>&1 < /dev/null
+            status=$?
+            echo "=== exit $status ==="
+            exit "$status"
+        } | relay ${history:+"$history"}
+        results=("${PIPESTATUS[@]}")
+        set -e
+        status=${results[0]}
+        if [[ ${results[1]} -ne 0 || -z $history ]]; then
+            exit $((status == 0 ? 1 : status))
+        fi
         # Keep the log from growing without bound, which is the failure this
-        # whole script exists to prevent.
-        if [[ $(wc -l < "$log_path") -gt 2000 ]]; then
-            tail -n 1000 "$log_path" > "$log_path.tmp" && mv "$log_path.tmp" "$log_path"
-        fi
-        tail -n 20 "$log_path"
-        ;;
-
-    install)
-        if have_systemd_user; then
-            mkdir -p "$unit_dir"
-            cat > "$unit_dir/$UNIT_NAME.service" << EOF
-[Unit]
-Description=Prune rusty-biscuit Cargo target directories
-Documentation=file://$repo_root/docs/kache-strategy.md
-
-[Service]
-Type=oneshot
-WorkingDirectory=$repo_root
-ExecStart=$script_dir/linux-cargo-sweep.sh run ${roots[*]}
-EOF
-            cat > "$unit_dir/$UNIT_NAME.timer" << EOF
-[Unit]
-Description=Daily rusty-biscuit Cargo sweep
-
-[Timer]
-OnCalendar=*-*-* 04:00:00
-RandomizedDelaySec=30m
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-EOF
-            # `systemctl --user enable` insists on writing its .wants symlink
-            # under XDG_CONFIG_HOME, which fails outright on a CIFS `~/.config`
-            # ("Operation not supported" -- the share has no symlink support).
-            # Linking it by hand into the unit dir reaches the same activated
-            # state: systemd honours .wants in every directory on the user unit
-            # search path, not just the config one.
-            mkdir -p "$unit_dir/timers.target.wants"
-            ln -sf "$unit_dir/$UNIT_NAME.timer" "$unit_dir/timers.target.wants/$UNIT_NAME.timer"
-            systemctl --user daemon-reload
-            systemctl --user start "$UNIT_NAME.timer"
-
-            echo "Installed systemd user timer '$UNIT_NAME.timer' (daily, catches up missed runs)."
-            # Minimal hosts may lack a polkit agent. Linger is optional for
-            # installation, but required to schedule runs while logged out.
-            sweep_user=$(id -un)
-            if [[ "$(loginctl show-user "$sweep_user" --property=Linger --value 2>/dev/null)" == yes ]] ||
-                loginctl --no-ask-password enable-linger "$sweep_user" >/dev/null 2>&1; then
-                echo "Scheduled sweeps can run even after you sign out."
-            else
-                printf "Scheduled sweeps may stop after you sign out. To keep them running, ask an administrator to run:\n  sudo loginctl enable-linger %s\n" "$sweep_user" >&2
+        # whole script exists to prevent. A log that can be appended to but not
+        # read is left as it is: the run's own result is already recorded, so a
+        # trim that fails is reported without changing it.
+        if [[ -f $log_path ]] && lines=$(wc -l < "$log_path" 2> /dev/null) && [[ $lines -gt 2000 ]]; then
+            if ! reason=$({ tail -n 1000 "$log_path" > "$log_path.tmp" && mv -- "$log_path.tmp" "$log_path"; } 2>&1); then
+                rm -f -- "$log_path.tmp" 2> /dev/null || true
+                echo "sweep: $log_path was not trimmed: ${reason##*: }" >&2 || true
             fi
-        else
-            entry="$script_dir/linux-cargo-sweep.sh run ${roots[*]}"
-            { crontab -l 2> /dev/null | grep -vF "$CRON_MARKER" | grep -vF "$entry" || true
-              echo "$CRON_MARKER"
-              echo "0 4 * * * $entry"
-            } | crontab -
-            echo "Installed cron entry (daily 04:00). No systemd user instance, so missed runs are skipped."
         fi
-        echo "Log: $log_path"
+        tail -n 20 "$log_path" 2> /dev/null || true
+        exit "$status"
         ;;
 
-    uninstall)
-        if have_systemd_user && [[ -f "$unit_dir/$UNIT_NAME.timer" ]]; then
-            systemctl --user stop "$UNIT_NAME.timer" 2> /dev/null || true
-            rm -f "$unit_dir/timers.target.wants/$UNIT_NAME.timer"
-            rm -f "$unit_dir/$UNIT_NAME.timer" "$unit_dir/$UNIT_NAME.service"
-            systemctl --user daemon-reload
-            echo "Removed systemd user timer '$UNIT_NAME.timer'."
-        fi
-        if crontab -l 2> /dev/null | grep -qF "$CRON_MARKER"; then
-            crontab -l 2> /dev/null | grep -vF "$CRON_MARKER" | grep -v 'linux-cargo-sweep.sh run' | crontab -
-            echo "Removed cron entry."
-        fi
-        ;;
-
-    status)
-        if have_systemd_user && [[ -f "$unit_dir/$UNIT_NAME.timer" ]]; then
-            systemctl --user list-timers "$UNIT_NAME.timer" --all --no-pager
-            loginctl show-user "$USER" --property=Linger 2> /dev/null || true
-        elif crontab -l 2> /dev/null | grep -qF "$CRON_MARKER"; then
-            crontab -l | grep -A1 -F "$CRON_MARKER"
-        else
-            echo "sweep: no schedule installed on this host (run 'just install-sweep')"
-        fi
-        if [[ -f "$log_path" ]]; then
-            echo "--- last run ---"
-            tail -n 5 "$log_path"
-        fi
+    install | uninstall | status)
+        # Status ends with the tail of each registered job's log, named with
+        # its source; this shell's SWEEP_LOG describes a manual run, not the job.
+        exec python3 -B "$script_dir/sweep-schedule.py" linux "$operation"
         ;;
 
     *)

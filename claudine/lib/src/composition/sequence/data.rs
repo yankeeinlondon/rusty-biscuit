@@ -15,6 +15,7 @@ use serde_json::{Map, Value};
 use super::super::error::{CompositionError, SequenceLoadCause, SequenceSite, SourceParseStage};
 use super::super::json_util::json_type_name;
 use super::grammar::SourceOperator;
+use crate::json_duplicates::{DuplicateKey, DuplicateScan};
 
 /// Computes a `template(expr)` name for one item.
 ///
@@ -94,8 +95,15 @@ pub struct LoadedDocument {
 /// parser). Both are sited at the file; the caller that knows which construct
 /// referenced it names it ([`CompositionError::referenced_as`]).
 pub fn load_document(path: &Path) -> Result<LoadedDocument, CompositionError> {
+    load_document_with_markdown(path).map(|(document, _)| document)
+}
+
+/// The data projection and, for Markdown, the parse that supplied it.
+pub(crate) fn load_document_with_markdown(
+    path: &Path,
+) -> Result<(LoadedDocument, Option<darkmatter::markdown::Markdown>), CompositionError> {
     if is_markdown(path) {
-        return load_markdown_document(path).map(|(document, _)| document);
+        return load_markdown_document(path).map(|(document, markdown)| (document, Some(markdown)));
     }
     let text = crate::composition::read_local_text(path).map_err(|source| CompositionError::SequenceSourceRead {
         field: None,
@@ -103,7 +111,7 @@ pub fn load_document(path: &Path) -> Result<LoadedDocument, CompositionError> {
         site: Box::new(SequenceSite::file(path)),
         source,
     })?;
-    load_document_from_text(path, &text)
+    load_document_from_text(path, &text).map(|document| (document, None))
 }
 
 /// The [`CompositionError::SequenceSourceParse`] of `path` failing at `stage`.
@@ -150,17 +158,7 @@ fn yaml_error_offset(error: &biscuit_file::YamlError) -> Option<usize> {
 /// As [`load_document`], with the same text for the same content.
 pub fn load_document_from_text(path: &Path, text: &str) -> Result<LoadedDocument, CompositionError> {
     match SourceFormat::for_path(path) {
-        SourceFormat::Yaml => {
-            let yaml = biscuit_file::Yaml::from_str(text).map_err(|e| {
-                let offset = yaml_error_offset(&e);
-                at_offset(parse_failure(path, SourceParseStage::Yaml, SequenceLoadCause::Yaml(e)), text, offset)
-            })?;
-            let orders = MappingOrders::collect(yaml.value());
-            let value = yaml
-                .as_json()
-                .map_err(|e| parse_failure(path, SourceParseStage::YamlConversion, SequenceLoadCause::Yaml(e)))?;
-            Ok(LoadedDocument { value, orders })
-        }
+        SourceFormat::Yaml => load_yaml_data(path, text).map(|(loaded, _)| loaded),
         SourceFormat::Json | SourceFormat::Json5 => {
             let json5 = biscuit_file::Json5::from_str(text).map_err(|e| {
                 let error = parse_failure(path, SourceParseStage::Json5, SequenceLoadCause::Json5(e));
@@ -171,7 +169,7 @@ pub fn load_document_from_text(path: &Path, text: &str) -> Result<LoadedDocument
             let scan_failure = |e| parse_failure(path, SourceParseStage::DuplicateKey, SequenceLoadCause::Json5(e));
             if let DuplicateScan(Some(duplicate)) = json5.deserialize_raw::<DuplicateScan>().map_err(scan_failure)? {
                 let offset = biscuit_file::locate_json5(text, &duplicate.pointer);
-                return Err(at_offset(duplicate.into_error(path, None), text, offset));
+                return Err(at_offset(duplicate_error(duplicate, path, None), text, offset));
             }
             let orders = json5
                 .deserialize_raw::<MappingOrders>()
@@ -182,10 +180,22 @@ pub fn load_document_from_text(path: &Path, text: &str) -> Result<LoadedDocument
             })
         }
         SourceFormat::LineDelimited => Ok(LoadedDocument {
-            value: parse_line_delimited(path, text)?,
+            value: load_line_delimited(path, text)?.0,
             orders: MappingOrders::default(),
         }),
     }
+}
+
+pub(crate) fn load_yaml_data(path: &Path, text: &str) -> Result<(LoadedDocument, biscuit_file::Yaml), CompositionError> {
+    let yaml = biscuit_file::Yaml::from_str(text).map_err(|error| {
+        let offset = yaml_error_offset(&error);
+        at_offset(parse_failure(path, SourceParseStage::Yaml, SequenceLoadCause::Yaml(error)), text, offset)
+    })?;
+    let orders = MappingOrders::collect(yaml.value());
+    let value = yaml.as_json().map_err(|error| {
+        parse_failure(path, SourceParseStage::YamlConversion, SequenceLoadCause::Yaml(error))
+    })?;
+    Ok((LoadedDocument { value, orders }, yaml))
 }
 
 /// `true` for a `.md`/`.markdown` path, whose data is its frontmatter.
@@ -194,9 +204,10 @@ pub(crate) fn is_markdown(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown"))
 }
 
-/// A Markdown file's frontmatter in the common value model, with the text
-/// Darkmatter's read parsed (`None` only if it retained none).
-pub(crate) fn load_markdown_document(path: &Path) -> Result<(LoadedDocument, Option<String>), CompositionError> {
+/// A Markdown file's frontmatter in the common value model, with its parse.
+pub(crate) fn load_markdown_document(
+    path: &Path,
+) -> Result<(LoadedDocument, darkmatter::markdown::Markdown), CompositionError> {
     let markdown = darkmatter::markdown::Markdown::try_from(path).map_err(|source| CompositionError::MarkdownLoad {
         path: path.to_path_buf(),
         source: super::super::error::MarkdownLoadCause::Parse(Box::new(source)),
@@ -205,7 +216,7 @@ pub(crate) fn load_markdown_document(path: &Path) -> Result<(LoadedDocument, Opt
         value: super::super::prepare::frontmatter_to_value(markdown.frontmatter()),
         orders: markdown.frontmatter().mapping_orders().clone(),
     };
-    Ok((document, markdown.loaded_text().map(str::to_owned)))
+    Ok((document, markdown))
 }
 
 /// Parse JSONL/NDJSON `text` into an array, one entry per non-blank line.
@@ -213,10 +224,14 @@ pub(crate) fn load_markdown_document(path: &Path) -> Result<(LoadedDocument, Opt
 /// A failure is placed in the file's frame: a record's parser column counts
 /// bytes of the trimmed record, so it is moved to the record's start in
 /// `text` before it becomes a position.
-fn parse_line_delimited(path: &Path, text: &str) -> Result<Value, CompositionError> {
+pub(super) fn load_line_delimited(
+    path: &Path, text: &str,
+) -> Result<(Value, Vec<biscuit_file::json_lines::JsonLineRecord>), CompositionError> {
     let mut items = Vec::new();
+    let mut records = Vec::new();
     let mut line_start = 0;
     for (offset, raw) in text.split_inclusive('\n').enumerate() {
+        let offset_in_source = line_start;
         let record_start = line_start + (raw.len() - raw.trim_start().len());
         line_start += raw.len();
         let line = raw.trim();
@@ -241,117 +256,31 @@ fn parse_line_delimited(path: &Path, text: &str) -> Result<Value, CompositionErr
         };
         if let DuplicateScan(Some(duplicate)) = serde_json::from_str::<DuplicateScan>(line).map_err(line_failure)? {
             let within = biscuit_file::locate_json(line, &duplicate.pointer);
-            return Err(at_offset(duplicate.into_error(path, Some(offset + 1)), text, within.and_then(in_record)));
+            return Err(at_offset(duplicate_error(duplicate, path, Some(offset + 1)), text, within.and_then(in_record)));
         }
         let value: Value = serde_json::from_str(line).map_err(line_failure)?;
         items.push(value);
-    }
-    Ok(Value::Array(items))
-}
-
-/// The first key a JSON-family document repeats within one object, found by
-/// deserializing the raw text, since the `serde_json::Value` model has
-/// already kept only the last value.
-struct DuplicateScan(Option<DuplicateKey>);
-
-/// A repeated key, the path of the object that holds it, and the JSON
-/// Pointer of the key's (last) value.
-struct DuplicateKey {
-    path: String,
-    key: String,
-    pointer: String,
-}
-
-impl DuplicateKey {
-    fn into_error(self, file: &Path, line: Option<usize>) -> CompositionError {
-        let mut error = parse_failure(file, SourceParseStage::DuplicateKey, SequenceLoadCause::DuplicateKey {
-            key: self.key.clone(),
-            path: if self.path.is_empty() { "<root>".to_string() } else { self.path.clone() },
-            line,
+        records.push(biscuit_file::json_lines::JsonLineRecord {
+            line: offset + 1, offset: offset_in_source, text: record_start..record_start + line.len(),
         });
-        // A data document's own property path: `sequence[1].group.name`.
-        if let CompositionError::SequenceSourceParse { site, .. } = &mut error
-            && line.is_none()
-        {
-            site.property = Some(if self.path.is_empty() { self.key } else { format!("{}.{}", self.path, self.key) });
-        }
-        error
     }
+    Ok((Value::Array(items), records))
 }
 
-impl<'de> serde::Deserialize<'de> for DuplicateScan {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        serde::de::DeserializeSeed::deserialize(ScanAt(String::new(), String::new()), deserializer).map(DuplicateScan)
+/// The located parse failure a sequence source reports for `duplicate`.
+fn duplicate_error(duplicate: DuplicateKey, file: &Path, line: Option<usize>) -> CompositionError {
+    let mut error = parse_failure(file, SourceParseStage::DuplicateKey, SequenceLoadCause::DuplicateKey {
+        key: duplicate.key.clone(),
+        path: if duplicate.path.is_empty() { "<root>".to_string() } else { duplicate.path.clone() },
+        line,
+    });
+    // A data document's own property path: `sequence[1].group.name`.
+    if let CompositionError::SequenceSourceParse { site, .. } = &mut error
+        && line.is_none()
+    {
+        site.property = Some(if duplicate.path.is_empty() { duplicate.key } else { format!("{}.{}", duplicate.path, duplicate.key) });
     }
-}
-
-/// Scans the value at one path; the path names nested objects in errors,
-/// and the JSON Pointer beside it locates them.
-struct ScanAt(String, String);
-
-impl ScanAt {
-    fn child(&self, segment: &str) -> Self {
-        let path = if self.0.is_empty() { segment.to_string() } else { format!("{}.{segment}", self.0) };
-        Self(path, pointer_child(&self.1, segment))
-    }
-}
-
-/// `pointer` extended by the RFC 6901 segment `segment`.
-fn pointer_child(pointer: &str, segment: &str) -> String {
-    format!("{pointer}/{}", segment.replace('~', "~0").replace('/', "~1"))
-}
-
-impl<'de> serde::de::DeserializeSeed<'de> for ScanAt {
-    type Value = Option<DuplicateKey>;
-
-    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> serde::de::Visitor<'de> for ScanAt {
-    type Value = Option<DuplicateKey>;
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("a JSON value")
-    }
-
-    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> { Ok(None) }
-    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> { Ok(None) }
-    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> { Ok(None) }
-    fn visit_i128<E>(self, _: i128) -> Result<Self::Value, E> { Ok(None) }
-    fn visit_u128<E>(self, _: u128) -> Result<Self::Value, E> { Ok(None) }
-    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> { Ok(None) }
-    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> { Ok(None) }
-    fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok(None) }
-    fn visit_none<E>(self) -> Result<Self::Value, E> { Ok(None) }
-
-    fn visit_some<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_any(self)
-    }
-
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let mut first = None;
-        let mut index = 0usize;
-        while let Some(found) = seq.next_element_seed(Self(format!("{}[{index}]", self.0), format!("{}/{index}", self.1)))? {
-            first = first.or(found);
-            index += 1;
-        }
-        Ok(first)
-    }
-
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut seen = std::collections::HashSet::new();
-        let mut first = None;
-        while let Some(key) = map.next_key::<String>()? {
-            let child = self.child(&key);
-            if !seen.insert(key.clone()) && first.is_none() {
-                first = Some(DuplicateKey { path: self.0.clone(), pointer: pointer_child(&self.1, &key), key });
-            }
-            first = first.or(map.next_value_seed(child)?);
-        }
-        Ok(first)
-    }
+    error
 }
 
 /// Walk a dot-notation offset path into a loaded document.
@@ -434,14 +363,14 @@ fn apply_operator_to_item(
     };
 
     match operator {
-        SourceOperator::Map { from, to } => {
-            let value = take_field(&map, from, operator, index)?;
-            map.remove(from);
-            map.insert(to.clone(), value);
-        }
-        SourceOperator::Name { from } => {
-            let value = take_field(&map, from, operator, index)?;
-            map.insert("name".to_string(), value);
+        SourceOperator::Map { from, .. } | SourceOperator::Name { from, .. } => {
+            let (to, remove) = match operator {
+                SourceOperator::Map { to, .. } => (to.as_str(), true),
+                _ => ("name", false),
+            };
+            if !darkmatter::markdown::lists::reference::project_field(&mut map, from, to, remove) {
+                return Err(missing_operator_field(from, operator, index));
+            }
         }
         SourceOperator::Template { expr } => {
             let rendered = evaluate_template(expr, &map)?;
@@ -464,19 +393,11 @@ fn apply_operator_to_item(
     Ok(Value::Object(map))
 }
 
-/// Read a required source field, reporting the item index when it is absent.
-fn take_field(
-    map: &Map<String, Value>,
-    field: &str,
-    operator: &SourceOperator,
-    index: usize,
-) -> Result<Value, CompositionError> {
-    map.get(field)
-        .cloned()
-        .ok_or_else(|| CompositionError::SequenceOperatorMissingField {
-            operator: operator.verb().to_string(),
-            field: field.to_string(),
-            index,
-            site: Box::new(SequenceSite::unlocated()),
-        })
+pub(super) fn missing_operator_field(field: &str, operator: &SourceOperator, index: usize) -> CompositionError {
+    CompositionError::SequenceOperatorMissingField {
+        operator: operator.verb().to_string(),
+        index,
+        field: field.to_string(),
+        site: Box::new(SequenceSite::unlocated()),
+    }
 }

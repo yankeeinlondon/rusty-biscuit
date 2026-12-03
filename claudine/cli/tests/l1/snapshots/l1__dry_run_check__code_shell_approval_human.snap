@@ -1,0 +1,16 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: human.stderr
+---
+Dry run of doc.md (no commands run)
+
+doc.md
+  ✗ shell command `dd if=doc.md of=ran.txt` is refused by the built-in
+    blacklist: 'dd' is a dangerous command
+      in doc.md
+      hint: remove the command or run another; no approval or `--yolo`
+            runs a blacklisted command
+
+doc.md uses Claude model default (provider default)
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 1 of 1 task.

@@ -77,6 +77,15 @@ Darkmatter policy. Darkmatter-side details: the `darkmatter` skill's
   `ResolvedSchema::default_files` (`ImportEngine::default_files`, walked over
   the authored schema after expansion); Darkmatter's `EffectiveSchema` prefers
   it over the layer origin.
+- **Raw shape translation reuses acyclic targets.** `json_shape.rs`
+  translates each `$ref` target once per translation and reuses it
+  (`Translator::translated`) when its body referred back to nothing outside
+  itself (`lowest_frame`) and none of the targets it expanded is on the
+  current path; a reuse charges the budget the first translation spent, so
+  `REFERENCE_BUDGET` (131,072) truncates exactly where an uncached walk
+  would. Every structured type being a `$ref` made the old 4,096 budget drop
+  conversion for later properties of Claudine's sequence and task documents
+  (`json_shape::tests::a_later_property_converts_after_an_earlier_one_expands_thousands_of_references`).
 - **One failure flattening.** `ConversionError::located_failures()` /
   `coercion::locate_failures` (null arms dropped, an arm unreachable only on
   `NoConversion` at the union's path) serves annotation, `partial_copy`, and
@@ -168,9 +177,11 @@ let json_schema = schema.to_json_schema()?;                 // Arc<serde_json::V
 | Resolve over every unsaved buffer (targets, imports, examples, unsaved-only files) | `resolve::buffers::with(&SourceBuffers, \|\| …)` (thread-scoped; reads and selection only) |
 | Resolve against a checked bundle's bytes only (listed `./`/`../` members and host built-ins; everything else refused unread) | `resolve::bundle::with(&BundleSources::on_disk(root, bytes)?, \|\| …)` → `(T, BundleReads { attempted, missing, served })`; `BundleSources::embedded(name, bytes)` for a virtual root ([details](../../../simplified-schema/docs/topics/selecting-schema-files.md#resolving-inside-a-bundle)) |
 | Hold every `types` declaration of a member (used or not: imports, `$extends`, spreads, arms, `example(file)` selection) to the bundle | `resolve::check_declared_types(text, path, &ctx, shipped)` inside `resolve::bundle::with` |
-| Several resolutions in one host operation reading each file once | `resolve::buffers::with_reads_retained(\|\| …)`; read a file you will resolve with `resolve::buffers::read_to_string` (test builds count opens in `observed::Observed::opened`) |
+| Several resolutions in one host operation reading each file once, each reference selecting one file | `resolve::buffers::with_reads_retained(\|\| …)` (keeps texts and `buffers::Selections`; a repeat selection probes nothing, `select.rs::select_admitted`); read a file you will resolve with `resolve::buffers::read_to_string` (test builds count opens in `observed::Observed::opened`) |
+| Run a resolution again later from the same files and texts | `resolve::buffers::recording_with_selections(\|\| …)` → `(T, ReadSources, Selections)` (a selection an enclosing retaining scope or snapshot serves is recorded too, `buffers::record_served_selection`, as a served text is); insert the texts and `SourceBuffers::insert_selections` into the snapshot the repeat runs under (`PendingSchema`, `presentation::in_authored_order`, `schema/layer.rs::rebuildable`, slot `RecordedReads`) |
 | One observation of local files across operations and threads (a dry run's passes) | `resolve::buffers::SharedReads` (`read`, `holds`), in force per thread with `enter_shared_reads`/`with_shared_reads`, consulted by `buffers::read` after guards; `open_source` is the one counted open (`work_counters::source_opens`, `observe_opens` for a host's test seam); `SharedReads::memo::<T>()` holds a host's work derived from those bytes, valid while `shared_reads_alone()` is `Some` (no guard, bundle, or editor buffer) |
 | One named type as its own schema | `schema.select("Person")` |
+| An editor's pre-change presentation of stored types (only types used at two or more authored sites stored; ordinary preparation stores every value-reachable structured type) | `resolve::presentation::with_legacy_sharing(\|\| …)` (thread-scoped, nests; `legacy_sharing()` reads it; the trigger-payload memo keys on it; never for validation or artifacts) |
 | Resolve a template, drop replaced properties, slot positions and texts | see [templates.md](templates.md#slot-and-template-apis) |
 | Which file a `$schema`/`Name@file`/`example(file)` reference names, its probes, and a missing name's creation path | `resolve::select_schema_file(reference, base_dir, roots, &ctx)` → `SchemaFileSelection` (`into_result()` gives the resolver's error) |
 | Validate | `validate_strict` / `validate_soft` → `Result<ValidationSuccess, ValidationFailure>` |
@@ -179,10 +190,38 @@ let json_schema = schema.to_json_schema()?;                 // Arc<serde_json::V
 | Export | `to_json_schema()`, `to_simplified_yaml()`; `provenance()` lists files read |
 | Lower-level compile once | `Prepared::new(Arc<Value>, base_dir, ctx)` then `validate_strict`/`validate_soft` |
 | Parse only | `parse_yaml_schema`, `parse_schema_declaration`, `parse_schema_table`, `parse_property_definition`, `parse_standalone_schema_document` |
-| A host namespace file (`kind: namespace-schema`): admit, then resolve its `$schema` with its private `types` | `parse_namespace_schema_document(text, path)` → `NamespaceSchemaDocument`; `resolve::resolve_namespace_payload(text, path, &ctx, shipped)` ([details](../../../simplified-schema/docs/topics/language/schema-documents.md#kind-namespace-schema), [code map](schema-documents.md#namespaces-labels-and-bundles)) |
+| A host namespace file (`kind: namespace-schema`): admit, then resolve its `$schema` with its private `types` | `parse_namespace_schema_document(text, path)` → `NamespaceSchemaDocument` (`extend: bool` for a host's extension of an existing root); `resolve::resolve_namespace_payload(text, path, &ctx, shipped)` ([details](../../../simplified-schema/docs/topics/language/schema-documents.md#kind-namespace-schema), [code map](schema-documents.md#namespaces-labels-and-bundles)) |
 | Lower only | `to_json_schema`, `to_json_schema_with_definitions` (needed once a `TypeExpr::Ref` exists) |
 | Strings a schema claims for a property | `claimed_values(&resolved, "kind")` → `Vec<String>` / `ClaimProblem` |
 | Locate a resolver failure in a whole YAML file (carrier `$schema`/`types` restored, union arms followed as sequence indices, the spelled name picks the section, never a `-> description` that mentions it) | `yaml_documents::{reference_site, declaration_segments}` (a file-reference failure's declaration is `SchemaError::reference_site()`, recorded at first read: `ImportEngine::resolve_namespace`, `ExampleRehome`, and `resolve/example_sites.rs::ExampleSites` for examples judged after lowering; `None` when two declarations wrote the spelling; a selected file refused for its role gets the naming declaration through `SchemaError::refused_at` in `resolve_reference_in_context` and `resolve_namespace`, never for a content refusal, and keeps it through `triggers::assemble::refused_trigger_file`); a declaration's text with its descriptions blanked, offsets kept: `simplified::grammar::without_descriptions`; a grammar failure under any document's carrier: `locate_carrier_definition_failure(text, "$schema")`; a validation problem a `schema` carrier reported at itself: `LoadedYamlDocument::locate_declaration_problems` |
+
+**Property markers.** `generated` and `isolated` are property-level
+metadata, never value constraints: the lowering drops them from
+`value_constraints` (`convert.rs::atom_fragment_without_null_wrap`), writes
+their annotation on the property's top-level schema, lifts it above the
+optional `null` wrapper (`atom_to_schema`) and onto the property union
+(`union_property_to_schema`), and, for `isolated`, strips the arm copies in
+`union_arm_fragments` so one marked arm and every marked arm lower the same.
+An imported reference can mark only that use, and a block property's
+`$constraints: {isolated: true}` is equivalent to `(isolated)`.
+Only `generated` suppresses static `required`; `isolated`
+(`DARKMATTER_ISOLATED_KEYWORD`, `x-darkmatter-isolated`) is refused in a root
+`$constraints` and by trigger `match:` (`is_match_safe_constraint`), and is
+ignored by type identity (`narrowing.rs`). The crate only records `isolated`; the
+hosts act on it, reading the keys from each layer before merging (sticky:
+any layer that marks a key isolates it) through Darkmatter's
+`markdown::schemas::{isolated_keys_in_json, isolated_keys_in_root}`, so an
+isolated key never passes from parent to child: transclusion, `as_markdown`,
+a list's templates and `$schema` requirements under `load_data`
+(`lists::ListCaller::with_isolated`), and Claudine's sequence calls
+(`darkmatter/docs/topics/frontmatter-recursion.md`,
+`darkmatter/docs/topics/list-documents.md`). A new marker is wired in the same
+places: grammar keyword and semantic-type list, block `$constraints`
+partition (`simplified/mod.rs::parse_mapping_atom`), `resolve.rs`
+(`is_union_marker`, `is_flag`), `resolve/recursive.rs` (`is_use_site_marker`,
+`is_arm_property_marker`), `validate.rs::NON_ASSERTING_KEYWORDS`,
+`serialize.rs`, and `schema/export.rs`, plus Darkmatter's
+`call_binding/translate.rs` and the `about.rs` catalogs.
 
 **Key declarations.** A block-form property `removed(<replacement>)` lives
 in the boxed `SchemaShape::key_declarations` (`KeyDeclarations`, read
@@ -193,16 +232,32 @@ enums holding a shape stay under clippy's variant-size limit), never in
 `resolve/composition.rs::Assembled::removed`, lowered to a `false` property
 plus the owner's `x-darkmatter-removed` annotation). `$advise-unknown-keys`
 is `KeyDeclarations::advise_unknown_keys`, lowered to
-`x-darkmatter-advise-unknown-keys`, never inherited. Prepared validation
+`x-darkmatter-advise-unknown-keys`, never inherited. `$description` on a
+block mapping is not stored on the shape: `parse_schema_shape` returns it
+beside the shape, and `parse_mapping_atom` puts it on the holding atom's
+`description` (a root object drops it; a `types` table keeps `$description`
+as a type name), so it lowers, merges, and exports like `-> description`. `$key-advice-scope` is
+`KeyDeclarations::advice_scope`. It follows object composition and layers
+and restricts the ranked spelling against the authored selector and keys
+already present. `list-defaults` can supply missing selectors and
+companions from the authored owner of an inline list. Both open and closed advice use
+`validation::KeyAdviceScope`; the validated value still selects the
+applicable schema arms. Prepared validation
 rewrites a `false`-property violation into `RemovedKey` (path = owner,
 `offending_property` = key, `hint` = replacement) and hints `UnknownKey` in
 `validate::annotate_key_problems`; `validate::key_advice` produces
-`NearMissKey` advice, returned beside an accepted value
+`NearMissKey` advice with the declared candidate in
+`ValidationEvidence::NearMissKey`, returned beside an accepted value
 (`ValidationSuccess::key_advice`) and never among a failure's problems. Every
-suggestion ranks with `validation::suggest` (`md clean` uses it too). Both
+suggestion ranks with `validation::suggest` (`md clean` uses it too). These
 annotations are skipped as key metadata by the projections in
 `simplified/source.rs`, and export writes them back; the inline expression
 writer refuses them as lossy.
+
+`ValidationEvidence::UnionScalarRejections` retains each `anyOf` arm's
+expected type, numeric minimum, or string pattern when these rules explain
+all the errors at that value. Keep the arm boundaries and operand values so
+consumers can distinguish equivalent verdicts from stronger rules.
 
 `ValidationFailure` is `#[non_exhaustive]`: `InvalidData { problems }`,
 `UnavailableCheck { problems }` (a check this build or an in-memory schema
@@ -223,7 +278,9 @@ ownership line with Darkmatter's `KindRegistry` are in
 `schemas/*.yaml` are served from the checked-in `lib/generated/shipped.json`.
 After editing shipped YAML or its preparation code, run the root
 `just shipped-schemas`; a code-only change bumps `PREPARATION_REVISION` of
-every owner whose payload it changes. Validator and phase-projection
+every owner whose payload it changes. The wire is version 2 (compact
+`PropertyAtom`; Claudine pools shared definitions, read through
+`Section::get_with_dependencies`). Validator and phase-projection
 identities (`SchemaIdentity`, `MERGE_ALGORITHM_REVISION`,
 `PROJECTION_REVISION`) are pinned in `tests/l1/schema_identities.rs`. Details:
 [shipped-and-identities.md](shipped-and-identities.md).
@@ -263,3 +320,5 @@ Code maps in this skill: [defaults.md](defaults.md) (presence, `null`, default a
   `GlobReference`, the `file-reference-syntax` / `file-reference` split, and
   the frontmatter envelope helper this crate uses.
 - **rust-testing** — test tiers, `just` recipes, CI test-input rules.
+
+A host already holding the original YAML parse can use `LoadedYamlDocument::admit_parsed` for whole-document numeric and key admission, with a shared `PositionMap::deferred_projection` over its parsed mapping order.

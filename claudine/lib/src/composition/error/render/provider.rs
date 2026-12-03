@@ -19,16 +19,26 @@ pub(super) fn status_block(err: &CompositionError, term: &Terminal) -> StatusBlo
         CompositionError::ComposedBodyEmpty {
             source_path,
             mode,
+            inline_input,
             provided_overrides,
             cause,
         } => {
-            let file_link = super::render_file_link(source_path);
+            let mut file_link = super::render_file_link(source_path);
+            let position = match inline_input {
+                Some(InlinePromptInput::Frontmatter { position }) => *position,
+                Some(_) => None,
+                None => cause.authored_position(),
+            };
+            if let Some((line, column)) = position {
+                file_link.push_str(&format!(":{line}:{column}"));
+            }
             let mode_label = match mode {
                 CompositionMode::ChainedDocument => "chained (compose)",
                 CompositionMode::InlineFrontmatterPrompt => "inline (inline-compose)",
             };
+            let subject = if inline_input.is_some() { "inline prompt" } else { "prompt body" };
             let mut body = vec![Prose::new(format!(
-                "Composition produced an <b>empty prompt body</b> for {file_link}.\n\n\
+                "Composition produced an <b>empty {subject}</b> for {file_link}.\n\n\
                  Mode: <i>{mode_label}</i>"
             ))];
             if provided_overrides.is_empty() {
@@ -40,7 +50,14 @@ pub(super) fn status_block(err: &CompositionError, term: &Terminal) -> StatusBlo
                 }
                 body.push(rows(overrides));
             }
-            body.push(empty_body_explanation(cause));
+            let (explanation, hint) = match inline_input {
+                Some(input) => {
+                    let (message, hint) = input.finding_text(cause);
+                    (Prose::new(message), hint)
+                }
+                None => (empty_body_explanation(cause), cause.hint(crate::composition::error::prompt_body())),
+            };
+            body.push(explanation);
             body.push(Prose::new(
                 "The provider CLI would otherwise reject this as \"Input must be provided …\" \
                  without naming the real cause.",
@@ -51,7 +68,7 @@ pub(super) fn status_block(err: &CompositionError, term: &Terminal) -> StatusBlo
                     "composed prompt is empty",
                 ))
                 .body(body)
-                .hint(cause.hint())
+                .hint(hint)
         }
         CompositionError::ShellExpansionFailed { error, .. } => {
             // Delegate to the structured shell-expansion block so the
@@ -60,7 +77,7 @@ pub(super) fn status_block(err: &CompositionError, term: &Terminal) -> StatusBlo
             // boundary instead of being flattened by the catch-all arm.
             error.status_block(term)
         }
-        CompositionError::InlinePromptDirectiveFailed { source_path, property, message, command } => match command {
+        CompositionError::InlinePromptDirectiveFailed { source_path, property, message, remedy, command, .. } => match command {
             // A block command's own block, already reported at the property.
             Some(command) => command.status_block(term),
             None => StatusBlock::new(StatusState::Error)
@@ -70,7 +87,8 @@ pub(super) fn status_block(err: &CompositionError, term: &Terminal) -> StatusBlo
                     super::render_file_link(source_path),
                     code_span(property),
                     super::escape_prose_path(message)
-                ))),
+                )))
+                .hint(remedy_markup(remedy)),
         },
         CompositionError::FileReferenceNoMatch {
             reference,
@@ -105,9 +123,47 @@ pub(super) fn status_block(err: &CompositionError, term: &Terminal) -> StatusBlo
             // A variant's message can carry its own rows (a `hint:` line).
             let body: Vec<Prose> =
                 std::iter::once(rows(err.to_string())).chain(super::failure_row(err)).collect();
-            StatusBlock::new(StatusState::Error)
+            let block = StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("CompositionError", "composition failed"))
-                .body(body)
+                .body(body);
+            match err.remedy() {
+                Some(remedy) => block.hint(remedy_markup(&remedy)),
+                None => block,
+            }
+        }
+    }
+}
+
+/// `remedy`, a plain-text next step with code spans, as a block's hint: a
+/// capitalized sentence, its text outside code spans escaped.
+pub(super) fn remedy_markup(remedy: &str) -> String {
+    let mut chars = remedy.chars();
+    let mut sentence: String = chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default();
+    if !sentence.ends_with('.') {
+        sentence.push('.');
+    }
+    Prose::escape_text_outside_code_spans(&sentence)
+}
+
+impl CompositionError {
+    /// The one next step for this error, in plain text: the hint its block
+    /// and its dry-run row both show. A sequence error's comes from its
+    /// typed parts, an inline prompt's directive failure carries
+    /// Darkmatter's remedy for the directive, and any other error the
+    /// remedy of the Darkmatter failure it wraps, when one does; `None`
+    /// when nothing proves a fix.
+    #[must_use]
+    pub fn remedy(&self) -> Option<String> {
+        if let Some(hint) = self.sequence_hint() {
+            return Some(hint);
+        }
+        match self.presented() {
+            Self::InlinePromptDirectiveFailed { remedy, .. } => Some(remedy.clone()),
+            Self::RemovedGrammar { replacement, .. } => Some(replacement.clone()),
+            presented => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(presented)
+                .into_iter()
+                .rev()
+                .find_map(|record| record.hint),
         }
     }
 }
@@ -218,8 +274,6 @@ fn empty_body_explanation(cause: &darkmatter::findings::EmptyBodyCause) -> Prose
             }
             rows(text)
         }
-        EmptyBodyCause::EmptyRendered => Prose::new(
-            "The body has content, but it rendered to nothing; the expressions and blocks it holds produced no text.",
-        ),
+        EmptyBodyCause::EmptyRendered => Prose::new("The composed prompt rendered to nothing."),
     }
 }

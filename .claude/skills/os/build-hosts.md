@@ -276,11 +276,13 @@ Disk-space crises are handled by the `storage-strategy` skill. What
 - Use `just sweep [host|all]` for the Cargo sweep and `just sweep-status [host|all]` for
   projected free space, cleanup savings, and the sweep schedule. Omit the host
   to run locally, pass an SSH destination, or use `all` for this machine and every
-  configured `BUILD_*` destination. Use `just install-sweep` to register the local
-  schedule from a durable checkout. A Windows target
-  can resolve its checkout from its installed Cargo sweep task when the
-  standard coding checkout is absent. The cross-check clone for the calling
-  worktree is the final fallback. A WSL target sweeps inside the guest.
+  configured `BUILD_*` destination. Use `just install-sweep` from any worktree
+  to register the local schedule; it anchors in the primary checkout and
+  covers every live worktree at each run. A remote target runs the caller's
+  sweep scripts against `$CODING_DIR/rusty-biscuit`; a Windows target falls
+  back to its installed Cargo sweep task's directory, and the cross-check
+  clone for the calling worktree is the final fallback on every OS. A WSL
+  target sweeps inside the guest.
   For Windows-side VHDX compaction, see `docs/kache-strategy.md`.
 - No scheduled sweep covers standing clones or scratch checkouts.
   `cross-check-refresh` is how clones get retired, including standalone
@@ -324,6 +326,10 @@ whenever the rig has it switched on. Exporting the variables as empty is
 required, because unsetting is not enough: host config or a `cargo` shim can
 bring a wrapper back. Do the same in a private
 scratch checkout on a host that doesn't qualify.
+A test that needs Cargo's own `target/<profile>/incremental` must set them
+empty too: the macOS host's `~/.cargo/config.toml` sets
+`build.rustc-wrapper = "kache"`, and a kache-wrapped build leaves no
+incremental directory even with `CARGO_INCREMENTAL=1` (found 2026-12-02).
 
 - **"Output not writeable" in a Linux archive build** means the target holds
   read-only, cache-linked artifacts: they share device/inode with kache store

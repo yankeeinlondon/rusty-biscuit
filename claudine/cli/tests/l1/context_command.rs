@@ -635,30 +635,42 @@ fn context_deterministic_output() {
     );
 }
 
-/// No report may depend on Markdown parsing — guard against Markdown artifacts.
-#[test]
-fn context_no_markdown_parsing_artifacts() {
-    for args in [vec!["context"], vec!["context", "--values"], vec!["context", "--expressions"], vec!["context", "--side-effects"]] {
-        let assert = repository_fixture()
-            .command()
-            .args(&args)
-            .assert()
-            .success();
+fn assert_context_report_text(flags: &[&str]) {
+    let assert = repository_fixture()
+        .command()
+        .arg("context")
+        .args(flags)
+        .assert()
+        .success();
 
-        let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
-        // Markdown heading syntax should not appear in parsed output
-        assert!(
-            !stdout.contains("## "),
-            "report for {:?} must not contain Markdown heading syntax `## `; got:\n{stdout}",
-            args
-        );
-        // Raw Markdown table row separators should not appear
-        assert!(
-            !stdout.contains("|---|---"),
-            "report for {:?} must not contain Markdown table separators; got:\n{stdout}",
-            args
-        );
-    }
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(!stdout.contains("## "), "report for {flags:?} contains Markdown heading syntax:\n{stdout}");
+    assert!(!stdout.contains("|---|---"), "report for {flags:?} contains Markdown table separators:\n{stdout}");
+
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+    let footer = stderr.to_lowercase();
+    assert!(!footer.contains("enabled"), "footer for {flags:?} claims side effects are enabled:\n{stderr}");
+    assert!(!footer.contains("exempt"), "footer for {flags:?} claims side effects are allowlist-exempt:\n{stderr}");
+    assert!(
+        !footer.contains("configuration-free") && !footer.contains("config-free"),
+        "footer for {flags:?} claims side effects are configuration-free:\n{stderr}"
+    );
+}
+
+macro_rules! context_report_text_cases {
+    ($($name:ident => [$($flag:literal),*];)+) => {
+        $(#[test]
+        fn $name() {
+            assert_context_report_text(&[$($flag),*]);
+        })+
+    };
+}
+
+context_report_text_cases! {
+    context_default_report_text => [];
+    context_values_report_text => ["--values"];
+    context_expressions_report_text => ["--expressions"];
+    context_side_effects_report_text => ["--side-effects"];
 }
 
 /// clap must reject combined report-selection flags.
@@ -780,36 +792,6 @@ fn context_side_effects_uses_capability_language() {
         !stdout.to_lowercase().contains("enabled"),
         "side-effects report must not claim capabilities are 'enabled'; got:\n{stdout}"
     );
-}
-
-/// Footer hints must not claim side effects are enabled, allowlist-exempt, or config-free.
-#[test]
-fn context_footer_no_availability_claims() {
-    for args in [vec!["context"], vec!["context", "--values"], vec!["context", "--expressions"], vec!["context", "--side-effects"]] {
-        let assert = repository_fixture()
-            .command()
-            .args(&args)
-            .assert()
-            .success();
-
-        let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
-        let stderr_lower = stderr.to_lowercase();
-        assert!(
-            !stderr_lower.contains("enabled"),
-            "footer for {:?} must not claim side effects are enabled; got stderr:\n{stderr}",
-            args
-        );
-        assert!(
-            !stderr_lower.contains("allowlist-exempt") && !stderr_lower.contains("exempt"),
-            "footer for {:?} must not claim side effects are allowlist-exempt; got stderr:\n{stderr}",
-            args
-        );
-        assert!(
-            !stderr_lower.contains("configuration-free") && !stderr_lower.contains("config-free"),
-            "footer for {:?} must not claim side effects are configuration-free; got stderr:\n{stderr}",
-            args
-        );
-    }
 }
 
 // =====================================================================

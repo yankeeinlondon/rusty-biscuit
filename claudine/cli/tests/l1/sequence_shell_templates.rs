@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use test_toolkit::argv_recorder::{ARGV_RECORDER_FILE, read_argv_records};
 
 struct Sequence {
+    document_name: &'static str,
     fixture: CliProcessFixture,
     records: PathBuf,
 }
@@ -39,21 +40,13 @@ impl Outcome {
 impl Sequence {
     fn new(name: &str, document: &str) -> Self {
         let fixture = CliProcessFixture::named(name);
-        let suffix = std::env::consts::EXE_SUFFIX;
-        std::fs::copy(
-            biscuit_test_harness::bin_exe!("claudine-argv-recorder"),
-            fixture.bin_dir().join(format!("argv-recorder{suffix}")),
-        )
-        .expect("the recorder fixture binary is built with `test-fixtures`");
+        fixture.install_argv_recorder("argv-recorder");
         // Native fake provider also serves prompt-document and body steps.
-        std::fs::copy(
-            biscuit_test_harness::bin_exe!("claudine-fake-goose"),
-            fixture.bin_dir().join(format!("goose{suffix}")),
-        )
-        .expect("the fake provider is built with `test-fixtures`");
-        std::fs::write(fixture.cwd().join("seq.md"), document).unwrap();
+        fixture.install_fake_provider("goose");
+        let document_name = if document.starts_with("kind: sequence\n") { "seq.yaml" } else { "seq.md" };
+        std::fs::write(fixture.cwd().join(document_name), document).unwrap();
         let records = fixture.cwd().join("argv.bin");
-        Self { fixture, records }
+        Self { document_name, fixture, records }
     }
 
     /// The user's `permissions.shell-commands`, one rule per line.
@@ -73,7 +66,7 @@ impl Sequence {
             .env(ARGV_RECORDER_FILE, &self.records)
             .envs(environment.iter().copied())
             .env("FAKE_DIR", self.fixture.cwd().join("provider-records"))
-            .args(["sequence", "--goose", "seq.md"])
+            .args(["sequence", "--goose", self.document_name])
             .args(setters)
             .output()
             .expect("claudine runs");
@@ -98,7 +91,7 @@ fn argv(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| (*word).to_string()).collect()
 }
 
-const BUILD_CLEAN: &str = r#"---
+const BUILD_CLEAN: &str = r#"kind: sequence
 $schema:
     out: string -> the build directory
 sequence:
@@ -106,8 +99,6 @@ sequence:
       shell: "argv-recorder build --out {{ out }}"
     - name: clean
       shell: "argv-recorder clean --out {{ out }}/build"
----
-Body.
 "#;
 
 /// An `exact` rule for the later task's current bytes does not cover it, so
@@ -142,7 +133,7 @@ fn a_later_task_is_approved_only_by_its_shape() {
 fn a_nested_container_terminal_template_uses_the_current_value_as_one_argument() {
     let sequence = Sequence::new(
         "nested-container-shell-template",
-        r#"---
+        r#"kind: sequence
 target: initial
 $schema:
     target: string
@@ -156,8 +147,6 @@ sequence:
         - { name: child, shell: argv-recorder child }
       success:
         - shell: 'argv-recorder terminal {{ target }}'
----
-Body.
 "#,
     );
     sequence.whitelist(
@@ -187,7 +176,7 @@ Body.
 fn a_late_value_is_approved_as_a_template_before_step_one() {
     let sequence = Sequence::new(
         "sequence-shell-templates",
-        "---\nsequence:\n    - name: first\n      shell: \"argv-recorder first\"\n    - name: second\n      shell: \"argv-recorder {{ last(seq.outputs) }}\"\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: first\n      shell: \"argv-recorder first\"\n    - name: second\n      shell: \"argv-recorder {{ last(seq.outputs) }}\"\n",
     );
     sequence.whitelist("exact argv-recorder first\n");
     let refused = sequence.run(&[]);
@@ -211,7 +200,7 @@ fn a_late_value_is_approved_as_a_template_before_step_one() {
 fn an_absent_caller_value_fails_preflight_before_step_one() {
     let sequence = Sequence::new(
         "sequence-shell-templates",
-        "---\nsequence:\n    - name: first\n      shell: \"argv-recorder first\"\n    - name: second\n      shell: \"argv-recorder {{ target }}\"\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: first\n      shell: \"argv-recorder first\"\n    - name: second\n      shell: \"argv-recorder {{ target }}\"\n",
     );
     sequence.whitelist("prefix argv-recorder\n");
     let refused = sequence.run(&[]);
@@ -230,25 +219,22 @@ fn an_absent_caller_value_fails_preflight_before_step_one() {
 
 /// `err`, `timing`, and `current` are not late values: a command reading one
 /// is still refused at preflight, even beside an allowed late root.
-#[test]
-fn forbidden_roots_are_still_refused() {
-    for (read, root) in [
-        ("{{ err.msg }}", "err"),
-        ("{{ timing.total }}", "timing"),
-        ("{{ last(seq.outputs) }} {{ current.branch }}", "current"),
-    ] {
-        let sequence = Sequence::new(
-            "sequence-shell-templates",
-            &format!(
-                "---\nsequence:\n    - name: first\n      shell: \"argv-recorder first\"\n    - name: second\n      shell: \"argv-recorder {read}\"\n---\nBody.\n"
-            ),
-        );
-        sequence.whitelist("prefix argv-recorder\n");
-        let refused = sequence.run(&[]);
-        assert!(!refused.success);
-        assert!(refused.names(&format!("references `{root}`")), "{root}: {}", refused.stderr);
-        assert!(sequence.runs().is_empty());
-    }
+#[rstest::rstest]
+#[case::err("{{ err.msg }}", "err")]
+#[case::timing("{{ timing.total }}", "timing")]
+#[case::current_beside_late_root("{{ last(seq.outputs) }} {{ current.branch }}", "current")]
+fn forbidden_roots_are_still_refused(#[case] read: &str, #[case] root: &str) {
+    let sequence = Sequence::new(
+        "sequence-shell-templates",
+        &format!(
+            "kind: sequence\nsequence:\n    - name: first\n      shell: \"argv-recorder first\"\n    - name: second\n      shell: \"argv-recorder {read}\"\n"
+        ),
+    );
+    sequence.whitelist("prefix argv-recorder\n");
+    let refused = sequence.run(&[]);
+    assert!(!refused.success);
+    assert!(refused.names(&format!("references `{root}`")), "{root}: {}", refused.stderr);
+    assert!(sequence.runs().is_empty());
 }
 
 /// A late value that is `null` when its step is reached fails that step
@@ -258,7 +244,7 @@ fn forbidden_roots_are_still_refused() {
 fn a_missing_late_value_fails_its_step_before_its_commands_run() {
     let sequence = Sequence::new(
         "sequence-shell-templates",
-        "---\nsequence:\n    - name: first\n      shell: \"argv-recorder first\"\n    - name: second\n      shell: \"argv-recorder {{ seq.outputs[3] }}\"\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: first\n      shell: \"argv-recorder first\"\n    - name: second\n      shell: \"argv-recorder {{ seq.outputs[3] }}\"\n",
     );
     sequence.whitelist("prefix argv-recorder\n");
     let outcome = sequence.run(&[]);
@@ -277,7 +263,7 @@ fn a_missing_late_value_fails_its_step_before_its_commands_run() {
 fn a_prompt_lifecycle_set_value_is_approved_and_runs() {
     let sequence = Sequence::new(
         "sequence-shell-templates",
-        "---\nsequence:\n    - name: first\n      prompt: child.md\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: first\n      prompt: child.md\n",
     );
     std::fs::write(sequence.fixture.cwd().join("child.md"), "---\nstart:\n  - set:\n      captured: \"$(argv-recorder from-set)\"\n  - shell: argv-recorder primary\n---\nPrompt.\n").unwrap();
     sequence.whitelist("exact argv-recorder from-set\nexact argv-recorder primary\n");
@@ -290,7 +276,7 @@ fn a_prompt_lifecycle_set_value_is_approved_and_runs() {
 fn a_prompt_documents_missing_late_value_fails_before_prompt_launch() {
     let sequence = Sequence::new(
         "sequence-document-barrier",
-        "---\nsequence:\n    - name: first\n      shell: argv-recorder first\n    - name: prompt\n      prompt: child.md\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: first\n      shell: argv-recorder first\n    - name: prompt\n      prompt: child.md\n",
     );
     std::fs::write(sequence.fixture.cwd().join("child.md"), "::shell argv-recorder {{ seq.outputs[3] }}\n").unwrap();
     sequence.whitelist("prefix argv-recorder\n");
@@ -304,7 +290,7 @@ fn a_prompt_documents_missing_late_value_fails_before_prompt_launch() {
 fn a_prompt_documents_late_parameter_is_filled_as_one_argument() {
     let sequence = Sequence::new(
         "sequence-document-late-parameter",
-        "---\nsequence:\n    - name: first\n      shell: argv-recorder first\n    - name: prompt\n      with:\n          prior_output: '{{ last(seq.outputs) }}'\n      prompt: child.md\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: first\n      shell: argv-recorder first\n    - name: prompt\n      with:\n          prior_output: '{{ last(seq.outputs) }}'\n      prompt: child.md\n",
     );
     std::fs::write(sequence.fixture.cwd().join("child.md"), "::shell argv-recorder '{{ prior_output }}suffix with spaces'\n\nPrompt.\n").unwrap();
     sequence.whitelist("prefix argv-recorder\n");
@@ -317,7 +303,7 @@ fn a_prompt_documents_late_parameter_is_filled_as_one_argument() {
 fn a_prompt_documents_invalid_late_value_fails_before_prompt_launch() {
     let sequence = Sequence::new(
         "sequence-document-invalid-late",
-        "---\nsequence:\n    - name: first\n      shell: argv-recorder first\n    - name: prompt\n      prompt: child.md\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: first\n      shell: argv-recorder first\n    - name: prompt\n      prompt: child.md\n",
     );
     std::fs::write(sequence.fixture.cwd().join("child.md"), "::shell argv-recorder {{ seq.outputs }}\n").unwrap();
     sequence.whitelist("prefix argv-recorder\n");
@@ -344,7 +330,7 @@ macro_rules! primary_argument_case {
         #[test]
         fn $name() {
             let command = format!("argv-recorder {{{{ {} }}}}", $expression);
-            let document = format!("---\nsequence:\n    - name: first\n      shell: argv-recorder first\n    - name: second\n      shell: {}\n---\nBody.\n", serde_json::to_string(&command).unwrap());
+            let document = format!("kind: sequence\nsequence:\n    - name: first\n      shell: argv-recorder first\n    - name: second\n      shell: {}\n", serde_json::to_string(&command).unwrap());
             let sequence = Sequence::new("sequence-primary-argv", &document);
             sequence.whitelist("exact argv-recorder first\ntemplate argv-recorder {{ string }}\n");
             let outcome = sequence.run(&[]);
@@ -364,7 +350,7 @@ primary_argument_case!(a_template_primary_keeps_an_empty_argument, "''", "");
 fn a_later_prompt_lifecycle_set_value_dispatches_its_template() {
     let sequence = Sequence::new(
         "sequence-later-stack-set",
-        "---\nsequence:\n    - name: first\n      shell: argv-recorder first\n    - name: second\n      prompt: child.md\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: first\n      shell: argv-recorder first\n    - name: second\n      prompt: child.md\n",
     );
     std::fs::write(sequence.fixture.cwd().join("child.md"), "---\nstart:\n  - set:\n      captured: \"$(argv-recorder {{ last(seq.outputs) }}from-set)\"\n  - shell: argv-recorder primary\n---\nPrompt.\n").unwrap();
     sequence.whitelist("prefix argv-recorder\n");
@@ -377,7 +363,7 @@ fn a_later_prompt_lifecycle_set_value_dispatches_its_template() {
 fn a_transcluded_documents_missing_late_value_fails_before_prompt_launch() {
     let sequence = Sequence::new(
         "sequence-transcluded-document-barrier",
-        "---\nsequence:\n    - name: first\n      shell: argv-recorder first\n    - name: prompt\n      prompt: child.md\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: first\n      shell: argv-recorder first\n    - name: prompt\n      prompt: child.md\n",
     );
     std::fs::write(sequence.fixture.cwd().join("child.md"), "::file nested.md\n").unwrap();
     std::fs::write(sequence.fixture.cwd().join("nested.md"), "::shell argv-recorder {{ seq.outputs[3] }}\n").unwrap();
@@ -404,7 +390,7 @@ fn a_null_caller_value_fails_before_step_one_and_provider_launch() {
 fn an_invalid_late_primary_value_prevents_the_step_commands() {
     let sequence = Sequence::new(
         "sequence-invalid-late-primary",
-        "---\nsequence:\n  - name: first\n    shell: argv-recorder first\n  - name: second\n    shell: argv-recorder {{ seq.outputs }}\n---\nBody.\n",
+        "kind: sequence\nsequence:\n  - name: first\n    shell: argv-recorder first\n  - name: second\n    shell: argv-recorder {{ seq.outputs }}\n",
     );
     sequence.whitelist("prefix argv-recorder\n");
     let outcome = sequence.run(&[]);
@@ -417,7 +403,7 @@ macro_rules! group_position_case {
     ($name:ident, $predecessor:literal, $rules:literal, $success:literal, $expected:expr) => {
         #[test]
         fn $name() {
-            let document = format!("---\nout: a b\nsequence:\n{}  - name: grouped\n    group:\n      name: bundle\n      tasks:\n        - name: alpha\n          shell: argv-recorder alpha {{{{ out }}}}\n        - name: beta\n          shell: argv-recorder beta {{{{ out }}}}\n---\nBody.\n", $predecessor);
+            let document = format!("kind: sequence\nout: a b\nsequence:\n{}  - name: grouped\n    group:\n      name: bundle\n      tasks:\n        - name: alpha\n          shell: argv-recorder alpha {{{{ out }}}}\n        - name: beta\n          shell: argv-recorder beta {{{{ out }}}}\n", $predecessor);
             let sequence = Sequence::new("sequence-group-position", &document);
             sequence.whitelist($rules);
             let outcome = sequence.run(&[]);
@@ -449,7 +435,7 @@ group_position_case!(exact_rules_cannot_authorize_a_later_groups_members, "  - n
 fn a_group_value_is_late_even_in_the_first_group() {
     let sequence = Sequence::new(
         "sequence-group-late-value",
-        "---\nsequence:\n  - name: grouped\n    group:\n      name: bundle\n      variables:\n        label: a b\n      tasks:\n        - name: member\n          shell: argv-recorder {{ group.label }}\n---\nBody.\n",
+        "kind: sequence\nsequence:\n  - name: grouped\n    group:\n      name: bundle\n      variables:\n        label: a b\n      tasks:\n        - name: member\n          shell: argv-recorder {{ group.label }}\n",
     );
     sequence.whitelist("template argv-recorder {{ string }}\n");
     let outcome = sequence.run(&[]);
@@ -462,7 +448,7 @@ macro_rules! invalid_template_case {
     ($name:ident, $command:literal) => {
         #[test]
         fn $name() {
-            let document = format!("---\nout: safe\nsequence:\n  - name: first\n    shell: argv-recorder first\n  - name: invalid\n    shell: {}\n---\nBody.\n", serde_json::to_string($command).unwrap());
+            let document = format!("kind: sequence\nout: safe\nsequence:\n  - name: first\n    shell: argv-recorder first\n  - name: invalid\n    shell: {}\n", serde_json::to_string($command).unwrap());
             let sequence = Sequence::new("sequence-invalid-template", &document);
             sequence.whitelist("prefix argv-recorder\n");
             let outcome = sequence.run(&[]);
@@ -486,7 +472,7 @@ invalid_template_case!(a_prefix_cannot_authorize_a_background_template, "argv-re
 fn a_later_tasks_parameter_reads_the_mutation_from_its_predecessor() {
     let sequence = Sequence::new(
         "sequence-changed-task-parameter",
-        "---\nvalue: before\nsequence:\n  - name: change\n    side_effect:\n      set:\n        value: two words\n  - name: consume\n    with:\n      word: '{{ value }}'\n    prompt: child.md\n---\nBody.\n",
+        "kind: sequence\nvalue: before\nsequence:\n  - name: change\n    side_effect:\n      set:\n        value: two words\n  - name: consume\n    with:\n      word: '{{ value }}'\n    prompt: child.md\n",
     );
     sequence.whitelist("template argv-recorder {{ string }}\n");
     std::fs::write(sequence.fixture.cwd().join("child.md"), "::shell argv-recorder {{ word }}\n\nPrompt.\n").unwrap();
@@ -500,7 +486,7 @@ macro_rules! native_task_redirect_case {
     ($name:ident, $redirect:literal, $expected:literal) => {
         #[test]
         fn $name() {
-            let document = format!("---\nword: a b\nsequence:\n  - name: quiet\n    side_effect:\n      set:\n        seen: true\n  - name: probe\n    shell: argv-recorder {{{{ word }}}} {}\n  - name: consume\n    shell: argv-recorder {{{{ last(seq.outputs) }}}}\n---\nBody.\n", $redirect);
+            let document = format!("kind: sequence\nword: a b\nsequence:\n  - name: quiet\n    side_effect:\n      set:\n        seen: true\n  - name: probe\n    shell: argv-recorder {{{{ word }}}} {}\n  - name: consume\n    shell: argv-recorder {{{{ last(seq.outputs) }}}}\n", $redirect);
             let sequence = Sequence::new("sequence-native-redirection", &document);
             sequence.whitelist("template argv-recorder {{ string }} 2>&1 > /dev/null\ntemplate argv-recorder {{ string }} > /dev/null 2>&1\ntemplate argv-recorder {{ string }} 2> /dev/null\ntemplate argv-recorder {{ string }}\n");
             let outcome = sequence.run_env(&[], &[("ARGV_RECORDER_STDOUT", "stdout-probe"), ("ARGV_RECORDER_STDERR", "stderr-probe")]);
@@ -522,7 +508,7 @@ macro_rules! eligible_site_case {
             let task = if $surface == "primary" {
                 format!("name: probe\nshell: '{probe}'\n")
             } else { "name: probe\nprompt: child.md\n".to_string() };
-            let mut document = "---\nout: a b\nsequence:\n".to_string();
+            let mut document = "kind: sequence\nout: a b\nsequence:\n".to_string();
             let indent = if $position == "group" {
                 document.push_str("  - name: bundle\n    group:\n      name: bundle\n      tasks:\n");
                 "        "
@@ -536,7 +522,6 @@ macro_rules! eligible_site_case {
                 document.push_str(line);
                 document.push('\n');
             }
-            document.push_str("---\nBody.\n");
             let sequence = Sequence::new("sequence-either-mode", &document);
             if $surface != "primary" {
                 let action = if $surface.ends_with("_set") {
@@ -579,7 +564,7 @@ macro_rules! eligible_document_case {
     ($name:ident, $standalone:literal, $surface:literal) => {
         #[test]
         fn $name() {
-            let sequence = Sequence::new("sequence-known-document-shape", "---\nsequence:\n  - name: prompt\n    prompt: child.md\n---\nBody.\n");
+            let sequence = Sequence::new("sequence-known-document-shape", "kind: sequence\nsequence:\n  - name: prompt\n    prompt: child.md\n");
             let (metadata, body) = match $surface {
                 "directive" => (String::new(), "::shell argv-recorder probe {{ out }}\n\nPrompt.\n"),
                 "block" => (String::new(), "::shell-block\nargv-recorder probe {{ out }}\n::end-block\n\nPrompt.\n"),
@@ -627,7 +612,7 @@ fn referenced_lifecycle_child(event: &str, form: &str, read: &str) -> String {
 }
 
 fn referenced_lifecycle_sequence() -> Sequence {
-    Sequence::new("sequence-referenced-lifecycle", "---\nsequence:\n  - name: prior\n    shell: argv-recorder prior\n  - name: consume\n    prompt: child.md\n---\nBody.\n")
+    Sequence::new("sequence-referenced-lifecycle", "kind: sequence\nsequence:\n  - name: prior\n    shell: argv-recorder prior\n  - name: consume\n    prompt: child.md\n")
 }
 
 fn assert_referenced_lifecycle_mode(event: &str, form: &str, policy: &str) {
@@ -703,7 +688,7 @@ macro_rules! referenced_group_lifecycle {
     ($name:ident, $form:literal, $read:literal, $success:literal) => {
         #[test]
         fn $name() {
-            let sequence = Sequence::new("sequence-group-lifecycle", "---\nsequence:\n  - name: bundle\n    group:\n      name: bundle\n      variables:\n        label: a b\n      tasks:\n        - name: prompt\n          prompt: child.md\n---\nBody.\n");
+            let sequence = Sequence::new("sequence-group-lifecycle", "kind: sequence\nsequence:\n  - name: bundle\n    group:\n      name: bundle\n      variables:\n        label: a b\n      tasks:\n        - name: prompt\n          prompt: child.md\n");
             std::fs::write(sequence.fixture.cwd().join("child.md"), referenced_lifecycle_child("start", $form, $read)).unwrap();
             sequence.whitelist("prefix argv-recorder\n");
             let outcome = sequence.run(&[]);
@@ -756,7 +741,7 @@ fn referenced_lifecycle_derived_late_value_retains_its_provenance() {
 
 #[test]
 fn referenced_lifecycle_parameter_overrides_the_child_default() {
-    let sequence = Sequence::new("sequence-lifecycle-with", "---\nsequence:\n  - name: prior\n    shell: argv-recorder prior\n  - name: consume\n    with:\n      out: task value\n    prompt: child.md\n---\nBody.\n");
+    let sequence = Sequence::new("sequence-lifecycle-with", "kind: sequence\nsequence:\n  - name: prior\n    shell: argv-recorder prior\n  - name: consume\n    with:\n      out: task value\n    prompt: child.md\n");
     std::fs::write(sequence.fixture.cwd().join("child.md"), referenced_lifecycle_child("start", "shell", "out")).unwrap();
     sequence.whitelist("prefix argv-recorder\n");
     let outcome = sequence.run(&[]);
@@ -797,13 +782,12 @@ fn group_barrier_fixture(execution: &str, surface: &str, read: &str) -> Sequence
         _ => "name: beta\nprompt: child.md\n".to_string(),
     };
     let execution_key = if execution == "serial" { "      execution: serial\n" } else { "" };
-    let mut document = format!("---\nsequence:\n  - name: prior\n    shell: argv-recorder prior\n  - name: bundle\n    group:\n      name: bundle\n{execution_key}      tasks:\n        - name: alpha\n          shell: argv-recorder alpha\n");
+    let mut document = format!("kind: sequence\nsequence:\n  - name: prior\n    shell: argv-recorder prior\n  - name: bundle\n    group:\n      name: bundle\n{execution_key}      tasks:\n        - name: alpha\n          shell: argv-recorder alpha\n");
     for (index, line) in task.lines().enumerate() {
         document.push_str(if index == 0 { "        - " } else { "          " });
         document.push_str(line);
         document.push('\n');
     }
-    document.push_str("---\nBody.\n");
     let sequence = Sequence::new("sequence-group-entry-barrier", &document);
     let child = match surface {
         "directive" | "transcluded" => format!("::shell {probe}\n\nPrompt.\n"),
@@ -877,9 +861,9 @@ group_barrier_case!(group_barrier_loop_set, "loop.set");
 
 fn assert_group_late_snapshot(surface: &str) {
     let sequence = group_barrier_fixture("parallel", surface, "last(seq.outputs) }} {{ out");
-    let path = sequence.fixture.cwd().join("seq.md");
+    let path = sequence.fixture.cwd().join(sequence.document_name);
     let source = std::fs::read_to_string(&path).unwrap()
-        .replacen("---\n", "---\nout: before\n", 1)
+        .replacen("kind: sequence\n", "kind: sequence\nout: before\n", 1)
         .replace("      tasks:\n", "      max_parallel: 1\n      tasks:\n")
         .replace("          shell: argv-recorder alpha\n", "          prompt: alpha.md\n");
     std::fs::write(sequence.fixture.cwd().join("alpha.md"), "---\nstart:\n  - set:\n      out: after\n  - shell: argv-recorder alpha-one\n  - shell: argv-recorder alpha-two\n---\nAlpha.\n").unwrap();
@@ -925,7 +909,7 @@ group_snapshot_case!(group_snapshot_lifecycle_set, "start.set");
 
 #[test]
 fn group_snapshot_parallel_prompt_mutations_stay_private_until_merge() {
-    let sequence = Sequence::new("sequence-group-private-prompt", "---\nout: before\nsequence:\n  - name: prior\n    shell: argv-recorder prior\n  - name: bundle\n    group:\n      name: bundle\n      max_parallel: 1\n      tasks:\n        - name: writer\n          prompt: writer.md\n        - name: reader\n          prompt: reader.md\n  - name: after\n    shell: 'argv-recorder after {{ out }}'\n---\nBody.\n");
+    let sequence = Sequence::new("sequence-group-private-prompt", "kind: sequence\nout: before\nsequence:\n  - name: prior\n    shell: argv-recorder prior\n  - name: bundle\n    group:\n      name: bundle\n      max_parallel: 1\n      tasks:\n        - name: writer\n          prompt: writer.md\n        - name: reader\n          prompt: reader.md\n  - name: after\n    shell: 'argv-recorder after {{ out }}'\n");
     std::fs::write(sequence.fixture.cwd().join("writer.md"), "---\nout: before\nstart:\n  - set:\n      out: after\n  - shell: 'argv-recorder writer {{ last(seq.outputs) }} {{ out }}'\n---\nWriter.\n").unwrap();
     std::fs::write(sequence.fixture.cwd().join("reader.md"), "---\nout: before\nstart:\n  - shell: 'argv-recorder reader {{ last(seq.outputs) }} {{ out }}'\n---\nReader.\n").unwrap();
     sequence.whitelist("prefix argv-recorder\n");
@@ -941,7 +925,7 @@ fn byte_grammar_fixture(position: &str) -> Sequence {
         "later" => "  - name: prior\n    shell: argv-recorder prior\n  - name: prompt\n    prompt: child.md\n",
         _ => "  - name: prompt\n    prompt: child.md\n",
     };
-    Sequence::new("sequence-byte-grammar", &format!("---\nsequence:\n{tasks}---\nBody.\n"))
+    Sequence::new("sequence-byte-grammar", &format!("kind: sequence\nsequence:\n{tasks}"))
 }
 
 fn byte_grammar_child(event: &str, form: &str, command: &str) -> String {
@@ -1039,7 +1023,7 @@ macro_rules! byte_grammar_task {
             let task = if $surface == "primary" {
                 format!("name: probe\nshell: '{command}'\n")
             } else { "name: probe\nprompt: child.md\n".to_string() };
-            let mut document = "---\ntool: argv-recorder\nsequence:\n".to_string();
+            let mut document = "kind: sequence\ntool: argv-recorder\nsequence:\n".to_string();
             let indent = if $position == "group" {
                 document.push_str("  - name: bundle\n    group:\n      name: bundle\n      tasks:\n");
                 "        "
@@ -1047,7 +1031,6 @@ macro_rules! byte_grammar_task {
             for (index, line) in task.lines().enumerate() {
                 document.push_str(&format!("{indent}{}{line}\n", if index == 0 { "- " } else { "  " }));
             }
-            document.push_str("---\nBody.\n");
             let sequence = Sequence::new("sequence-byte-task", &document);
             if $surface != "primary" {
                 let action = if $surface.ends_with("_set") {
@@ -1141,15 +1124,13 @@ fn sequence_task_exact_keys_keep_quoted_empty_arguments() {
     // Exact bytes run through the host shell; `cmd.exe` on native Windows has
     // no single quotes, so its authored empty word is `""` (YAML `\"\"`).
     let empty = if cfg!(windows) { r#"\"\""# } else { "''" };
-    let document = r#"---
+    let document = r#"kind: sequence
 commit_message: ""
 sequence:
     - name: first
       shell: "argv-recorder -m \"{{ commit_message }}\""
     - name: second
       shell: "argv-recorder second EMPTY"
----
-Body.
 "#
     .replace("EMPTY", empty);
     let sequence = Sequence::new("sequence-quoted-empty", &document);

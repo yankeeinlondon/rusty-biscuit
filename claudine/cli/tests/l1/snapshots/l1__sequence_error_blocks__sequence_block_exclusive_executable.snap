@@ -5,7 +5,7 @@ expression: plain(&err)
 ⤫ CompositionError: more than one executable
 ┃ 
 ┃ step 2 declares more than one executable field (prompt, shell); a step declares at most one
-┃ of prompt, shell, side_effect, group, task, sequence
+┃ of compose, inline-compose, prompt, shell, side_effect, group, task, sequence
 ┃ 
 ┃ at: prompts/seq.md
 ┃ property: sequence[1].prompt

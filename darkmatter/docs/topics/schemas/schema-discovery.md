@@ -18,10 +18,10 @@ and inferring a schema from existing documents is
 
 ## Where Definitions Come From
 
-Every document can select three **shipped** kinds. Their definitions belong
-to Simplified Schema and are compiled into Darkmatter, so they apply in any
-folder, with or without a repository. Their prepared form is read from Darkmatter's
-[shipped artifact](./definition.md#the-shipped-artifact) instead of being
+Every document can select the **shipped** kinds. Their definitions are
+compiled into Darkmatter, so they apply in any folder, with or without a
+repository. Simplified Schema owns all but `list`, which is Darkmatter's own.
+Their prepared form is read from Darkmatter's [shipped artifact](./definition.md#the-shipped-artifact) instead of being
 prepared on every run:
 
 | Kind | Definition | Validates |
@@ -29,6 +29,10 @@ prepared on every run:
 | `schema` | [`simplified-schema/schemas/schema.yaml`](../../../../simplified-schema/schemas/schema.yaml) | standalone schema documents, such as [`darkmatter.yaml`](../../../schemas/darkmatter.yaml) |
 | `yaml-schema` | [`simplified-schema/schemas/yaml-schema.yaml`](../../../../simplified-schema/schemas/yaml-schema.yaml) | kind definitions, itself included |
 | `schema-trigger` | [`simplified-schema/schemas/schema-trigger.yaml`](../../../../simplified-schema/schemas/schema-trigger.yaml) | [trigger files](./schema-triggers.md) |
+| `namespace-schema` | `simplified-schema/schemas/namespace-schema.yaml` | a host's namespace declarations |
+| `expression-schema` | `simplified-schema/schemas/expression-schema.yaml` | expression-function catalogs |
+| `mutation-schema` | `simplified-schema/schemas/mutation-schema.yaml` | side-effect catalogs |
+| `list` | `darkmatter/schemas/list.yaml` | the root of a list document: `kind`, `list`, `template`, `$state`, `$schema`, and the descriptive keys `title`, `description`, `tags`, `metadata`; any other root key is reported. Rows, `template` values, and the declarations are typed openly, so this definition does not judge a row's shape |
 
 For a document inside a repository, Darkmatter also reads the definitions in
 the document's five [schema roots](./definition.md#schema-roots):

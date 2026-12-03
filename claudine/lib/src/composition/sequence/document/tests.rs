@@ -292,15 +292,14 @@ fn markdown_and_yaml_lists_are_filled_and_typed_alike() {
     // A Markdown `$state` judges its steps exactly as a YAML one: a scalar
     // step has no `color`, and the failure names the step.
     let [markdown, _] = both_formats(dir.path(), "partial", COLORS);
-    match plan_with(&markdown, dir.path(), json!({"reviewer": "ada"})).unwrap_err() {
-        CompositionError::SequenceStateSchemaViolation { index, id, .. } => assert_eq!((index, id.as_str()), (1, "red")),
-        other => panic!("expected SequenceStateSchemaViolation, got {other:?}"),
-    }
+    let error = plan_with(&markdown, dir.path(), json!({"reviewer": "ada"})).unwrap_err();
+    let state = crate::test_support::list_failure(&error, darkmatter::markdown::lists::ListErrorCode::State);
+    assert_eq!((state.row(), state.id()), (Some(2), Some("red")));
 }
 
-/// A referenced whole document is its own owner in every whole-document
-/// format: its template reads its own properties under the caller's setters,
-/// never the referring document's, and resolves files from its own folder.
+/// A root `sequence:` file reference uses the roster's own properties under
+/// the invocation's setters in every supported whole-document format. File
+/// references resolve from the roster's folder.
 #[test]
 fn a_referenced_whole_document_fills_its_template_from_its_own_values() {
     let dir = TempDir::new().unwrap();
@@ -310,8 +309,8 @@ fn a_referenced_whole_document_fills_its_template_from_its_own_values() {
 owner: child
 tone: plain
 template:
-  owner: "{{ owner }}"
-  tone: "{{ tone }}"
+  owned_by: "{{ owner }}"
+  toned: "{{ tone }}"
   found: "{{ file_exists('./beside-child.txt') }}"
 sequence:
   - name: one
@@ -322,12 +321,12 @@ sequence:
         write(
             &child_dir,
             "child.json",
-            r#"{"kind": "sequence", "owner": "child", "tone": "plain", "template": {"owner": "{{ owner }}", "tone": "{{ tone }}", "found": "{{ file_exists('./beside-child.txt') }}"}, "sequence": [{"name": "one"}]}"#,
+            r#"{"kind": "sequence", "owner": "child", "tone": "plain", "template": {"owned_by": "{{ owner }}", "toned": "{{ tone }}", "found": "{{ file_exists('./beside-child.txt') }}"}, "sequence": [{"name": "one"}]}"#,
         ),
         write(
             &child_dir,
             "child.json5",
-            "// comments are JSON5\n{kind: 'sequence', owner: 'child', tone: 'plain', template: {owner: '{{ owner }}', tone: '{{ tone }}', found: \"{{ file_exists('./beside-child.txt') }}\"}, sequence: [{name: 'one'},],}\n",
+            "// comments are JSON5\n{kind: 'sequence', owner: 'child', tone: 'plain', template: {owned_by: '{{ owner }}', toned: '{{ tone }}', found: \"{{ file_exists('./beside-child.txt') }}\"}, sequence: [{name: 'one'},],}\n",
         ),
     ];
     for child in children {
@@ -335,8 +334,8 @@ sequence:
         let referrer = write(dir.path(), "run.yaml", &format!("kind: sequence\nowner: referrer\ntone: referrer\nsequence: lists/{name}\n"));
         let plan = plan_with(&referrer, dir.path(), json!({"tone": "setter"})).unwrap_or_else(|error| panic!("{name}: {error:?}"));
         let state = &plan.steps[0].state.extra;
-        assert_eq!(state["owner"], json!("child"), "{name}: the referrer's `owner` never reaches the child");
-        assert_eq!(state["tone"], json!("setter"), "{name}: a setter wins over the child's own value");
+        assert_eq!(state["owned_by"], json!("child"), "{name}: the referrer's `owner` never reaches the child");
+        assert_eq!(state["toned"], json!("setter"), "{name}: a setter wins over the child's own value");
         assert_eq!(state["found"], json!(true), "{name}: files resolve beside the declaring document");
         let scope = plan.document_scope.as_ref().expect("a whole referenced document has its scope");
         // Compared by trailing components: the resolver's path form (long or
@@ -377,17 +376,15 @@ fn a_selection_ignores_the_selected_documents_declarations() {
     }
 }
 
-/// A referenced document's template never reads its referrer's properties:
-/// a key only the referrer defines stays undefined (the template's own
-/// fallback applies), the document's own value fills its key, and a caller
-/// setter wins over both.
+/// At a root roster reference, the template uses the roster's values and
+/// fallback. An invocation setter can supply either value.
 #[test]
 fn a_referenced_template_never_reads_a_value_only_its_referrer_defines() {
     let dir = TempDir::new().unwrap();
     write(
         dir.path(),
         "sub/child.yaml",
-        "kind: sequence\nshared: own\ntemplate:\n  who: \"{{ reviewer || 'none' }}\"\n  shared: \"{{ shared }}\"\nsequence:\n  - one\n",
+        "kind: sequence\nshared: own\ntemplate:\n  who: \"{{ reviewer || 'none' }}\"\n  echoed: \"{{ shared }}\"\nsequence:\n  - one\n",
     );
     let referrer = write(dir.path(), "root.yaml", "kind: sequence\nreviewer: leaked\nshared: referrer\nsequence: sub/child.yaml\n");
     let direct = plan_with(&dir.path().join("sub/child.yaml"), dir.path(), json!({})).unwrap();
@@ -395,12 +392,12 @@ fn a_referenced_template_never_reads_a_value_only_its_referrer_defines() {
 
     let plan = plan_with(&referrer, dir.path(), json!({})).unwrap();
     assert_eq!(plan.steps[0].state.extra["who"], json!("none"), "the referrer's `reviewer` never reaches the child");
-    assert_eq!(plan.steps[0].state.extra["shared"], json!("own"));
-    assert_eq!(plan.document_scope.as_ref().unwrap().values.get("reviewer"), None, "the owner's values hold no referrer key");
+    assert_eq!(plan.steps[0].state.extra["echoed"], json!("own"));
+    assert_eq!(plan.document_scope.as_ref().unwrap().values.values.get("reviewer"), None, "the owner's values hold no referrer key");
 
     let plan = plan_with(&referrer, dir.path(), json!({"reviewer": "caller", "shared": "caller"})).unwrap();
     assert_eq!(plan.steps[0].state.extra["who"], json!("caller"), "a setter supplies the key");
-    assert_eq!(plan.steps[0].state.extra["shared"], json!("caller"), "a setter wins over the owner's value");
+    assert_eq!(plan.steps[0].state.extra["echoed"], json!("caller"), "a setter wins over the owner's value");
 }
 
 /// A document input's absent and `null` forms are told apart through the
@@ -462,11 +459,10 @@ fn authored_file_values_keep_their_text_and_setters_are_converted_from_the_calle
     );
 }
 
-/// A referring document's properties never enter a referenced document's
-/// schema instance: a required input only the referrer defines is still
-/// missing for the referenced document.
+/// Discovery checks a called sequence's schema with its inherited values,
+/// so a caller property can satisfy a required input.
 #[test]
-fn a_referrers_property_never_satisfies_a_referenced_documents_input() {
+fn a_referrers_property_satisfies_a_called_sequence_input() {
     let dir = TempDir::new().unwrap();
     write(dir.path(), "lists/child.yaml", "kind: sequence\n$schema:\n  spec: string(required)\nsequence:\n  - one\n");
     let referrer = write(dir.path(), "run.yaml", "kind: sequence\nspec: from-referrer\nsequence:\n  - name: nested\n    sequence: lists/child.yaml\n");
@@ -481,8 +477,55 @@ fn a_referrers_property_never_satisfies_a_referenced_documents_input() {
     .unwrap();
     let child = &inventory.owners[1];
     assert!(child.path.ends_with("lists/child.yaml"));
-    let missing: Vec<&str> = child.missing.iter().flat_map(|entry| entry.missing.iter().map(|property| property.name.as_str())).collect();
-    assert_eq!(missing, ["spec"], "the referrer's `spec` is not the child's");
+    assert!(child.missing.is_none());
+    assert_eq!(child.values.values["spec"], json!("from-referrer"));
     assert!(inventory.owners[0].missing.is_none(), "the referrer itself needs nothing");
 }
 
+
+/// A caller's file value read by a `template:` is the file the caller bound,
+/// never one beside the list, on every route a template reads the owner's
+/// prepared values: the invoked document's own list, a whole referenced
+/// document's list, and a list document the invoked one references. A read
+/// that fails names the reference as the caller wrote it, with its caller's
+/// origin, not the projected absolute path.
+mod caller_file_values_read_by_a_template {
+    use super::*;
+
+    /// The three routes, each with its list declared under `lists/`, where a
+    /// decoy `data.json` sits; the caller's `data.json` is in `caller/`.
+    fn routes(dir: &Path) -> [(&'static str, PathBuf); 3] {
+        write(dir, "caller/data.json", r#"{ "who": "caller" }"#);
+        write(dir, "lists/data.json", r#"{ "who": "decoy" }"#);
+        let schema = "$schema:\n  data: file(required)\n";
+        let template = "template:\n  who: \"{{ load_data(data).who }}\"\n";
+        let own = write(dir, "lists/own.yaml", &format!("kind: sequence\n{schema}{template}sequence:\n  - one\n"));
+        write(dir, "lists/child.yaml", &format!("kind: sequence\n{schema}{template}sequence:\n  - one\n"));
+        let whole = write(dir, "run/whole.yaml", "kind: sequence\nsequence: ../lists/child.yaml\n");
+        write(dir, "lists/rows.yaml", &format!("kind: list\n{template}list:\n  - one\n"));
+        let list = write(dir, "run/list.md", &format!("---\n{schema}sequence: ../lists/rows.yaml\n---\nBody.\n"));
+        [("own list", own), ("whole referenced document", whole), ("list document", list)]
+    }
+
+    #[test]
+    fn resolves_from_the_caller() {
+        let dir = TempDir::new().unwrap();
+        let caller = dir.path().join("caller");
+        for (route, path) in routes(dir.path()) {
+            let plan = plan_with(&path, &caller, json!({ "data": "data.json" }))
+                .unwrap_or_else(|error| panic!("{route}: {error}"));
+            assert_eq!(plan.steps[0].state.extra["who"], json!("caller"), "{route}");
+        }
+    }
+
+    #[test]
+    fn a_failed_read_names_the_callers_reference() {
+        let dir = TempDir::new().unwrap();
+        let caller = dir.path().join("caller");
+        for (route, path) in routes(dir.path()) {
+            let error = plan_with(&path, &caller, json!({ "data": "missing.json" })).unwrap_err().to_string();
+            assert!(error.contains("invalid file path: missing.json "), "{route}: {error}");
+            assert!(!error.contains("caller/missing.json"), "{route}: the projected path is not the caller's spelling: {error}");
+        }
+    }
+}

@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 
 use super::context::report::ComposeWarning;
 use super::expression::Severity;
+use crate::markdown::lists::ListErrorCode;
 use crate::markdown::reference::types::ReferenceKind;
 
 /// A missing hyperlink target, kept in the output under its recovery.
@@ -80,6 +81,7 @@ pub const COMPOSE_DIAGNOSTIC_CODES: &[(&str, &str)] = &[
     (super::expression::UNCERTAIN_CALL_CODE, "a call argument that might not bind"),
     (super::expression::ALWAYS_FALSE_CALL_CODE, "a predicate call that is always false"),
     (super::expression::INVALID_SPREAD_OPERAND_CODE, "an object spread of a value that is neither an object nor null (always an error)"),
+    (super::expression::UNKNOWN_CURRENT_MEMBER_CODE, "a `current` read naming a member the document's host does not have (always an error)"),
     (super::expression::host::INCOMPLETE_ANALYSIS_CODE, "a host call the analysis cannot judge"),
     (ComposeWarning::UNDECLARED_PROPERTY_CODE, "a read of a property no schema declares"),
     (super::expression::UNDECLARED_MEMBER_CODE, "a member read the known object type does not declare"),
@@ -93,6 +95,7 @@ pub const COMPOSE_DIAGNOSTIC_CODES: &[(&str, &str)] = &[
     (MISSING_HYPERLINK_CODE, "a missing hyperlink target"),
     (MISSING_IMAGE_CODE, "a missing image target"),
     (MISSING_TRANSCLUSION_CODE, "a missing transclusion target"),
+    (super::report_diagnostics::PENDING_SECTION_TARGET_CODE, "a section target that depends on a frontmatter command and cannot be checked before approval (always an error)"),
     (CTX_OVERRIDE_CODE, "a non-object `ctx` replaced by the runtime context"),
     (INVALID_FRONTMATTER_ASSIGNMENT_CODE, "an invalid `set=` assignment on a `::file` directive"),
     (REASSIGNED_FRONTMATTER_PROPERTY_CODE, "a property a `::file` directive assigns twice"),
@@ -123,6 +126,17 @@ pub const COMPOSE_DIAGNOSTIC_CODES: &[(&str, &str)] = &[
     (super::collection_blocks::diagnostics::VISIT_LIMIT_CODE, "a collection iteration that exceeded the visit limit"),
     (super::collection_blocks::diagnostics::EXPANSION_LIMIT_CODE, "a collection expansion that exceeded the byte limit"),
     (simplified_schema::SCHEMA_NEAR_MISS_KEY_CODE, "a key an open object accepts as data that closely resembles a declared field"),
+    (ListErrorCode::InvalidRoot.as_str(), "a list root with an unknown key, or a missing, null, or wrong-shaped rows property (always an error)"),
+    (ListErrorCode::InvalidDeclaration.as_str(), "a malformed list template or schema declaration, or an unresolved schema reference (always an error)"),
+    (ListErrorCode::InvalidRow.as_str(), "a list row of the wrong type (always an error)"),
+    (ListErrorCode::InvalidName.as_str(), "a list row with a missing, blank, or non-string name (always an error)"),
+    (ListErrorCode::ReservedField.as_str(), "a reserved key authored in a list row or template (always an error)"),
+    (ListErrorCode::Requirement.as_str(), "a caller input that does not satisfy a list's requirements (always an error)"),
+    (ListErrorCode::State.as_str(), "a finished list row that does not satisfy `$state` (always an error)"),
+    (ListErrorCode::TemplateShell.as_str(), "authored shell expansion in a list template (always an error)"),
+    (ListErrorCode::TemplateExpression.as_str(), "a list template expression that failed (always an error)"),
+    (ListErrorCode::Cycle.as_str(), "a list that reads itself through `load_data` (always an error)"),
+    (ListErrorCode::Depth.as_str(), "a chain of nested list reads deeper than the nesting limit (always an error)"),
     (crate::findings::EMPTY_BODY_CODE, "a composed body that is proven empty"),
     (crate::findings::NOT_CHECKED_CODE, "a check that could not run, with the finding that blocked it (always info)"),
 ];
@@ -249,6 +263,14 @@ mod tests {
         codes.dedup();
         assert_eq!(codes.len(), count);
         assert!(codes.iter().all(|code| code.starts_with("dm.")));
+    }
+
+    #[test]
+    fn the_catalog_names_every_list_code() {
+        for (code, summary) in crate::markdown::lists::LIST_DIAGNOSTIC_CODES {
+            let registered = COMPOSE_DIAGNOSTIC_CODES.iter().find(|(registered, _)| *registered == code);
+            assert_eq!(registered.map(|(_, what)| *what), Some(format!("{summary} (always an error)").as_str()), "{code}");
+        }
     }
 
     /// Every warning a composition reports under its own code is nameable by

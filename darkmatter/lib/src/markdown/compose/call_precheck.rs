@@ -287,6 +287,17 @@ pub(crate) fn check_document(
         Some(globals) => declared.with_binding_view(globals.view()),
         None => declared,
     };
+    // The selected host's catalog types its globals and the members its
+    // extension adds to `current`.
+    let declared = match options.global_catalog() {
+        Some(catalog) => declared.with_global_catalog(catalog),
+        None => declared,
+    };
+    // Declaration facts a caller already holds type its list reads.
+    let declared = match options.list_facts() {
+        Some(facts) => declared.with_list_facts(facts),
+        None => declared,
+    };
     let site = TypeScope::unguarded(&declared);
     let mut advisories = Advisories::default();
     let mut rejected = None;
@@ -334,7 +345,7 @@ struct Locator<'m> {
 }
 
 /// A finding's authored position: one-based line and character column,
-/// the line a row names, and the ` at file:line` suffix a message ends with.
+/// the line a row names, and the terminal location suffix.
 struct Located {
     position: Option<(usize, usize)>,
     line: Option<usize>,
@@ -379,18 +390,21 @@ impl<'m> Locator<'m> {
             one_based_position(&context.content, range.start)
         });
         let line = position.map(|(line, _)| line).or_else(|| match key {
-            Some(key) => super::shell_expansion::types::frontmatter_key_line(&self.source, key),
+            // A supplied value has no line: the key's holds the value it displaced.
+            Some(key) => super::shell_expansion::types::authored_key_line(self.markdown, &self.source, key),
             None => Some(
                 self.markdown.frontmatter_line_count()
                     + self.markdown.content().get(..origin.start).map_or(0, |before| before.matches('\n').count())
                     + 1,
             ),
         });
-        let suffix = match (self.display.as_deref(), line) {
-            (Some(document), Some(line)) => format!(" at {document}:{line}"),
-            (Some(document), None) => format!(" in {document}"),
-            (None, Some(line)) => format!(" at line {line}"),
-            (None, None) => String::new(),
+        let suffix = match (self.display.as_deref(), position, line) {
+            (Some(document), Some((line, column)), _) => format!(" at {document}:{line}:{column}"),
+            (Some(document), None, Some(line)) => format!(" at {document}:{line}"),
+            (Some(document), None, None) => format!(" in {document}"),
+            (None, Some((line, column)), _) => format!(" at line {line}, column {column}"),
+            (None, None, Some(line)) => format!(" at line {line}"),
+            (None, None, None) => String::new(),
         };
         Located { position, line, suffix }
     }

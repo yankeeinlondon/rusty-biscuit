@@ -158,8 +158,8 @@ fn a_sequence_fails_before_step_one_when_a_known_step_provider_disagrees() {
     doc(&fixture, "a.md", "---\ntitle: a\n---\nTask A\n");
     let seq = doc(
         &fixture,
-        "seq.md",
-        "---\nagent: [claude, codex]\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: a.md\n---\nBody\n",
+        "seq.yaml",
+        "kind: sequence\nagent: [claude, codex]\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: a.md\n",
     );
 
     let (code, stderr) = run(&fixture, &["sequence", &seq, "-c", "x=y"]);
@@ -421,8 +421,8 @@ fn argv_reaches_every_sequence_step_and_a_proxy_target() {
     doc(&fixture, "target.md", &format!("---\ntitle: target\nagent: codex\n{record}---\nTarget\n"));
     let seq = doc(
         &fixture,
-        "seq.md",
-        "---\nagent: codex\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n---\nBody\n",
+        "seq.yaml",
+        "kind: sequence\nagent: codex\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n",
     );
 
     let (code, stderr) = run(&fixture, &["sequence", &seq, "one", "two"]);
@@ -432,6 +432,23 @@ fn argv_reaches_every_sequence_step_and_a_proxy_target() {
         probe(&fixture).lines().collect::<Vec<_>>(),
         [r#"a argv=["one","two"]"#, r#"target argv=["one","two"]"#]
     );
+}
+
+#[test]
+fn an_isolated_argv_keeps_the_tasks_own_positional_value() {
+    let fixture = CliProcessFixture::named("own-argv-sequence-isolated");
+    stub(&fixture, "codex", "exit 0");
+    doc(
+        &fixture,
+        "task.md",
+        "---\n$schema: {argv: 'string[](isolated)'}\nargv: [local]\nsuccess:\n  - {append_line: ['probe.log', 'argv={{ argv }}']}\n---\nTask.\n",
+    );
+    let seq = doc(&fixture, "seq.yaml", "kind: sequence\nagent: codex\nsequence: [{name: task, prompt: task.md}]\n");
+
+    let (code, stderr) = run(&fixture, &["sequence", &seq, "one", "two"]);
+
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(probe(&fixture).trim(), r#"argv=["local"]"#);
 }
 
 #[test]

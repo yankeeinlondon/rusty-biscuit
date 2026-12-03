@@ -7,12 +7,12 @@ use super::projection::DeclaredType;
 use crate::markdown::compose::expression::equality::values_equal;
 use crate::markdown::schemas::completion::alternative_accepts;
 use simplified_schema::simplified::narrowing::{
-    ALL_FAMILIES, families, has_ordinary_constraints, is_null_type, type_identity,
+    families, has_ordinary_constraints, is_null_type, type_identity,
 };
 pub(super) use simplified_schema::simplified::narrowing::{Family, exact_family};
-use simplified_schema::simplified::query::reachable_definitions;
+use simplified_schema::simplified::query::{reachable_definitions, resolved_alternatives};
 use simplified_schema::{
-    Constraint, DefinitionTable, PropertyAtom, PropertyDef, SimplifiedType, TypeExpr, flattened_alternatives,
+    Constraint, DefKey, DefinitionTable, PropertyAtom, PropertyDef, SimplifiedType, TypeExpr, flattened_alternatives,
 };
 
 /// The values a subject may hold at one site.
@@ -286,6 +286,60 @@ impl Shape {
         }
     }
 
+    /// This shape with every acyclic stored named type opened into its
+    /// definition's alternatives, in `definitions`: an alias followed to the
+    /// type it names, a union flattened into its arms, `null` in a body made
+    /// `nullable`. The result is the shape the same declaration has when
+    /// written inline, so a guard can keep or drop each arm.
+    ///
+    /// A reference stays as written when it is recursive (its definition
+    /// reaches itself), missing from `definitions`, carries a use-site
+    /// constraint beyond presence markers, is a list of a list body, or opens
+    /// to an `unknown` alternative. Only the top level opens; a reference
+    /// inside an object member stays for a later member step. `self` when no
+    /// alternative opens.
+    pub fn with_references_opened(&self, definitions: &DefinitionTable) -> Self {
+        self.opened(definitions, UseSite::KeepsConstrained)
+    }
+
+    /// [`Self::with_references_opened`] for enumerating the members a value
+    /// of this shape declares: a reference constrained at its use site
+    /// (`Contact(min-keys(1))`) opens too, since a constraint on the whole
+    /// value cannot remove a field its definition declares. The other
+    /// references that stay as written stay here too. Never use the result
+    /// to keep or drop arms: the opened arms no longer carry the use-site
+    /// constraint.
+    pub fn with_member_references_opened(&self, definitions: &DefinitionTable) -> Self {
+        self.opened(definitions, UseSite::OpensConstrained)
+    }
+
+    fn opened(&self, definitions: &DefinitionTable, use_site: UseSite) -> Self {
+        let Self::Arms { arms, nullable } = self else {
+            return self.clone();
+        };
+        if !arms.iter().any(|arm| opened_definition(arm, &[], definitions, use_site).is_some()) {
+            return self.clone();
+        }
+        let mut opened = Vec::new();
+        let mut nullable = *nullable;
+        for arm in arms {
+            let mut alternatives = Vec::new();
+            push_opened(arm.clone(), definitions, use_site, &mut Vec::new(), &mut alternatives);
+            if alternatives.iter().any(|atom| !atom.is_array && matches!(atom.ty, TypeExpr::Primitive(SimplifiedType::Unknown))) {
+                opened.push(arm.clone());
+                continue;
+            }
+            for atom in alternatives {
+                if is_null_type(&atom) {
+                    nullable = true;
+                } else {
+                    opened.push(atom);
+                }
+            }
+        }
+        Self::normalized(opened, nullable)
+    }
+
     /// The one union normalization every projection, fold, and join uses.
     ///
     /// `unknown` absorbs every type, `null` included. Otherwise the members of
@@ -536,23 +590,22 @@ impl Shape {
     }
 }
 
-/// [`families`], with a recursive reference classified by the top level of
-/// its definition body in `definitions`: one level, never expanded, so a
-/// reference inside the body keeps every family. A reference `definitions`
-/// cannot resolve keeps every family, which never proves a call valid or
-/// invalid falsely.
+/// [`families`], with a reference classified by the alternatives of its
+/// definition body in `definitions`, following a body that is itself a
+/// reference ([`resolved_alternatives`]: each definition opens once per
+/// chain, so a recursive type is never expanded past its own body). A
+/// reference that cannot be opened keeps every family, which never proves a
+/// call valid or invalid falsely.
 fn arm_families(atom: &PropertyAtom, definitions: &DefinitionTable) -> Vec<Family> {
-    let TypeExpr::Ref(key) = &atom.ty else {
+    if !matches!(atom.ty, TypeExpr::Ref(_)) {
         return families(atom).to_vec();
-    };
+    }
     if atom.is_array {
         return vec![Family::Array];
     }
-    let Some(definition) = definitions.get(key) else {
-        return ALL_FAMILIES.to_vec();
-    };
+    let use_site = PropertyDef::Single(atom.clone());
     let mut found: Vec<Family> = Vec::new();
-    for alternative in flattened_alternatives(&definition.body) {
+    for alternative in resolved_alternatives(&use_site, definitions) {
         let mut arm = alternative.atom.clone();
         arm.is_array |= alternative.is_array;
         if is_null_type(&arm) {
@@ -565,6 +618,82 @@ fn arm_families(atom: &PropertyAtom, definitions: &DefinitionTable) -> Vec<Famil
         }
     }
     found
+}
+
+/// Whether a reference constrained at its use site opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UseSite {
+    /// It stays as written ([`Shape::with_references_opened`]).
+    KeepsConstrained,
+    /// It opens ([`Shape::with_member_references_opened`]).
+    OpensConstrained,
+}
+
+/// The definition the reference `atom` opens to in
+/// [`Shape::with_references_opened`], or `None` when it stays as written:
+/// not a reference, on the current alias chain `open`, missing, recursive,
+/// or (under [`UseSite::KeepsConstrained`]) constrained at the use site.
+fn opened_definition<'d>(
+    atom: &PropertyAtom,
+    open: &[DefKey],
+    definitions: &'d DefinitionTable,
+    use_site: UseSite,
+) -> Option<&'d simplified_schema::Definition> {
+    let TypeExpr::Ref(key) = &atom.ty else {
+        return None;
+    };
+    if open.contains(key) || (use_site == UseSite::KeepsConstrained && has_ordinary_constraints(atom)) {
+        return None;
+    }
+    let definition = definitions.get(key)?;
+    let body = match &definition.body {
+        PropertyDef::Single(atom) => std::slice::from_ref(atom),
+        PropertyDef::Union(atoms) => atoms.as_slice(),
+    };
+    // Recursive when the body reaches the definition itself; a body that
+    // reaches a missing definition is not opened either.
+    let acyclic = body
+        .iter()
+        .all(|atom| reachable_definitions(atom, definitions).is_some_and(|reached| reached.get(key).is_none()));
+    acyclic.then_some(definition)
+}
+
+/// Pushes `atom`'s alternatives onto `out`, opening an acyclic reference
+/// through alias and union bodies ([`opened_definition`]). A list of a
+/// definition whose body has a list alternative stays a reference, since
+/// that alternative has no element type at the list's element site.
+fn push_opened(
+    atom: PropertyAtom,
+    definitions: &DefinitionTable,
+    use_site: UseSite,
+    open: &mut Vec<DefKey>,
+    out: &mut Vec<PropertyAtom>,
+) {
+    let Some(definition) = opened_definition(&atom, open, definitions, use_site) else {
+        out.push(atom);
+        return;
+    };
+    let alternatives: Vec<PropertyAtom> = flattened_alternatives(&definition.body)
+        .into_iter()
+        .map(|alternative| {
+            let mut arm = alternative.atom.clone();
+            arm.is_array |= alternative.is_array;
+            arm
+        })
+        .collect();
+    if atom.is_array && alternatives.iter().any(|arm| arm.is_array) {
+        out.push(atom);
+        return;
+    }
+    let TypeExpr::Ref(key) = &atom.ty else {
+        unreachable!("only a reference opens");
+    };
+    open.push(key.clone());
+    for mut arm in alternatives {
+        arm.is_array |= atom.is_array;
+        push_opened(arm, definitions, use_site, open, out);
+    }
+    open.pop();
 }
 
 /// Whether `atom` is or contains a recursive reference.

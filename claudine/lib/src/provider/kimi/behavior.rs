@@ -15,6 +15,10 @@ pub(super) struct KimiProvider;
 pub(super) static KIMI_PROVIDER: KimiProvider = KimiProvider;
 
 impl ProviderBehavior for KimiProvider {
+    fn default_model_spec(&self) -> &'static crate::provider::DefaultModelSpec {
+        &crate::provider::default_model::specs::KIMI
+    }
+
     fn detect_from_payload(&self, raw: &serde_json::Value) -> bool {
         <Self as AdapterBehavior>::detect(self, raw)
     }

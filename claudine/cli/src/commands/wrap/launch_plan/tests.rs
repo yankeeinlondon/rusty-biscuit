@@ -16,6 +16,7 @@ fn inputs_for(provider: Provider) -> LaunchPlanInputs {
         yolo_requested: false,
         is_inline: false,
         model: None,
+        configured_model_source: None,
         mcp_body_tags: Vec::new(),
         writable_document: None,
     };
@@ -27,8 +28,6 @@ fn inputs_for(provider: Provider) -> LaunchPlanInputs {
         system_prompt_cwd: PathBuf::new(),
         system_prompt_scoped_tmp: PathBuf::new(),
         sandbox_requested: false,
-        has_model_env: false,
-        environment: claudine::invocation_context::DocumentEnvironment::default(),
         mcp: None,
         opencode_config_base: None,
         kilo_config_base: None,
@@ -619,6 +618,26 @@ fn moving_the_session_mode_moves_structured_streaming() {
     );
 }
 
+#[test]
+fn replay_uses_the_recorded_environment_model_verdict() {
+    let mut inputs = inputs();
+    let facets = DocumentLaunchFacets { provider: Provider::OpenCode, ..inputs.invocation.facets.clone() };
+    let xdg = tempfile::tempdir().unwrap();
+    let _xdg = test_toolkit::EnvGuard::set_safe("XDG_CONFIG_HOME", xdg.path());
+
+    // Provider-shaped writes on the opening attempt cannot supply the model
+    // for a new attempt. The caller's original decision is the replay input.
+    inputs.invocation.env_overlay.push(("MODEL".into(), "opening/model".into()));
+    let Err(LaunchPlanError::ProducerReport { report, .. }) = build_launch_plan(&inputs, &facets) else {
+        panic!("a moved OpenCode launch should check its model requirement");
+    };
+    assert!(matches!(
+        report.downcast_ref::<claudine::composition::CompositionError>(),
+        Some(claudine::composition::CompositionError::ModelRequired { .. })
+    ));
+
+}
+
 /// `--yolo` is a request; the plan records what the provider actually achieved,
 /// and the `YOLO` environment overlay agrees with it by construction.
 #[test]
@@ -933,6 +952,7 @@ fn recorded_only_inputs_refuse_a_moved_facet() {
         yolo_requested: false,
         is_inline: false,
         model: None,
+        configured_model_source: None,
         mcp_body_tags: Vec::new(),
         writable_document: None,
     };

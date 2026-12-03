@@ -127,6 +127,7 @@ What's available inside a loop's `while:` / `until:` expression:
 - **Loop values** under the `loop` root (`loop.count`, `loop.last_output`, …) — see [Loop values](#loop-values) below.
 - **Environment variables** under `env.NAME`. On Windows the name matches without regard to case, as Windows itself does, so `env.PATH` reads the variable Windows reports as `Path`.
 - **Runtime context** under `ctx.*` (e.g. `ctx.current_package_area`, `ctx.dirty_files`). Each iteration is a composition run of its own, so it captures its own `ctx`: Git working state (`ctx.branch`, `ctx.staged_files`, `ctx.dirty_files`, …) is observed as the previous iterations left it, while launch-facing values come from the invocation's launch inputs rather than the wrapper's ambient CWD, so the child-working-directory switch cannot make CWD-derived values drift between iterations or steps. See [Composition — Launch-Anchored Prepared Context](../composition.md#launch-anchored-prepared-context).
+- **Live values** under `current.*`: every `current` member, read when the condition runs (`current.branch`, `current.dirty_files`, …), plus Claudine's `current.claudine_pid` and `current.agent_pid`. In a document's loop, `current.agent_pid` is the provider process of the pass that just finished, or `null` if that pass started none; a sequence's or group's loop starts no provider, so it reads `null` there. A `current` member that does not exist (`current.no_such_key`) is an evaluation error, not `null`. See [Context Variables — Process IDs in `current`](../state-management/context-variables.md#process-ids-in-current).
 - **Literals** — strings (`'review'` / `"review"`), numbers, `true`, `false`, `null`.
 - **Comparisons** — `==`, `!=`, `>`, `>=`, `<`, `<=`.
 - **Boolean operators** — `&&`, `||`, unary `!`, with `&&` binding tighter than `||`.
@@ -148,7 +149,15 @@ loop:
   while: "Contains(loop.last_output, 'NEEDS_RETRY') && retries < 3"
 ```
 
-Because the condition runs after an iteration, `loop.last_output` and `loop.last_exit_code` name the iteration that **just finished** when the condition reads them. Both examples above therefore react to the run they follow, with no lag.
+```yaml
+loop:
+  until: "current.agent_pid != null && loop.count >= 2"
+  max: 3
+  gate:
+    - info: "pass {{ loop.count }} ran agent {{ current.agent_pid || 'none' }}"
+```
+
+Because the condition runs after an iteration, `loop.last_output` and `loop.last_exit_code` name the iteration that **just finished** when the condition reads them. The examples above therefore react to the run they follow, with no lag, and the last one's gate and condition read the process ID of the provider that pass started.
 
 `while` and `until` are mutually exclusive. Use one or the other.
 
@@ -557,7 +566,7 @@ A loop has no fail-fast switch (see [Frontmatter shape](#frontmatter-shape)), an
 | The pass cannot complete (for example, a refused `proxy`: missing target, cycle, hop limit) | The loop ends with that error, reported once. |
 | An explicit `error` in the gate | The loop owner fails with `LifecycleLoopGateFailed`, naming the pass; the condition is not read. |
 | An action in the gate fails (for example a write outside the mutation root) | Not a failure: a warning names the action's reason, and the loop goes on to its condition. `no_error: true` silences it. |
-| The condition cannot be parsed or evaluated, or an action cannot be staged | The loop owner fails with `LoopEvaluationFailed`, naming the `loop:` key and the pass; nothing of the action is committed. |
+| The condition cannot be parsed or evaluated, or an action cannot be staged | The loop owner fails with `LoopEvaluationFailed`, naming the `loop:` key and the pass; nothing of the action is committed. Its `err.code` and `err.detail` are the inner failure's when that has a code of its own, else `composition.failed`. |
 | A container action is refused when writing runtime state | `LoopActionWriteRefused` names the action and the pass; the staged writes are not committed. |
 
 To keep repeating past a failure, recover it in the pass's own `failure` event (`retry`), and to tolerate a group leg's failure, use the group's `fail_fast: false`.
@@ -603,7 +612,7 @@ A setter is authored text, so a template in it fills in on every iteration: `--s
 | `loop must define either while or until`                            | Neither condition key is present.                                                                                     |
 | `loop.max must be greater than zero`                                | `max:` is `0` or negative.                                                                                            |
 | `` `loop.action` failed after pass N `` (`LoopEvaluationFailed`)     | An action failed, for example an `increment` / `decrement` target that is not numeric; the inner cause names the action. |
-| `` `loop.until` failed after pass N `` (`LoopEvaluationFailed`)      | The condition could not be parsed or evaluated.                                                                         |
+| `` `loop.until` failed after pass N `` (`LoopEvaluationFailed`)      | The condition could not be parsed or evaluated, for example it reads a `current` member that does not exist.          |
 | `lifecycle loop gate raised an error after pass N` (`LifecycleLoopGateFailed`) | An explicit `error` in the `loop:` block's gate concerns.                                               |
 | `` invalid loop action at iteration N, action M of K: `<prop>` is reserved … `` (`InvalidAction`) | An action tried to write to `loop`, `replace`, or a retired `_loop_*` name. |
 | `RemovedGrammar`                                                    | A read of a retired `_loop_*` name; the message names the `loop.*` replacement.                                         |

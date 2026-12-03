@@ -1,5 +1,6 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/transclusion.rs
+source: darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
+assertion_line: 141
 expression: out
 ---
 ⤫ TransclusionError: cycle detected
@@ -12,4 +13,4 @@ expression: out
 ┃ 
 ┃   a.md :line 3
 ┃ 
-┃ Break the cycle by removing one transclusion edge.
+┃ Break the cycle by removing one of its inclusions.

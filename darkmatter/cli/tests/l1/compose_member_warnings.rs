@@ -30,7 +30,7 @@ fn an_undeclared_member_composes_with_a_located_warning() {
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
     assert_eq!(stdout.trim_end(), "x", "the missing member renders empty; stderr: {stderr}");
     assert!(stderr.contains("Member 'nmae' is not declared by the known object type of 'server'"), "{stderr}");
-    assert!(stderr.contains("doc.md:6"), "the selector's line: {stderr}");
+    assert_eq!(stderr.matches("doc.md:6:13").count(), 1, "the selector's position: {stderr}");
 }
 
 fn assert_denied_without_a_document(fixture_name: &str, selector: &str) {
@@ -45,6 +45,7 @@ fn assert_denied_without_a_document(fixture_name: &str, selector: &str) {
     assert!(stderr.contains("blocking diagnostics"), "{stderr}");
     assert!(stderr.contains(CODE), "the code is reported: {stderr}");
     assert!(stderr.contains("Member 'nmae'"), "the message is unchanged: {stderr}");
+    assert_eq!(stderr.matches("doc.md:6:13").count(), 1, "the selector's position: {stderr}");
 }
 
 #[test]

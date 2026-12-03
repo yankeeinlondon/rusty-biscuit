@@ -1,0 +1,4 @@
+agent: claude
+sequence:
+  - name: run
+    prompt: "{{ seq.outputs[0] }}"

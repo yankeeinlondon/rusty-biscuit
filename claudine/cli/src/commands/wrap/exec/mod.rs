@@ -26,7 +26,7 @@ pub(crate) mod watchdog;
 pub(crate) mod wiring;
 
 pub(crate) use exit::{cleanup_mcp_injection, exit_code_from_status, resolve_first_response};
-pub(crate) use spawn::{run_child, run_child_capture, run_child_stream_semantic};
+pub(crate) use spawn::{SpawnObservation, run_child, run_child_capture, run_child_stream_semantic};
 
 /// Switch the wrapper process cwd to the child's cwd and sync `PWD`.
 ///

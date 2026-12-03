@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 mod captured;
 mod inherited;
+mod observation;
 mod semantic;
 
 #[cfg(windows)]

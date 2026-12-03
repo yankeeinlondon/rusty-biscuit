@@ -187,6 +187,30 @@ fn the_darkmatter_scopes_differ_in_their_file_read_default_on_hover() {
     assert!(register.contains("Host registration manifests to load"), "the setting's doc: {register}");
 }
 
+/// The control for the editor's compatibility hover: the configuration
+/// contract's `permissions` object hovers as an inline object, with its
+/// presence and default, as it did before every named object was stored.
+#[test]
+fn a_repository_permissions_object_hovers_inline_with_its_presence_and_default() {
+    let probe = Probe::new();
+    let text = "permissions: {}\n";
+    let body = probe.hover(REPOSITORY_DARKMATTER, text, 2);
+    assert!(body.starts_with("**`permissions`**\n\nType: **object**\n\nRequired\n\nDefault: _{"), "{body}");
+    assert!(body.contains("\"network\":\"deny\""), "{body}");
+}
+
+/// A Claudine setting whose named object the contract uses once hovers
+/// inline, as it did before every named object was stored.
+#[test]
+fn a_claudine_single_use_settings_object_hovers_inline() {
+    let probe = Probe::new();
+    let text = "messenger:\n    active_config: x\n";
+    assert_eq!(
+        probe.hover(USER_CLAUDINE, text, 2),
+        "**`messenger`**\n\nType: **object**\n\n\n\nNamed messaging routes and the active one."
+    );
+}
+
 #[test]
 fn a_claudine_setting_only_the_user_scope_declares_is_unknown_in_the_repository_file() {
     let probe = Probe::new();

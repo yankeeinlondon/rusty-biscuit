@@ -914,10 +914,13 @@ failure:
 cancelled:
   - stdout: "cancelled {{{{ err.variant }}}}"
   - shell: "echo cancelled > cancelled-cleanup"
-finalize: [{{ stdout: finalized }}]
+  - append_line: [events.log, {cancelled_read}]
+finalize:
+  - stdout: finalized
+  - append_line: [events.log, {finalize_read}]
 ---
 Prompt body.
-"#));
+"#, cancelled_read = agent_pid_read("cancelled"), finalize_read = agent_pid_read("finalize")));
     let mut command = fixture.command_std();
     command.args(["compose", "--goose", "--yolo", "--silent"]).arg(&prompt);
     if looping { command.args(["--max-iterations", "2"]); }
@@ -930,4 +933,61 @@ Prompt body.
     assert_eq!(stdout.lines().collect::<Vec<_>>(), ["cancelled provider.interrupted", "finalized"], "{}", exit.stderr);
     assert_eq!(std::fs::read_to_string(fixture.cwd().join("cancelled-cleanup")).unwrap().trim(), "cancelled");
     assert!(!fixture.cwd().join("provider-launched").exists());
+    // Cancelled before any spawn: neither cleanup event has a child to read.
+    assert_eq!(
+        read_lines(&fixture.cwd().join("events.log")),
+        ["cancelled agent= none=true", "finalize agent= none=true"],
+        "{}",
+        exit.stderr
+    );
+}
+
+/// A lifecycle line recording what an event read of the attempt's child;
+/// `null` renders as empty text.
+#[cfg(unix)]
+fn agent_pid_read(event: &str) -> String {
+    format!("\"{event} agent={{{{ current.agent_pid }}}} none={{{{ current.agent_pid == null }}}}\"")
+}
+
+/// Ctrl+C after the provider started: `cancelled` and `finalize` read the
+/// child the attempt spawned, as the compiled fake provider recorded its own
+/// ID before the press. The fake's launch marker, written after its ID, is
+/// the barrier the press waits on.
+#[cfg(all(unix, feature = "test-fixtures"))]
+#[test]
+fn compose_cancelled_after_launch_reads_the_child_in_cancelled_and_finalize() {
+    let fixture = CliProcessFixture::named("cancelled-after-launch");
+    std::fs::copy(
+        biscuit_test_harness::bin_exe!("claudine-fake-goose"),
+        fixture.bin_dir().join("goose"),
+    )
+    .expect("the fake provider is built with `test-fixtures`");
+    let fake_dir = fixture.cwd().join("fake");
+    let prompt = fixture.cwd().join("prompt.md");
+    write(
+        &prompt,
+        &format!(
+            "---\ncancelled:\n  - append_line: [events.log, {}]\nfinalize:\n  - append_line: [events.log, {}]\n---\nSay hello.\n",
+            agent_pid_read("cancelled"),
+            agent_pid_read("finalize"),
+        ),
+    );
+    let mut command = fixture.command_std();
+    command
+        .env("FAKE_DIR", &fake_dir)
+        .env("FAKE_PLAN", "hang")
+        .args(["compose", "--goose", "--silent"])
+        .arg(&prompt);
+    let mut run = SignalledRun::spawn(command, fixture.workspace_path());
+    run.wait_for_path(&fake_dir.join("launch-1.txt"), READY_TIMEOUT);
+    let agent = std::fs::read_to_string(fake_dir.join("pid-1.txt")).expect("the provider recorded its ID");
+    run.interrupt();
+    let exit = run.wait_for_exit(EXIT_TIMEOUT);
+    assert_eq!(exit.status.code(), Some(130), "{}", exit.stderr);
+    assert_eq!(
+        read_lines(&fixture.cwd().join("events.log")),
+        [format!("cancelled agent={agent} none=false"), format!("finalize agent={agent} none=false")],
+        "{}",
+        exit.stderr
+    );
 }

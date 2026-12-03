@@ -10,7 +10,12 @@ expression: envelope
       "code": "composition.model_required",
       "severity": "error",
       "message": "OpenCode needs a model in a non-interactive run, and none was found",
-      "source": null,
+      "source": {
+        "file": "/work/doc.md",
+        "line": 2,
+        "column": 1,
+        "inserted": false
+      },
       "expected_type": null,
       "actual_type": null,
       "span": null,
@@ -22,5 +27,13 @@ expression: envelope
     "errors": 1,
     "warnings": 0,
     "info": 0
-  }
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "open_code",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
 }

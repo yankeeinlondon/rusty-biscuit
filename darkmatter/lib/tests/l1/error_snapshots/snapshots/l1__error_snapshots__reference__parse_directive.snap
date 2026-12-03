@@ -15,4 +15,5 @@ expression: out
 ┃ Gutter: Column 27 is near the error in: ::file ./broken.md when=
 ┃ 
 ┃ Error: unexpected end
-┃ Check syntax: ::file path="..."
+┃ 
+┃ Check the directive syntax, such as ::file path="...".

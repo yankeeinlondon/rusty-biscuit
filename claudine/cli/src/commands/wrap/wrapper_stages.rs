@@ -474,12 +474,13 @@ fn passthrough_launch_intent(
     // recorded — see [`launch_plan::LaunchPlanInputs::recorded_only`].
     harness_base_args: &[String],
     codex_last_message: Option<PathBuf>,
-    overlay: Option<claudine::provider_overlay::OverlayPlan>,
+    env_plan: &env::EnvPlan,
     // The passthrough's one document environment, captured at launch.
     environment: claudine::invocation_context::DocumentEnvironment,
 ) -> harness_orch::LaunchRebuildIntent {
     harness_orch::LaunchRebuildIntent {
-        explicit_provider: Some(provider),
+        fixed_provider: Some(provider),
+        invocation: None,
         fallback_provider: provider,
         fallback_binary: binary_path.to_path_buf(),
         installed_snapshot: None,
@@ -491,8 +492,7 @@ fn passthrough_launch_intent(
         // rebuilt fallback would republish — though the empty dispatch context
         // below means the passthrough publishes no selection metadata at all.
         fallback_provider_reason: claudine::composition::ProviderResolutionReason::ExplicitFlag,
-        // The passthrough's only model source is `--model`, which every rebuild
-        // receives as `cli_model`; there is no planned model to fall back to.
+        // The recorded launch already carries the model the child received.
         fallback_model: None,
         dispatch_context: std::collections::HashMap::new(),
         launch_plan_inputs: crate::commands::wrap::launch_plan::LaunchPlanInputs::recorded_only(
@@ -501,13 +501,15 @@ fn passthrough_launch_intent(
                 non_interactive: effective_non_interactive,
                 yolo_requested: args.yolo,
                 is_inline: false,
-                model: args.model.clone(),
+                model: env_plan.env.get(std::ffi::OsStr::new("MODEL"))
+                    .and_then(|model| model.to_str()).filter(|model| !model.is_empty()).map(str::to_owned),
+                configured_model_source: None,
                 mcp_body_tags: Vec::new(),
                 writable_document: None,
             },
             harness_base_args.to_vec(),
             codex_last_message,
-            overlay,
+            env_plan.overlay.clone(),
         ),
         environment,
     }
@@ -577,6 +579,7 @@ pub(crate) fn run_execution_stage(
             document_epoch: initial_materialized.document_epoch.clone(),
             stabilized_source: None,
             pass_preparation: None,
+            attempt_pid: initial_materialized.attempt_pid.clone(),
         };
 
         let mut harness_base_args = child_args.to_vec();
@@ -624,7 +627,7 @@ pub(crate) fn run_execution_stage(
                     args,
                     &harness_base_args,
                     structured_codex_output.map(|output| output.last_message_path.clone()),
-                    env_plan.overlay.clone(),
+                    env_plan,
                     invocation.document_environment().clone(),
                 ),
                 &env_plan.env,
@@ -734,7 +737,7 @@ pub(crate) fn run_execution_stage(
             env_context,
             &env_plan.env,
         );
-        let mut _spawned = false;
+        let mut observation = exec::SpawnObservation::default();
         let result = exec::run_child(
             binary_path,
             child_args,
@@ -747,7 +750,7 @@ pub(crate) fn run_execution_stage(
                 stderr_noise_prefixes: stderr_noise,
                 stdin_seed,
             },
-            &mut _spawned,
+            &mut observation,
         )?;
         if let Some(collector) = perf_collector.as_mut() {
             collector.set_agent_perf(result.telemetry.into_agent_perf(None));

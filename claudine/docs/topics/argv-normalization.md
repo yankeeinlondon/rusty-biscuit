@@ -132,6 +132,14 @@ The normalizer does **not** fuzzy-match these flags. `--claud` is left
 untouched so clap surfaces an unknown-argument error, which is the
 desired outcome.
 
+After clap and setter parsing, `compose` and `inline-compose` write
+`--provider` and `--model` to the Markdown caller inputs. `sequence`
+uses those inputs for Markdown and updates root `default-values` for
+data files. For example, `sequence jobs.yaml --claude` supplies a
+fallback, while `sequence jobs.yaml agent=claude` defines an inherited
+value. A flag and a setter for the same key produce
+`usage.invalid_argument`, including setters supplied with `--set`.
+
 ### Rule 2 — fuzzy `--provider <value>` canonicalization
 
 Both the space form (`--provider cl`) and the equals form

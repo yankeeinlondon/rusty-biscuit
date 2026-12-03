@@ -574,7 +574,7 @@ impl LifecycleHost for StackExecutionContext<'_> {
                 &fallback
             }
         };
-        state.set_batch(engine, updates, &prior_base).map_err(Into::into)
+        state.set_batch_from(engine, updates, &prior_base, self.source_path).map_err(Into::into)
     }
 
     fn in_loop(&self) -> bool {

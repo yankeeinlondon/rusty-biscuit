@@ -1,6 +1,6 @@
 ---
 name: use-dmls
-description: "How to USE DMLS, the Darkmatter Language Server, in an editor — installing the `dmls` binary and wiring it into VS Code, Zed, Neovim, or Helix; what it provides (Markdown links/anchors/backlinks, wiki links, schema-aware frontmatter completion/hover/diagnostics, Darkmatter DSL intelligence for `{{{ }}}`/`::file`/`::block`/`::map`, rename, code actions, formatting, semantic tokens); configuring it with `.dmls.toml` (`[workspace]`, `[wiki]`, `[schema]`, `[expressions]`, `[formatting.markdown]`, `[semantic_tokens]`, `DMLS_CACHE_DIR`); and writing the schema files it reads — `$schema`, `kind: schema` type libraries, `kind: schema-trigger` files, `kind: yaml-schema` definitions, `kind: namespace-schema`, `kind: expression-schema` and `kind: mutation-schema` callable catalogs, schema roots, and `SCHEMAS_DIR`. Use when someone sets up, configures, troubleshoots, or authors schemas for DMLS. For changing DMLS's own source code, load the repo's `darkmatter` skill instead."
+description: "How to USE DMLS, the Darkmatter Language Server, in an editor — installing the `dmls` binary and wiring it into VS Code, Zed, Neovim, or Helix; what it provides (Markdown links/anchors/backlinks, wiki links, schema-aware frontmatter completion/hover/diagnostics, Darkmatter DSL intelligence for `{{{ }}}`/`::file`/`::block`/`::map`, rename, code actions, formatting, semantic tokens); configuring it with `.dmls.toml` (`[workspace]`, `[wiki]`, `[schema]`, `[expressions]`, `[formatting.markdown]`, `[semantic_tokens]`, `DMLS_CACHE_DIR`); and writing the schema files it reads — `$schema`, `kind: schema` type libraries, `kind: schema-trigger` files, `kind: yaml-schema` definitions, `kind: list` list documents and their `dm.list.*` diagnostics, `kind: namespace-schema`, `kind: expression-schema` and `kind: mutation-schema` callable catalogs, schema roots, and `SCHEMAS_DIR`. Use when someone sets up, configures, troubleshoots, or authors schemas for DMLS. For changing DMLS's own source code, load the repo's `darkmatter` skill instead."
 ---
 
 # Using DMLS
@@ -22,6 +22,7 @@ load the repo's `darkmatter` skill.
 | Know what it does in the editor | [features.md](features.md) |
 | Change its behavior (`.dmls.toml`, editor settings) | [configuration.md](configuration.md) |
 | Validate frontmatter or YAML files with schemas and schema triggers | [schemas.md](schemas.md) |
+| Check a `kind: list` file, or type a `load_data` read of one | [schemas.md](schemas.md#list-documents-kind-list), [features.md](features.md) |
 
 ## Five facts that answer most questions
 

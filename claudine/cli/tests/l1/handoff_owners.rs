@@ -309,7 +309,7 @@ fn compose_success_proxy_adopts_the_target() {
 /// records how many `outputs` entries the first step published.
 fn sequence_doc(_fail_fast: bool, task_extras: &str) -> String {
     format!(
-        "---\nsequence:\n    - name: first\n      prompt: \"./step.md\"\n{task_extras}    - name: second\n      side_effect: {{ append_line: [\"events.log\", \"second step outputs={{{{ length(seq.outputs) }}}}\"] }}\n---\n"
+        "kind: sequence\nsequence:\n    - name: first\n      prompt: \"./step.md\"\n{task_extras}    - name: second\n      side_effect: {{ append_line: [\"events.log\", \"second step outputs={{{{ length(seq.outputs) }}}}\"] }}\n"
     )
 }
 
@@ -336,7 +336,7 @@ fn task_stacks_row(name: &str, stacks: &str, source_trail: &[&str]) {
     let fixture = fixture(name);
     write_target(&fixture);
     write_doc(&fixture, "step.md", &format!("---\n{stacks}---\nstep body\n"));
-    let doc = write_doc(&fixture, "sequence.md", &sequence_doc(true, ""));
+    let doc = write_doc(&fixture, "sequence.yaml", &sequence_doc(true, ""));
 
     let run = run_sequence(&fixture, &doc);
 
@@ -413,7 +413,7 @@ fn sequence_task_output_commits_once_across_a_handoff() {
     );
     let doc = write_doc(
         &fixture,
-        "sequence.md",
+        "sequence.yaml",
         &sequence_doc(
             true,
             "",
@@ -448,7 +448,7 @@ fn failing_target_row(name: &str, fail_fast: bool) {
     );
     let doc = write_doc(
         &fixture,
-        "sequence.md",
+        "sequence.yaml",
         &sequence_doc(
             fail_fast,
             "",
@@ -499,8 +499,8 @@ fn parallel_siblings_adopt_the_same_target_independently() {
     );
     let doc = write_doc(
         &fixture,
-        "sequence.md",
-        "---\nsequence:\n    - name: both\n      group:\n          name: pair\n          tasks:\n              - name: left\n                prompt: \"./left.md\"\n              - name: right\n                prompt: \"./right.md\"\n    - name: after\n      side_effect: { append_line: [\"events.log\", \"after outputs={{ length(seq.outputs) }} slots={{ length(last(seq.outputs)) }}\"] }\n---\n",
+        "sequence.yaml",
+        "kind: sequence\nsequence:\n    - name: both\n      group:\n          name: pair\n          tasks:\n              - name: left\n                prompt: \"./left.md\"\n              - name: right\n                prompt: \"./right.md\"\n    - name: after\n      side_effect: { append_line: [\"events.log\", \"after outputs={{ length(seq.outputs) }} slots={{ length(last(seq.outputs)) }}\"] }\n",
     );
 
     let run = run_sequence(&fixture, &doc);
@@ -541,7 +541,7 @@ fn sequence_task_target_keeps_the_tasks_operation_and_environment() {
     );
     let doc = write_doc(
         &fixture,
-        "sequence.md",
+        "sequence.yaml",
         &sequence_doc(false, "      operation: review\n"),
     );
 
@@ -582,8 +582,8 @@ fn bounded_group_members_adopt_the_same_target_independently() {
     }
     let doc = write_doc(
         &fixture,
-        "sequence.md",
-        "---\nsequence:\n    - name: both\n      group:\n          name: pair\n          max_parallel: 1\n          tasks:\n              - name: left\n                prompt: \"./left.md\"\n              - name: right\n                prompt: \"./right.md\"\n    - name: after\n      side_effect: { append_line: [\"events.log\", \"after outputs={{ length(seq.outputs) }}\"] }\n---\n",
+        "sequence.yaml",
+        "kind: sequence\nsequence:\n    - name: both\n      group:\n          name: pair\n          max_parallel: 1\n          tasks:\n              - name: left\n                prompt: \"./left.md\"\n              - name: right\n                prompt: \"./right.md\"\n    - name: after\n      side_effect: { append_line: [\"events.log\", \"after outputs={{ length(seq.outputs) }}\"] }\n",
     );
 
     let run = run_sequence(&fixture, &doc);
@@ -619,7 +619,7 @@ fn a_cycle_within_one_tasks_chain_is_refused() {
         "step.md",
         &format!("---\n{}---\nstep body\n", trail_then_proxy("start", "step start")),
     );
-    let doc = write_doc(&fixture, "sequence.md", &sequence_doc(true, ""));
+    let doc = write_doc(&fixture, "sequence.yaml", &sequence_doc(true, ""));
 
     let run = run_sequence(&fixture, &doc);
 
@@ -628,16 +628,16 @@ fn a_cycle_within_one_tasks_chain_is_refused() {
     assert_eq!(run.code, Some(1), "{}", run.output);
 }
 
-/// A step that runs the sequence document's own body keeps its scope across a
-/// handoff too: the target's output is the one entry the step publishes.
+/// A root sequence's start handoff transfers control before either task.
 #[test]
-fn sequence_start_proxy_replaces_the_container_before_any_body_step() {
+fn sequence_start_proxy_replaces_the_container_before_any_step() {
     let fixture = fixture("handoff-body-step");
     write_target(&fixture);
+    write_doc(&fixture, "body.md", "Body {{ seq }}.\n");
     let doc = write_doc(
         &fixture,
-        "sequence.md",
-        "---\nsequence:\n    - name: first\n    - name: second\n      side_effect: { append_line: [\"events.log\", \"unexpected second step\"] }\nstart:\n    - append_line: [\"events.log\", \"container start\"]\n    - proxy: ./target.md\nfinalize:\n    - append_line: [\"events.log\", \"unexpected source finalize\"]\n---\nBody {{ seq }}.\n",
+        "sequence.yaml",
+        "kind: sequence\nsequence:\n    - name: first\n      prompt: ./body.md\n    - name: second\n      side_effect: { append_line: [\"events.log\", \"unexpected second step\"] }\nstart:\n    - append_line: [\"events.log\", \"container start\"]\n    - proxy: ./target.md\nfinalize:\n    - append_line: [\"events.log\", \"unexpected source finalize\"]\n",
     );
 
     let run = run_sequence(&fixture, &doc);
@@ -776,7 +776,7 @@ fn sequence_task_an_adopted_target_that_fails_remains_recorded() {
         "step.md",
         &format!("---\n{}---\nstep body\n", trail_then_proxy("start", "step start")),
     );
-    let doc = write_doc(&fixture, "sequence.md", &sequence_doc(true, ""));
+    let doc = write_doc(&fixture, "sequence.yaml", &sequence_doc(true, ""));
 
     let run = run_sequence(&fixture, &doc);
 
@@ -796,7 +796,7 @@ fn sequence_task_output_commits_once_across_a_terminal_handoff() {
     );
     let doc = write_doc(
         &fixture,
-        "sequence.md",
+        "sequence.yaml",
         &sequence_doc(
             true,
             "",

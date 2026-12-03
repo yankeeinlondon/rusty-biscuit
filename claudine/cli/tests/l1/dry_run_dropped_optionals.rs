@@ -3,7 +3,7 @@
 //! property whose value fails its schema, with a warning, and run without it;
 //! a sequence's prompt task (and a nested body step) is composed by the
 //! task's pre-launch barrier, which refuses it. So the dry run's row is a
-//! `composition.optional_dropped` warning (exit 2, as for every warning) on
+//! `composition.optional_dropped` warning (exit 1 when there are no errors) on
 //! the first routes and the schema's own error on the others, and a required
 //! property's invalid or missing value is an error everywhere.
 //!
@@ -22,7 +22,7 @@ const DROPPED: &str = "composition.optional_dropped";
 
 /// What the dry run concludes.
 enum Dry {
-    /// Exit 2 with no error and a `composition.optional_dropped` warning
+    /// Exit 1 with no error and a `composition.optional_dropped` warning
     /// naming each property.
     Dropped(&'static [&'static str]),
     /// Exit 2 with an error row of this code, and a
@@ -61,7 +61,7 @@ fn single(name: &'static str, text: &str) -> Vec<(&'static str, String)> {
 /// A sequence whose one task runs `doc.md` as `task` (its executable line).
 fn prompt_task(task: &str, doc: &'static str, text: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", format!("---\nagent: goose\nsequence:\n  - name: reader\n    {task}\n---\n")),
+        ("seq.yaml", format!("kind: sequence\nagent: goose\nsequence:\n  - name: reader\n    {task}\n")),
         (doc, text.to_string()),
     ]
 }
@@ -70,37 +70,36 @@ fn prompt_task(task: &str, doc: &'static str, text: &str) -> Vec<(&'static str, 
 fn root_optional() -> Vec<(&'static str, String)> {
     vec![
         (
-            "seq.md",
-            "---\nagent: goose\ntopic: missing\n$schema:\n  topic: enum(a)\nsequence:\n  - name: reader\n    prompt: ok.md\n---\n"
+            "seq.yaml",
+            "kind: sequence\nagent: goose\ntopic: missing\n$schema:\n  topic: enum(a)\nsequence:\n  - name: reader\n    prompt: ok.md\n"
                 .to_string(),
         ),
         ("ok.md", "---\nagent: goose\n---\n\nRead.\n".to_string()),
     ]
 }
 
-/// The root's body composed by a step of an inline nested sequence.
-fn nested_body() -> Vec<(&'static str, String)> {
-    single(
-        "seq.md",
-        "---\nagent: goose\ntopic: missing\n$schema:\n  topic: enum(a)\nsequence:\n  - name: inner\n    sequence:\n      - name: body\n---\n\nRead {{ topic }}.\n",
-    )
+/// A nested prompt task declares the invalid optional its caller also drops.
+fn nested_prompt() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "seq.yaml",
+            "kind: sequence\nagent: goose\ntopic: missing\n$schema:\n  topic: enum(a)\nsequence:\n  - name: inner\n    sequence:\n      - name: body\n        prompt: ./body.md\n".to_string(),
+        ),
+        ("body.md", OPTIONAL.to_string()),
+    ]
 }
 
 /// A referenced sequence document's own body step.
 fn referenced_body() -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", "---\nagent: goose\nsequence:\n  - name: outer\n    sequence: child.md\n---\n".to_string()),
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: outer\n    sequence: child.md\n".to_string()),
         ("child.md", SEQUENCE_BODY.to_string()),
     ]
 }
 
 fn staged(name: &str, files: &[(&str, String)]) -> CliProcessFixture {
     let fixture = CliProcessFixture::named(name);
-    fs::copy(
-        biscuit_test_harness::bin_exe!("claudine-fake-goose"),
-        fixture.bin_dir().join(format!("goose{}", std::env::consts::EXE_SUFFIX)),
-    )
-    .expect("the fake provider is built with `test-fixtures`");
+    fixture.install_fake_provider("goose");
     for (path, text) in files {
         fs::write(fixture.cwd().join(path), text).unwrap();
     }
@@ -142,7 +141,7 @@ fn assert_dry(code: Option<i32>, envelope: &Value, expected: &Dry) {
     let rows = rows(envelope);
     let errors: Vec<&str> = rows.iter().filter(|row| row.1 == "error").map(|row| row.0.as_str()).collect();
     let dropped: Vec<&(String, String, String)> = rows.iter().filter(|row| row.0 == DROPPED).collect();
-    assert_eq!(code, Some(2), "{rows:#?}");
+    assert_eq!(code, Some(if matches!(expected, Dry::Dropped(_)) { 1 } else { 2 }), "{rows:#?}");
     assert!(dropped.iter().all(|row| row.1 == "warning"), "{rows:#?}");
     let (expected_dropped, refused) = match expected {
         Dry::Dropped(properties) => (*properties, None),
@@ -187,7 +186,8 @@ macro_rules! dropped_optionals {
     )*};
 }
 
-const SEQUENCE: [&str; 2] = ["sequence", "seq.md"];
+const MARKDOWN_SEQUENCE: [&str; 2] = ["sequence", "seq.md"];
+const SEQUENCE: [&str; 2] = ["sequence", "seq.yaml"];
 
 dropped_optionals! {
     compose_drops_an_invalid_optional_literal: single("doc.md", OPTIONAL), ["compose", "doc.md"],
@@ -212,19 +212,19 @@ dropped_optionals! {
     inline_compose_refuses_the_required_value_beside_an_optional: single("inline.md", BESIDE_INLINE), ["inline-compose", "inline.md"],
         Dry::RefusedBeside("dm.schema.type_mismatch", &["topic"]), real: 1, launched: 0;
     // The root's own verdict refuses before its body step composes.
-    a_root_body_step_refuses_the_required_value_beside_an_optional: single("seq.md", BESIDE_SEQUENCE_BODY), SEQUENCE,
+    a_root_body_step_refuses_the_required_value_beside_an_optional: single("seq.md", BESIDE_SEQUENCE_BODY), MARKDOWN_SEQUENCE,
         Dry::RefusedBeside("composition.schema_validation", &["topic"]), real: 1, launched: 0;
-    a_root_body_step_drops_the_roots_invalid_optional: single("seq.md", SEQUENCE_BODY), SEQUENCE,
+    a_root_body_step_drops_the_roots_invalid_optional: single("seq.md", SEQUENCE_BODY), MARKDOWN_SEQUENCE,
         Dry::Dropped(&["topic"]), real: 0, launched: 1;
     a_sequence_root_drops_its_own_invalid_optional: root_optional(), SEQUENCE,
         Dry::Dropped(&["topic"]), real: 0, launched: 1;
     a_prompt_task_refuses_its_documents_invalid_optional: prompt_task("prompt: doc.md", "doc.md", OPTIONAL), SEQUENCE,
         Dry::Refused("dm.schema.constraint", &[]), real: 1, launched: 0;
-    an_inline_prompt_task_refuses_its_documents_invalid_optional: prompt_task("prompt: inline.md\n    inline-compose: true", "inline.md", INLINE), SEQUENCE,
+    an_inline_prompt_task_refuses_its_documents_invalid_optional: prompt_task("prompt: inline.md", "inline.md", INLINE), SEQUENCE,
         Dry::Refused("dm.schema.constraint", &[]), real: 1, launched: 0;
-    // The root drops it at the start, as the real run warns; the nested
-    // step's barrier then rereads the file and refuses it.
-    a_nested_body_step_refuses_the_roots_invalid_optional: nested_body(), SEQUENCE,
+    // The root drops its optional at the start. The nested prompt task's
+    // barrier refuses the same invalid value in its own document.
+    a_nested_prompt_task_refuses_its_documents_invalid_optional: nested_prompt(), SEQUENCE,
         Dry::Refused("dm.schema.constraint", &["topic"]), real: 1, launched: 0;
     a_referenced_documents_body_step_refuses_its_invalid_optional: referenced_body(), SEQUENCE,
         Dry::Refused("dm.schema.constraint", &[]), real: 1, launched: 0;

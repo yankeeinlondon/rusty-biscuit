@@ -72,6 +72,7 @@ impl From<LifecycleError> for CompositionError {
                 path,
                 removed,
                 replacement,
+                site: None,
             },
             LifecycleError::LifecycleStackInvalidShape {
                 source_path,

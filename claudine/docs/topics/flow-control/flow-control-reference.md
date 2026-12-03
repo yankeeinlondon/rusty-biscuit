@@ -55,7 +55,7 @@ Both directives replace only the **provider attempt**. The active document stays
 - A `retry` that carries its own `with:` layers it over that fresh read, for that one attempt only (see [Retry overlays](#retry-overlays)). A `resume` never carries one.
 - The document's environment is kept: `env.*`, env-expanded file references, and shell commands read the map the document captured when it started, not a new one.
 - `initialize` does **not** fire again. It fires once per active document, not once per attempt.
-- Launch settings are recomputed from the freshly read document. A `model:` edited between attempts takes effect on the next attempt.
+- Launch settings are recomputed from the freshly read document. A `model:` edited between attempts takes effect on the next attempt. An `agent:` naming only unknown providers refuses the attempt before it launches; a document with no `agent:` keeps the planned provider.
 
 ### When `resume` refuses
 
@@ -276,7 +276,7 @@ These guarantees hold regardless:
 | Rule | Detail |
 |------|--------|
 | Return | Exit `0` returns, including a target whose `initialize` skipped or whose own root loop ended by `break` with code `0`. Any other status fails the call. |
-| Failure | An action failure of the caller's current event, `LifecyclePrepFailed` ("`prep` of `<target>` failed: <cause>"). It takes the event's ordinary error route; `no_error: true` on the `prep` tolerates it. In `failure` or `finalize` the event is not re-entered and the original error stays primary. |
+| Failure | An action failure of the caller's current event, `LifecyclePrepFailed` ("`prep` of `<target>` failed: <cause>"). It takes the event's ordinary error route; `no_error: true` on the `prep` tolerates it. `err.code` and `err.detail` are the target failure's own when it has a code (`composition.model_required`, …), else `composition.failed`. In `failure` or `finalize` the event is not re-entered and the original error stays primary. |
 | Cycles | Calls and `proxy` handoffs share one cycle domain and the 16-hop limit (`MAX_PROXY_HOPS`) over the active chain: `LifecyclePrepCycle` ("would re-enter an active call or exceed the hop limit"). A returned call is released, so calling the same helper again is legal. Concurrent legs keep separate chains. |
 | Output | Reported under the target. Nothing is appended to the caller's `seq.outputs`, and the target's frontmatter, loop frames, and `set` writes never merge back. |
 | Resolution | Relative to the document that authored the directive, by the [`proxy` rules](#how-a-proxy-target-is-found). |

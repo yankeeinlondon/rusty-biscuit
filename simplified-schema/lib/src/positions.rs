@@ -53,7 +53,14 @@ enum MapState {
 /// them.
 struct DeferredSource {
     text: Arc<str>,
+    projection: Option<SourceProjection>,
     built: OnceLock<PositionSource>,
+}
+
+struct SourceProjection {
+    yaml: Range<usize>,
+    orders: Arc<MappingOrders>,
+    fallback_line: Option<u32>,
 }
 
 impl Default for PositionMap {
@@ -146,14 +153,37 @@ impl PositionMap {
     /// eager map's: offsets into `text` exactly as given, with no line-ending
     /// or byte-order-mark normalization.
     pub fn deferred(text: Arc<str>) -> Self {
-        Self { state: MapState::Deferred(Arc::new(DeferredSource { text, built: OnceLock::new() })) }
+        Self { state: MapState::Deferred(Arc::new(DeferredSource { text, projection: None, built: OnceLock::new() })) }
+    }
+
+    /// Defers [`Self::project`] using an already parsed document's authored
+    /// mapping order. If projection fails, `fallback_line` optionally locates
+    /// top-level keys, with the first line of the YAML slice numbered as
+    /// given. The source text starts at line 1.
+    pub fn deferred_projection(
+        text: Arc<str>, yaml: Range<usize>, orders: Arc<MappingOrders>, fallback_line: Option<u32>,
+    ) -> Self {
+        let projection = Some(SourceProjection { yaml, orders, fallback_line });
+        Self { state: MapState::Deferred(Arc::new(DeferredSource {
+            text, projection, built: OnceLock::new(),
+        })) }
     }
 
     /// The coordinates, building a deferred map's on first use.
     fn source(&self) -> &PositionSource {
         match &self.state {
             MapState::Built(source) => source,
-            MapState::Deferred(deferred) => deferred.built.get_or_init(|| build_source(&deferred.text)),
+            MapState::Deferred(deferred) => deferred.built.get_or_init(|| {
+                let Some(projection) = &deferred.projection else {
+                    return build_source(&deferred.text);
+                };
+                crate::note_work!(PositionMapConstruction);
+                project_source(&deferred.text, projection.yaml.clone(), 1, &projection.orders)
+                    .unwrap_or_else(|| {
+                        projection.fallback_line.zip(deferred.text.get(projection.yaml.clone()))
+                            .map_or(PositionSource::Empty, |(line, yaml)| top_level_source(yaml, line))
+                    })
+            }),
         }
     }
 
@@ -233,6 +263,15 @@ impl PositionMap {
 }
 
 impl PositionMap {
+    /// Locates the problems only when the complete authored structure was
+    /// projected. An unverified top-level fallback cannot locate selected
+    /// data rows.
+    pub fn locate_projected(&self, problems: &mut [ValidationProblem]) {
+        if !problems.is_empty() && matches!(self.source(), PositionSource::Located { .. }) {
+            self.locate_all(problems);
+        }
+    }
+
     /// The authored byte range of the token `problem` is reported at (the
     /// node at its instance path, or the offending key of an unknown-key
     /// problem), as offsets into the text the map was built from. For an
@@ -242,7 +281,16 @@ impl PositionMap {
         let PositionSource::Located { root, .. } = self.source() else {
             return None;
         };
-        locate_range_in(root, problem.instance_path.segments(), problem_target(problem))
+        locate_range_in(root, problem.instance_path.segments(), problem_target(problem), false)
+    }
+
+    /// Byte offset of an explicitly authored value, or of `key` within the
+    /// mapping at `segments`. Missing and alias-expanded descendants have no
+    /// token of their own.
+    pub fn exact_offset(&self, segments: &[String], key: Option<&str>) -> Option<usize> {
+        let PositionSource::Located { root, .. } = self.source() else { return None };
+        let target = key.map_or(PositionTarget::Value, PositionTarget::Key);
+        locate_range_in(root, segments, target, true).map(|span| span.start)
     }
 
     /// Locates every problem of a settled report; does nothing when
@@ -268,18 +316,18 @@ fn problem_target(problem: &ValidationProblem) -> PositionTarget<'_> {
 
 /// The authored start selected for `target` at `segments` below `root`.
 fn locate_in(root: &SchemaValueNode, segments: &[String], target: PositionTarget<'_>) -> Option<usize> {
-    locate_range_in(root, segments, target).map(|range| range.start)
+    locate_range_in(root, segments, target, false).map(|range| range.start)
 }
 
 /// The authored byte range selected for `target` at `segments` below `root`:
 /// the node's whole span, or the key's for [`PositionTarget::Key`]. A path
 /// that leaves the authored tree yields the deepest authored non-root node.
-fn locate_range_in(root: &SchemaValueNode, segments: &[String], target: PositionTarget<'_>) -> Option<Range<usize>> {
+fn locate_range_in(root: &SchemaValueNode, segments: &[String], target: PositionTarget<'_>, exact: bool) -> Option<Range<usize>> {
     let mut node = root;
     let mut deepest_non_root = None;
     for segment in segments {
         let child = match &node.kind {
-            SchemaValueKind::Scalar => return Some(node.span.clone()),
+            SchemaValueKind::Scalar => return (!exact).then(|| node.span.clone()),
             SchemaValueKind::Mapping(entries) => entries
                 .iter()
                 .find(|entry| {
@@ -294,7 +342,7 @@ fn locate_range_in(root: &SchemaValueNode, segments: &[String], target: Position
         match child {
             Some(child) => {
                 node = child;
-                deepest_non_root = Some(child.span.clone());
+                if !exact { deepest_non_root = Some(child.span.clone()); }
             }
             None => return deepest_non_root,
         }
@@ -308,7 +356,7 @@ fn locate_range_in(root: &SchemaValueNode, segments: &[String], target: Position
             })
             .map(|entry| entry.key_span.clone())
             .or(deepest_non_root),
-        (PositionTarget::Key(_), SchemaValueKind::Scalar) => Some(node.span.clone()),
+        (PositionTarget::Key(_), SchemaValueKind::Scalar) => (!exact).then(|| node.span.clone()),
         (PositionTarget::Key(_), SchemaValueKind::Sequence(_)) => deepest_non_root,
         (PositionTarget::Value | PositionTarget::Mapping, _) => Some(node.span.clone()),
     }
@@ -409,7 +457,7 @@ fn build_source(yaml: &str) -> PositionSource {
 
 /// The projection [`PositionMap::project`] makes.
 fn project_source(text: &str, yaml: Range<usize>, base_line: u32, orders: &MappingOrders) -> Option<PositionSource> {
-    let mut root = locate_frontmatter_value(&text[yaml.clone()], yaml.start)?;
+    let mut root = locate_frontmatter_value(text.get(yaml.clone())?, yaml.start)?;
     let mut mappings = 0;
     let mut pointer = String::new();
     let mut aliases = HashSet::new();
@@ -496,6 +544,18 @@ mod tests {
         assert_eq!(offset, 52);
         assert_eq!(&document[offset..offset + 3], "sya");
         assert_eq!(lines.position(offset), (5, 9));
+    }
+
+    #[test]
+    fn exact_lookup_requires_an_authored_token() {
+        let yaml = "original: &value {prompt: wrong}\ncopy: *value\n";
+        let map = build_position_map(yaml);
+        assert_eq!(map.exact_offset(&segments("/original"), Some("prompt")), yaml.find("prompt"));
+        assert_eq!(map.exact_offset(&segments("/original/prompt"), None), yaml.find("wrong"));
+        assert_eq!(map.exact_offset(&segments("/copy"), None), yaml.find("*value"));
+        assert_eq!(map.exact_offset(&segments("/copy/prompt"), None), None);
+        assert_eq!(map.exact_offset(&segments("/original"), Some("absent")), None);
+        assert_eq!(map.exact_offset(&segments("/original/prompt/absent"), None), None);
     }
 
     #[test]
@@ -603,7 +663,7 @@ mod tests {
         let PositionSource::Located { root, .. } = map.source() else {
             panic!("{yaml:?} must be located");
         };
-        &yaml[locate_range_in(root, &segments(pointer), PositionTarget::Value).expect("located")]
+        &yaml[locate_range_in(root, &segments(pointer), PositionTarget::Value, false).expect("located")]
     }
 
     #[test]
@@ -672,7 +732,7 @@ mod tests {
         let PositionSource::Located { root, .. } = map.source() else {
             panic!("a list root must be located");
         };
-        let range = locate_range_in(root, &segments("/0"), PositionTarget::Value).unwrap();
+        let range = locate_range_in(root, &segments("/0"), PositionTarget::Value, false).unwrap();
         assert_eq!(range.start, 2);
         assert!(yaml[range].starts_with("macOS"));
         assert_eq!(at(&map, "/1", PositionTarget::Value), Some((2, 3)));
@@ -694,6 +754,17 @@ mod tests {
             let map = PositionMap::project(yaml, 0..yaml.len(), 1, &orders).expect("projects");
             assert_eq!(range_text(&map, yaml, pointer), token, "{yaml:?}");
             assert_eq!(at(&map, pointer, PositionTarget::Value), Some((yaml.lines().count() as u32, 3)));
+        }
+    }
+
+    #[test]
+    fn projected_positions_refuse_offsets_outside_the_document_or_inside_a_character() {
+        let text: Arc<str> = Arc::from("café: 1");
+        let value = serde_yaml_ng::from_str(&text).unwrap();
+        let orders = Arc::new(MappingOrders::collect(&value));
+        for range in [0..99, 4..text.len()] {
+            assert!(PositionMap::project(&text, range.clone(), 1, &orders).is_none());
+            assert!(PositionMap::deferred_projection(Arc::clone(&text), range, Arc::clone(&orders), Some(1)).is_empty());
         }
     }
 

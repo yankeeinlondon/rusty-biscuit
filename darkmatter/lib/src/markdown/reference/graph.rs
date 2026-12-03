@@ -3,7 +3,7 @@
 //! Builds a graph of documents connected by transclusion directives,
 //! extracts references at each node, and flattens into composed order.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::provenance::{
     ReferenceDependencyManifest, ReferenceDocumentIdentity, ReferenceGraphMode,
@@ -25,7 +25,7 @@ use crate::markdown::compose::toc_linking;
 use biscuit_terminal::errors::SourceContext;
 
 use crate::markdown::compose::transclusion::{
-    DirectiveKind, InclusionSite, TransclusionRuntime, frontmatter_value_is_inline, parse_frontmatter_refs,
+    DirectiveKind, InclusionSite, TransclusionRuntime, frontmatter_value_is_inline, parse_frontmatter_refs_observing,
 };
 use crate::markdown::compose::{
     ComposeOperation, ComposeSource, ComposeWarning, EffectiveStateBuilder, ResolvingLookup,
@@ -89,7 +89,7 @@ impl ReferenceAnalysisRuntime {
         options: &ReferenceGraphOptions,
         site: Option<InclusionSite>,
     ) -> MarkdownResult<Option<Markdown>> {
-        // A dry run's file the run's initializer appends to holds other
+        // A dry run's file the run's initializer changes holds other
         // references by then; composition leaves what reads it unchecked.
         if options.compose.passive_session().is_some_and(|session| session.initializer_changes(path).is_some()) {
             return Ok(None);
@@ -348,6 +348,14 @@ fn flatten_node(
     for insertions in insertion_map.values_mut() {
         insertions.sort_by_key(|i| i.insertion_order);
     }
+    let authored_offsets = if insertion_map.is_empty() {
+        HashMap::new()
+    } else {
+        node.local_references.records.iter().filter_map(|record| {
+            let location = record.origin.authored.as_ref().filter(|location| !location.inserted)?;
+            Some((record.id.as_str(), location.span.start))
+        }).collect()
+    };
 
     // Track which insertion lines have been emitted to avoid double-processing.
     let mut emitted_insertion_lines = std::collections::HashSet::new();
@@ -361,7 +369,7 @@ fn flatten_node(
         if last_line < record.origin.line {
             for (&line, insertions) in insertion_map.range(last_line..record.origin.line) {
                 if emitted_insertion_lines.insert(line) {
-                    flatten_insertions(node, insertions, graph, trail, out);
+                    flatten_insertions(node, insertions, &authored_offsets, graph, trail, out);
                 }
             }
         }
@@ -374,7 +382,7 @@ fn flatten_node(
         if emitted_insertion_lines.insert(record.origin.line)
             && let Some(insertions) = insertion_map.get(&record.origin.line)
         {
-            flatten_insertions(node, insertions, graph, trail, out);
+            flatten_insertions(node, insertions, &authored_offsets, graph, trail, out);
         }
 
         last_line = record.origin.line.saturating_add(1);
@@ -383,7 +391,7 @@ fn flatten_node(
     // Flush remaining child insertions after all local references
     for (&line, insertions) in insertion_map.range(last_line..) {
         if emitted_insertion_lines.insert(line) {
-            flatten_insertions(node, insertions, graph, trail, out);
+            flatten_insertions(node, insertions, &authored_offsets, graph, trail, out);
         }
     }
 }
@@ -393,6 +401,7 @@ fn flatten_node(
 fn flatten_insertions(
     node: &ReferenceGraphNode,
     insertions: &[&ReferenceInsertion],
+    authored_offsets: &HashMap<&str, usize>,
     graph: &ReferenceGraph,
     trail: &mut Vec<ReferenceTrailStep>,
     out: &mut ReferenceOccurrences,
@@ -402,6 +411,8 @@ fn flatten_insertions(
             trail.push(ReferenceTrailStep {
                 file: node.source.clone(),
                 line: insertion.authored_directive_line,
+                authored_offset: insertion.reference_id.as_deref().and_then(|id| authored_offsets.get(id).copied()),
+                section: insertion.context.directive_kind.and_then(ReferenceSyntax::section_key),
             });
             flatten_node(child_node, graph, trail, out);
             trail.pop();
@@ -513,11 +524,15 @@ impl<'a> AuthoredLocator<'a> {
         span.clone().find_map(|offset| self.origin.producer_of(offset)).map(|construct| self.location(construct, true))
     }
 
-    /// The location of a `prologue:` or `epilogue:` value reading `expected`
-    /// (`index` for one item of a list); `None` when it cannot be proven.
-    fn frontmatter_location(&self, key: &str, index: Option<usize>, expected: &str) -> Option<AuthoredReferenceLocation> {
-        let range = crate::markdown::compose::transclusion::frontmatter_value_range(self.loaded, key, index, expected)?;
-        Some(self.location(range, false))
+    /// The location of `document`'s `prologue:` or `epilogue:` value reading
+    /// `expected` (entry `index` of a list); `None` when it cannot be proven
+    /// or a supplier, not the document, wrote it.
+    fn frontmatter_location(&self, document: &Markdown, key: &str, index: usize, expected: &str) -> Option<AuthoredReferenceLocation> {
+        use crate::markdown::compose::transclusion::{SectionOrigin, section_origin};
+        match section_origin(document, Some(self.loaded), key, index, expected) {
+            SectionOrigin::Document(range) => Some(self.location(range?, false)),
+            SectionOrigin::Supplied(_) => None,
+        }
     }
 }
 
@@ -575,6 +590,7 @@ fn accepted_child_options(
 fn inclusion_child_options(
     options: &ReferenceGraphOptions,
     parent_data: &crate::markdown::compose::SharedFrontmatter,
+    isolated_keys: &std::collections::BTreeSet<String>,
     directive_options: &crate::markdown::compose::transclusion::BlockOptions,
     path: &std::path::Path,
     opening: Option<crate::markdown::compose::context::options::SourceOpening>,
@@ -582,6 +598,7 @@ fn inclusion_child_options(
     ReferenceGraphOptions::from_compose_options(crate::markdown::compose::transclusion::markdown_child_options(
         &options.compose,
         parent_data,
+        isolated_keys,
         directive_options,
         path,
         opening,
@@ -633,6 +650,10 @@ fn build_node(
         scopes,
         warnings,
         passive_warnings,
+        pending_shell_outputs,
+        pending_sections,
+        authored_body,
+        isolated_keys,
     } = prepare_content(md, options).map_err(|failure| {
         runtime.earlier_warnings.extend(failure.warnings);
         failure.error
@@ -640,6 +661,12 @@ fn build_node(
     // The rest of a lenient check's warnings stand in for failures the
     // composition would raise (as in the shell-approval walk).
     runtime.earlier_warnings.extend(warnings.iter().take(passive_warnings).cloned());
+    let child_options = pending_shell_outputs.is_some().then(|| {
+        let mut child_options = options.clone();
+        child_options.compose.pending_shell_inputs = pending_shell_outputs;
+        child_options
+    });
+    let options = child_options.as_ref().unwrap_or(options);
     let body_data = body_data.as_ref();
     let locator = AuthoredLocator::new(md, source, &prepared_content, body_origin.as_ref());
     let locator = locator.as_ref();
@@ -746,7 +773,28 @@ fn build_node(
         .map(|(directives, _)| directives)
         .map_err(|error| error.at_authored_directive(&prepared_document, body_origin.as_ref(), 0).into()),
     )?;
+    let pending_body_targets = options.compose.pending_shell_inputs.as_ref()
+        .filter(|pending| !pending.is_empty())
+        .zip(authored_body.as_ref())
+        .map(|(pending, authored)| {
+            let targets = crate::markdown::compose::directives_api::scan_darkmatter_directives(authored.text())
+                .into_iter().filter_map(|directive| directive.target.map(|target| (directive.keyword_span.start, target.value)))
+                .collect::<std::collections::HashMap<_, _>>();
+            (pending, authored, targets)
+        });
     for directive in &directives {
+        if let Some((pending, authored, targets)) = &pending_body_targets {
+            let prefix = prepared_content[directive.span.clone()].trim_start();
+            let start = directive.span.end - prefix.len();
+            if let Some(target) = authored.project(&prepared_content, &(start..start + 1))
+                .and_then(|keyword| targets.get(&keyword.start))
+                && crate::markdown::compose::shell_expansion::template::candidate::reads_pending_target(
+                    target, pending, scopes.at(start).map(|site| site.scope.as_ref()),
+                )
+            {
+                continue;
+            }
+        }
         // A false `when=` leaves the directive out, as composition does. A
         // condition that fails is composition's error, located as composition
         // locates it, unless this is the reference check running ahead of
@@ -809,7 +857,7 @@ fn build_node(
                     body_origin.as_ref(),
                     &directive.span,
                 );
-                InclusionSite::of_directive(&prepared_document, &site)
+                InclusionSite::of_directive(&prepared_document, &site).map(|site| site.written_by(directive.kind))
             };
             // Try to resolve and recurse into the child
             if let Some(child_path) = resolve_local_target(&directive.raw_target, source, &options.compose)
@@ -839,6 +887,7 @@ fn build_node(
                         let child_options = inclusion_child_options(
                             options,
                             &child_data,
+                            &isolated_keys,
                             &directive.options,
                             &child_path,
                             crate::markdown::compose::transclusion::source_opening(&directive.raw_target, &child_path),
@@ -1120,45 +1169,58 @@ fn build_node(
     // composition reads them. An omitted field or `[]` lists nothing.
     let fm_refs = parsed_inclusions(
         options,
-        parse_frontmatter_refs(prepared_document.frontmatter().as_map(), md.frontmatter_error_context())
-            .map_err(MarkdownError::from),
+        parse_frontmatter_refs_observing(
+            &prepared_document,
+            md.frontmatter_error_context(),
+            source,
+            options.compose.passive_session(),
+        ).map_err(MarkdownError::from),
     )?;
     // A dry run's value it could not produce names no target, as composition
     // leaves it unread.
-    let deferred_reference =
-        |value: &str| options.compose.passive_session().is_some_and(|session| session.deferred_reference(value).is_some());
-    let value_location = |key: &str, idx: usize, expected: &str| {
-        let in_list = md.frontmatter().as_map().get(key).is_some_and(serde_json::Value::is_array);
-        let index = in_list.then_some(idx);
-        match locator {
-            Some(locator) => locator.frontmatter_location(key, index, expected),
-            // A generated body beneath a file's frontmatter has no body map,
-            // but its frontmatter values are still the file's.
-            None => md
-                .frontmatter_origin()
-                .filter(|origin| matches!(source, ComposeSource::File(file) if *file == origin.file))
-                .and_then(|origin| {
-                    let range =
-                        crate::markdown::compose::transclusion::frontmatter_value_range(&origin.text, key, index, expected)?;
-                    let span = crate::markdown::types::AuthoredSpan::locate(&origin.text, range)?;
-                    Some(AuthoredReferenceLocation {
-                        line: span.line(),
-                        column: span.column(),
-                        span: span.range(),
-                        inserted: false,
-                    })
-                }),
+    let deferred_reference = |value: &str| {
+        options.compose.passive_session().is_some_and(|session| session.section_read_deferral(value, false).is_some())
+    };
+    // The prepared copy records who won each key: a supplied value has no
+    // place in this document's text.
+    let value_location = |key: &str, idx: usize, expected: &str| match locator {
+        Some(locator) => locator.frontmatter_location(&prepared_document, key, idx, expected),
+        // A generated body beneath a file's frontmatter has no body map,
+        // but its frontmatter values are still the file's.
+        None => InclusionSite::of_section_value(&prepared_document, key, idx, expected)
+            .filter(|site| site.supplier().is_none() && matches!(source, ComposeSource::File(file) if file == site.file()))
+            .and_then(|site| site.authored().cloned())
+            .map(|span| AuthoredReferenceLocation { line: span.line(), column: span.column(), span: span.range(), inserted: false }),
+    };
+    let pending_reference = |key: &str, index| {
+        let Some(entry) = pending_sections.iter().find(|entry| entry.key == key && entry.index == index) else {
+            return false;
+        };
+        if let Some(session) = options.compose.passive_session() {
+            use crate::markdown::compose::passive::{Deferral, DeferralReason, DeferredConstruct};
+            session.record(Deferral {
+                construct: DeferredConstruct::Transclusion,
+                reason: DeferralReason::DependsOn { name: entry.dependency.clone() },
+                authored: entry.authored.clone(),
+                key: Some(entry.key.to_string()),
+                line: value_location(key, index, &entry.authored).map(|at| at.line),
+            });
         }
+        true
     };
     for (idx, prologue) in fm_refs.prologue.iter().enumerate() {
-        if deferred_reference(prologue) {
+        if pending_reference("prologue", idx) || deferred_reference(prologue) {
             continue;
         }
         let is_literal = frontmatter_value_is_inline(prologue);
         let location = value_location("prologue", idx, prologue);
+        let inclusion = || InclusionSite::of_section_value(&prepared_document, "prologue", idx, prologue);
 
         if extract_references {
             let mut attrs = serde_json::Map::new();
+            if let Some(supplier) = inclusion().as_ref().and_then(InclusionSite::supplier) {
+                attrs.insert(SUPPLIED_BY_ATTRIBUTE.to_string(), serde_json::Value::String(supplier.noun().to_string()));
+            }
             if is_literal {
                 attrs.insert("fm_literal".to_string(), serde_json::Value::Bool(true));
                 // Inline text is inserted as body Markdown, so every
@@ -1193,7 +1255,6 @@ fn build_node(
             });
         }
 
-        let inclusion = || InclusionSite::of_frontmatter_value(md, "prologue", idx, prologue);
         if !is_literal
             && let Some(child_path) = resolve_local_target(prologue, source, &options.compose)
                 .map_err(|error| super::at_inclusion(error, inclusion()))?
@@ -1214,6 +1275,7 @@ fn build_node(
                         &inclusion_child_options(
                             options,
                             &child_data,
+                            &isolated_keys,
                             &crate::markdown::compose::transclusion::BlockOptions::default(),
                             &child_path,
                             crate::markdown::compose::transclusion::source_opening(prologue, &child_path),
@@ -1247,14 +1309,18 @@ fn build_node(
     }
 
     for (idx, epilogue) in fm_refs.epilogue.iter().enumerate() {
-        if deferred_reference(epilogue) {
+        if pending_reference("epilogue", idx) || deferred_reference(epilogue) {
             continue;
         }
         let is_literal = frontmatter_value_is_inline(epilogue);
         let location = value_location("epilogue", idx, epilogue);
+        let inclusion = || InclusionSite::of_section_value(&prepared_document, "epilogue", idx, epilogue);
 
         if extract_references {
             let mut attrs = serde_json::Map::new();
+            if let Some(supplier) = inclusion().as_ref().and_then(InclusionSite::supplier) {
+                attrs.insert(SUPPLIED_BY_ATTRIBUTE.to_string(), serde_json::Value::String(supplier.noun().to_string()));
+            }
             if is_literal {
                 attrs.insert("fm_literal".to_string(), serde_json::Value::Bool(true));
                 // Inline text is inserted as body Markdown, so every
@@ -1289,7 +1355,6 @@ fn build_node(
             });
         }
 
-        let inclusion = || InclusionSite::of_frontmatter_value(md, "epilogue", idx, epilogue);
         if !is_literal
             && let Some(child_path) = resolve_local_target(epilogue, source, &options.compose)
                 .map_err(|error| super::at_inclusion(error, inclusion()))?
@@ -1310,6 +1375,7 @@ fn build_node(
                         &inclusion_child_options(
                             options,
                             &child_data,
+                            &isolated_keys,
                             &crate::markdown::compose::transclusion::BlockOptions::default(),
                             &child_path,
                             crate::markdown::compose::transclusion::source_opening(epilogue, &child_path),
@@ -1443,6 +1509,11 @@ struct PreparedReferenceContent {
     warnings: Vec<ComposeWarning>,
     /// How many of `warnings` the document's passive checks found.
     passive_warnings: usize,
+    pending_shell_outputs: Option<std::collections::HashSet<String>>,
+    pending_sections: Vec<crate::markdown::compose::PendingSectionTarget>,
+    authored_body: Option<crate::markdown::compose::body_origin::AuthoredBody>,
+    /// The keys of the document's state its children never inherit.
+    isolated_keys: std::sync::Arc<std::collections::BTreeSet<String>>,
 }
 
 /// Prepare content by running only InlinePre operations.
@@ -1505,8 +1576,19 @@ fn prepare_content(
         scopes: report.body_sites.scopes,
         warnings: report.warnings,
         passive_warnings: report.passive_warnings,
+        pending_shell_outputs: report.pending_shell_outputs,
+        pending_sections: report.pending_sections,
+        authored_body: report.body_sites.authored,
+        isolated_keys: report
+            .isolated_keys
+            .unwrap_or_else(|| std::sync::Arc::clone(crate::markdown::schemas::darkmatter_baseline_isolated_keys())),
     })
 }
+
+/// The attribute that names who supplied a `prologue:`/`epilogue:` value the
+/// document did not write; validation names it in the issue's message, since
+/// the issue has no position in the document.
+pub(crate) const SUPPLIED_BY_ATTRIBUTE: &str = "darkmatter-supplied-by";
 
 /// The attribute that marks a reference found in data (text an expression
 /// or shell command inserted) rather than in authored text.

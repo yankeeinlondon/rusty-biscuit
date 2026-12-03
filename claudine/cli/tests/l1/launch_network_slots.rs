@@ -145,8 +145,8 @@ fn sequence_prompt_slot_allow_fetches_and_launches() {
     let server = Responder::start();
     let (fixture, marker) = fixture("allow");
     write_slot_document(&fixture, &server, "agent: goose\n");
-    fs::write(fixture.cwd().join("seq.md"), "---\nsequence:\n  - name: ask\n    prompt: ./doc.md\n---\nBody.\n").unwrap();
-    let run = run(&fixture, &marker, &["sequence", "seq.md"]);
+    fs::write(fixture.cwd().join("seq.yaml"), "kind: sequence\nsequence:\n  - name: ask\n    prompt: ./doc.md\n").unwrap();
+    let run = run(&fixture, &marker, &["sequence", "seq.yaml"]);
     assert_launched(&server, &run);
 }
 

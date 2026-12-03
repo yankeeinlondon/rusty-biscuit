@@ -25,6 +25,10 @@ pub(super) struct ClaudeProvider;
 pub(super) static CLAUDE_PROVIDER: ClaudeProvider = ClaudeProvider;
 
 impl ProviderBehavior for ClaudeProvider {
+    fn default_model_spec(&self) -> &'static crate::provider::DefaultModelSpec {
+        &crate::provider::default_model::specs::CLAUDE
+    }
+
     fn detect_from_payload(&self, raw: &serde_json::Value) -> bool {
         <Self as AdapterBehavior>::detect(self, raw)
     }

@@ -2,9 +2,10 @@
 //! and the passivity of every other command toward the published
 //! registration.
 //!
-//! Listing and printing read only the inventory compiled into the binary, so
-//! they run in a home with no configuration at all and create nothing there.
-//! `publish` installs the same set and prints the same listing. An ordinary
+//! Listing and printing read only the format 4 inventory compiled into the
+//! binary, so they run in a home with no configuration at all and create
+//! nothing there. `publish` installs the same set (format 4, with the
+//! `sequence` list kind) and prints the same listing. An ordinary
 //! command (`claudine errors`, which loads the configuration and launches
 //! nothing, and the other commands in the configured-startup table) never
 //! reads, creates, or repairs anything under `~/.claudine/registrations`.
@@ -17,22 +18,32 @@
 //! `claudine registrations publish`) are the controls that fill it. Darkmatter's
 //! loader of an installed bundle is outside that module, so a source scan
 //! proves Claudine never calls it.
+//!
+//! The published bundle is also loaded here, in the test, through that
+//! loader: what Darkmatter reads back is the catalog and lifecycle profile
+//! compiled into Claudine.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use biscuit_file::FileResolutionContext;
 use biscuit_hash::xx_hash_bytes;
 use claudine::composition::registration::{
-    FileKind, PublishedFile, RegistrationInventory, output_root, registrations_dir,
+    FileKind, MANIFEST_REFERENCE, PublishedFile, RegistrationInventory, manifest_path, output_root, registrations_dir,
 };
+use darkmatter::config::load::{ConfigRevision, Registration};
+use darkmatter::config::registration::namespaces::member_digest;
+use darkmatter::config::registration::{HOST_REGISTRATION_CODE, LoadedRegistrations, load_entries, md_owned_names};
+use darkmatter::markdown::schemas::catalog::CurrentMemberOrigin;
 use serde_json::{Value, json};
 
 use crate::common;
 use common::CliProcessFixture;
 
+/// What the command lists, prints, and publishes: the format 4 inventory.
 fn inventory() -> &'static RegistrationInventory {
-    RegistrationInventory::claudine()
+    RegistrationInventory::claudine_lists()
 }
 
 fn hash_of(bytes: &[u8]) -> String {
@@ -261,6 +272,36 @@ fn registrations_publish_installs_the_listing_and_a_second_publish_changes_nothi
     }
 }
 
+/// The format `claudine registrations publish` installs is kept by the
+/// commands that publish without choosing one: `claudine setup` and
+/// `claudine doctor --fix`, which repairs a damaged member in format 4.
+#[test]
+fn setup_and_doctor_fix_keep_the_format_4_registration_publish_installed() {
+    let fixture = configured("registrations-publish-kept");
+    let (success, _, stderr) = registrations(&fixture, &["publish"]);
+    assert!(success, "publish failed:\n{stderr}");
+    let manifest = manifest_path(fixture.home());
+    assert_eq!(std::fs::read(&manifest).unwrap(), inventory().manifest().bytes(), "format 4 is installed");
+
+    let output = command(&fixture).arg("setup").write_stdin("").output().expect("claudine runs");
+    assert!(output.status.success(), "setup failed:\n{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(std::fs::read(&manifest).unwrap(), inventory().manifest().bytes(), "setup keeps format 4");
+
+    let member_path = claudine::composition::registration::SEQUENCE_KIND_MEMBER;
+    let member = output_root(fixture.home()).join(member_path);
+    std::fs::write(&member, "kind: yaml-schema\n").unwrap();
+    let output = command(&fixture)
+        .env("CLAUDINE_TEST_DOCTOR_SKIP_SHELL_PROBES", "1")
+        .args(["doctor", "--fix"])
+        .write_stdin("")
+        .output()
+        .expect("claudine runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Repaired: wrote"), "doctor repairs the member:\n{stdout}");
+    assert_eq!(std::fs::read(&manifest).unwrap(), inventory().manifest().bytes(), "doctor keeps format 4");
+    assert_eq!(std::fs::read(&member).unwrap(), inventory().file(member_path).unwrap().bytes(), "repaired in format 4");
+}
+
 /// R5-F1.c2: publishing alone never edits `~/.darkmatter.yaml`, even when
 /// it lists the retired manifest beside the current one.
 #[test]
@@ -400,6 +441,124 @@ fn configured_startup_never_reads_the_published_bundle(#[case] args: &[&str]) {
     assert!(
         take_accesses(&fixture).iter().any(|line| line.starts_with("read\t")),
         "the explicit publish, the second control, reads the installed bundle"
+    );
+}
+
+// ── the published bundle, as Darkmatter loads it ───────────────────────────
+
+/// Loads the bundle published in `fixture`'s home through Darkmatter's
+/// installed-bundle loader, from the `register` entry setup writes.
+fn load_published(fixture: &CliProcessFixture) -> LoadedRegistrations {
+    let home = fixture.home().to_path_buf();
+    let entry = Registration {
+        reference: MANIFEST_REFERENCE.to_string(),
+        index: 0,
+        declared_in: home.join(".darkmatter.yaml"),
+        revision: ConfigRevision::User,
+        at: None,
+    };
+    let context = FileResolutionContext::from_snapshot(fixture.cwd().to_path_buf(), Some(home), Default::default());
+    load_entries(&[entry], &context, md_owned_names())
+}
+
+/// The published lifecycle artifact: its bundle path and compiled bytes.
+fn lifecycle_member() -> &'static PublishedFile {
+    inventory().files().iter().find(|file| file.kind() == FileKind::Lifecycle).expect("the lifecycle artifact")
+}
+
+/// `loaded` is exactly Claudine's compiled host: one profile whose global
+/// catalog (`current` extension included) is `claudine_globals()`, whose
+/// catalog hash is the namespace members', and whose lifecycle profile,
+/// rebuilt from the installed artifact, is the registry composition uses.
+fn assert_is_the_compiled_host(loaded: &LoadedRegistrations) {
+    use claudine::composition::schema::globals::{claudine_globals, prepare_namespace_catalog};
+
+    assert!(loaded.diagnostics.is_empty(), "the published bundle loads cleanly: {:#?}", loaded.diagnostics);
+    let [profile] = loaded.profiles.as_slice() else { panic!("one host: {:#?}", loaded.profiles) };
+    assert_eq!(profile.host(), "claudine");
+    assert_eq!(profile.snapshot().format_version(), claudine::composition::registration::LIST_FORMAT_VERSION);
+    let kinds: Vec<&str> = profile.list_kinds().iter().map(|list| list.kind.as_str()).collect();
+    assert_eq!(kinds, ["sequence"], "the format 4 bundle declares the sequence list kind");
+    assert_eq!(profile.globals().as_ref(), claudine_globals(), "the loaded catalog is the compiled one");
+    let extension: Vec<&str> = profile
+        .globals()
+        .current_members()
+        .filter(|member| member.origin == CurrentMemberOrigin::Extension)
+        .map(|member| member.name)
+        .collect();
+    assert_eq!(extension, ["claudine_pid", "agent_pid"], "the loaded `current` extension");
+    let prepared = prepare_namespace_catalog().expect("the namespace members prepare");
+    assert_eq!(profile.catalog_hash(), prepared.hash);
+    assert_eq!(std::fs::read(profile.lifecycle_path()).unwrap(), claudine::composition::inventory::LIFECYCLE_ARTIFACT);
+    assert_eq!(claudine::composition::inventory::LIFECYCLE_ARTIFACT, lifecycle_member().bytes());
+    assert_eq!(profile.lifecycle().registry(), claudine::composition::lifecycle::registry::claudine_registry());
+}
+
+/// What `claudine registrations publish` writes is what Darkmatter loads:
+/// a format 4 host with the `sequence` list kind, the compiled catalog, its
+/// `current` extension, and the lifecycle
+/// artifact versioned against it, again after a republish into the same
+/// home.
+///
+/// The republish calls the library's `publish`, the function the command
+/// runs, in this process: the command's route is proven by the first
+/// publish. It leaves every installed byte and modification time as the
+/// first left them, so loading again would read exactly what the first load
+/// read; a second spawn and a second load cost about 2 s on native Windows
+/// and proved nothing more.
+#[test]
+fn a_published_bundle_loads_as_the_compiled_host_and_again_after_a_republish() {
+    let fixture = CliProcessFixture::named("registrations-round-trip").without_darkmatter_config();
+
+    let (success, _, stderr) = registrations(&fixture, &["publish"]);
+    assert!(success, "publish failed:\n{stderr}");
+    assert_is_the_compiled_host(&load_published(&fixture));
+    let installed = snapshot(&registrations_dir(fixture.home()));
+
+    let outcome = claudine::composition::registration::publish(fixture.home(), inventory()).expect("the republish");
+
+    assert!(
+        matches!(outcome, claudine::composition::registration::PublishOutcome::Current { .. }),
+        "a republish of the same inventory writes nothing: {outcome:?}"
+    );
+    assert_eq!(snapshot(&registrations_dir(fixture.home())), installed, "the loaded bundle is unchanged");
+}
+
+/// A lifecycle artifact versioned against another catalog is refused by
+/// the inner check even when the manifest's digest of it is current: the
+/// outer digest proves the bytes are the published ones, not that they
+/// agree with the namespace members beside them.
+#[test]
+fn an_installed_artifact_recording_another_catalog_hash_is_refused_inside_a_consistent_manifest() {
+    let fixture = CliProcessFixture::named("registrations-inner-hash").without_darkmatter_config();
+    let (success, _, stderr) = registrations(&fixture, &["publish"]);
+    assert!(success, "publish failed:\n{stderr}");
+    let lifecycle = output_root(fixture.home()).join(lifecycle_member().path());
+    let original = std::fs::read_to_string(&lifecycle).unwrap();
+    let hash = claudine::composition::schema::globals::prepare_namespace_catalog().unwrap().hash;
+    let recorded = format!("\"catalog_hash\": \"{hash}\"");
+    assert!(original.contains(&recorded), "the installed artifact records the catalog hash");
+    let foreign = "0".repeat(hash.len());
+    let edited = original.replace(&recorded, &format!("\"catalog_hash\": \"{foreign}\""));
+    std::fs::write(&lifecycle, &edited).unwrap();
+    let manifest = manifest_path(fixture.home());
+    let (old, new) = (member_digest(original.as_bytes()), member_digest(edited.as_bytes()));
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    assert_eq!(text.matches(&old).count(), 1, "the manifest digests the artifact once:\n{text}");
+    std::fs::write(&manifest, text.replace(&old, &new)).unwrap();
+
+    let loaded = load_published(&fixture);
+
+    assert!(loaded.profiles.is_empty(), "nothing is published: {:#?}", loaded.profiles);
+    let [diagnostic] = loaded.diagnostics.as_slice() else { panic!("one refusal: {:#?}", loaded.diagnostics) };
+    assert_eq!(diagnostic.code, HOST_REGISTRATION_CODE);
+    assert_eq!(diagnostic.member.as_deref(), Some("lifecycle"), "{diagnostic:#?}");
+    assert_eq!(std::fs::canonicalize(&diagnostic.file).unwrap(), std::fs::canonicalize(&lifecycle).unwrap());
+    assert!(!diagnostic.message.contains("does not match its digest"), "the outer digest is current: {}", diagnostic.message);
+    assert!(
+        diagnostic.message.contains(&format!("records catalog hash `{foreign}`, but the loaded catalog's hash is `{hash}`")),
+        "{}",
+        diagnostic.message
     );
 }
 

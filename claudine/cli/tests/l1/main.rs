@@ -24,6 +24,10 @@ mod config_json5_wiring;
 #[cfg(unix)]
 mod config_yaml_wiring;
 mod darkmatter_config_gate;
+#[cfg(feature = "test-fixtures")]
+mod current_boundaries;
+#[cfg(feature = "test-fixtures")]
+mod current_pid;
 mod completion_cli;
 mod completion_delayed;
 mod completion_committed_prompt_schema;
@@ -81,7 +85,10 @@ mod detached_audio;
 mod diagnostic_discovery;
 mod dispatch_inventory;
 mod doctor;
+mod document_check_initialize_guard;
 mod dry_run_check;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_authored_trails;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod dry_run_launch_hints;
@@ -90,7 +97,46 @@ mod dry_run_launch_hints;
 mod dry_run_later_state;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
+mod dry_run_with_defects;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
 mod dry_run_initialized_files;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_task_turn_writes;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_root_probe;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_root_independent;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_body_sections;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_body_source;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_body_mode;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_inline_prompt_declarations;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_empty_inline_prompt;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_duration_flags;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_interactive_session;
+// Copies the compiled fake Goose and Codex, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_launch_values;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_loop_caps;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_launch_refusals;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_launch_identity;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod dry_run_collection_deferrals;
@@ -107,6 +153,7 @@ mod dry_run_discovery_shapes;
 #[cfg(feature = "test-fixtures")]
 mod dry_run_schema_reference_template;
 mod dry_run_missing_inputs;
+mod dry_run_occurrence_matrix;
 mod dry_run_one_row_per_cause;
 // Grades the check on an injected terminal through the
 // `CLAUDINE_TEST_DRY_RUN_TERMINAL` seam, which only `test-fixtures` builds.
@@ -147,6 +194,12 @@ mod hooks_cli;
 // binaries, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod implement_plan_commit_message;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod initialize_state_matrix;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod retry_unknown_agent;
 #[cfg(unix)]
 mod inline_completion_lifecycle;
 #[cfg(unix)]
@@ -164,10 +217,34 @@ mod inline_prompt_shell_preflight;
 // `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod invalid_trigger_warnings;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod launch_refusal_blocks;
 #[cfg(feature = "test-fixtures")]
 mod launch_network_slots;
 #[cfg(feature = "test-fixtures")]
 mod launch_trigger_schemas;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod section_value_origin;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod wrapper_memory_harness;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod supplied_value_origin;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod task_input_precedence;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod supplied_retry_origin;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod caller_schema_override;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod supplied_launch_origin;
 #[cfg(feature = "test-fixtures")]
 mod sequence_preflight_baselines;
 #[cfg(unix)]
@@ -202,6 +279,12 @@ mod lifecycle_directive_matrix;
 // Records prompts with the Unix-only `launch_recorder`.
 #[cfg(unix)]
 mod lifecycle_prep;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod lifecycle_wrapper_identity;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod live_recovered_warnings;
 // Records launches with the Unix-only `launch_recorder`.
 #[cfg(unix)]
 mod lifecycle_initialize_zero_attempts;
@@ -296,8 +379,13 @@ mod sequence_errors_cli;
 mod sequence_error_blocks;
 mod sequence_dry_run;
 mod sequence_dry_run_parity;
+#[cfg(feature = "test-fixtures")]
+mod sequence_live_empty_prompt;
 mod steer_cli;
 mod task_guards;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod unknown_member_identity;
 #[cfg(unix)]
 mod sequence_groups;
 // Installs the `claudine-fake-goose` fixture binary, which only
@@ -327,6 +415,7 @@ mod sequence_schema;
 #[cfg(feature = "test-fixtures")]
 mod sequence_shell_templates;
 mod sequence_sources_cli;
+mod sequence_list_parity;
 #[cfg(unix)]
 mod sequence_task_providers;
 mod shipped_prompts;
@@ -387,6 +476,7 @@ mod sequence_containers;
 mod sequence_frozen_graph;
 mod sequence_grammar_matrix;
 mod sequence_referenced_state;
+mod sequence_selected_source;
 mod sequence_deep_cancelled;
 
 mod research_sequence_artifacts;

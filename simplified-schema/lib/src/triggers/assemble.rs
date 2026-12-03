@@ -598,6 +598,10 @@ mod file_payload_memo {
         /// reaches.
         namespace: &'static str,
         aliases: &'static [(&'static str, &'static str)],
+        /// Whether the editor's compatibility projection is in force: it
+        /// stores fewer definitions, so a hit must serve the shape the
+        /// request's mode produces.
+        legacy_sharing: bool,
     }
 
     impl Key {
@@ -624,6 +628,7 @@ mod file_payload_memo {
                 root_contexts: schema_roots.iter().map(|root| original.for_trusted_external_cwd(root)).collect(),
                 namespace: sources.namespace(),
                 aliases: sources.aliases(),
+                legacy_sharing: crate::resolve::presentation::legacy_sharing(),
             }
         }
     }

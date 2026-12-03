@@ -357,18 +357,20 @@ fn source_context(command: &str, source_path: &Path) -> SourceContext {
 
 // ── Execution seams ──────────────────────────────────────────────────────
 
-/// `md`'s diagnostic catalog: it registers no codes, so every failure is
+/// `md`'s diagnostic catalog: the `dm.list.*` codes
+/// ([`ListError`](crate::markdown::lists::ListError)). Any other failure is
 /// labeled by the action that raised it.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MdDiagnostics;
 
 impl DiagnosticCatalog for MdDiagnostics {
-    fn select(&self, _: &(dyn StdError + 'static)) -> Option<DiagnosticSnapshot> {
-        None
+    fn select(&self, error: &(dyn StdError + 'static)) -> Option<DiagnosticSnapshot> {
+        crate::markdown::lists::ListError::find_in(error).map(crate::markdown::lists::ListError::snapshot)
     }
 
-    fn snapshot_for_code(&self, _: &str, _: String) -> Option<DiagnosticSnapshot> {
-        None
+    fn snapshot_for_code(&self, code: &str, message: String) -> Option<DiagnosticSnapshot> {
+        let code = crate::markdown::lists::ListErrorCode::from_code(code)?;
+        Some(crate::markdown::lists::ListError::snapshot_for_code(code, message))
     }
 
     fn snapshot_for_error_kind(&self, _: &str, _: String) -> Option<DiagnosticSnapshot> {

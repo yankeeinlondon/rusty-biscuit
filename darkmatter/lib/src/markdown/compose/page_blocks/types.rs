@@ -98,6 +98,21 @@ fn excerpt(ctx: &biscuit_terminal::errors::SourceContext, line: usize, context: 
     (line != 0).then(|| ctx.excerpt_prose(line, context, "md"))
 }
 
+impl PageBlockError {
+    /// The one next step for this failure: its status block's hint and its
+    /// diagnostic's.
+    pub fn remedy(&self) -> String {
+        match self {
+            Self::ParseDirective { .. } => {
+                "open the block with `::block when=\"expr\"` and close it with `::end-block`".to_string()
+            }
+            Self::UnmatchedEnd { .. } => "add a matching `::block` directive above this `::end-block`, or remove it".to_string(),
+            Self::UnterminatedBlock { .. } => "add a matching `::end-block` directive to close the block".to_string(),
+            Self::Condition(inner) => inner.remedy(),
+        }
+    }
+}
+
 impl biscuit_terminal::errors::BlockError for PageBlockError {
     fn status_block(
         &self,
@@ -108,7 +123,8 @@ impl biscuit_terminal::errors::BlockError for PageBlockError {
         use biscuit_terminal::components::status_block::StatusBlock;
         use biscuit_terminal::errors::{ErrorHeader, StatusBlockExt};
 
-        match self {
+        let hint = crate::markdown::errors::remedy_hint(&self.remedy());
+        let block = match self {
             PageBlockError::ParseDirective { ctx, line, message, note, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("PageBlockError", "directive parse failed"))
                 .body(
@@ -122,8 +138,7 @@ impl biscuit_terminal::errors::BlockError for PageBlockError {
                     .into_iter()
                     .flatten()
                     .collect::<Vec<_>>(),
-                )
-                .hint("Opening syntax: <cyan>::block when=\"expr\"</cyan> — close with <cyan>::end-block</cyan>."),
+                ),
 
             PageBlockError::UnmatchedEnd { ctx, line, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("PageBlockError", "unmatched ::end-block"))
@@ -132,8 +147,7 @@ impl biscuit_terminal::errors::BlockError for PageBlockError {
                         .into_iter()
                         .flatten()
                         .collect::<Vec<_>>(),
-                )
-                .hint("Add a matching <cyan>::block</cyan> directive above this closing line."),
+                ),
 
             PageBlockError::UnterminatedBlock { ctx, opening_line, .. } => {
                 let mut body: Vec<_> = [Some(Prose::new("The opening page block was found here:")), excerpt(ctx, *opening_line, 2)]
@@ -155,13 +169,13 @@ impl biscuit_terminal::errors::BlockError for PageBlockError {
                         )
                     )
                     .body(body)
-                    .hint("Add a matching <inverse>::end-block</inverse> directive to close the region.")
             }
 
             PageBlockError::Condition(inner) => {
                 inner.status_block(term)
             }
-        }
+        };
+        block.hint(hint)
     }
 
     fn block_source(&self) -> Option<&(dyn biscuit_terminal::errors::BlockError + 'static)> {

@@ -361,8 +361,8 @@ fn document_label(document: &Markdown) -> PathBuf {
     }
 }
 
-fn description_of(document: &Markdown) -> Option<String> {
-    document.frontmatter().as_map().get("description").and_then(Value::as_str).map(String::from)
+fn description_of(document: &Markdown) -> Option<Box<str>> {
+    document.frontmatter().as_map().get("description").and_then(Value::as_str).map(Box::from)
 }
 
 fn refused_edit(refusal: PathEditRefusal) -> Report {

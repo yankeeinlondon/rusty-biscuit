@@ -961,6 +961,51 @@ fn a_composed_prompt_resolves_current_through_the_invocation() {
     );
 }
 
+/// Canonical preparation admits Claudine's members of `current` and answers
+/// them itself, with or without launch evidence: the wrapper is the running
+/// process and the child is the attempt cell's, an observed `null` before its
+/// spawn. Neither read is a partial capture.
+#[test]
+fn a_composition_reads_the_wrapper_and_its_attempts_child() {
+    let dir = TempDir::new().unwrap();
+    let source = source_at(
+        dir.path(),
+        "doc.md",
+        "---
+a: 1
+---
+wrapper=[{{ current.claudine_pid }}] child=[{{ current.agent_pid }}] none=[{{ current.agent_pid == null }}] sum=[{{ min(current.claudine_pid, 0) }}]
+",
+    );
+    let wrapper = std::process::id();
+
+    // No invocation, no attempt: the provider-free and dry-run shape.
+    let prepared = prepare(DocumentEntryReason::Direct, &source, PrepareOptions::new(crate::test_support::context()));
+    assert_eq!(prepared.prompt.trim(), format!("wrapper=[{wrapper}] child=[] none=[true] sum=[0]"));
+    assert!(
+        prepared.warnings.iter().all(|warning| !warning.message.contains("Partial runtime capture")),
+        "{:?}",
+        prepared.warnings
+    );
+
+    // An invocation and an attempt whose cell already holds a child (as a
+    // stabilized reread inside a running attempt would see it).
+    let invocation = crate::invocation_context::InvocationContext::capture_at(&crate::test_support::snapshot(), dir.path()).unwrap();
+    let attempt = crate::invocation_context::AttemptPid::default();
+    attempt.set(Some(4242));
+    let options = PrepareOptions {
+        invocation_context: Some(invocation),
+        attempt_pid: Some(attempt.clone()),
+        ..PrepareOptions::new(crate::test_support::context())
+    };
+    let prepared = prepare(DocumentEntryReason::Direct, &source, options);
+    assert_eq!(prepared.prompt.trim(), format!("wrapper=[{wrapper}] child=[4242] none=[false] sum=[0]"));
+    assert!(
+        prepared.attempt_pid.as_ref().is_some_and(|cell| cell.get() == Some(4242)),
+        "the preparation hands its attempt's cell on"
+    );
+}
+
 /// R4: the late verdict on a caller-supplied file reference names the
 /// directory the caller's value was resolved from, never the document's.
 ///

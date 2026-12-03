@@ -54,10 +54,10 @@ fn route(route: &str, front: &str) -> (Vec<(&'static str, String)>, &'static [&'
         "compose" => (vec![("doc.md", prompt(&format!("agent: goose\n{front}")))], &["compose", "doc.md"]),
         _ => (
             vec![
-                ("seq.md", "---\nagent: goose\nsequence:\n  - name: task\n    prompt: doc.md\n---\n".to_string()),
+                ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: task\n    prompt: doc.md\n".to_string()),
                 ("doc.md", prompt(front)),
             ],
-            &["sequence", "seq.md"],
+            &["sequence", "seq.yaml"],
         ),
     }
 }

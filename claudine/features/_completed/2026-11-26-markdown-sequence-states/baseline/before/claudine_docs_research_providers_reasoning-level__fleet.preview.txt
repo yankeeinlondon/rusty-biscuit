@@ -1,0 +1,1300 @@
+# Reasoning Level Research on Claude Code
+
+You are the assigned researcher, already running inside the fleet. Do the
+research yourself. Do not launch another agent or another research run.
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **Claude Code** lets a caller choose how much
+reasoning a model applies: which levels exist, how each is requested, which
+models accept which levels, and how to confirm afterwards which level a run
+used. Providers call this effort, thinking, reasoning, or variant.
+
+Claudine will use the result to offer one effort setting that works on every
+provider. It can only do that from exact values, so copy every flag, key,
+variable, and level token exactly as you observe it.
+
+Model selection belongs to the `agent-models` topic. Name a model here only to
+record which levels it accepts.
+
+Other providers' documents in this directory are research outputs, not
+sources. Do not open or cite them.
+
+::block when="(contract && !contract.ok) || (relations && !relations.ok)" [not evaluated in a dry run]
+## Your previous attempt was rejected
+
+The document you wrote was rejected. Fix every problem below and nothing
+else. Each one names the property and what is wrong with it.
+
+::end-block
+::block when="contract && !contract.ok" [not evaluated in a dry run]
+```json
+{{contract.stdout}}
+```
+
+::end-block
+::block when="relations && !relations.ok" [not evaluated in a dry run]
+```text
+{{relations.stdout}}
+```
+
+::end-block
+## The Contract
+
+Read `./_schema.yaml`, `./_types.yaml`, and `../../_types.yaml` before writing.
+They define every property, its allowed values, and what to record in it.
+
+The fleet runs two checks when you finish and rejects a document that fails
+either. Run both yourself before you finish:
+
+```sh
+md schema validate '{{file}}' --disable schema-triggers
+python3 '{{ctx.repo_root}}/claudine/docs/research/providers/reasoning-level/_relations.py' '{{file}}'
+```
+
+- Set `$schema: ./_schema.yaml` and `schema_revision: 2`.
+- Set `provider: claude`, `agent: opencode`, `model: zai-coding-plan/glm-5.3`, and
+  `reasoning_effort: provider_default`.
+- Set `last_updated: 2026-12-01`. Keep `created` unchanged when the
+  document already exists.
+- Do not write `contract_checked`. The fleet writes it after your document
+  passes validation.
+- When a fact cannot be established, record `unknown` and add an entry to
+  `gaps` that names the check that would settle it. Never guess, and never
+  leave a required property out. A gap names its `area`, and its `entry` when
+  it concerns one level, control, or model.
+- Every finding cites `evidence_ids`. Inference alone does not establish a
+  level, a control, or a default.
+
+## What to Establish
+
+1. **Levels.** Which level tokens does Claude Code accept? List the levels
+   of its scale weakest first and map each to the closest value of the
+   contract's provider-neutral scale, using the provider's own ordering. A
+   mode that is not a point on the scale, such as one that also changes how
+   the agent works, goes after them with `outside_scale`.
+2. **Default.** Which level applies when the caller chooses nothing, and does
+   that depend on the model or the account?
+3. **Controls.** Every way to choose a level: launch flags, configuration
+   override flags, configuration keys, environment variables, a suffix on the
+   model name, commands typed inside a session, and fields of a request.
+   `arguments` holds command-line arguments only, one per entry. For an
+   environment variable or a configuration key, `name` is enough and
+   `arguments` stays empty.
+4. **Precedence.** When several controls are set, which wins? Give evidence
+   for the order; do not assume flags beat variables beat files.
+5. **Models.** Which models accept which levels? Record only models whose
+   levels differ from the full list. Group models that share the same levels
+   under one pattern, such as `gpt-6-*`. Do not copy a model catalog; 40
+   entries is the limit.
+6. **An invalid level.** Request a level the provider does not accept and
+   record what happens: a refusal, a failed request, a silent fallback.
+7. **Reporting.** Where does the provider state the level a run actually
+   used? This is how Claudine will confirm a request took effect. A file
+   pattern or an event name goes in `locator`; a command goes in `command`,
+   one argument per entry.
+8. **Reasoning output.** Does a non-interactive caller receive the reasoning
+   text, a summary, or nothing?
+
+## Method
+
+::block when="update" [not evaluated in a dry run]
+- Read the existing research in `<repo>/claudine/docs/research/providers/reasoning-level/claude.md` so you can describe what changed.
+  Treat it as out of date; never copy a finding from it without checking.
+::end-block
+- Run `claude --version` and record the exact version in
+  `versions_examined`. When Claude Code is not installed on this host, say
+  so in `gaps` and rely on documentation and source.
+- Inspect the provider's help output, its configuration under
+  `~/.claude`, and its
+  documentation at https://code.claude.com/docs/en/overview. Prefer what you observe over what
+  documentation claims.
+- You may run Claude Code in a disposable non-interactive session to test a
+  level. Do not change the user's configuration files.
+- A check that finds nothing is a finding. Say what you checked.
+
+## Document Body
+
+After the frontmatter, write these sections for a reader who has not used
+Claude Code:
+
+- `## Levels` — the levels and what each does
+- `## Choosing a Level` — each control, with one working example
+- `## Models` — which models accept which levels
+- `## Confirming the Level` — how to verify what a run used
+- `## Sources` — links to everything you relied on
+- `## Changelog` — what changed since the previous version
+# Reasoning Level Research on Codex CLI
+
+You are the assigned researcher, already running inside the fleet. Do the
+research yourself. Do not launch another agent or another research run.
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **Codex CLI** lets a caller choose how much
+reasoning a model applies: which levels exist, how each is requested, which
+models accept which levels, and how to confirm afterwards which level a run
+used. Providers call this effort, thinking, reasoning, or variant.
+
+Claudine will use the result to offer one effort setting that works on every
+provider. It can only do that from exact values, so copy every flag, key,
+variable, and level token exactly as you observe it.
+
+Model selection belongs to the `agent-models` topic. Name a model here only to
+record which levels it accepts.
+
+Other providers' documents in this directory are research outputs, not
+sources. Do not open or cite them.
+
+::block when="(contract && !contract.ok) || (relations && !relations.ok)" [not evaluated in a dry run]
+## Your previous attempt was rejected
+
+The document you wrote was rejected. Fix every problem below and nothing
+else. Each one names the property and what is wrong with it.
+
+::end-block
+::block when="contract && !contract.ok" [not evaluated in a dry run]
+```json
+{{contract.stdout}}
+```
+
+::end-block
+::block when="relations && !relations.ok" [not evaluated in a dry run]
+```text
+{{relations.stdout}}
+```
+
+::end-block
+## The Contract
+
+Read `./_schema.yaml`, `./_types.yaml`, and `../../_types.yaml` before writing.
+They define every property, its allowed values, and what to record in it.
+
+The fleet runs two checks when you finish and rejects a document that fails
+either. Run both yourself before you finish:
+
+```sh
+md schema validate '{{file}}' --disable schema-triggers
+python3 '{{ctx.repo_root}}/claudine/docs/research/providers/reasoning-level/_relations.py' '{{file}}'
+```
+
+- Set `$schema: ./_schema.yaml` and `schema_revision: 2`.
+- Set `provider: codex`, `agent: claude`, `model: sonnet`, and
+  `reasoning_effort: high`.
+- Set `last_updated: 2026-12-01`. Keep `created` unchanged when the
+  document already exists.
+- Do not write `contract_checked`. The fleet writes it after your document
+  passes validation.
+- When a fact cannot be established, record `unknown` and add an entry to
+  `gaps` that names the check that would settle it. Never guess, and never
+  leave a required property out. A gap names its `area`, and its `entry` when
+  it concerns one level, control, or model.
+- Every finding cites `evidence_ids`. Inference alone does not establish a
+  level, a control, or a default.
+
+## What to Establish
+
+1. **Levels.** Which level tokens does Codex CLI accept? List the levels
+   of its scale weakest first and map each to the closest value of the
+   contract's provider-neutral scale, using the provider's own ordering. A
+   mode that is not a point on the scale, such as one that also changes how
+   the agent works, goes after them with `outside_scale`.
+2. **Default.** Which level applies when the caller chooses nothing, and does
+   that depend on the model or the account?
+3. **Controls.** Every way to choose a level: launch flags, configuration
+   override flags, configuration keys, environment variables, a suffix on the
+   model name, commands typed inside a session, and fields of a request.
+   `arguments` holds command-line arguments only, one per entry. For an
+   environment variable or a configuration key, `name` is enough and
+   `arguments` stays empty.
+4. **Precedence.** When several controls are set, which wins? Give evidence
+   for the order; do not assume flags beat variables beat files.
+5. **Models.** Which models accept which levels? Record only models whose
+   levels differ from the full list. Group models that share the same levels
+   under one pattern, such as `gpt-6-*`. Do not copy a model catalog; 40
+   entries is the limit.
+6. **An invalid level.** Request a level the provider does not accept and
+   record what happens: a refusal, a failed request, a silent fallback.
+7. **Reporting.** Where does the provider state the level a run actually
+   used? This is how Claudine will confirm a request took effect. A file
+   pattern or an event name goes in `locator`; a command goes in `command`,
+   one argument per entry.
+8. **Reasoning output.** Does a non-interactive caller receive the reasoning
+   text, a summary, or nothing?
+
+## Method
+
+::block when="update" [not evaluated in a dry run]
+- Read the existing research in `<repo>/claudine/docs/research/providers/reasoning-level/codex.md` so you can describe what changed.
+  Treat it as out of date; never copy a finding from it without checking.
+::end-block
+- Run `codex --version` and record the exact version in
+  `versions_examined`. When Codex CLI is not installed on this host, say
+  so in `gaps` and rely on documentation and source.
+- Inspect the provider's help output, its configuration under
+  `~/.codex`, and its
+  documentation at https://developers.openai.com/codex/cli. Prefer what you observe over what
+  documentation claims.
+- You may run Codex CLI in a disposable non-interactive session to test a
+  level. Do not change the user's configuration files.
+- A check that finds nothing is a finding. Say what you checked.
+
+## Document Body
+
+After the frontmatter, write these sections for a reader who has not used
+Codex CLI:
+
+- `## Levels` — the levels and what each does
+- `## Choosing a Level` — each control, with one working example
+- `## Models` — which models accept which levels
+- `## Confirming the Level` — how to verify what a run used
+- `## Sources` — links to everything you relied on
+- `## Changelog` — what changed since the previous version
+# Reasoning Level Research on Gemini CLI
+
+You are the assigned researcher, already running inside the fleet. Do the
+research yourself. Do not launch another agent or another research run.
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **Gemini CLI** lets a caller choose how much
+reasoning a model applies: which levels exist, how each is requested, which
+models accept which levels, and how to confirm afterwards which level a run
+used. Providers call this effort, thinking, reasoning, or variant.
+
+Claudine will use the result to offer one effort setting that works on every
+provider. It can only do that from exact values, so copy every flag, key,
+variable, and level token exactly as you observe it.
+
+Model selection belongs to the `agent-models` topic. Name a model here only to
+record which levels it accepts.
+
+Other providers' documents in this directory are research outputs, not
+sources. Do not open or cite them.
+
+::block when="(contract && !contract.ok) || (relations && !relations.ok)" [not evaluated in a dry run]
+## Your previous attempt was rejected
+
+The document you wrote was rejected. Fix every problem below and nothing
+else. Each one names the property and what is wrong with it.
+
+::end-block
+::block when="contract && !contract.ok" [not evaluated in a dry run]
+```json
+{{contract.stdout}}
+```
+
+::end-block
+::block when="relations && !relations.ok" [not evaluated in a dry run]
+```text
+{{relations.stdout}}
+```
+
+::end-block
+## The Contract
+
+Read `./_schema.yaml`, `./_types.yaml`, and `../../_types.yaml` before writing.
+They define every property, its allowed values, and what to record in it.
+
+The fleet runs two checks when you finish and rejects a document that fails
+either. Run both yourself before you finish:
+
+```sh
+md schema validate '{{file}}' --disable schema-triggers
+python3 '{{ctx.repo_root}}/claudine/docs/research/providers/reasoning-level/_relations.py' '{{file}}'
+```
+
+- Set `$schema: ./_schema.yaml` and `schema_revision: 2`.
+- Set `provider: gemini`, `agent: codex`, `model: gpt-6.1-sol`, and
+  `reasoning_effort: medium`.
+- Set `last_updated: 2026-12-01`. Keep `created` unchanged when the
+  document already exists.
+- Do not write `contract_checked`. The fleet writes it after your document
+  passes validation.
+- When a fact cannot be established, record `unknown` and add an entry to
+  `gaps` that names the check that would settle it. Never guess, and never
+  leave a required property out. A gap names its `area`, and its `entry` when
+  it concerns one level, control, or model.
+- Every finding cites `evidence_ids`. Inference alone does not establish a
+  level, a control, or a default.
+
+## What to Establish
+
+1. **Levels.** Which level tokens does Gemini CLI accept? List the levels
+   of its scale weakest first and map each to the closest value of the
+   contract's provider-neutral scale, using the provider's own ordering. A
+   mode that is not a point on the scale, such as one that also changes how
+   the agent works, goes after them with `outside_scale`.
+2. **Default.** Which level applies when the caller chooses nothing, and does
+   that depend on the model or the account?
+3. **Controls.** Every way to choose a level: launch flags, configuration
+   override flags, configuration keys, environment variables, a suffix on the
+   model name, commands typed inside a session, and fields of a request.
+   `arguments` holds command-line arguments only, one per entry. For an
+   environment variable or a configuration key, `name` is enough and
+   `arguments` stays empty.
+4. **Precedence.** When several controls are set, which wins? Give evidence
+   for the order; do not assume flags beat variables beat files.
+5. **Models.** Which models accept which levels? Record only models whose
+   levels differ from the full list. Group models that share the same levels
+   under one pattern, such as `gpt-6-*`. Do not copy a model catalog; 40
+   entries is the limit.
+6. **An invalid level.** Request a level the provider does not accept and
+   record what happens: a refusal, a failed request, a silent fallback.
+7. **Reporting.** Where does the provider state the level a run actually
+   used? This is how Claudine will confirm a request took effect. A file
+   pattern or an event name goes in `locator`; a command goes in `command`,
+   one argument per entry.
+8. **Reasoning output.** Does a non-interactive caller receive the reasoning
+   text, a summary, or nothing?
+
+## Method
+
+::block when="update" [not evaluated in a dry run]
+- Read the existing research in `<repo>/claudine/docs/research/providers/reasoning-level/gemini.md` so you can describe what changed.
+  Treat it as out of date; never copy a finding from it without checking.
+::end-block
+- Run `gemini --version` and record the exact version in
+  `versions_examined`. When Gemini CLI is not installed on this host, say
+  so in `gaps` and rely on documentation and source.
+- Inspect the provider's help output, its configuration under
+  `~/.gemini`, and its
+  documentation at https://geminicli.com/. Prefer what you observe over what
+  documentation claims.
+- You may run Gemini CLI in a disposable non-interactive session to test a
+  level. Do not change the user's configuration files.
+- A check that finds nothing is a finding. Say what you checked.
+
+## Document Body
+
+After the frontmatter, write these sections for a reader who has not used
+Gemini CLI:
+
+- `## Levels` — the levels and what each does
+- `## Choosing a Level` — each control, with one working example
+- `## Models` — which models accept which levels
+- `## Confirming the Level` — how to verify what a run used
+- `## Sources` — links to everything you relied on
+- `## Changelog` — what changed since the previous version
+# Reasoning Level Research on Goose CLI
+
+You are the assigned researcher, already running inside the fleet. Do the
+research yourself. Do not launch another agent or another research run.
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **Goose CLI** lets a caller choose how much
+reasoning a model applies: which levels exist, how each is requested, which
+models accept which levels, and how to confirm afterwards which level a run
+used. Providers call this effort, thinking, reasoning, or variant.
+
+Claudine will use the result to offer one effort setting that works on every
+provider. It can only do that from exact values, so copy every flag, key,
+variable, and level token exactly as you observe it.
+
+Model selection belongs to the `agent-models` topic. Name a model here only to
+record which levels it accepts.
+
+Other providers' documents in this directory are research outputs, not
+sources. Do not open or cite them.
+
+::block when="(contract && !contract.ok) || (relations && !relations.ok)" [not evaluated in a dry run]
+## Your previous attempt was rejected
+
+The document you wrote was rejected. Fix every problem below and nothing
+else. Each one names the property and what is wrong with it.
+
+::end-block
+::block when="contract && !contract.ok" [not evaluated in a dry run]
+```json
+{{contract.stdout}}
+```
+
+::end-block
+::block when="relations && !relations.ok" [not evaluated in a dry run]
+```text
+{{relations.stdout}}
+```
+
+::end-block
+## The Contract
+
+Read `./_schema.yaml`, `./_types.yaml`, and `../../_types.yaml` before writing.
+They define every property, its allowed values, and what to record in it.
+
+The fleet runs two checks when you finish and rejects a document that fails
+either. Run both yourself before you finish:
+
+```sh
+md schema validate '{{file}}' --disable schema-triggers
+python3 '{{ctx.repo_root}}/claudine/docs/research/providers/reasoning-level/_relations.py' '{{file}}'
+```
+
+- Set `$schema: ./_schema.yaml` and `schema_revision: 2`.
+- Set `provider: goose`, `agent: opencode`, `model: zai-coding-plan/glm-5.3`, and
+  `reasoning_effort: provider_default`.
+- Set `last_updated: 2026-12-01`. Keep `created` unchanged when the
+  document already exists.
+- Do not write `contract_checked`. The fleet writes it after your document
+  passes validation.
+- When a fact cannot be established, record `unknown` and add an entry to
+  `gaps` that names the check that would settle it. Never guess, and never
+  leave a required property out. A gap names its `area`, and its `entry` when
+  it concerns one level, control, or model.
+- Every finding cites `evidence_ids`. Inference alone does not establish a
+  level, a control, or a default.
+
+## What to Establish
+
+1. **Levels.** Which level tokens does Goose CLI accept? List the levels
+   of its scale weakest first and map each to the closest value of the
+   contract's provider-neutral scale, using the provider's own ordering. A
+   mode that is not a point on the scale, such as one that also changes how
+   the agent works, goes after them with `outside_scale`.
+2. **Default.** Which level applies when the caller chooses nothing, and does
+   that depend on the model or the account?
+3. **Controls.** Every way to choose a level: launch flags, configuration
+   override flags, configuration keys, environment variables, a suffix on the
+   model name, commands typed inside a session, and fields of a request.
+   `arguments` holds command-line arguments only, one per entry. For an
+   environment variable or a configuration key, `name` is enough and
+   `arguments` stays empty.
+4. **Precedence.** When several controls are set, which wins? Give evidence
+   for the order; do not assume flags beat variables beat files.
+5. **Models.** Which models accept which levels? Record only models whose
+   levels differ from the full list. Group models that share the same levels
+   under one pattern, such as `gpt-6-*`. Do not copy a model catalog; 40
+   entries is the limit.
+6. **An invalid level.** Request a level the provider does not accept and
+   record what happens: a refusal, a failed request, a silent fallback.
+7. **Reporting.** Where does the provider state the level a run actually
+   used? This is how Claudine will confirm a request took effect. A file
+   pattern or an event name goes in `locator`; a command goes in `command`,
+   one argument per entry.
+8. **Reasoning output.** Does a non-interactive caller receive the reasoning
+   text, a summary, or nothing?
+
+## Method
+
+::block when="update" [not evaluated in a dry run]
+- Read the existing research in `<repo>/claudine/docs/research/providers/reasoning-level/goose.md` so you can describe what changed.
+  Treat it as out of date; never copy a finding from it without checking.
+::end-block
+- Run `goose --version` and record the exact version in
+  `versions_examined`. When Goose CLI is not installed on this host, say
+  so in `gaps` and rely on documentation and source.
+- Inspect the provider's help output, its configuration under
+  `the provider configuration directory`, and its
+  documentation at https://block.github.io/goose/. Prefer what you observe over what
+  documentation claims.
+- You may run Goose CLI in a disposable non-interactive session to test a
+  level. Do not change the user's configuration files.
+- A check that finds nothing is a finding. Say what you checked.
+
+## Document Body
+
+After the frontmatter, write these sections for a reader who has not used
+Goose CLI:
+
+- `## Levels` — the levels and what each does
+- `## Choosing a Level` — each control, with one working example
+- `## Models` — which models accept which levels
+- `## Confirming the Level` — how to verify what a run used
+- `## Sources` — links to everything you relied on
+- `## Changelog` — what changed since the previous version
+# Reasoning Level Research on Kimi Code CLI
+
+You are the assigned researcher, already running inside the fleet. Do the
+research yourself. Do not launch another agent or another research run.
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **Kimi Code CLI** lets a caller choose how much
+reasoning a model applies: which levels exist, how each is requested, which
+models accept which levels, and how to confirm afterwards which level a run
+used. Providers call this effort, thinking, reasoning, or variant.
+
+Claudine will use the result to offer one effort setting that works on every
+provider. It can only do that from exact values, so copy every flag, key,
+variable, and level token exactly as you observe it.
+
+Model selection belongs to the `agent-models` topic. Name a model here only to
+record which levels it accepts.
+
+Other providers' documents in this directory are research outputs, not
+sources. Do not open or cite them.
+
+::block when="(contract && !contract.ok) || (relations && !relations.ok)" [not evaluated in a dry run]
+## Your previous attempt was rejected
+
+The document you wrote was rejected. Fix every problem below and nothing
+else. Each one names the property and what is wrong with it.
+
+::end-block
+::block when="contract && !contract.ok" [not evaluated in a dry run]
+```json
+{{contract.stdout}}
+```
+
+::end-block
+::block when="relations && !relations.ok" [not evaluated in a dry run]
+```text
+{{relations.stdout}}
+```
+
+::end-block
+## The Contract
+
+Read `./_schema.yaml`, `./_types.yaml`, and `../../_types.yaml` before writing.
+They define every property, its allowed values, and what to record in it.
+
+The fleet runs two checks when you finish and rejects a document that fails
+either. Run both yourself before you finish:
+
+```sh
+md schema validate '{{file}}' --disable schema-triggers
+python3 '{{ctx.repo_root}}/claudine/docs/research/providers/reasoning-level/_relations.py' '{{file}}'
+```
+
+- Set `$schema: ./_schema.yaml` and `schema_revision: 2`.
+- Set `provider: kimi`, `agent: claude`, `model: sonnet`, and
+  `reasoning_effort: high`.
+- Set `last_updated: 2026-12-01`. Keep `created` unchanged when the
+  document already exists.
+- Do not write `contract_checked`. The fleet writes it after your document
+  passes validation.
+- When a fact cannot be established, record `unknown` and add an entry to
+  `gaps` that names the check that would settle it. Never guess, and never
+  leave a required property out. A gap names its `area`, and its `entry` when
+  it concerns one level, control, or model.
+- Every finding cites `evidence_ids`. Inference alone does not establish a
+  level, a control, or a default.
+
+## What to Establish
+
+1. **Levels.** Which level tokens does Kimi Code CLI accept? List the levels
+   of its scale weakest first and map each to the closest value of the
+   contract's provider-neutral scale, using the provider's own ordering. A
+   mode that is not a point on the scale, such as one that also changes how
+   the agent works, goes after them with `outside_scale`.
+2. **Default.** Which level applies when the caller chooses nothing, and does
+   that depend on the model or the account?
+3. **Controls.** Every way to choose a level: launch flags, configuration
+   override flags, configuration keys, environment variables, a suffix on the
+   model name, commands typed inside a session, and fields of a request.
+   `arguments` holds command-line arguments only, one per entry. For an
+   environment variable or a configuration key, `name` is enough and
+   `arguments` stays empty.
+4. **Precedence.** When several controls are set, which wins? Give evidence
+   for the order; do not assume flags beat variables beat files.
+5. **Models.** Which models accept which levels? Record only models whose
+   levels differ from the full list. Group models that share the same levels
+   under one pattern, such as `gpt-6-*`. Do not copy a model catalog; 40
+   entries is the limit.
+6. **An invalid level.** Request a level the provider does not accept and
+   record what happens: a refusal, a failed request, a silent fallback.
+7. **Reporting.** Where does the provider state the level a run actually
+   used? This is how Claudine will confirm a request took effect. A file
+   pattern or an event name goes in `locator`; a command goes in `command`,
+   one argument per entry.
+8. **Reasoning output.** Does a non-interactive caller receive the reasoning
+   text, a summary, or nothing?
+
+## Method
+
+::block when="update" [not evaluated in a dry run]
+- Read the existing research in `<repo>/claudine/docs/research/providers/reasoning-level/kimi.md` so you can describe what changed.
+  Treat it as out of date; never copy a finding from it without checking.
+::end-block
+- Run `kimi --version` and record the exact version in
+  `versions_examined`. When Kimi Code CLI is not installed on this host, say
+  so in `gaps` and rely on documentation and source.
+- Inspect the provider's help output, its configuration under
+  `the provider configuration directory`, and its
+  documentation at https://moonshotai.github.io/kimi-cli/. Prefer what you observe over what
+  documentation claims.
+- You may run Kimi Code CLI in a disposable non-interactive session to test a
+  level. Do not change the user's configuration files.
+- A check that finds nothing is a finding. Say what you checked.
+
+## Document Body
+
+After the frontmatter, write these sections for a reader who has not used
+Kimi Code CLI:
+
+- `## Levels` — the levels and what each does
+- `## Choosing a Level` — each control, with one working example
+- `## Models` — which models accept which levels
+- `## Confirming the Level` — how to verify what a run used
+- `## Sources` — links to everything you relied on
+- `## Changelog` — what changed since the previous version
+# Reasoning Level Research on OpenCode CLI
+
+You are the assigned researcher, already running inside the fleet. Do the
+research yourself. Do not launch another agent or another research run.
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **OpenCode CLI** lets a caller choose how much
+reasoning a model applies: which levels exist, how each is requested, which
+models accept which levels, and how to confirm afterwards which level a run
+used. Providers call this effort, thinking, reasoning, or variant.
+
+Claudine will use the result to offer one effort setting that works on every
+provider. It can only do that from exact values, so copy every flag, key,
+variable, and level token exactly as you observe it.
+
+Model selection belongs to the `agent-models` topic. Name a model here only to
+record which levels it accepts.
+
+Other providers' documents in this directory are research outputs, not
+sources. Do not open or cite them.
+
+::block when="(contract && !contract.ok) || (relations && !relations.ok)" [not evaluated in a dry run]
+## Your previous attempt was rejected
+
+The document you wrote was rejected. Fix every problem below and nothing
+else. Each one names the property and what is wrong with it.
+
+::end-block
+::block when="contract && !contract.ok" [not evaluated in a dry run]
+```json
+{{contract.stdout}}
+```
+
+::end-block
+::block when="relations && !relations.ok" [not evaluated in a dry run]
+```text
+{{relations.stdout}}
+```
+
+::end-block
+## The Contract
+
+Read `./_schema.yaml`, `./_types.yaml`, and `../../_types.yaml` before writing.
+They define every property, its allowed values, and what to record in it.
+
+The fleet runs two checks when you finish and rejects a document that fails
+either. Run both yourself before you finish:
+
+```sh
+md schema validate '{{file}}' --disable schema-triggers
+python3 '{{ctx.repo_root}}/claudine/docs/research/providers/reasoning-level/_relations.py' '{{file}}'
+```
+
+- Set `$schema: ./_schema.yaml` and `schema_revision: 2`.
+- Set `provider: opencode`, `agent: codex`, `model: gpt-6.1-sol`, and
+  `reasoning_effort: medium`.
+- Set `last_updated: 2026-12-01`. Keep `created` unchanged when the
+  document already exists.
+- Do not write `contract_checked`. The fleet writes it after your document
+  passes validation.
+- When a fact cannot be established, record `unknown` and add an entry to
+  `gaps` that names the check that would settle it. Never guess, and never
+  leave a required property out. A gap names its `area`, and its `entry` when
+  it concerns one level, control, or model.
+- Every finding cites `evidence_ids`. Inference alone does not establish a
+  level, a control, or a default.
+
+## What to Establish
+
+1. **Levels.** Which level tokens does OpenCode CLI accept? List the levels
+   of its scale weakest first and map each to the closest value of the
+   contract's provider-neutral scale, using the provider's own ordering. A
+   mode that is not a point on the scale, such as one that also changes how
+   the agent works, goes after them with `outside_scale`.
+2. **Default.** Which level applies when the caller chooses nothing, and does
+   that depend on the model or the account?
+3. **Controls.** Every way to choose a level: launch flags, configuration
+   override flags, configuration keys, environment variables, a suffix on the
+   model name, commands typed inside a session, and fields of a request.
+   `arguments` holds command-line arguments only, one per entry. For an
+   environment variable or a configuration key, `name` is enough and
+   `arguments` stays empty.
+4. **Precedence.** When several controls are set, which wins? Give evidence
+   for the order; do not assume flags beat variables beat files.
+5. **Models.** Which models accept which levels? Record only models whose
+   levels differ from the full list. Group models that share the same levels
+   under one pattern, such as `gpt-6-*`. Do not copy a model catalog; 40
+   entries is the limit.
+6. **An invalid level.** Request a level the provider does not accept and
+   record what happens: a refusal, a failed request, a silent fallback.
+7. **Reporting.** Where does the provider state the level a run actually
+   used? This is how Claudine will confirm a request took effect. A file
+   pattern or an event name goes in `locator`; a command goes in `command`,
+   one argument per entry.
+8. **Reasoning output.** Does a non-interactive caller receive the reasoning
+   text, a summary, or nothing?
+
+## Method
+
+::block when="update" [not evaluated in a dry run]
+- Read the existing research in `<repo>/claudine/docs/research/providers/reasoning-level/opencode.md` so you can describe what changed.
+  Treat it as out of date; never copy a finding from it without checking.
+::end-block
+- Run `opencode --version` and record the exact version in
+  `versions_examined`. When OpenCode CLI is not installed on this host, say
+  so in `gaps` and rely on documentation and source.
+- Inspect the provider's help output, its configuration under
+  `~/.config/opencode`, and its
+  documentation at https://opencode.ai. Prefer what you observe over what
+  documentation claims.
+- You may run OpenCode CLI in a disposable non-interactive session to test a
+  level. Do not change the user's configuration files.
+- A check that finds nothing is a finding. Say what you checked.
+
+## Document Body
+
+After the frontmatter, write these sections for a reader who has not used
+OpenCode CLI:
+
+- `## Levels` — the levels and what each does
+- `## Choosing a Level` — each control, with one working example
+- `## Models` — which models accept which levels
+- `## Confirming the Level` — how to verify what a run used
+- `## Sources` — links to everything you relied on
+- `## Changelog` — what changed since the previous version
+# Reasoning Level Research on Qwen CLI
+
+You are the assigned researcher, already running inside the fleet. Do the
+research yourself. Do not launch another agent or another research run.
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **Qwen CLI** lets a caller choose how much
+reasoning a model applies: which levels exist, how each is requested, which
+models accept which levels, and how to confirm afterwards which level a run
+used. Providers call this effort, thinking, reasoning, or variant.
+
+Claudine will use the result to offer one effort setting that works on every
+provider. It can only do that from exact values, so copy every flag, key,
+variable, and level token exactly as you observe it.
+
+Model selection belongs to the `agent-models` topic. Name a model here only to
+record which levels it accepts.
+
+Other providers' documents in this directory are research outputs, not
+sources. Do not open or cite them.
+
+::block when="(contract && !contract.ok) || (relations && !relations.ok)" [not evaluated in a dry run]
+## Your previous attempt was rejected
+
+The document you wrote was rejected. Fix every problem below and nothing
+else. Each one names the property and what is wrong with it.
+
+::end-block
+::block when="contract && !contract.ok" [not evaluated in a dry run]
+```json
+{{contract.stdout}}
+```
+
+::end-block
+::block when="relations && !relations.ok" [not evaluated in a dry run]
+```text
+{{relations.stdout}}
+```
+
+::end-block
+## The Contract
+
+Read `./_schema.yaml`, `./_types.yaml`, and `../../_types.yaml` before writing.
+They define every property, its allowed values, and what to record in it.
+
+The fleet runs two checks when you finish and rejects a document that fails
+either. Run both yourself before you finish:
+
+```sh
+md schema validate '{{file}}' --disable schema-triggers
+python3 '{{ctx.repo_root}}/claudine/docs/research/providers/reasoning-level/_relations.py' '{{file}}'
+```
+
+- Set `$schema: ./_schema.yaml` and `schema_revision: 2`.
+- Set `provider: qwen`, `agent: opencode`, `model: zai-coding-plan/glm-5.3`, and
+  `reasoning_effort: provider_default`.
+- Set `last_updated: 2026-12-01`. Keep `created` unchanged when the
+  document already exists.
+- Do not write `contract_checked`. The fleet writes it after your document
+  passes validation.
+- When a fact cannot be established, record `unknown` and add an entry to
+  `gaps` that names the check that would settle it. Never guess, and never
+  leave a required property out. A gap names its `area`, and its `entry` when
+  it concerns one level, control, or model.
+- Every finding cites `evidence_ids`. Inference alone does not establish a
+  level, a control, or a default.
+
+## What to Establish
+
+1. **Levels.** Which level tokens does Qwen CLI accept? List the levels
+   of its scale weakest first and map each to the closest value of the
+   contract's provider-neutral scale, using the provider's own ordering. A
+   mode that is not a point on the scale, such as one that also changes how
+   the agent works, goes after them with `outside_scale`.
+2. **Default.** Which level applies when the caller chooses nothing, and does
+   that depend on the model or the account?
+3. **Controls.** Every way to choose a level: launch flags, configuration
+   override flags, configuration keys, environment variables, a suffix on the
+   model name, commands typed inside a session, and fields of a request.
+   `arguments` holds command-line arguments only, one per entry. For an
+   environment variable or a configuration key, `name` is enough and
+   `arguments` stays empty.
+4. **Precedence.** When several controls are set, which wins? Give evidence
+   for the order; do not assume flags beat variables beat files.
+5. **Models.** Which models accept which levels? Record only models whose
+   levels differ from the full list. Group models that share the same levels
+   under one pattern, such as `gpt-6-*`. Do not copy a model catalog; 40
+   entries is the limit.
+6. **An invalid level.** Request a level the provider does not accept and
+   record what happens: a refusal, a failed request, a silent fallback.
+7. **Reporting.** Where does the provider state the level a run actually
+   used? This is how Claudine will confirm a request took effect. A file
+   pattern or an event name goes in `locator`; a command goes in `command`,
+   one argument per entry.
+8. **Reasoning output.** Does a non-interactive caller receive the reasoning
+   text, a summary, or nothing?
+
+## Method
+
+::block when="update" [not evaluated in a dry run]
+- Read the existing research in `<repo>/claudine/docs/research/providers/reasoning-level/qwen.md` so you can describe what changed.
+  Treat it as out of date; never copy a finding from it without checking.
+::end-block
+- Run `qwen --version` and record the exact version in
+  `versions_examined`. When Qwen CLI is not installed on this host, say
+  so in `gaps` and rely on documentation and source.
+- Inspect the provider's help output, its configuration under
+  `the provider configuration directory`, and its
+  documentation at https://qwenlm.github.io/qwen-code-docs/en/users/overview. Prefer what you observe over what
+  documentation claims.
+- You may run Qwen CLI in a disposable non-interactive session to test a
+  level. Do not change the user's configuration files.
+- A check that finds nothing is a finding. Say what you checked.
+
+## Document Body
+
+After the frontmatter, write these sections for a reader who has not used
+Qwen CLI:
+
+- `## Levels` — the levels and what each does
+- `## Choosing a Level` — each control, with one working example
+- `## Models` — which models accept which levels
+- `## Confirming the Level` — how to verify what a run used
+- `## Sources` — links to everything you relied on
+- `## Changelog` — what changed since the previous version
+# Reasoning Level Research on Pi
+
+You are the assigned researcher, already running inside the fleet. Do the
+research yourself. Do not launch another agent or another research run.
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **Pi** lets a caller choose how much
+reasoning a model applies: which levels exist, how each is requested, which
+models accept which levels, and how to confirm afterwards which level a run
+used. Providers call this effort, thinking, reasoning, or variant.
+
+Claudine will use the result to offer one effort setting that works on every
+provider. It can only do that from exact values, so copy every flag, key,
+variable, and level token exactly as you observe it.
+
+Model selection belongs to the `agent-models` topic. Name a model here only to
+record which levels it accepts.
+
+Other providers' documents in this directory are research outputs, not
+sources. Do not open or cite them.
+
+::block when="(contract && !contract.ok) || (relations && !relations.ok)" [not evaluated in a dry run]
+## Your previous attempt was rejected
+
+The document you wrote was rejected. Fix every problem below and nothing
+else. Each one names the property and what is wrong with it.
+
+::end-block
+::block when="contract && !contract.ok" [not evaluated in a dry run]
+```json
+{{contract.stdout}}
+```
+
+::end-block
+::block when="relations && !relations.ok" [not evaluated in a dry run]
+```text
+{{relations.stdout}}
+```
+
+::end-block
+## The Contract
+
+Read `./_schema.yaml`, `./_types.yaml`, and `../../_types.yaml` before writing.
+They define every property, its allowed values, and what to record in it.
+
+The fleet runs two checks when you finish and rejects a document that fails
+either. Run both yourself before you finish:
+
+```sh
+md schema validate '{{file}}' --disable schema-triggers
+python3 '{{ctx.repo_root}}/claudine/docs/research/providers/reasoning-level/_relations.py' '{{file}}'
+```
+
+- Set `$schema: ./_schema.yaml` and `schema_revision: 2`.
+- Set `provider: pi`, `agent: claude`, `model: sonnet`, and
+  `reasoning_effort: high`.
+- Set `last_updated: 2026-12-01`. Keep `created` unchanged when the
+  document already exists.
+- Do not write `contract_checked`. The fleet writes it after your document
+  passes validation.
+- When a fact cannot be established, record `unknown` and add an entry to
+  `gaps` that names the check that would settle it. Never guess, and never
+  leave a required property out. A gap names its `area`, and its `entry` when
+  it concerns one level, control, or model.
+- Every finding cites `evidence_ids`. Inference alone does not establish a
+  level, a control, or a default.
+
+## What to Establish
+
+1. **Levels.** Which level tokens does Pi accept? List the levels
+   of its scale weakest first and map each to the closest value of the
+   contract's provider-neutral scale, using the provider's own ordering. A
+   mode that is not a point on the scale, such as one that also changes how
+   the agent works, goes after them with `outside_scale`.
+2. **Default.** Which level applies when the caller chooses nothing, and does
+   that depend on the model or the account?
+3. **Controls.** Every way to choose a level: launch flags, configuration
+   override flags, configuration keys, environment variables, a suffix on the
+   model name, commands typed inside a session, and fields of a request.
+   `arguments` holds command-line arguments only, one per entry. For an
+   environment variable or a configuration key, `name` is enough and
+   `arguments` stays empty.
+4. **Precedence.** When several controls are set, which wins? Give evidence
+   for the order; do not assume flags beat variables beat files.
+5. **Models.** Which models accept which levels? Record only models whose
+   levels differ from the full list. Group models that share the same levels
+   under one pattern, such as `gpt-6-*`. Do not copy a model catalog; 40
+   entries is the limit.
+6. **An invalid level.** Request a level the provider does not accept and
+   record what happens: a refusal, a failed request, a silent fallback.
+7. **Reporting.** Where does the provider state the level a run actually
+   used? This is how Claudine will confirm a request took effect. A file
+   pattern or an event name goes in `locator`; a command goes in `command`,
+   one argument per entry.
+8. **Reasoning output.** Does a non-interactive caller receive the reasoning
+   text, a summary, or nothing?
+
+## Method
+
+::block when="update" [not evaluated in a dry run]
+- Read the existing research in `<repo>/claudine/docs/research/providers/reasoning-level/pi.md` so you can describe what changed.
+  Treat it as out of date; never copy a finding from it without checking.
+::end-block
+- Run `pi --version` and record the exact version in
+  `versions_examined`. When Pi is not installed on this host, say
+  so in `gaps` and rely on documentation and source.
+- Inspect the provider's help output, its configuration under
+  `~/.pi`, and its
+  documentation at https://pi.dev/. Prefer what you observe over what
+  documentation claims.
+- You may run Pi in a disposable non-interactive session to test a
+  level. Do not change the user's configuration files.
+- A check that finds nothing is a finding. Say what you checked.
+
+## Document Body
+
+After the frontmatter, write these sections for a reader who has not used
+Pi:
+
+- `## Levels` — the levels and what each does
+- `## Choosing a Level` — each control, with one working example
+- `## Models` — which models accept which levels
+- `## Confirming the Level` — how to verify what a run used
+- `## Sources` — links to everything you relied on
+- `## Changelog` — what changed since the previous version
+# Reasoning Level Research on Kilo Code
+
+You are the assigned researcher, already running inside the fleet. Do the
+research yourself. Do not launch another agent or another research run.
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **Kilo Code** lets a caller choose how much
+reasoning a model applies: which levels exist, how each is requested, which
+models accept which levels, and how to confirm afterwards which level a run
+used. Providers call this effort, thinking, reasoning, or variant.
+
+Claudine will use the result to offer one effort setting that works on every
+provider. It can only do that from exact values, so copy every flag, key,
+variable, and level token exactly as you observe it.
+
+Model selection belongs to the `agent-models` topic. Name a model here only to
+record which levels it accepts.
+
+Other providers' documents in this directory are research outputs, not
+sources. Do not open or cite them.
+
+::block when="(contract && !contract.ok) || (relations && !relations.ok)" [not evaluated in a dry run]
+## Your previous attempt was rejected
+
+The document you wrote was rejected. Fix every problem below and nothing
+else. Each one names the property and what is wrong with it.
+
+::end-block
+::block when="contract && !contract.ok" [not evaluated in a dry run]
+```json
+{{contract.stdout}}
+```
+
+::end-block
+::block when="relations && !relations.ok" [not evaluated in a dry run]
+```text
+{{relations.stdout}}
+```
+
+::end-block
+## The Contract
+
+Read `./_schema.yaml`, `./_types.yaml`, and `../../_types.yaml` before writing.
+They define every property, its allowed values, and what to record in it.
+
+The fleet runs two checks when you finish and rejects a document that fails
+either. Run both yourself before you finish:
+
+```sh
+md schema validate '{{file}}' --disable schema-triggers
+python3 '{{ctx.repo_root}}/claudine/docs/research/providers/reasoning-level/_relations.py' '{{file}}'
+```
+
+- Set `$schema: ./_schema.yaml` and `schema_revision: 2`.
+- Set `provider: kilo`, `agent: codex`, `model: gpt-6.1-sol`, and
+  `reasoning_effort: medium`.
+- Set `last_updated: 2026-12-01`. Keep `created` unchanged when the
+  document already exists.
+- Do not write `contract_checked`. The fleet writes it after your document
+  passes validation.
+- When a fact cannot be established, record `unknown` and add an entry to
+  `gaps` that names the check that would settle it. Never guess, and never
+  leave a required property out. A gap names its `area`, and its `entry` when
+  it concerns one level, control, or model.
+- Every finding cites `evidence_ids`. Inference alone does not establish a
+  level, a control, or a default.
+
+## What to Establish
+
+1. **Levels.** Which level tokens does Kilo Code accept? List the levels
+   of its scale weakest first and map each to the closest value of the
+   contract's provider-neutral scale, using the provider's own ordering. A
+   mode that is not a point on the scale, such as one that also changes how
+   the agent works, goes after them with `outside_scale`.
+2. **Default.** Which level applies when the caller chooses nothing, and does
+   that depend on the model or the account?
+3. **Controls.** Every way to choose a level: launch flags, configuration
+   override flags, configuration keys, environment variables, a suffix on the
+   model name, commands typed inside a session, and fields of a request.
+   `arguments` holds command-line arguments only, one per entry. For an
+   environment variable or a configuration key, `name` is enough and
+   `arguments` stays empty.
+4. **Precedence.** When several controls are set, which wins? Give evidence
+   for the order; do not assume flags beat variables beat files.
+5. **Models.** Which models accept which levels? Record only models whose
+   levels differ from the full list. Group models that share the same levels
+   under one pattern, such as `gpt-6-*`. Do not copy a model catalog; 40
+   entries is the limit.
+6. **An invalid level.** Request a level the provider does not accept and
+   record what happens: a refusal, a failed request, a silent fallback.
+7. **Reporting.** Where does the provider state the level a run actually
+   used? This is how Claudine will confirm a request took effect. A file
+   pattern or an event name goes in `locator`; a command goes in `command`,
+   one argument per entry.
+8. **Reasoning output.** Does a non-interactive caller receive the reasoning
+   text, a summary, or nothing?
+
+## Method
+
+::block when="update" [not evaluated in a dry run]
+- Read the existing research in `<repo>/claudine/docs/research/providers/reasoning-level/kilo.md` so you can describe what changed.
+  Treat it as out of date; never copy a finding from it without checking.
+::end-block
+- Run `kilo --version` and record the exact version in
+  `versions_examined`. When Kilo Code is not installed on this host, say
+  so in `gaps` and rely on documentation and source.
+- Inspect the provider's help output, its configuration under
+  `~/.kilo`, and its
+  documentation at https://kilo.ai/. Prefer what you observe over what
+  documentation claims.
+- You may run Kilo Code in a disposable non-interactive session to test a
+  level. Do not change the user's configuration files.
+- A check that finds nothing is a finding. Say what you checked.
+
+## Document Body
+
+After the frontmatter, write these sections for a reader who has not used
+Kilo Code:
+
+- `## Levels` — the levels and what each does
+- `## Choosing a Level` — each control, with one working example
+- `## Models` — which models accept which levels
+- `## Confirming the Level` — how to verify what a run used
+- `## Sources` — links to everything you relied on
+- `## Changelog` — what changed since the previous version
+# Reasoning Level Research on Antigravity
+
+You are the assigned researcher, already running inside the fleet. Do the
+research yourself. Do not launch another agent or another research run.
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **Antigravity** lets a caller choose how much
+reasoning a model applies: which levels exist, how each is requested, which
+models accept which levels, and how to confirm afterwards which level a run
+used. Providers call this effort, thinking, reasoning, or variant.
+
+Claudine will use the result to offer one effort setting that works on every
+provider. It can only do that from exact values, so copy every flag, key,
+variable, and level token exactly as you observe it.
+
+Model selection belongs to the `agent-models` topic. Name a model here only to
+record which levels it accepts.
+
+Other providers' documents in this directory are research outputs, not
+sources. Do not open or cite them.
+
+::block when="(contract && !contract.ok) || (relations && !relations.ok)" [not evaluated in a dry run]
+## Your previous attempt was rejected
+
+The document you wrote was rejected. Fix every problem below and nothing
+else. Each one names the property and what is wrong with it.
+
+::end-block
+::block when="contract && !contract.ok" [not evaluated in a dry run]
+```json
+{{contract.stdout}}
+```
+
+::end-block
+::block when="relations && !relations.ok" [not evaluated in a dry run]
+```text
+{{relations.stdout}}
+```
+
+::end-block
+## The Contract
+
+Read `./_schema.yaml`, `./_types.yaml`, and `../../_types.yaml` before writing.
+They define every property, its allowed values, and what to record in it.
+
+The fleet runs two checks when you finish and rejects a document that fails
+either. Run both yourself before you finish:
+
+```sh
+md schema validate '{{file}}' --disable schema-triggers
+python3 '{{ctx.repo_root}}/claudine/docs/research/providers/reasoning-level/_relations.py' '{{file}}'
+```
+
+- Set `$schema: ./_schema.yaml` and `schema_revision: 2`.
+- Set `provider: antigravity`, `agent: opencode`, `model: zai-coding-plan/glm-5.3`, and
+  `reasoning_effort: provider_default`.
+- Set `last_updated: 2026-12-01`. Keep `created` unchanged when the
+  document already exists.
+- Do not write `contract_checked`. The fleet writes it after your document
+  passes validation.
+- When a fact cannot be established, record `unknown` and add an entry to
+  `gaps` that names the check that would settle it. Never guess, and never
+  leave a required property out. A gap names its `area`, and its `entry` when
+  it concerns one level, control, or model.
+- Every finding cites `evidence_ids`. Inference alone does not establish a
+  level, a control, or a default.
+
+## What to Establish
+
+1. **Levels.** Which level tokens does Antigravity accept? List the levels
+   of its scale weakest first and map each to the closest value of the
+   contract's provider-neutral scale, using the provider's own ordering. A
+   mode that is not a point on the scale, such as one that also changes how
+   the agent works, goes after them with `outside_scale`.
+2. **Default.** Which level applies when the caller chooses nothing, and does
+   that depend on the model or the account?
+3. **Controls.** Every way to choose a level: launch flags, configuration
+   override flags, configuration keys, environment variables, a suffix on the
+   model name, commands typed inside a session, and fields of a request.
+   `arguments` holds command-line arguments only, one per entry. For an
+   environment variable or a configuration key, `name` is enough and
+   `arguments` stays empty.
+4. **Precedence.** When several controls are set, which wins? Give evidence
+   for the order; do not assume flags beat variables beat files.
+5. **Models.** Which models accept which levels? Record only models whose
+   levels differ from the full list. Group models that share the same levels
+   under one pattern, such as `gpt-6-*`. Do not copy a model catalog; 40
+   entries is the limit.
+6. **An invalid level.** Request a level the provider does not accept and
+   record what happens: a refusal, a failed request, a silent fallback.
+7. **Reporting.** Where does the provider state the level a run actually
+   used? This is how Claudine will confirm a request took effect. A file
+   pattern or an event name goes in `locator`; a command goes in `command`,
+   one argument per entry.
+8. **Reasoning output.** Does a non-interactive caller receive the reasoning
+   text, a summary, or nothing?
+
+## Method
+
+::block when="update" [not evaluated in a dry run]
+- Read the existing research in `<repo>/claudine/docs/research/providers/reasoning-level/antigravity.md` so you can describe what changed.
+  Treat it as out of date; never copy a finding from it without checking.
+::end-block
+- Run `agy --version` and record the exact version in
+  `versions_examined`. When Antigravity is not installed on this host, say
+  so in `gaps` and rely on documentation and source.
+- Inspect the provider's help output, its configuration under
+  `~/.gemini/antigravity-cli`, and its
+  documentation at https://antigravity.google/product/antigravity-cli. Prefer what you observe over what
+  documentation claims.
+- You may run Antigravity in a disposable non-interactive session to test a
+  level. Do not change the user's configuration files.
+- A check that finds nothing is a finding. Say what you checked.
+
+## Document Body
+
+After the frontmatter, write these sections for a reader who has not used
+Antigravity:
+
+- `## Levels` — the levels and what each does
+- `## Choosing a Level` — each control, with one working example
+- `## Models` — which models accept which levels
+- `## Confirming the Level` — how to verify what a run used
+- `## Sources` — links to everything you relied on
+- `## Changelog` — what changed since the previous version

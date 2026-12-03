@@ -1039,9 +1039,10 @@ fn level2_transclusion_failure_renders_darkmatter_block_in_tmux() {
     // cannot produce.
     capture.assert_contains("missing-chapter.md", "the authored reference must be named");
     capture.assert_contains(
-        "or correct the reference",
+        "or correct the",
         "Darkmatter's own hint must survive the Claudine wrapper",
     );
+    capture.assert_contains("::file", "the hint names the directive that wrote the reference");
     assert_eq!(
         capture.exit_code, 1,
         "a transclusion failure must exit 1.\nplain:\n{}",

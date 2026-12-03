@@ -1490,3 +1490,27 @@ fn relocated_resource_classes_match_the_audit() {
     );
     assert!(claude.relocates(Config));
 }
+
+/// Tier 2 of model selection reads exactly these variables, in this order.
+/// `pi` once declared `PI_OFFLINE` (an offline switch, so `PI_OFFLINE=1`
+/// selected the model `1`) and `kilo` declared `KILO_PROVIDER` (an upstream
+/// provider ID); both select their model by flag or config only.
+#[test]
+fn model_env_vars_name_only_model_selectors() {
+    let expected: [(Provider, &[&str]); 10] = [
+        (Provider::Claude, &["CLAUDE_MODEL", "ANTHROPIC_MODEL"]),
+        (Provider::Codex, &["CODEX_MODEL", "OPENAI_MODEL"]),
+        (Provider::Gemini, &["GEMINI_MODEL"]),
+        (Provider::Goose, &["GOOSE_MODEL"]),
+        (Provider::KimiCode, &["KIMI_MODEL"]),
+        (Provider::OpenCode, &["OPENCODE_MODEL"]),
+        (Provider::QwenCode, &["QWEN_MODEL"]),
+        (Provider::Kilo, &[]),
+        (Provider::Pi, &[]),
+        (Provider::Antigravity, &[]),
+    ];
+    assert_eq!(expected.len(), PROVIDERS_DISPLAY_ORDER.len());
+    for (provider, vars) in expected {
+        assert_eq!(provider_info(provider).model_env_vars, vars, "{provider:?}");
+    }
+}

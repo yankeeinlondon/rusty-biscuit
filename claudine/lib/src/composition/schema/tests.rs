@@ -2653,7 +2653,7 @@ fn selecting_preparation_renders_the_body_with_the_selected_identity() {
     let seen = std::cell::RefCell::new(Vec::new());
     let select = |hints: &crate::composition::EffectiveSelectionHints| {
         seen.borrow_mut().push(hints.agent.clone());
-        Ok(BTreeMap::from([("AGENT".to_string(), "goose".to_string())]))
+        Ok(crate::composition::ResolvedIdentity { env: BTreeMap::from([("AGENT".into(), "goose".into())]), model: None })
     };
 
     let prepared = prepare_direct_with_schema_selecting(&source, options, &select).unwrap();
@@ -2684,7 +2684,7 @@ fn selecting_preparation_passes_a_command_looking_caller_model_as_data() {
     let select = |hints: &crate::composition::EffectiveSelectionHints| {
         let model = hints.model.as_ref().map(|model| format!("{model:?}")).unwrap_or_default();
         assert!(model.contains("$(echo x)"), "{model}");
-        Ok(BTreeMap::from([("MODEL".to_string(), "$(echo x)".to_string())]))
+        Ok(crate::composition::ResolvedIdentity { env: BTreeMap::from([("MODEL".into(), "$(echo x)".into())]), model: Some("$(echo x)".into()) })
     };
 
     let prepared = prepare_direct_with_schema_selecting(&source, options, &select).unwrap();
@@ -2730,3 +2730,153 @@ fn replacing_env_overrides_restores_or_unsets_dropped_keys() {
 
     assert_eq!(env, std::collections::HashMap::from([("AGENT".to_string(), "goose".to_string())]));
 }
+
+/// [`launch_control_refusal`] judges a Claudine control on the prepared
+/// frontmatter as the launch's post-shell verdict does: a value of the wrong
+/// type or shape is refused at its key, a value only the launch's own
+/// parser judges (a duration string) is not, an ordinary property is the
+/// composition's, and a key the caller holds out is never judged.
+mod launch_control {
+    use super::*;
+
+    fn prepare(frontmatter: &str) -> PreparedComposition {
+        let dir = TempDir::new().unwrap();
+        // `agent` selects the Claudine trigger that types the controls.
+        let source = make_source(&dir, &format!("---\nagent: goose\n{frontmatter}\n---\nbody\n"));
+        crate::composition::prepare_direct(&source, PrepareOptions::new(crate::test_support::context()))
+            .expect("the composition stage leaves a Claudine control to the launch verdict")
+    }
+
+    fn judged_except(frontmatter: &str, held_out: &str) -> Option<CompositionError> {
+        let prepared = prepare(frontmatter);
+        launch_control_refusal(&prepared, &prepared.effective_frontmatter.clone(), |key| key != held_out)
+    }
+
+    fn refusal(frontmatter: &str) -> Option<CompositionError> {
+        judged_except(frontmatter, "")
+    }
+
+    /// The problem paths of the refusal of `frontmatter`, empty when the
+    /// launch accepts it.
+    fn refused(frontmatter: &str) -> Vec<String> {
+        match refusal(frontmatter) {
+            None => Vec::new(),
+            Some(CompositionError::SchemaValidation { problems, .. }) => problems,
+            Some(other) => panic!("not a schema refusal: {other:?}"),
+        }
+    }
+
+    macro_rules! keys {
+        ($($key:ident),*) => {$(
+            mod $key {
+                use super::*;
+
+                const KEY: &str = stringify!($key);
+
+                #[test]
+                fn a_number_is_refused_at_the_key() {
+                    assert_eq!(refused(&format!("{KEY}: 5")), [format!("/{KEY}")]);
+                }
+
+                #[test]
+                fn an_empty_string_is_refused() {
+                    assert_eq!(refused(&format!("{KEY}: \"\"")), [format!("/{KEY}")]);
+                }
+
+                #[test]
+                fn a_duration_string_is_the_harness_parsers() {
+                    assert!(refused(&format!("{KEY}: 5m")).is_empty());
+                    assert!(refused(&format!("{KEY}: banana")).is_empty());
+                }
+
+                #[test]
+                fn a_held_out_key_is_not_judged() {
+                    assert!(judged_except(&format!("{KEY}: 5"), KEY).is_none());
+                }
+            }
+        )*};
+    }
+
+    keys!(timeout, step_timeout, timeout_warn, step_timeout_warn);
+
+    /// One `#[test]` per frontmatter shape: the problem paths the launch
+    /// refuses it with (`[]`: it launches).
+    macro_rules! shapes {
+        ($($name:ident: $frontmatter:expr => [$($path:expr),*];)*) => {$(
+            #[test]
+            fn $name() {
+                let expected: Vec<String> = vec![$($path.to_string()),*];
+                assert_eq!(refused($frontmatter), expected);
+            }
+        )*};
+    }
+
+    mod exit_expressions {
+        use super::*;
+
+        shapes! {
+            absent: "title: t" => [];
+            null: "exit_expressions: null" => [];
+            a_list: "exit_expressions: [{ pattern: done }]" => [];
+            a_layer: "exit_expressions: { mode: override, rules: [{ pattern: done }] }" => [];
+            empty_list: "exit_expressions: []" => [];
+            a_number: "exit_expressions: 5" => ["/exit_expressions"];
+            a_string: "exit_expressions: done" => ["/exit_expressions"];
+            an_empty_string: "exit_expressions: \"\"" => ["/exit_expressions"];
+            a_valid_rule_beside_a_number: "exit_expressions: [{ pattern: done }, 5]" => ["/exit_expressions/1"];
+            only_a_number: "exit_expressions: [5]" => ["/exit_expressions/0"];
+            a_pattern_of_the_wrong_type: "exit_expressions: [{ pattern: 5 }]" => ["/exit_expressions/0/pattern"];
+            an_unknown_kind: "exit_expressions: [{ pattern: done, kind: glob }]" => ["/exit_expressions/0/kind"];
+            an_unknown_rule_key: "exit_expressions: [{ patern: done }]" => ["/exit_expressions/0"];
+        }
+    }
+
+    mod mode {
+        use super::*;
+
+        shapes! {
+            absent: "title: t" => [];
+            null: "mode: null" => [];
+            append: "mode: append" => [];
+            a_boolean: "mode: true" => ["/mode"];
+            empty: "mode: \"\"" => ["/mode"];
+            unknown: "mode: prepend" => ["/mode"];
+            a_list: "mode: [append]" => ["/mode"];
+            interpolated: "choice: true\nmode: \"{{ choice }}\"" => ["/mode"];
+        }
+    }
+
+    mod other_controls {
+        use super::*;
+
+        shapes! {
+            description_list: "description: [a]" => ["/description"];
+            argv_number: "argv: 5" => ["/argv"];
+            argv_element: "argv: [a, [b]]" => ["/argv/1"];
+            argv_list: "argv: [a, b]" => [];
+            guard_settings_number: "guard_settings: 5" => ["/guard_settings"];
+            guard_settings_unknown_key: "guard_settings: { repetition: { enabeld: true } }" => ["/guard_settings/repetition"];
+            guard_settings_negative: "guard_settings: { volume: { max_lines: -1 } }" => ["/guard_settings/volume/max_lines"];
+            max_turns_text: "max_turns: many" => ["/max_turns"];
+            content_policy_number: "content_policy: 5" => ["/content_policy"];
+            lifecycle_operand: "start:\n  - length: [true]" => ["/start/0/length/0"];
+            lifecycle_valid: "start:\n  - say: hello" => [];
+            // A text the launch reads leniently converts.
+            title_number: "title: 5" => [];
+        }
+
+        #[test]
+        fn an_ordinary_property_is_the_compositions() {
+            assert!(refused("$schema:\n  count: number\ncount: 5").is_empty());
+        }
+
+        #[test]
+        fn every_refused_control_is_a_launch_control() {
+            let prepared = prepare("mode: true\nexit_expressions: 5");
+            assert!(is_launch_control(&prepared, "mode"));
+            assert!(is_launch_control(&prepared, "exit_expressions"));
+            assert!(!is_launch_control(&prepared, "body_text"));
+        }
+    }
+}
+

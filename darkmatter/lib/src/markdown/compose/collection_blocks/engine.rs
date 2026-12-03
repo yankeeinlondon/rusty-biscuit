@@ -75,6 +75,12 @@ pub(crate) struct Node<'a> {
     children: Vec<Node<'a>>,
 }
 
+impl Node<'_> {
+    pub(crate) fn span(&self) -> &Range<usize> {
+        self.region.span()
+    }
+}
+
 /// The unified tree of `pages` and `collections`.
 ///
 /// Both inputs are already nested among their own kind; this interleaves
@@ -326,7 +332,10 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
             let copied = cursor..node.region.span().start;
             writer.copy(self.content, copied.clone(), path).map_err(|error| self.exhausted(copied, error))?;
             match node.region {
-                Region::Page(region) => self.page(writer, region, node, scope, path)?,
+                Region::Page(region) => {
+                    let top_level = range.start == 0 && range.end == self.content.len();
+                    self.page(writer, region, node, scope, path, top_level)?;
+                }
                 Region::Collection(region) => self.collection(writer, region, node, scope, path)?,
             }
             cursor = node.region.span().end;
@@ -343,6 +352,7 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         node: &Node<'_>,
         scope: Option<&Arc<LexicalScope>>,
         path: &IterationPath,
+        top_level: bool,
     ) -> Result<(), Halt> {
         let enabled = match &region.options.when_expr {
             Some(_) if self.discover => true,
@@ -378,6 +388,15 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
             self.report.page_blocks_rendered += 1;
         } else {
             self.report.page_blocks_skipped += 1;
+            if top_level && let Some(condition) = &region.options.when_expr {
+                let site = ConditionSite {
+                    span: &region.span,
+                    body_line: region.start_line,
+                    opener: self.opener,
+                    current: &|| self.context.clone(),
+                };
+                self.report.excluded_blocks.push(site.excluded_block(condition));
+            }
         }
         Ok(())
     }
@@ -618,13 +637,12 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         if let Some(reason) = cause.unavailable_reason() {
             return Halt::Unavailable(Box::new(reason.clone()));
         }
-        match cause {
-            ExpressionError::IterationLimit(error) => self.exhausted(span, *error),
-            cause => failed(CollectionError::CallbackFailed {
-                site: self.site(span, path),
-                cause: Box::new(cause),
-            }),
+        // A budget an inner callback (`map(…)` in the callback body)
+        // exhausted is the region's exhaustion too, not a callback failure.
+        if let ExpressionError::IterationLimit(error) = cause.without_callbacks() {
+            return self.exhausted(span, (**error).clone());
         }
+        failed(CollectionError::CallbackFailed { site: self.site(span, path), cause: Box::new(cause) })
     }
 
     /// Binds `pattern` to the entry's item in a new frame over `parent`.

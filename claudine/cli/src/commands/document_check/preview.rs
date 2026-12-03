@@ -18,31 +18,42 @@
 //! names the prompt's, so the input check's located copy of the same
 //! failure (an inline `prompt:` read as a frontmatter value) is held once.
 
-use claudine::composition::CallerInputLayers;
+use std::borrow::Cow;
+
+use claudine::composition::{CallerInputLayers, InlinePromptInput};
 use darkmatter::markdown::compose::passive::{Deferral, DeferralReason, DeferredConstruct, PassiveSession};
-use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, reference_issue_diagnostic, warning_diagnostic};
-use darkmatter::markdown::reference::validate::ReferenceIssue;
+use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, reference_issue_row, warning_diagnostics};
 
 use super::*;
 
-/// Appended to a construct the preview shows as written.
-const DEFERRED_MARK: &str = "[not evaluated in a dry run]";
-/// Appended instead to a construct that reads a missing input.
-const MISSING_MARK: &str = "[missing input]";
+mod marks;
+
+use marks::{check_name, marked};
+
+/// Why a document with an unknown frontmatter rewrite has no preview.
+pub(super) const REWRITTEN_UNKNOWN: &str =
+    "a lifecycle write rewrites the document's frontmatter with keys known only at launch";
+
+#[derive(Default)]
+pub(super) struct WalkedReferences {
+    /// The walk's rows, numbered as one traversal's findings: each carries
+    /// its occurrence's identity.
+    pub(super) rows: Vec<Diagnostic>,
+}
+
+impl WalkedReferences {
+    /// Whether the walk reported the occurrence and cause `finding` reports
+    /// (composition's warning about an inclusion it removed), by identity.
+    fn holds(&self, finding: &Diagnostic) -> bool {
+        finding.identity.key().is_some_and(|key| self.rows.iter().any(|row| row.identity.key() == Some(key)))
+    }
+}
 
 impl Check {
-    /// Whether `task`'s prompt composes inline: always for
-    /// `inline-compose`, never for `compose`, and for a sequence step when
-    /// its document has a string `prompt:`, as the real run decides for its
-    /// own document and its prompt files.
-    pub(super) fn composes_inline(&self, task: &PromptTask<'_>) -> bool {
-        match self.mode {
-            Mode::InlineCompose => true,
-            Mode::Compose => false,
-            Mode::Sequence => {
-                matches!(task.prompt.markdown.frontmatter().as_map().get("prompt"), Some(Value::String(_)))
-            }
-        }
+    /// An unknown-key rewrite can change inputs and composition at the
+    /// task's reread, including by supplying an absent property.
+    pub(super) fn rewrites_unknown_keys(&self, task: &PromptTask<'_>) -> bool {
+        self.turn_session(task).rewrites_unknown_keys(&task.prompt.resolved_path)
     }
 
     /// Prepares the task's prompt passively and keeps its preview, or records
@@ -57,53 +68,93 @@ impl Check {
         // The condition-blind reference walk stands on its own: a
         // preparation that fails before it reaches an inclusion (or never
         // reaches one a false condition leaves out) does not hide it.
-        let walked = self.reference_rows(task, missing);
+        let references = self.reference_rows(task, missing);
+        let walked = &references.rows;
         // A schema the run's initializer writes first leaves the
         // composition it judges unchecked too.
         if let Some(reason) = self.schema_created_later(task) {
             self.not_checked(task.subject, "preview", &reason.describe(), None);
             return;
         }
+        if self.rewrites_unknown_keys(task) {
+            if self.mode == Mode::Sequence && !self.approval_rows(task, missing, walked) {
+                self.later_state_rows(task, missing, &[], walked, true);
+            }
+            self.not_checked(task.subject, "preview", REWRITTEN_UNKNOWN, None);
+            return;
+        }
+        // A preflight inclusion refusal stops before these writes. The
+        // nested body walk has already reached the task's own turn.
+        let turn_session = |check: &Self| {
+            if walked.is_empty() || task.references_at_turn() { check.turn_session(task) } else { check.session() }
+        };
         let Some((session, prepared)) =
-            self.prepare_preview(task, preview_session(self.session(), task, missing), false)
+            self.prepare_preview(task, preview_session(turn_session(self), task, missing), false)
         else {
             return;
         };
         let deferrals = session.deferrals();
         self.deferral_rows(task, &deferrals, &[]);
+        // The approval discovery (and a `prompt:` document's blacklist)
+        // judges the document's shape, not what the composition evaluates,
+        // so a preview that fails does not hide its refusal.
+        let refused_before = self.approval_rows(task, missing, walked);
         // A pass the run makes before any task starts reads a value the
         // preview left for launch as it is then; what that pass refuses
         // stops the run there. A preview that fails on its own already
         // fails what that pass composes.
-        let stopped_before = prepared.is_ok() && self.earlier_rows(task, missing, &deferrals, &walked);
+        let stopped_before =
+            refused_before || (prepared.is_ok() && self.later_state_rows(task, missing, &deferrals, walked, false));
         match prepared {
             Ok(prepared) => {
+                let launch = self.launch_values(task, Some((&prepared, &deferrals)));
+                self.prepared_launch.insert(task.subject, launch);
                 // A run its approval discovery stops never composes, so it
                 // prints none of the composition's warnings.
                 if !stopped_before {
-                    self.warning_rows(task, &prepared, &walked);
+                    self.warning_rows(task, &prepared, &references);
+                }
+                self.assigned_schema_rows(task, &prepared);
+                // A document's own lifecycle `shell` actions are audited
+                // before it launches; a sequence root's events are the
+                // walk's.
+                if matches!(task.earlier, EarlierCheck::Approval | EarlierCheck::Discovery(_)) {
+                    let refusals = composition::lifecycle_blacklist_refusals(&prepared.lifecycle, &task.prompt.resolved_path);
+                    self.push_blacklisted(task, refusals);
                 }
                 self.previews.push(marked(&prepared.prompt, &deferrals));
             }
-            Err(CompositionError::ComposedBodyEmpty { cause, .. }) => self.push_empty_body(task, &cause),
+            Err(CompositionError::ComposedBodyEmpty { source_path, inline_input, cause, .. }) => {
+                self.push_empty_body(task, &source_path, inline_input, &cause);
+            }
             Err(error) => {
-                if !reported_by_walk(&error, &walked) && !self.schema_reported_for(task, &error) {
+                // A task's barrier judges its schema before it composes, so
+                // a literal hint that schema refuses is that verdict.
+                let schema_first = !matches!(task.launch, LaunchStage::Direct) && self.push_launch_schema_refusal(task, &error);
+                if !schema_first && !reported_by_walk(&error, walked) && !self.schema_reported_for(task, &error)
+                    && !self.report_repeated_body_schema(task, &error, true)
+                {
                     self.push_error_in(task.subject, &error, task.trail.clone(), Some(&task.prompt.resolved_path));
                 }
                 // A missing transclusion target is its own finding; the
                 // content beside it is still previewed, the inclusion left
                 // out. A failure the retry meets past that inclusion is its
                 // own finding too; one it meets again is held once.
-                match self.prepare_preview(task, preview_session(self.session(), task, missing), true) {
+                match self.prepare_preview(task, preview_session(turn_session(self), task, missing), true) {
                     Some((retried, Ok(prepared))) => {
                         let retried = retried.deferrals();
+                        let launch = self.launch_values(task, Some((&prepared, &retried)));
+                        self.prepared_launch.insert(task.subject, launch);
                         self.deferral_rows(task, &retried, &deferrals);
-                        self.warning_rows(task, &prepared, &walked);
+                        self.warning_rows(task, &prepared, &references);
+                        self.assigned_schema_rows(task, &prepared);
                         self.previews.push(marked(&prepared.prompt, &retried));
                     }
                     Some((_, Err(CompositionError::ComposedBodyEmpty { .. }))) | None => {}
                     Some((_, Err(retried))) => {
-                        if !reported_by_walk(&retried, &walked) && !self.schema_reported_for(task, &retried) {
+                        if !reported_by_walk(&retried, walked) && !self.schema_reported_for(task, &retried)
+                            && !self.report_repeated_body_schema(task, &retried, true)
+                        {
                             self.push_error_in(
                                 task.subject,
                                 &retried,
@@ -117,18 +168,80 @@ impl Check {
         }
     }
 
+    /// The checks of a pass that composes `task`'s prompt and keeps
+    /// nothing (Phase 1c's probe of the invocation document at a step
+    /// naming another executable): the approval discovery and the
+    /// composition, each reporting what it proves under the document's
+    /// subject, beside `walked`, the condition-blind reference walk's rows,
+    /// which no step position changes. No preview is kept.
+    ///
+    /// A real run stops at the first of these that refuses; each proves
+    /// its own defect, so none hides the next. The composition leaves out
+    /// an inclusion the walk refused, as the preview's retry does, and the
+    /// approval discovery judges a shape the passive composition defers.
+    pub(super) fn probe(&mut self, task: &PromptTask<'_>, walked: &[Diagnostic]) {
+        if let Some(reason) = self.schema_created_later(task) {
+            self.not_checked(task.subject, "preview", &reason.describe(), None);
+            return;
+        }
+        self.approval_refused(task, &[], walked);
+        let Some((session, prepared)) =
+            self.prepare_preview_with(task, probe_session(self.session(), task), !walked.is_empty(), false)
+        else {
+            return;
+        };
+        self.deferral_rows(task, &session.deferrals(), &[]);
+        if let Err(error) = prepared {
+            self.push_refusal(task, error, walked);
+        }
+    }
+
     /// The finding of `task`'s prompt composing to nothing.
-    fn push_empty_body(&mut self, task: &PromptTask<'_>, cause: &darkmatter::findings::EmptyBodyCause) {
-        self.sink.push(
-            task.subject,
-            Diagnostic::actionable(
-                EMPTY_BODY_CODE,
-                Severity::Error,
+    fn push_empty_body(
+        &mut self,
+        task: &PromptTask<'_>,
+        file: &Path,
+        inline_input: Option<InlinePromptInput>,
+        cause: &darkmatter::findings::EmptyBodyCause,
+    ) {
+        let (message, hint, source) = if let Some(input) = inline_input {
+            let (input, source) = match input {
+                InlinePromptInput::Frontmatter { position: Some((line, column)) } => {
+                    (input, DiagnosticSource::at(Some(file.to_path_buf()), line, column))
+                }
+                InlinePromptInput::Frontmatter { position: None } => {
+                    (input, DiagnosticSource::file_only(Some(file.to_path_buf())))
+                }
+                // A passive preview's data override came from this task's
+                // evaluated `with`. Runtime values and handoffs are deferred.
+                InlinePromptInput::Overlay | InlinePromptInput::TaskWith => {
+                    let source = self.with_field_source(task, "prompt", true)
+                        .unwrap_or_else(|| DiagnosticSource::file_only(None));
+                    (InlinePromptInput::TaskWith, source)
+                }
+                InlinePromptInput::Caller | InlinePromptInput::LifecycleOverlay => {
+                    (input, DiagnosticSource::file_only(None))
+                }
+            };
+            let (message, hint) = input.finding_text(cause);
+            (message, hint, source)
+        } else {
+            let file = Some(file.to_path_buf());
+            let source = match cause.authored_position() {
+                Some((line, column)) => DiagnosticSource::at(file, line, column),
+                None => DiagnosticSource::file_only(file),
+            };
+            (
                 format!("the prompt for this task is empty: {}", cause.phrase()),
-                cause.hint(),
+                cause.hint(claudine::composition::prompt_body()),
+                source,
             )
-            .with_source(DiagnosticSource::file_only(Some(task.prompt.resolved_path.clone())))
-            .with_trail(task.trail.clone()),
+        };
+        self.push_row(
+            task.subject,
+            Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Error, message, hint)
+                .with_source(source)
+                .with_trail(task.trail.clone()),
         );
     }
 
@@ -142,30 +255,52 @@ impl Check {
         ) && self.schema_reported.contains(&(task.subject, task.prompt.resolved_path.clone()))
     }
 
+    /// A `not checked` schema row for each property `prepared`'s schema
+    /// declares whose value the root's `initialize` assigns before this
+    /// composition. The preview judged the value held before that stack ran,
+    /// which passing proves nothing about the one the run judges.
+    fn assigned_schema_rows(&mut self, task: &PromptTask<'_>, prepared: &composition::PreparedComposition) {
+        let Some(launch) = &prepared.launch_schema else { return };
+        let assigned: std::collections::BTreeSet<String> = self
+            .root_initialize
+            .composed_assignments(self.mode == super::Mode::Sequence)
+            .filter(|key| launch.effective.declares_top_level_property(key))
+            .cloned()
+            .collect();
+        for name in assigned {
+            let reason = DeferralReason::WrittenAtLaunch { name };
+            self.not_checked(task.subject, "schema check", &reason.describe(), None);
+        }
+    }
+
     /// A warning row for each warning of `prepared` (a tolerated
     /// transclusion failure, for one) that a real run would print, whichever
     /// preparation, first or retried, produced it. Skipped triggers are
     /// reported once per invocation elsewhere. A child's failure the
     /// preparation tolerated past an inclusion the walk refuses is that
     /// refusal, which stops a real run before composition could warn.
-    fn warning_rows(&mut self, task: &PromptTask<'_>, prepared: &composition::PreparedComposition, walked: &[Diagnostic]) {
-        for warning in prepared.warnings.iter().filter(|warning| warning.invalid_trigger_source().is_none()) {
+    fn warning_rows(&mut self, task: &PromptTask<'_>, prepared: &composition::PreparedComposition, walked: &WalkedReferences) {
+        let warnings: Vec<_> = prepared.warnings.iter().filter(|warning| warning.invalid_trigger_source().is_none()).collect();
+        let records = warning_diagnostics(warnings.iter().copied());
+        for (warning, diagnostic) in warnings.into_iter().zip(records) {
             // The repository's guardrails file is one subject for every
             // inline prompt that reads it: one row under the root, at it.
             if warning.stage == composition::RETIRED_GUARDRAILS_STAGE
                 && let Some(path) = &warning.path
             {
                 let subject = self.root_subject();
-                let diagnostic = warning_diagnostic(warning).with_source(DiagnosticSource::file_only(Some(path.clone())));
+                let diagnostic = diagnostic.with_source(DiagnosticSource::file_only(Some(path.clone())));
                 self.sink.push(subject, diagnostic);
                 continue;
             }
-            let mut diagnostic = warning_diagnostic(warning).with_trail(task.trail.clone());
+            // The walk's row for the same occurrence is this warning: the
+            // real run's reference check refuses or reports it first.
+            if walked.holds(&diagnostic) {
+                continue;
+            }
+            let mut diagnostic = diagnostic.with_trail(task.trail.clone());
             if diagnostic.source.is_none() {
                 diagnostic = diagnostic.with_source(DiagnosticSource::file_only(Some(task.prompt.resolved_path.clone())));
-            }
-            if refused_by_walk(&diagnostic, walked) {
-                continue;
             }
             self.sink.push(task.subject, diagnostic);
         }
@@ -173,75 +308,134 @@ impl Check {
 
     /// One finding for each inclusion of `task`'s prompt that does not
     /// resolve ([`composition::unresolved_inclusions`]), which it returns.
-    /// A walk that cannot run leaves the preparation to report why.
-    fn reference_rows(&mut self, task: &PromptTask<'_>, missing: &[(String, DeferralReason)]) -> Vec<Diagnostic> {
-        // A real run's pre-flight walk resolves every inclusion before any
-        // task runs, so a value the run writes later is read as it is now,
-        // and no step's `seq` position, loop pass, or group is bound yet:
-        // the walk reads `seq` with no position, as no prompt has run.
-        let Some(mut options) = self.passive_prepare_options(task, preflight_session(self.session(), task, missing)) else { return Vec::new() };
-        options.sequence_binding = None;
-        options.loop_values = None;
-        options.lifecycle_group = None;
-        let mode = if self.composes_inline(task) {
-            composition::CompositionMode::InlineFrontmatterPrompt
+    /// A walk that cannot run leaves the preparation to report why. When
+    /// an earlier write rewrites its `ignore_invalid`, the
+    /// findings are returned but reported as one `not checked` row: whether
+    /// they stop the run is decided only at launch.
+    pub(super) fn reference_rows(&mut self, task: &PromptTask<'_>, missing: &[(String, DeferralReason)]) -> WalkedReferences {
+        self.walk_reference_rows(task, missing, false)
+    }
+
+    /// Checks inclusions when there will be no preparation to report the
+    /// transclusion deferrals, such as after an unread invocation list.
+    pub(super) fn reference_only_rows(&mut self, task: &PromptTask<'_>, missing: &[(String, DeferralReason)]) -> WalkedReferences {
+        self.walk_reference_rows(task, missing, true)
+    }
+
+    fn walk_reference_rows(
+        &mut self,
+        task: &PromptTask<'_>,
+        missing: &[(String, DeferralReason)],
+        report_deferrals: bool,
+    ) -> WalkedReferences {
+        // The invocation and explicit prompt files are walked before tasks
+        // run. A nested body is read at its turn, so its walk uses the
+        // declarations then in force. A direct composition resolves its
+        // inclusions under its target.
+        let at_turn = task.references_at_turn();
+        let session = if at_turn { self.turn_session(task) } else { self.session() };
+        let launch = at_turn || self.mode != Mode::Sequence;
+        let observed = if at_turn {
+            preview_session(session.clone(), task, missing)
         } else {
-            composition::CompositionMode::ChainedDocument
+            preflight_session(session.clone(), task, missing)
         };
-        let Ok(issues) = composition::unresolved_inclusions(task.prompt, &options, mode) else { return Vec::new() };
-        let rows: Vec<Diagnostic> = issues.iter().map(reference_finding).collect();
-        for row in &rows {
-            self.sink.push(task.subject, row.clone().with_trail(task.trail.clone()));
+        let Some(mut options) = self.passive_prepare_options(task, observed, launch) else {
+            return WalkedReferences::default();
+        };
+        if !at_turn {
+            options.sequence_binding = None;
+            options.loop_values = None;
+            options.lifecycle_group = None;
         }
-        rows
+        let (source, _) = self.prompt_at_read(task, &session, launch);
+        let Ok(issues) = composition::unresolved_inclusions(&source, &options, task.mode) else { return WalkedReferences::default() };
+        if report_deferrals {
+            let deferrals: Vec<_> = session.deferrals().into_iter()
+                .filter(|deferral| deferral.construct == DeferredConstruct::Transclusion)
+                .collect();
+            self.deferral_rows(task, &deferrals, &[]);
+        }
+        let mut rows: Vec<Diagnostic> = issues.iter().map(reference_issue_row).collect();
+        darkmatter::findings::number_occurrences(rows.iter_mut());
+        // A failure governed by a rewritten `ignore_invalid` waits for the
+        // reread's policy. Hold the observed rows to deduplicate the
+        // preparation's copy of each failure.
+        if let Some(reason) = session.rewritten_field(&task.prompt.resolved_path, "ignore_invalid") {
+            if !rows.is_empty() {
+                self.not_checked(task.subject, "transclusion", &reason.describe(), None);
+            }
+            return WalkedReferences { rows };
+        }
+        self.push_reference_occurrences(
+            task.subject,
+            rows.iter().cloned().map(|row| row.with_trail(task.trail.clone())),
+        );
+        WalkedReferences { rows }
+    }
+
+    /// The refusals of the approval discovery a real `compose`,
+    /// `inline-compose`, or root step makes of `task`'s prompt before it
+    /// composes, and of the built-in blacklist over a `prompt:` task's
+    /// document before any task runs: whether either refused, which stops
+    /// the run before it composes. The walk's own refusals (`walked`) are
+    /// not a second row.
+    fn approval_rows(&mut self, task: &PromptTask<'_>, missing: &[(String, DeferralReason)], walked: &[Diagnostic]) -> bool {
+        // The approval discovery refuses a command or directive whose shape
+        // depends on a value discovery does not evaluate (a shell probe,
+        // `as_markdown`, a pending `$(…)`), whatever that value is, so it
+        // is made whatever the preview deferred.
+        match &task.earlier {
+            EarlierCheck::Approval | EarlierCheck::Probe { .. } => self.approval_refused(task, missing, walked),
+            EarlierCheck::Discovery(_) => self.blacklist_rows(task, missing, walked),
+            EarlierCheck::None => false,
+        }
     }
 
     /// The refusal of the pass a real run makes of `task`'s prompt before
     /// any task starts ([`EarlierCheck`]), when the preview's `deferrals`
-    /// left a value for launch that the pass reads as it is then, or, for a
-    /// prompt's discovery, when the prompt reads a host root that pass
-    /// leaves unbound. The walk's own refusals (`walked`) are not a second
-    /// row. Whether the approval discovery of a `compose`,
-    /// `inline-compose`, or root step refused, which stops the run before
-    /// it composes.
-    fn earlier_rows(
+    /// left a value for launch that the pass reads as it is then, when an
+    /// unknown rewrite prevents previewing, or when the prompt's discovery
+    /// reads a host root that pass leaves unbound. The walk's own refusals
+    /// (`walked`) are not a second row.
+    fn later_state_rows(
         &mut self,
         task: &PromptTask<'_>,
         missing: &[(String, DeferralReason)],
         deferrals: &[Deferral],
         walked: &[Diagnostic],
+        unknown_rewrite: bool,
     ) -> bool {
-        // The approval discovery a real `compose`, `inline-compose`, or root
-        // step makes before it composes refuses a command or directive
-        // whose shape depends on a value discovery does not evaluate (a
-        // shell probe, `as_markdown`, a pending `$(…)`), whatever that value
-        // is, so it is made whatever the preview deferred.
-        if matches!(task.earlier, EarlierCheck::Approval | EarlierCheck::Probe { .. }) {
-            let refusal = self
-                .passive_prepare_options(task, preflight_session(self.session(), task, missing))
-                .and_then(|options| composition::discover_document_shell(task.prompt, &options, self.mode_of(task)).err());
-            if let Some(error) = refusal {
-                self.push_refusal(task, error, walked);
-                return true;
-            }
-        }
         let known_then: &[String] = match &task.earlier {
             EarlierCheck::None | EarlierCheck::Approval => return false,
             EarlierCheck::Discovery(_) => &[],
             EarlierCheck::Probe { written } => written,
         };
-        // `loop` is the pass's own inside a looping root; only what the run
-        // writes before the task is read differently.
+        // Phase 1c's probe binds no `loop` values, so a read of `loop` the
+        // preview left for its pass reads differently there too.
         let reads_later_state = deferrals.iter().any(|deferral| {
-            matches!(&deferral.reason, DeferralReason::WrittenAtLaunch { name }
-                if !known_then.contains(name) && !(name == "loop" && matches!(task.earlier, EarlierCheck::Probe { .. })))
+            matches!(&deferral.reason, DeferralReason::WrittenAtLaunch { name } if !known_then.contains(name))
         });
+        let rereads_root = matches!(task.earlier, EarlierCheck::Probe { .. }) && {
+            let document = &task.prompt.resolved_path;
+            let turn = self.turn_session(task);
+            let early = self.session();
+            deferrals.iter().any(|deferral| {
+                deferral.construct == DeferredConstruct::AppendedBody || deferral.key.as_deref().is_some_and(|key| {
+                    turn.rewritten_field(document, key).is_some() && early.rewritten_field(document, key).is_none()
+                })
+            })
+        };
         // Discovery binds no `seq`, `loop`, or `group` at all, so even a
         // member the preview reads statically (`seq.index`) reads `null`
         // there: a prompt reading one is walked whatever the preview deferred.
-        let unbound_there =
-            matches!(task.earlier, EarlierCheck::Discovery(_)) && composition::reads_sequence_late_root(&task.prompt.markdown);
-        if !reads_later_state && !unbound_there {
+        // Nor does it bind the launch identity the preview composes under
+        // (`env.AGENT`, `ctx.agent`), so a prompt reading `env` or `ctx` is
+        // walked too.
+        let unbound_there = matches!(task.earlier, EarlierCheck::Discovery(_))
+            && (composition::reads_sequence_late_root(&task.prompt.markdown)
+                || composition::reads_root(&task.prompt.markdown, &["env", "ctx"]));
+        if !unknown_rewrite && !reads_later_state && !rereads_root && !unbound_there {
             return false;
         }
         let refusal = match &task.earlier {
@@ -249,9 +443,10 @@ impl Check {
             EarlierCheck::Discovery(reference) => {
                 let Some(invocation) = self.invocation.clone() else { return false };
                 let session = preflight_session(self.session(), task, missing);
+                reference.defer_approval_inputs(&session);
                 let epoch = invocation.begin_document_epoch();
                 let graph_context = invocation.capture_launch_context(&ContextRequirements::for_document(&task.prompt.markdown));
-                let mode = self.mode_of(task);
+                let mode = task.mode;
                 match crate::commands::wrap::sequence::approval_compose_request(
                     &invocation,
                     &graph_context,
@@ -259,12 +454,12 @@ impl Check {
                     Some(invocation.launch_cwd()),
                     reference,
                     &task.prompt.markdown,
+                    &self.approval_values(&invocation),
                 ) {
                     Ok(request) => composition::discover_prompt_document(
                         &task.prompt.markdown,
                         &task.prompt.resolved_path,
                         mode,
-                        &reference.with,
                         &request.map_options(|options| options.with_passive_session(session)),
                     )
                     .err(),
@@ -276,10 +471,7 @@ impl Check {
                 for name in written {
                     session.defer_written(name, DeferralReason::WrittenAtLaunch { name: name.clone() });
                 }
-                if task.in_loop {
-                    session.defer_written("loop", DeferralReason::WrittenAtLaunch { name: "loop".to_string() });
-                }
-                let Some((_, prepared)) = self.prepare_preview(task, session, false) else { return false };
+                let Some((_, prepared)) = self.prepare_unlooped(task, session) else { return false };
                 prepared.err()
             }
         };
@@ -289,25 +481,123 @@ impl Check {
         false
     }
 
+    /// Whether the approval discovery a real `compose`, `inline-compose`,
+    /// or root step makes of `task`'s prompt before it composes refused it:
+    /// a walk failure, or a command the built-in blacklist refuses (each
+    /// one is a row).
+    fn approval_refused(&mut self, task: &PromptTask<'_>, missing: &[(String, DeferralReason)], walked: &[Diagnostic]) -> bool {
+        // Made under the stage's target: `compose/prep.rs` installs it
+        // before its shell pre-flight, and Phase 1c's probe before it
+        // composes.
+        let session = preflight_session(self.session(), task, missing);
+        let Some(options) = self.passive_prepare_options(task, session.clone(), true) else {
+            return false;
+        };
+        let (source, _) = self.prompt_at_read(task, &session, matches!(task.earlier, EarlierCheck::Approval));
+        match composition::document_shell_blacklist(&source, &options, task.mode) {
+            Ok(refusals) => self.push_blacklisted(task, refusals),
+            Err(error) => {
+                self.push_refusal(task, error, walked);
+                true
+            }
+        }
+    }
+
+    /// Caller values for approval discovery without a graph-backed call.
+    fn approval_values(&self, invocation: &claudine::invocation_context::InvocationContext) -> crate::commands::wrap::sequence::ApprovalValues {
+        let layers = self.caller_layers(invocation.launch_file_resolution_context());
+        crate::commands::wrap::sequence::ApprovalValues {
+            overrides: layers.layered_overrides(),
+            records: layers.caller_input_records,
+        }
+    }
+
+    /// The built-in blacklist's refusals of the commands `task`'s prompt
+    /// can run (its `::shell` directives and `::shell-block` commands), as
+    /// rows; whether there were any, or the discovery walking them refused
+    /// (a command whose shape a shell probe decides, which the passive
+    /// preview leaves as written): the run's pre-flight approval of the
+    /// prompt refuses it before any task runs. The walk's own refusals
+    /// (`walked`) are not a second row.
+    fn blacklist_rows(&mut self, task: &PromptTask<'_>, missing: &[(String, DeferralReason)], walked: &[Diagnostic]) -> bool {
+        // A `prompt:` document's approval discovery runs before any task's
+        // target is selected.
+        let Some(options) = self.passive_prepare_options(task, preflight_session(self.session(), task, missing), false) else {
+            return false;
+        };
+        match composition::document_shell_blacklist(task.prompt, &options, task.mode) {
+            Ok(refusals) => self.push_blacklisted(task, refusals),
+            Err(error) => {
+                self.push_refusal(task, error, walked);
+                true
+            }
+        }
+    }
+
+    /// A row for each of `refusals` at `task`; whether there were any.
+    fn push_blacklisted(&mut self, task: &PromptTask<'_>, refusals: Vec<CompositionError>) -> bool {
+        let refused = !refusals.is_empty();
+        for error in refusals {
+            self.push_error_in(task.subject, &error, task.trail.clone(), Some(&task.prompt.resolved_path));
+        }
+        refused
+    }
+
     /// The row of `error`, a refusal of a pass the run makes before `task`
     /// composes, unless the walk or the input check already reported it.
     fn push_refusal(&mut self, task: &PromptTask<'_>, error: CompositionError, walked: &[Diagnostic]) {
         match error {
-            CompositionError::ComposedBodyEmpty { cause, .. } => self.push_empty_body(task, &cause),
-            error if !reported_by_walk(&error, walked) && !self.schema_reported_for(task, &error) => {
+            CompositionError::ComposedBodyEmpty { source_path, inline_input, cause, .. } => {
+                self.push_empty_body(task, &source_path, inline_input, &cause);
+            }
+            error if !reported_by_walk(&error, walked) && !self.schema_reported_for(task, &error)
+                && !self.report_repeated_body_schema(task, &error, true) => {
                 self.push_error_in(task.subject, &error, task.trail.clone(), Some(&task.prompt.resolved_path));
             }
             _ => {}
         }
     }
 
-    /// The mode `task`'s prompt composes in.
-    fn mode_of(&self, task: &PromptTask<'_>) -> composition::CompositionMode {
-        if self.composes_inline(task) {
-            composition::CompositionMode::InlineFrontmatterPrompt
-        } else {
-            composition::CompositionMode::ChainedDocument
+    /// Project the text known at a reread. An append can complete open
+    /// Markdown or directive syntax, so the cached body cannot prove what
+    /// it contributes. A sequence task evaluates expressions from its
+    /// reread frontmatter. Direct commands already check the original
+    /// expressions during bootstrap.
+    pub(super) fn prompt_at_read<'a>(
+        &self, task: &PromptTask<'a>, session: &PassiveSession, rereads: bool,
+    ) -> (Cow<'a, ResolvedCompositionSource>, bool) {
+        let mut source = Cow::Borrowed(task.prompt);
+        if !rereads {
+            return (source, false);
         }
+        let path = &task.prompt.resolved_path;
+        if matches!(task.launch, LaunchStage::Task | LaunchStage::RootStep) {
+            for (key, _) in session.named_rewrites(path) {
+                if source.markdown.frontmatter().as_map().contains_key(&key) {
+                    source.to_mut().markdown.frontmatter_mut().as_map_mut().shift_remove(&key);
+                }
+            }
+            if session.rewrites_unknown_keys(path) {
+                for key in ["prologue", "epilogue", "prompt"] {
+                    if source.markdown.frontmatter().as_map().contains_key(key) {
+                        source.to_mut().markdown.frontmatter_mut().as_map_mut().shift_remove(key);
+                    }
+                }
+            }
+        }
+        if task.mode == composition::CompositionMode::ChainedDocument && !composition::is_yaml_source(path)
+            && let Some(reason) = session.appended_body(path) {
+            session.record(Deferral {
+                construct: DeferredConstruct::AppendedBody,
+                reason,
+                authored: String::new(),
+                key: None,
+                line: None,
+            });
+            source.to_mut().markdown.content_mut().clear();
+            return (source, true);
+        }
+        (source, false)
     }
 
     /// One passive preparation of `task`'s prompt recording into `session`,
@@ -318,19 +608,38 @@ impl Check {
         session: PassiveSession,
         allow_missing_transclusions: bool,
     ) -> Option<(PassiveSession, Result<composition::PreparedComposition, CompositionError>)> {
-        let mut options = self.passive_prepare_options(task, session.clone())?;
+        self.prepare_preview_with(task, session, allow_missing_transclusions, true)
+    }
+
+    /// [`Self::prepare_preview`], at the task's turn or at its earlier
+    /// probe. The probe reads the original body and binds no loop pass.
+    fn prepare_preview_with(
+        &mut self,
+        task: &PromptTask<'_>,
+        session: PassiveSession,
+        allow_missing_transclusions: bool,
+        at_turn: bool,
+    ) -> Option<(PassiveSession, Result<composition::PreparedComposition, CompositionError>)> {
+        let mut options = self.passive_prepare_options(task, session.clone(), true)?;
         options.allow_missing_transclusions = allow_missing_transclusions;
-        let inline = self.composes_inline(task);
+        if !at_turn {
+            options.loop_values = None;
+        }
+        let (source, appended) = self.prompt_at_read(task, &session, at_turn);
+        options.allow_empty_body |= appended;
+        let mode = task.mode;
         if !task.drops_invalid_optionals {
-            let prepared =
-                if inline { composition::prepare_inline(task.prompt, options) } else { composition::prepare_direct(task.prompt, options) };
+            let prepared = match mode {
+                composition::CompositionMode::InlineFrontmatterPrompt => composition::prepare_inline(&source, options),
+                composition::CompositionMode::ChainedDocument => composition::prepare_direct(&source, options),
+            };
             return Some((session, prepared));
         }
         // The real route's two drops, in its order: the pre-launch check's
         // of a literal value, then the composition's of what it still refuses.
         let invocation = self.invocation.clone()?;
         let (scrubbed, _, mut dropped) = composition::drop_invalid_optionals(
-            task.prompt.clone(),
+            source.into_owned(),
             options.set_overrides.clone(),
             options.file_ref_fallback_dir.as_deref(),
             &options.file_resolution_context,
@@ -339,15 +648,23 @@ impl Check {
         // A caller's value stays for the composition to drop, which keeps the
         // caller records it was supplied with.
         dropped.retain(|drop| drop.source != composition::DroppedOptionalSource::Override);
-        let mode = if inline {
-            composition::CompositionMode::InlineFrontmatterPrompt
-        } else {
-            composition::CompositionMode::ChainedDocument
-        };
+        // A value a looping root's `initialize` replaces is never the one the
+        // run judges, so its drop is not the run's.
+        dropped.retain(|drop| !self.root_initialize.replaces_caller_value(&drop.property));
         let (prepared, composed) = composition::prepare_passive_with_schema(&scrubbed, options, mode);
         dropped.extend(composed);
         self.dropped_rows(task, &dropped);
         Some((session, prepared))
+    }
+
+    /// [`Self::prepare_preview`] as Phase 1c's probe composes: with no
+    /// `loop` values bound, a looping root's included.
+    fn prepare_unlooped(
+        &mut self,
+        task: &PromptTask<'_>,
+        session: PassiveSession,
+    ) -> Option<(PassiveSession, Result<composition::PreparedComposition, CompositionError>)> {
+        self.prepare_preview_with(task, session, false, false)
     }
 
     /// A `composition.optional_dropped` warning for each of `dropped`, the
@@ -381,13 +698,14 @@ impl Check {
     }
 
     /// The canonical preparation options of `task`'s prompt as a dry run
-    /// recording into `session`: the task's evaluated `with:` values as data
-    /// beneath the caller's setters, as the task's turn layers them. `None`
-    /// once an error is recorded.
+    /// recording into `session`: the caller fold with explicit `with:` data
+    /// above inherited values. With `launch`, it also sets the selected
+    /// target's environment ([`Self::launch_env`]).
     pub(super) fn passive_prepare_options(
         &mut self,
         task: &PromptTask<'_>,
         session: PassiveSession,
+        launch: bool,
     ) -> Option<composition::PrepareOptions> {
         let invocation = self.invocation.clone()?;
         let context = match invocation.derive_composition_source(task.prompt) {
@@ -397,14 +715,34 @@ impl Check {
                 return None;
             }
         };
-        let mut overrides = task.with_evaluated.clone();
-        let data_keys: std::collections::BTreeSet<String> =
-            overrides.keys().filter(|key| !self.setters.contains_key(*key)).cloned().collect();
-        overrides.extend(self.setters.clone());
-        let layers = CallerInputLayers::from_caller_overrides(
+        let call = task.caller_inputs;
+        let (overrides, data_keys) = if let Some(call) = call {
+            let mut values = call.overrides.values().clone();
+            values.retain(|key, _| !task.with_late.contains(key));
+            (values, call.overrides.data_keys().clone())
+        } else {
+            let mut values = self.setters.clone();
+            values.extend(task.with_evaluated.clone());
+            (values, task.with_evaluated.keys().cloned().collect())
+        };
+        // A task's own file can change independently of its caller's
+        // values. Expressions and schema checks read the same rewrite
+        // facts as the structural prompt fields.
+        for (key, reason) in session.named_rewrites(&task.prompt.resolved_path) {
+            if !overrides.contains_key(&key) && !task.with_late.contains(&key) {
+                session.defer_written(&key, reason);
+            }
+        }
+        let mut layers = CallerInputLayers::from_caller_overrides(
             Some(Value::Object(overrides)),
             invocation.launch_file_resolution_context().clone(),
         );
+        if let Some(call) = call {
+            layers.caller_input_records.clone_from(&call.records);
+            layers.caller_input_records.retain(|key, _| !task.with_late.contains(key));
+            layers.data_defaults.clone_from(&call.defaults);
+            layers.value_suppliers.clone_from(call.overrides.suppliers());
+        }
         let epoch = invocation.begin_document_epoch();
         // The source repository anchors the document's own references, as
         // `compose/prep.rs` sets it for a real run.
@@ -417,8 +755,26 @@ impl Check {
         options.file_resolution_context = context;
         options.source_repo_root = source_repo_root;
         options.file_ref_fallback_dir = Some(invocation.launch_cwd().to_path_buf());
+        options.value_suppliers.extend(
+            task.with_evaluated.keys().map(|key| (key.clone(), composition::task_with_supplier(key))),
+        );
         options.data_override_keys.extend(data_keys);
+        // Runtime writes replace caller values below explicit task inputs.
+        for key in self.assigned_at_run.iter().filter(|key| {
+            !task.with_evaluated.contains_key(*key) && !task.with_late.contains(key)
+        }) {
+            if key != "model" {
+                options.caller_input_records.remove(key);
+            }
+            options.data_override_keys.insert(key.clone());
+            options.value_suppliers.insert(key.clone(), composition::runtime_set_supplier());
+        }
         options.sequence_binding = task.seq.clone();
+        // Shell approval uses the task's graph reference to identify which
+        // values become available only when the task runs.
+        if let EarlierCheck::Discovery(reference) = &task.earlier {
+            options.deferred_shell_roots = reference.deferred_shell_roots();
+        }
         // A looping container's pass binds `loop`; its values are declared
         // written at launch (`preview_session`), so this placeholder is never
         // read.
@@ -432,12 +788,88 @@ impl Check {
         if task.in_group {
             options.lifecycle_group = Some(Map::new());
         }
-        options.prepared_context =
-            Some(epoch.capture_launch_context(&ContextRequirements::for_document(&task.prompt.markdown)));
+        let mut prepared_context = epoch.capture_launch_context(&ContextRequirements::for_document(&task.prompt.markdown));
+        if launch {
+            let identity = match &task.launch {
+                LaunchStage::Probe(identity) => Some(identity),
+                _ => self.identities.get(&task.subject),
+            };
+            if let Some(LaunchIdentity::Known(target)) = identity {
+                prepared_context.set_model_identity(Some(target.model.clone().unwrap_or_else(|| "default".into())));
+            }
+            for (key, value) in self.launch_env(task, &session) {
+                prepared_context.env_mut().insert(key, value);
+            }
+        }
+        options.prepared_context = Some(prepared_context);
         options.invocation_context = Some(invocation);
         options.document_epoch = Some(epoch);
         options.passive = Some(session);
+        options.allow_empty_body = task.allow_empty_body;
         Some(options)
+    }
+}
+
+impl Check {
+    /// The environment overrides `task`'s stage installs before it composes
+    /// ([`LaunchStage`]), from the target its selection chose, by the live
+    /// builders, and a looping `prompt:` document's `OPERATION`. A target
+    /// chosen only at launch declares `AGENT`, `MODEL`, and the
+    /// `ctx.agent`/`ctx.model` derived from them written at launch in
+    /// `session`, so what reads one is not checked; so is an operation only
+    /// a group supplies.
+    fn launch_env(&self, task: &PromptTask<'_>, session: &PassiveSession) -> std::collections::BTreeMap<String, String> {
+        let identity = match &task.launch {
+            LaunchStage::Probe(identity) => identity.clone(),
+            LaunchStage::Direct | LaunchStage::RootStep | LaunchStage::Task => {
+                self.identities.get(&task.subject).cloned().unwrap_or(LaunchIdentity::AtLaunch)
+            }
+        };
+        let target = match &identity {
+            LaunchIdentity::Known(target) => Some(target),
+            LaunchIdentity::None => None,
+            LaunchIdentity::AtLaunch => {
+                for name in ["env.AGENT", "env.MODEL", "ctx.agent", "ctx.model"] {
+                    session.defer_written(name, DeferralReason::WrittenAtLaunch { name: name.to_string() });
+                }
+                None
+            }
+        };
+        match task.launch {
+            LaunchStage::Direct => {
+                // A hint of the wrong type refuses the run before it composes;
+                // the selection check reports it (`selection.rs::document_hints`).
+                let yolo = composition::parse_selection_hints_from_frontmatter(task.prompt.markdown.frontmatter())
+                    .map_or(self.shared.yolo, |hints| hints.yolo_enabled(self.shared.yolo));
+                let mut env = std::collections::BTreeMap::new();
+                match target {
+                    Some(target) => crate::commands::wrap::composition::install_agent_env_for_composition(target, yolo, &mut env),
+                    None => {
+                        env.insert("YOLO".to_string(), yolo.to_string());
+                    }
+                }
+                env
+            }
+            LaunchStage::RootStep | LaunchStage::Probe(_) => crate::commands::wrap::sequence::root_step_env(&self.shared, target),
+            LaunchStage::Task => {
+                let mut env = crate::commands::wrap::sequence::task_env(&self.shared, target);
+                // A document running its own `loop:` composes inside the
+                // task's scope, whose environment names its operation
+                // (`task_run.rs::run_looping_document`).
+                if task.prompt.markdown.frontmatter().as_map().contains_key("loop") {
+                    match &task.operation {
+                        TaskOperation::Known(operation) => {
+                            env.insert("OPERATION".to_string(), operation.clone());
+                        }
+                        TaskOperation::FromGroup => {
+                            session.defer_written("env.OPERATION", DeferralReason::WrittenAtLaunch { name: "env.OPERATION".to_string() });
+                        }
+                        TaskOperation::None => {}
+                    }
+                }
+                env
+            }
+        }
     }
 }
 
@@ -474,8 +906,20 @@ fn preview_session(session: PassiveSession, task: &PromptTask<'_>, missing: &[(S
     session
 }
 
+/// `session` as Phase 1c's probe of the root reads it: [`preview_session`]
+/// with no `loop` declared, since the probe binds no `loop` values and a
+/// read of one reads as it does then, a looping root's included.
+fn probe_session(session: PassiveSession, task: &PromptTask<'_>) -> PassiveSession {
+    let session = preflight_session(session, task, &[]);
+    for name in &task.written {
+        session.defer_written(name, DeferralReason::WrittenAtLaunch { name: name.clone() });
+    }
+    session
+}
+
 /// `session` declaring only `task`'s absent values and `missing`: the
-/// values as they are before the run starts.
+/// values as they are before any task starts (the root's `initialize`
+/// writes are the session's own, [`Check::session`]).
 fn preflight_session(session: PassiveSession, task: &PromptTask<'_>, missing: &[(String, DeferralReason)]) -> PassiveSession {
     for (name, reason) in task.absent.iter().chain(missing) {
         session.defer_absent(name, reason.clone());
@@ -485,18 +929,6 @@ fn preflight_session(session: PassiveSession, task: &PromptTask<'_>, missing: &[
         session.defer_absent(key, DeferralReason::DependsOn { name: key.clone() });
     }
     session
-}
-
-/// `issue` as a finding, worded as `md compose`'s reference rows are
-/// (`file not found in `::file``).
-fn reference_finding(issue: &ReferenceIssue) -> Diagnostic {
-    let mut finding = reference_issue_diagnostic(issue);
-    if let Some(details) = &finding.reference_details
-        && let (Some(reason), Some(construct)) = (&details.reason, &details.construct)
-    {
-        finding.message = darkmatter::findings::reference::reference_message(reason, construct);
-    }
-    finding
 }
 
 /// Whether every record of the preparation's `error` is a reference failure
@@ -516,6 +948,32 @@ fn reported_by_walk(error: &CompositionError, walked: &[Diagnostic]) -> bool {
         diagnostic.source.as_ref().and_then(|source| source.line.map(|line| (source.file.clone(), line, source.column)))
     };
     let records = error_diagnostics(error.presented());
+    // A `::toc-linking` chain no alternative of which resolves carries its
+    // own code and no reference details (and an inline prompt's, the
+    // catch-all code); the walk reports the same chain at its first
+    // alternative, in the same file and at the same line where both know one.
+    if let Some(first) = error.toc_linking_failure().and_then(|toc| toc.unresolved_targets()).and_then(<[String]>::first)
+    {
+        let file = |diagnostic: &Diagnostic| diagnostic.source.as_ref().and_then(|source| source.file.clone());
+        let line = |diagnostic: &Diagnostic| diagnostic.source.as_ref().and_then(|source| source.line);
+        return !records.is_empty()
+            && records.iter().all(|record| {
+                walked.iter().any(|row| {
+                    row.severity == Severity::Error
+                        && row.code.starts_with("dm.reference.")
+                        && row.reference_details.as_ref().and_then(|details| details.reference.as_deref())
+                            == Some(first.as_str())
+                        && match (file(row), file(record)) {
+                            (Some(row), Some(record)) => row == record,
+                            _ => true,
+                        }
+                        && match (line(row), line(record)) {
+                            (Some(row), Some(record)) => row == record,
+                            _ => true,
+                        }
+                })
+            });
+    }
     !records.is_empty()
         && records.iter().all(|record| {
             record.code.starts_with("dm.reference.")
@@ -530,195 +988,3 @@ fn reported_by_walk(error: &CompositionError, walked: &[Diagnostic]) -> bool {
         })
 }
 
-/// Whether the preparation's warning `record` is at a reference the walk
-/// refused: the same code in the same file, at the same authored line where
-/// both know one. A generated inline prompt places neither its refusal nor
-/// the retry's warning for it on a line; one document copy tolerates all of
-/// its invalid inclusions or none, so a refusal in the file is that warning's.
-fn refused_by_walk(record: &Diagnostic, walked: &[Diagnostic]) -> bool {
-    let file = |diagnostic: &Diagnostic| diagnostic.source.as_ref().and_then(|source| source.file.clone());
-    let line = |diagnostic: &Diagnostic| diagnostic.source.as_ref().and_then(|source| source.line);
-    record.code.starts_with("dm.reference.")
-        && file(record).is_some()
-        && walked.iter().any(|row| {
-            row.severity == Severity::Error
-                && row.code == record.code
-                && file(row) == file(record)
-                && match (line(row), line(record)) {
-                    (Some(row), Some(record)) => row == record,
-                    _ => true,
-                }
-        })
-}
-
-/// The `not checked` row's check for what `deferral` left as written.
-fn check_name(deferral: &Deferral) -> &'static str {
-    match deferral.construct {
-        DeferredConstruct::FrontmatterValue => "frontmatter value",
-        DeferredConstruct::ShellDirective => "`::shell` directive",
-        DeferredConstruct::ShellBlock => "`::shell-block`",
-        DeferredConstruct::BlockCondition => "`::block` condition",
-        DeferredConstruct::SchemaTemplate => "schema",
-        DeferredConstruct::SchemaCheck => "schema check",
-        DeferredConstruct::Transclusion => "transclusion",
-        DeferredConstruct::Collection => "`::map`/`::filter` collection",
-        _ => "interpolation",
-    }
-}
-
-/// The mark of what `deferral` left as written.
-fn mark_for(deferral: &Deferral) -> &'static str {
-    match deferral.reason {
-        DeferralReason::MissingInput { .. } => MISSING_MARK,
-        _ => DEFERRED_MARK,
-    }
-}
-
-/// `prompt` with each construct a deferral left as written marked: a
-/// `{{ … }}` span after the span, a directive after its line. A directive
-/// left as written because its line holds such a span carries one mark, the
-/// directive's.
-fn marked(prompt: &str, deferrals: &[Deferral]) -> String {
-    let directive_lines: Vec<(&str, &str)> = deferrals
-        .iter()
-        .filter_map(|deferral| match deferral.construct {
-            DeferredConstruct::ShellDirective
-            | DeferredConstruct::ShellBlock
-            | DeferredConstruct::Transclusion
-            | DeferredConstruct::Collection => {
-                deferral.authored.lines().next().map(|line| (line.trim(), mark_for(deferral)))
-            }
-            _ => None,
-        })
-        .collect();
-    let directive_mark = |line: &str| {
-        let trimmed = line.trim();
-        directive_lines.iter().find(|(directive, _)| *directive == trimmed).map(|(_, mark)| *mark)
-    };
-    let mut text = prompt.to_string();
-    let mut spans: Vec<(&str, &str)> = deferrals
-        .iter()
-        .filter(|deferral| deferral.construct == DeferredConstruct::Interpolation)
-        .map(|deferral| (deferral.authored.as_str(), mark_for(deferral)))
-        .filter(|(span, _)| span.starts_with("{{"))
-        .collect();
-    // Longest first, so a span that contains another is marked once.
-    spans.sort_by_key(|(span, _)| std::cmp::Reverse(span.len()));
-    spans.dedup_by_key(|(span, _)| *span);
-    for (span, mark) in spans {
-        let mut out = String::with_capacity(text.len());
-        let mut done = 0;
-        let mut from = 0;
-        while let Some(found) = text[from..].find(span) {
-            let at = from + found;
-            let end = at + span.len();
-            let line_start = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
-            let line_end = text[end..].find('\n').map_or(text.len(), |newline| end + newline);
-            let already = text[end..].starts_with(&format!(" {DEFERRED_MARK}")) || text[end..].starts_with(&format!(" {MISSING_MARK}"));
-            if !already && directive_mark(&text[line_start..line_end]).is_none() {
-                out.push_str(&text[done..end]);
-                out.push(' ');
-                out.push_str(mark);
-                done = end;
-            }
-            from = end;
-        }
-        out.push_str(&text[done..]);
-        text = out;
-    }
-    let conditions: Vec<(&str, &str)> = deferrals
-        .iter()
-        .filter(|deferral| deferral.construct == DeferredConstruct::BlockCondition)
-        .map(|deferral| (deferral.authored.as_str(), mark_for(deferral)))
-        .collect();
-    if directive_lines.is_empty() && conditions.is_empty() {
-        return text;
-    }
-    let mut out = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        let (body, ending) = line.strip_suffix('\n').map_or((line, ""), |body| (body, "\n"));
-        let trimmed = body.trim();
-        let mark = directive_mark(body).or_else(|| {
-            trimmed
-                .starts_with("::block")
-                .then(|| conditions.iter().find(|(condition, _)| trimmed.contains(condition)).map(|(_, mark)| *mark))
-                .flatten()
-        });
-        out.push_str(body);
-        if let Some(mark) = mark {
-            out.push(' ');
-            out.push_str(mark);
-        }
-        out.push_str(ending);
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use darkmatter::markdown::compose::passive::DeferralReason;
-
-    use super::*;
-
-    fn deferral(construct: DeferredConstruct, authored: &str) -> Deferral {
-        Deferral {
-            construct,
-            reason: DeferralReason::Command { command: "git branch".into() },
-            authored: authored.into(),
-            key: None,
-            line: None,
-        }
-    }
-
-    #[test]
-    fn each_construct_left_as_written_is_marked_and_nothing_else_is() {
-        let prompt = "On {{ branch }} for main.\n::shell git log\n::file https://example.com/x.md\n::block when=\"branch == 'x'\"\nbody\n::end-block\nplain line\n";
-        let deferrals = [
-            deferral(DeferredConstruct::Interpolation, "{{ branch }}"),
-            deferral(DeferredConstruct::ShellDirective, "::shell git log"),
-            deferral(DeferredConstruct::Transclusion, "::file https://example.com/x.md"),
-            deferral(DeferredConstruct::BlockCondition, "branch == 'x'"),
-            deferral(DeferredConstruct::FrontmatterValue, "$(git branch)"),
-        ];
-
-        assert_eq!(
-            marked(prompt, &deferrals),
-            format!(
-                "On {{{{ branch }}}} {DEFERRED_MARK} for main.\n::shell git log {DEFERRED_MARK}\n::file https://example.com/x.md {DEFERRED_MARK}\n::block when=\"branch == 'x'\" {DEFERRED_MARK}\nbody\n::end-block\nplain line\n"
-            )
-        );
-        assert_eq!(marked(prompt, &[]), prompt);
-    }
-
-    #[test]
-    fn a_collection_left_as_written_is_marked_on_its_opening_line() {
-        let region = "::filter items \"i => length(seq.outputs) > 0\"\n- {{ i }}\n::end-filter\n";
-        let prompt = format!("Before.\n{region}After.\n");
-        let deferrals = [deferral(DeferredConstruct::Collection, region)];
-
-        assert_eq!(
-            marked(&prompt, &deferrals),
-            format!(
-                "Before.\n::filter items \"i => length(seq.outputs) > 0\" {DEFERRED_MARK}\n- {{{{ i }}}}\n::end-filter\nAfter.\n"
-            )
-        );
-    }
-
-    #[test]
-    fn a_directive_whose_target_reads_a_missing_input_carries_one_mark() {
-        let missing = |construct, authored: &str| Deferral {
-            reason: DeferralReason::MissingInput { name: "topic".into() },
-            ..deferral(construct, authored)
-        };
-        let prompt = "See {{ topic }}.\n::file ./{{ topic }}.md\n";
-        let deferrals = [
-            missing(DeferredConstruct::Interpolation, "{{ topic }}"),
-            missing(DeferredConstruct::Transclusion, "::file ./{{ topic }}.md"),
-        ];
-
-        assert_eq!(
-            marked(prompt, &deferrals),
-            format!("See {{{{ topic }}}} {MISSING_MARK}.\n::file ./{{{{ topic }}}}.md {MISSING_MARK}\n")
-        );
-    }
-}

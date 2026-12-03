@@ -1,0 +1,13 @@
+kind: schema
+name: markdown-sequence-state
+description: rows supplied to a Markdown sequence's document action
+types:
+    states:
+        - "state[] -> an inline list of states"
+        - "string(no-coerce) -> a sequence file reference (with an optional `-> offset` and `::operator`), a `{{ expression }}`, or a `$( command )`"
+    state:
+        - "string(no-coerce) -> shorthand for `{ name: <string> }`"
+        - fields
+    fields:
+        "<string>": "unknown -> authored state, read as `seq.<key>`"
+        name: "string(no-coerce; not-empty) -> the row name, which may also come from the template"

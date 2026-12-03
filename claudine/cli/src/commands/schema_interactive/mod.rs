@@ -296,6 +296,7 @@ fn downgrade_to_schema_validation(err: CompositionError) -> CompositionError {
                 source_path,
                 message: format!("{pointer}: {reason}"),
                 problems: vec![pointer],
+                violations: Vec::new(),
                 // Only a reference no file matched becomes an unresolved
                 // partial.
                 failures: vec![biscuit_file::ResolutionFailure::NoMatch],

@@ -211,7 +211,7 @@ pub fn admit_envelope_text_with_mode(
     mode: PreparationMode<'_>,
 ) -> Result<Option<EnvelopeAdmission>, SchemaError> {
     let path = path.as_ref();
-    let Some(recognized) = recognize_standalone(text).map_err(|message| document_error(path, message))? else {
+    let Some(recognized) = recognize_standalone(text).map_err(|undecoded| undecoded_error(path, undecoded))? else {
         return Ok(None);
     };
     admit_recognized_with_mode(&recognized, text, path, mode).map(Some)
@@ -233,22 +233,42 @@ pub(crate) fn admit_recognized_with_mode(
     path: &Path,
     mode: PreparationMode<'_>,
 ) -> Result<EnvelopeAdmission, SchemaError> {
-    let definitions = crate::shipped::registry::envelopes(mode).map_err(|message| document_error(path, message))?;
-    admit_with(definitions, recognized, source, path)
+    admit_recognized_setting_aside(recognized, source, path, mode, &[])
 }
 
-/// Judges `recognized` against `definitions`.
+/// [`admit_recognized_with_mode`] judging the document without its
+/// top-level keys `aside`: keys a host admitted itself, which the compiled
+/// definition does not declare.
+pub(crate) fn admit_recognized_setting_aside(
+    recognized: &RecognizedStandalone,
+    source: &str,
+    path: &Path,
+    mode: PreparationMode<'_>,
+    aside: &[&str],
+) -> Result<EnvelopeAdmission, SchemaError> {
+    let definitions = crate::shipped::registry::envelopes(mode).map_err(|message| document_error(path, message))?;
+    admit_with(definitions, recognized, source, path, aside)
+}
+
+/// Judges `recognized`, without its top-level keys `aside`, against
+/// `definitions`.
 fn admit_with(
     definitions: &EnvelopeDefinitions,
     recognized: &RecognizedStandalone,
     source: &str,
     path: &Path,
+    aside: &[&str],
 ) -> Result<EnvelopeAdmission, SchemaError> {
     let (lowered, definition) = definitions.for_envelope(recognized.envelope);
     let prepared = lowered
         .prepared()
         .map_err(|error| document_error(path, format!("`{definition}` could not be prepared: {error}")))?;
     let mut document = document_json(recognized, path).map_err(|error| slot_key_error(source, path).unwrap_or(error))?;
+    if let Value::Object(map) = &mut document {
+        for key in aside {
+            map.shift_remove(*key);
+        }
+    }
     let informal = recognized.envelope == StandaloneSchemaEnvelope::Pure;
     if informal && let Value::Object(map) = &mut document {
         map.shift_insert(0, "kind".into(), Value::String("schema".into()));
@@ -399,10 +419,10 @@ impl EnvelopeDefinitions {
     /// As [`admit_envelope_text`].
     pub fn admit(&self, text: &str, path: impl AsRef<Path>) -> Result<Option<EnvelopeAdmission>, SchemaError> {
         let path = path.as_ref();
-        let Some(recognized) = recognize_standalone(text).map_err(|message| document_error(path, message))? else {
+        let Some(recognized) = recognize_standalone(text).map_err(|undecoded| undecoded_error(path, undecoded))? else {
             return Ok(None);
         };
-        admit_with(self, &recognized, text, path).map(Some)
+        admit_with(self, &recognized, text, path, &[]).map(Some)
     }
 
     /// The lowered definitions, in [`ENVELOPE_DEFINITION_PATHS`] order.
@@ -436,9 +456,9 @@ impl EnvelopeDefinitions {
         for document in ENVELOPE_DEFINITIONS {
             let path = Path::new(document.path);
             let recognized = recognize_standalone(document.text)
-                .map_err(|message| document_error(path, message))?
+                .map_err(|undecoded| undecoded_error(path, undecoded))?
                 .ok_or_else(|| document_error(path, "not a standalone schema document"))?;
-            let admission = admit_with(self, &recognized, document.text, path)?;
+            let admission = admit_with(self, &recognized, document.text, path, &[])?;
             if !admission.is_admitted() {
                 return Err(admission.to_error(path, document.text));
             }
@@ -478,6 +498,11 @@ fn first_line(source: &str, range: std::ops::Range<usize>) -> std::ops::Range<us
     let text = &source[range.clone()];
     let end = text.find(['\n', '\r']).map_or(range.end, |newline| range.start + text[..newline].trim_end().len());
     range.start..end
+}
+
+/// Text that is not YAML, located at the loader's mark when it has one.
+fn undecoded_error(path: &Path, undecoded: crate::simplified::standalone::UndecodedSource) -> SchemaError {
+    SchemaError::SchemaDocument { path: path.to_path_buf(), message: undecoded.message, source: None, span: undecoded.span }
 }
 
 fn document_error(path: &Path, message: impl Into<String>) -> SchemaError {

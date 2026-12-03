@@ -270,14 +270,24 @@ mod reserved_namespace {
         serde_yaml_ng::from_str(input).expect("yaml parse")
     }
 
-    /// The property names of the object `json` lowers to, or of its
-    /// non-null `anyOf` arm.
-    fn keys(json: &Value) -> BTreeSet<String> {
-        let object = json["anyOf"]
+    /// The object property `name` of `schema` lowers to: its non-null
+    /// `anyOf` arm, with stored types (an alias's too) opened from the root
+    /// `$defs`.
+    fn object<'a>(schema: &'a Value, name: &str) -> &'a Value {
+        let property = &schema["properties"][name];
+        let mut arm = property["anyOf"]
             .as_array()
-            .and_then(|arms| arms.iter().find(|arm| arm["type"] == "object"))
-            .unwrap_or(json);
-        object["properties"].as_object().expect("an object").keys().cloned().collect()
+            .and_then(|arms| arms.iter().find(|arm| arm["type"] != "null"))
+            .unwrap_or(property);
+        while let Some(reference) = arm["$ref"].as_str() {
+            arm = &schema["$defs"][reference.trim_start_matches("#/$defs/")];
+        }
+        arm
+    }
+
+    /// The property names of the object property `name` of `schema` lowers to.
+    fn keys(schema: &Value, name: &str) -> BTreeSet<String> {
+        object(schema, name)["properties"].as_object().expect("an object").keys().cloned().collect()
     }
 
     #[test]
@@ -286,7 +296,7 @@ mod reserved_namespace {
         let context = FileResolutionContext::new(dir.path());
         let resolved = resolve_yaml_schema(&yaml("talk: communicate@darkmatter:lifecycle\n"), dir.path(), &context)
             .expect("the reserved reference resolves");
-        assert!(keys(&resolved.json_schema["properties"]["talk"]).contains("say"));
+        assert!(keys(&resolved.json_schema, "talk").contains("say"));
         assert!(resolved.referenced_files.is_empty(), "{:?}", resolved.referenced_files);
         assert!(resolved.imports.is_empty(), "a shipped partial is no file dependency: {:?}", resolved.imports);
     }
@@ -316,9 +326,7 @@ mod reserved_namespace {
         let resolved =
             resolve_yaml_schema(&yaml("talk: md-communicate@darkmatter:md-lifecycle\n"), dir.path(), &context)
                 .expect("the partial's own imports resolve");
-        let talk = &resolved.json_schema["properties"]["talk"];
-        let object = talk["anyOf"].as_array().and_then(|arms| arms.iter().find(|arm| arm["type"] == "object")).unwrap_or(talk);
-        let info = object["properties"]["info"].to_string();
+        let info = object(&resolved.json_schema, "talk")["properties"]["info"].to_string();
         assert!(info.contains("\"string\"") && !info.contains("\"number\""), "{info}");
         assert!(resolved.imports.is_empty(), "{:?}", resolved.imports);
     }
@@ -332,7 +340,7 @@ mod reserved_namespace {
             "",
         )
         .expect("resolves in the shipped table");
-        assert!(keys(&resolved.json_schema["properties"]["talk"]).contains("info"));
+        assert!(keys(&resolved.json_schema, "talk").contains("info"));
         assert!(reads.contains(&PathBuf::from("darkmatter/schemas/partials/lifecycle.yaml")), "{reads:?}");
     }
 
@@ -349,7 +357,7 @@ mod reserved_namespace {
             "host",
         )
         .expect("the bundle's reserved reference resolves");
-        assert!(keys(&resolved.json_schema["properties"]["talk"]).contains("say"));
+        assert!(keys(&resolved.json_schema, "talk").contains("say"));
         // A plain relative climb out of the bundle is still refused.
         let escape = prepare_embedded_inline_schema(
             &yaml("talk: communicate@../darkmatter/schemas/partials/lifecycle.yaml\n"),

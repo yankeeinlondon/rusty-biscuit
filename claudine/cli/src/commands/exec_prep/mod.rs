@@ -1,13 +1,9 @@
 //! Provider-neutral prep stages shared by the direct-wrapper and
 //! composition execution pipelines.
 //!
-//! Each stage function takes `provider` (plus mode flags) and gates
-//! internally — a no-op off the gate — following the pattern set by
-//! `wrap::wrapper_stages::apply_opencode_yolo_config_overlay`. Both
-//! pipelines call the same function so resolution semantics cannot
-//! drift between them. Design authority:
-//! `features/2026-07-02-provider-metadata/design/pipeline-dry.md`
-//! (workstream 0).
+//! Composition forwards a resolved model after overlay materialization.
+//! Bare wrappers retain the provider profile's native model delivery, with
+//! the same passive configuration reader and non-interactive validation.
 
 use claudine::invocation_context::{EnvBaseline, HomeBaseline};
 use claudine::provider::{Provider, provider_info};
@@ -41,53 +37,39 @@ impl ModelStageError {
     }
 }
 
-/// Resolve the session model onto the child argv/env and run the
-/// provider's non-interactive validation. One path for every provider:
+/// Resolve a bare wrapper's model and apply its provider-specific delivery.
 ///
-/// 1. An explicit `model` (the composition's resolved model, or the direct
-///    wrapper's `--model`) goes through `profile.apply_model` — the universal
-///    `--model` mapping plus the `MODEL` env export.
-/// 2. With no explicit model, in non-interactive mode, and only when the
-///    catalog says `model_required_in_non_tty`, Claudine finds one on the
-///    provider's behalf: the catalog's `model_env_vars` in order, then
-///    `profile.configured_default_model()`. Nothing found is
-///    [`ModelStageError::NoModel`], unless the caller's env plan or the
-///    passthrough argv already carries a model.
-/// 3. `profile.validate_non_interactive_requirements` in non-interactive
-///    mode.
-///
-/// `has_model_env` is whether the caller's env plan already carries a
-/// `MODEL` entry; env writes go through `env_sink` (the wrapper pushes
-/// onto `env_overrides`, composition inserts into `env_plan.env`) and
-/// unsupported-model warnings through `warn_sink` (deferred vs. logged
-/// immediately). The returned [`ModelSource`] feeds the wrapper's preflight
-/// preamble and error attribution, and is reported only for a provider
-/// that had to have a model (`must_find_model`): where the model is
-/// optional, the launch says nothing about it, as before.
+/// The catalog's model environment variables and passive configuration are
+/// consulted when the provider requires a model. An overlay that hides
+/// native configuration can also require forwarding the configured model.
+/// The selected source is returned for the preflight and error report.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn resolve_model_and_validate(
+pub(crate) fn resolve_wrapper_model_and_validate(
     provider: Provider,
     profile: &dyn WrapperProfile,
     child_args: &mut Vec<String>,
     model: Option<&str>,
     non_interactive: bool,
     has_model_env: bool,
+    hides_native_config: bool,
     // The launching document's captured environment, which the catalog's
     // provider model variables (`OPENCODE_MODEL`) are read from.
     environment: &claudine::invocation_context::DocumentEnvironment,
+    configured_default: impl FnOnce() -> Option<super::wrap::profile::ConfiguredModel>,
     env_sink: &mut dyn FnMut(String, String),
     warn_sink: &mut dyn FnMut(String),
 ) -> Result<Option<ModelSource>, ModelStageError> {
     let info = provider_info(provider);
     let must_find_model = non_interactive && info.model_required_in_non_tty;
 
-    let source = match model {
+    let source = match model.filter(|model| !model.is_empty()) {
         Some(model) => Some(ModelSource::CliSwitch(model.to_string())),
         None if must_find_model => resolve_model_source(
             info.model_env_vars,
             |var| environment.lookup(var),
-            || profile.configured_default_model(),
+            configured_default,
         ),
+        None if hides_native_config => configured_default().map(ModelSource::ConfigDefault),
         None => None,
     };
 
@@ -97,6 +79,11 @@ pub(crate) fn resolve_model_and_validate(
         // redirect provider config, so rediscovery could select a different
         // model — or none — than the one Claudine reports.
         Some(resolved) => {
+            if let Some(native) = super::wrap::flags::forwarded_model(profile, child_args, non_interactive) {
+                env_sink("MODEL".into(), native.to_string());
+                return validate_model_launch(profile, child_args, non_interactive)
+                    .map(|()| source.filter(|_| must_find_model));
+            }
             let mut env_overrides = Vec::new();
             if let Some(warn) = profile.apply_model(child_args, &mut env_overrides, resolved.model())
             {
@@ -107,22 +94,67 @@ pub(crate) fn resolve_model_and_validate(
             }
         }
         None => {
-            let has_model_arg = child_args
-                .iter()
-                .any(|arg| arg == "--model" || arg == "-m" || arg.starts_with("--model="));
-            if must_find_model && !has_model_arg && !has_model_env {
+            if must_find_model && !has_model_env && !super::wrap::flags::has_forwarded_model(profile, child_args) {
                 return Err(ModelStageError::NoModel(no_model_error(provider)));
             }
         }
     }
 
-    if non_interactive {
-        profile
-            .validate_non_interactive_requirements(child_args)
-            .map_err(ModelStageError::Validation)?;
-    }
+    validate_model_launch(profile, child_args, non_interactive)?;
+    Ok(source.filter(|_| must_find_model || hides_native_config))
+}
 
-    Ok(source.filter(|_| must_find_model))
+/// Forward a selected composition model against the materialized overlay.
+/// The return value is exactly the generic `MODEL` the child should receive.
+pub(crate) fn resolve_model_and_validate(
+    profile: &dyn WrapperProfile,
+    child_args: &mut Vec<String>,
+    model: Option<&str>,
+    reason: &claudine::composition::ModelResolutionReason,
+    non_interactive: bool,
+    overlay: Option<&claudine::provider_overlay::OverlayPlan>,
+    warn: &mut dyn FnMut(String),
+) -> Result<Option<String>, ModelStageError> {
+    use claudine::composition::ModelResolutionReason;
+    use claudine::provider_overlay::OverlayPlan;
+
+    let provider = profile.provider();
+    let info = provider_info(provider);
+    let required = non_interactive && info.model_required_in_non_tty;
+    let forwarded = if let Some(native) = super::wrap::flags::forwarded_model(profile, child_args, non_interactive) {
+        if model.is_some_and(|model| model != native) {
+            warn("the provider tail supplies its own model argument; forwarding that value".into());
+        }
+        Some(native.to_string())
+    } else if let Some(model) = model.filter(|_| {
+        !matches!(reason, ModelResolutionReason::ConfiguredDefault(_))
+            || required || overlay.is_some_and(OverlayPlan::hides_native_config)
+    }) {
+        if let Some(flag) = info.model_cli_flag {
+            let index = child_args.iter().position(|arg| arg == "--").unwrap_or(child_args.len());
+            child_args.splice(index..index, [flag.to_string(), model.to_string()]);
+            Some(model.to_string())
+        } else {
+            warn(format!("{provider} has no model-selection argument"));
+            None
+        }
+    } else {
+        None
+    };
+    if required && forwarded.is_none() {
+        return Err(ModelStageError::NoModel(no_model_error(provider)));
+    }
+    validate_model_launch(profile, child_args, non_interactive)?;
+    Ok(forwarded)
+}
+
+fn validate_model_launch(
+    profile: &dyn WrapperProfile, child_args: &[String], non_interactive: bool,
+) -> Result<(), ModelStageError> {
+    if non_interactive {
+        profile.validate_non_interactive_requirements(child_args).map_err(ModelStageError::Validation)?;
+    }
+    Ok(())
 }
 
 /// Guarantee a materialized provider overlay before provider-config injection

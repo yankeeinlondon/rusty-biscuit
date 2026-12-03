@@ -35,6 +35,7 @@ pub use load::{DuplicateKey, LoadedYaml, duplicate_key, first_tag_start, load_ya
 pub use registry::{
     Claim, DefinitionSource, Incomplete, KindDefinition, KindHost, KindRegistry, RegisteredDefinition, RegisteredKinds,
     RegisteredSource, RegistryScope, ShippedDefinition, prepare_shipped, prepare_shipped_definitions,
+    prepare_shipped_definitions_from,
 };
 pub use select::{Selection, select, select_with_registered};
 pub use semantic::{CHECKED_KINDS, FILE_READING_KINDS};
@@ -63,6 +64,22 @@ impl LoadedYamlDocument {
     /// document, a duplicate or non-string key, an inadmissible number).
     pub fn load(text: &str, path: &Path) -> Result<Self, SchemaError> {
         let loaded = Arc::new(load::load_yaml_document(text, path)?);
+        Ok(Self { text: text.to_string(), path: path.to_path_buf(), loaded })
+    }
+
+    /// Admits one YAML document already parsed from `text`. The caller
+    /// supplies that same parse and positions relative to the text after
+    /// its optional leading BOM. Numeric and mapping-key admission are
+    /// the same as in [`Self::load`].
+    ///
+    /// ## Errors
+    ///
+    /// [`SchemaError::SchemaDocument`] when the parsed value contains an
+    /// inadmissible number or non-string mapping key.
+    pub fn admit_parsed(
+        text: &str, path: &Path, value: serde_yaml_ng::Value, positions: crate::PositionMap,
+    ) -> Result<Self, SchemaError> {
+        let loaded = Arc::new(load::admit_parsed_yaml(text, path, value, positions)?);
         Ok(Self { text: text.to_string(), path: path.to_path_buf(), loaded })
     }
 
@@ -153,9 +170,34 @@ impl LoadedYamlDocument {
     }
 }
 
-/// The repository-relative paths of the shipped kind definitions every YAML
-/// document kind registry starts from.
+/// The repository-relative paths of this library's shipped kind definitions
+/// ([`crate::envelope::ENVELOPE_DEFINITIONS`]); a host's registry starts from
+/// these and any definitions the host ships itself.
 #[must_use]
 pub fn shipped_kind_definition_paths() -> Vec<PathBuf> {
     crate::envelope::ENVELOPE_DEFINITIONS.iter().map(|document| PathBuf::from(document.path)).collect()
+}
+
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    #[test]
+    fn a_retained_parse_uses_whole_yaml_number_and_key_admission() {
+        let path = Path::new("sequence.yaml");
+        for text in ["kind: sequence\npriority: 9007199254740993\n", "kind: sequence\n1: key\n"] {
+            let value = serde_yaml_ng::from_str(text).unwrap();
+            let retained = LoadedYamlDocument::admit_parsed(text, path, value, crate::PositionMap::new()).unwrap_err();
+            let loaded = LoadedYamlDocument::load(text, path).unwrap_err();
+            assert_eq!(retained.to_string(), loaded.to_string());
+        }
+        let text = "\u{feff}---\r\nkind: sequence\r\nsequence: []\r\n";
+        let value = serde_yaml_ng::from_str(text.trim_start_matches('\u{feff}')).unwrap();
+        let retained = LoadedYamlDocument::admit_parsed(text, path, value, crate::PositionMap::new()).unwrap();
+        let loaded = LoadedYamlDocument::load(text, path).unwrap();
+        assert_eq!(retained.loaded().json, serde_json::json!({"kind":"sequence", "sequence":[]}));
+        assert_eq!(retained.loaded().json, loaded.loaded().json);
+        assert_eq!(retained.declaration_key(), loaded.declaration_key());
+    }
 }

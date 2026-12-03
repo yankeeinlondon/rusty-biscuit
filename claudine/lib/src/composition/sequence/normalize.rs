@@ -13,7 +13,6 @@
 //! coerces number/boolean scalars to string names and gives nameless objects
 //! their one-based ordinal. A `null` item is a typed error either way.
 
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -53,8 +52,8 @@ struct ParsedStep {
 /// Returns typed [`CompositionError`] variants for a
 /// non-scalar non-object item, a `null` item, an object missing a string `name`
 /// under [`Strictness::Strict`], more than one executable field, a task option
-/// meaningless for the chosen executable, or an authored state key colliding
-/// with the reserved catalog.
+/// its executable and authored form do not take, or an authored state key
+/// colliding with the reserved catalog.
 pub fn normalize_plan(
     items: &[Value],
     source: SequenceSource,
@@ -140,6 +139,18 @@ pub fn normalize_plan_recovering_at(
     document_fail_fast: bool,
     list_property: &str,
 ) -> RecoveredPlan {
+    normalize_plan_with_refusals(items, source, invocation_path, document_fail_fast, list_property, Vec::new())
+}
+
+pub(super) fn normalize_plan_with_refusals(
+    items: &[Value],
+    source: SequenceSource,
+    invocation_path: &Path,
+    document_fail_fast: bool,
+    list_property: &str,
+    mut failures: Vec<ItemFailure>,
+) -> RecoveredPlan {
+    let excluded: std::collections::BTreeSet<_> = failures.iter().map(|failure| failure.index).collect();
     let strictness = source.strictness();
     let declaring_path = match &source {
         SequenceSource::External { path } | SequenceSource::DataFile { path, .. } => path.clone(),
@@ -147,8 +158,10 @@ pub fn normalize_plan_recovering_at(
     };
     let mut parsed = Vec::with_capacity(items.len());
     let mut ordinals = Vec::with_capacity(items.len());
-    let mut failures = Vec::new();
     for (index, item) in items.iter().enumerate() {
+        if excluded.contains(&index) {
+            continue;
+        }
         let property = format!("{list_property}[{index}]");
         // Each item is judged alone; its legs and nested items are read,
         // and judged, one by one where the walk reaches them.
@@ -160,6 +173,7 @@ pub fn normalize_plan_recovering_at(
             Err(error) => failures.push(ItemFailure { index, error }),
         }
     }
+    failures.sort_by_key(|failure| failure.index);
     let plan = assemble_plan(parsed, source, invocation_path, document_fail_fast);
     RecoveredPlan { plan, ordinals, failures }
 }
@@ -172,23 +186,34 @@ fn assemble_plan(
     invocation_path: &Path,
     document_fail_fast: bool,
 ) -> SequencePlan {
-    let ids = generate_ids(parsed.iter().map(|p| p.name.as_str()));
+    let metadata = darkmatter::markdown::lists::allocate_row_metadata(parsed.iter().map(|p| p.name.as_str()));
+    let ids: Vec<String> = metadata.iter().map(|row| row.id.clone()).collect();
     let sequence_id = generate_sequence_id(invocation_path, &ids);
-    let count = parsed.len();
+    assemble_plan_with(parsed, metadata, source, sequence_id, document_fail_fast)
+}
 
+/// The plan of `parsed` items with their generated fields (`metadata`,
+/// one per item) and the invocation token `sequence_id`.
+fn assemble_plan_with(
+    parsed: Vec<ParsedStep>,
+    metadata: Vec<darkmatter::markdown::lists::RowMetadata>,
+    source: SequenceSource,
+    sequence_id: String,
+    document_fail_fast: bool,
+) -> SequencePlan {
     let steps = parsed
         .into_iter()
-        .zip(ids)
+        .zip(metadata)
         .enumerate()
-        .map(|(index, (parsed, id))| {
+        .map(|(index, (parsed, metadata))| {
             let state = StepState {
                 name: parsed.name.clone(),
-                id,
+                id: metadata.id,
                 sequence_id: sequence_id.clone(),
-                is_first: index == 0,
-                is_last: index + 1 == count,
-                index: index + 1,
-                count,
+                is_first: metadata.is_first,
+                is_last: metadata.is_last,
+                index: metadata.index,
+                count: metadata.count,
                 extra: parsed.extra,
             };
             SequenceStep {
@@ -211,6 +236,76 @@ fn assemble_plan(
         authored: AuthoredOrder::default(),
         document_scope: None,
     }
+}
+
+/// The plan of a list's rendered rows ([`RenderedRow`]): each completed row,
+/// less the fields the renderer generated, is read by the same grammar and
+/// partitioner as an authored item ([`normalize_plan_at`]), located at
+/// `list_property[ordinal]` in `declaring_path`. The generated fields
+/// (`id`, `index`, `count`, `is_first`, `is_last`) are the renderer's, never
+/// refused as reserved state; `sequence_id` is the invocation token the rows
+/// were rendered (and their `$state` judged) with.
+///
+/// With `recover`, a row the grammar refuses is set aside as an
+/// [`ItemFailure`] at its authored ordinal, each row is judged shallowly (as
+/// [`normalize_plan_recovering_at`] judges it), and the rows kept are
+/// numbered among themselves again.
+///
+/// ## Errors
+///
+/// Without `recover`, the first row the grammar refuses, as
+/// [`normalize_plan_at`] reports it.
+///
+/// [`RenderedRow`]: darkmatter::markdown::lists::RenderedRow
+pub fn plan_rendered_rows(
+    rows: &[darkmatter::markdown::lists::RenderedRow],
+    source: SequenceSource,
+    declaring_path: &Path,
+    document_fail_fast: bool,
+    list_property: &str,
+    sequence_id: String,
+    recover: bool,
+) -> Result<RecoveredPlan, CompositionError> {
+    use darkmatter::markdown::lists::{GENERATED_KEYS, RowMetadata};
+    let strictness = source.strictness();
+    let mut parsed = Vec::with_capacity(rows.len());
+    let mut generated = Vec::with_capacity(rows.len());
+    let mut ordinals = Vec::with_capacity(rows.len());
+    let mut failures = Vec::new();
+    for row in rows {
+        let ordinal = row.ordinal();
+        let mut state = row.value().clone();
+        let fields: Vec<Option<Value>> = GENERATED_KEYS.iter().map(|key| state.remove(*key)).collect();
+        let property = format!("{list_property}[{ordinal}]");
+        match parse_item(ordinal, &Value::Object(state), strictness, declaring_path, &property, !recover) {
+            Ok(step) => {
+                parsed.push(step);
+                generated.push(fields);
+                ordinals.push(ordinal);
+            }
+            Err(error) if recover => failures.push(ItemFailure { index: ordinal, error }),
+            Err(error) => return Err(error),
+        }
+    }
+    let rendered = |fields: &[Option<Value>]| -> Option<RowMetadata> {
+        let [id, index, count, is_first, is_last] = fields else { return None };
+        Some(RowMetadata {
+            id: id.as_ref()?.as_str()?.to_string(),
+            index: usize::try_from(index.as_ref()?.as_u64()?).ok()?,
+            count: usize::try_from(count.as_ref()?.as_u64()?).ok()?,
+            is_first: is_first.as_ref()?.as_bool()?,
+            is_last: is_last.as_ref()?.as_bool()?,
+        })
+    };
+    // A row set aside changes every kept row's position, so the kept rows
+    // are numbered again, as a recovering read of authored items numbers
+    // them.
+    let metadata = match generated.iter().map(|fields| rendered(fields)).collect::<Option<Vec<_>>>() {
+        Some(metadata) if failures.is_empty() => metadata,
+        _ => darkmatter::markdown::lists::allocate_row_metadata(parsed.iter().map(|p| p.name.as_str())),
+    };
+    let plan = assemble_plan_with(parsed, metadata, source, sequence_id, document_fail_fast);
+    Ok(RecoveredPlan { plan, ordinals, failures })
 }
 
 /// Parse a single authored item into its name, executable, and state portion.
@@ -333,27 +428,13 @@ fn parse_object_step(
         }
     }
 
-    let executable = match executable_field {
-        Some(field) => {
-            let allowed = reserved::allowed_task_options(field);
-            for option_key in options.keys() {
-                if !allowed.contains(&option_key.as_str()) {
-                    return Err(CompositionError::SequenceInvalidTaskField {
-                        index,
-                        field: option_key.clone(),
-                        executable: field.key().to_string(),
-                        site: Box::new(SequenceSite::at(origin, &format!("{property}.{option_key}")).in_task(name.clone())),
-                    });
-                }
-            }
-            Some(StepExecutable {
-                field,
-                value: map.get(field.key()).cloned().unwrap_or(Value::Null),
-                options,
-            })
-        }
-        None => None,
-    };
+    // The task grammar already refused every option the executable and its
+    // authored form do not take.
+    let executable = executable_field.map(|field| StepExecutable {
+        field,
+        value: map.get(field.key()).cloned().unwrap_or(Value::Null),
+        options,
+    });
 
     Ok(ParsedStep {
         name,
@@ -361,49 +442,6 @@ fn parse_object_step(
         extra,
         executable,
     })
-}
-
-/// Dasherize a display name into an id token: lowercase alphanumerics, other
-/// runs collapse to a single `-`, and leading/trailing dashes are trimmed. A
-/// name with no alphanumerics falls back to `state` so an id is never empty.
-fn dasherize(name: &str) -> String {
-    let mut out = String::new();
-    let mut pending_dash = false;
-    for ch in name.chars() {
-        if ch.is_alphanumeric() {
-            if pending_dash && !out.is_empty() {
-                out.push('-');
-            }
-            pending_dash = false;
-            out.extend(ch.to_lowercase());
-        } else {
-            pending_dash = true;
-        }
-    }
-    if out.is_empty() {
-        "state".to_string()
-    } else {
-        out
-    }
-}
-
-/// Generate collision-free ids: the first use of a dasherized base keeps it,
-/// each later collision takes the lowest free `<base>-<n>` starting at `-2`.
-fn generate_ids<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let mut used: HashSet<String> = HashSet::new();
-    let mut ids = Vec::new();
-    for name in names {
-        let base = dasherize(name);
-        let mut candidate = base.clone();
-        let mut n = 2u64;
-        while used.contains(&candidate) {
-            candidate = format!("{base}-{n}");
-            n += 1;
-        }
-        used.insert(candidate.clone());
-        ids.push(candidate);
-    }
-    ids
 }
 
 /// Allocate an invocation token for the sequence `source_path` before its

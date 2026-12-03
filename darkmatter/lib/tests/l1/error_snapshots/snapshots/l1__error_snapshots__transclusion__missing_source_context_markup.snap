@@ -1,5 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
+assertion_line: 397
 expression: out
 ---
 ⤫ TransclusionError: missing source context
@@ -8,4 +9,5 @@ expression: out
 ┃ 
 ┃ Note: Relative transclusions require a file-backed source.
 ┃ 
-┃ Try using an absolute path or @/ repo-root reference.
+┃ Compose from a file, or use an absolute path or an @/ repository-root
+┃ reference.

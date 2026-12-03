@@ -1,0 +1,1770 @@
+# Hooks Research on Claude Code
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Research the hook/event system for **Claude Code (_site: https://code.claude.com/docs/en/overview, repo: n/a_)**. This topic feeds Claudine's
+unified lifecycle event model, provider adapters, hook installation, and blocking
+behavior, so the goal is to understand which native events exist, when they fire, what
+payloads they carry, and what a hook's response can make the provider do.
+
+Boundaries against sibling topics:
+
+- This topic owns **event semantics**: the native event inventory, timing, payload
+  shapes, and return/response contracts.
+- Plugin `hooks.json` files and skill-scoped hooks are **containers** documented by the
+  `plugins` and `skills` topics; this topic documents the event model those containers
+  hook into. Record container file locations in `config_files` when they configure
+  hooks, but leave container packaging and discovery to those topics.
+- The `subagents` topic records only *which* events expose agent lifecycle; the full
+  semantics of those events live here.
+- The `mcp` topic owns MCP server configuration, security, and notification surfaces;
+  when MCP activity fires lifecycle events, document the event semantics here and leave
+  server config to `mcp`.
+
+Write the result to `<repo>/claudine/docs/research/hooks/claude.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Document Structure
+
+Ask "which hook mechanisms exist and how do they work", never "does Claude Code
+support hooks". Write prose specific enough that Claudine can build a provider adapter
+from it without guessing: exact event names, exact payload fields, exact return values.
+Write the body with these H2 sections:
+
+- `## Overview`
+    - What the hook system is: the handler kinds it supports (shell commands, HTTP
+      endpoints, LLM evaluators, or other), where it sits in the provider lifecycle,
+      and a capability summary — can hooks block, mutate, or only observe?
+- `## Native Hooks`
+    - The full native event inventory — one entry per provider-native event, never one
+      per Claudine event
+    - Classify each event's timing precisely:
+        - `pre` — runs before the provider action and may affect whether it happens
+        - `post` — runs after the provider action
+        - `around` — wraps an action or can observe both request and result
+        - `async` — fire-and-forget or background notification
+        - `unknown` — the hook is documented but its timing is unclear
+    - Whether each event can block, allow, deny, mutate, replace, or stop execution,
+      and any matcher/filter mechanism that scopes when a hook fires
+- `## Configuration`
+    - Where hooks are configured or installed, by OS and scope. State macOS, Linux,
+      and Windows paths separately — never claim one path covers all OSes; Windows
+      path syntax alone makes that ambiguous
+    - CLI switches and commands that install, list, test, or disable hooks
+    - Environment variables that disable hooks entirely, redirect the config roots
+      hooks are loaded from, or otherwise alter hook execution. The schema has no
+      dedicated env-var field, so document these controls here in prose and reflect
+      execution-relevant ones in the `execution` capture — do not invent frontmatter
+      keys beyond the schema
+- `## Payloads and Responses`
+    - The payload shape for each meaningful event: use dot paths for nested fields
+      (e.g. `tool_input.command`) and cover every field useful for routing, security
+      decisions, display, or correlation
+    - The response contract per event: which exit code allows, which blocks, and where
+      stderr goes (shown to the user versus fed back to the model); JSON/stdout
+      response shapes; and whether a hook can rewrite the pending action
+    - Record provider-native return values verbatim — when the provider uses process
+      exit codes rather than JSON responses, the exit code *is* the native value
+- `## Execution Semantics`
+    - Shell selection, working directory, environment, default timeouts (per event
+      where they differ), stdin/stdout/stderr handling, sequential versus parallel
+      execution, async/background hooks, and platform caveats
+- `## Claudine Mapping`
+    - Map each native event to the closest Claudine lifecycle event; use `unknown`
+      when the timing is known but the Claudine mapping is unclear, and `none` when a
+      native hook has no useful lifecycle equivalent
+    - Call out many-to-one collisions and the provider-specific payload fields
+      Claudine must preserve on the unified payload
+- `## Gaps`
+    - Claims that could not be verified, missing provider docs, or behavior Claudine
+      cannot model yet
+- `## Changelog`
+    - only when `update` is true
+- `## Sources`
+    - all useful resources you used in your research, as Markdown links; every
+      mechanism claim needs a URL or an observed-on-host reference
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/hooks/claude.md`
+
+    > **Note:** agentic CLIs change rapidly, so assume the prior research is out of
+    > date. You are reading it primarily to report changes into the `## Changelog`
+    > section. Never substitute information from the old research for doing your own
+    > up-to-date research.
+
+- Perform research on the topic using official documentation first, then source code,
+  release notes, `--help`, and local inspection
+
+    > **Evidence requirement:** you have read access to `~/.claude` on this
+    > host. Inspect the *actual* hook configurations there — settings files, hook
+    > scripts, installed hook containers — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too ("the real settings file
+    > has no hooks key" is a finding). Unanswered is not the same as omitted — record
+    > `unknown` with a note rather than dropping a field, and never invent behavior
+    > to complete the exercise.
+
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/hooks/claude.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, expressed as a `SimpleSchema`, and
+    > `md schema validate` will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `homepage`, `docs`, `hooks_docs` - primary URLs for the product, general docs,
+      and hook-specific docs; prefer official docs and source files over third-party
+      summaries. Omit `hooks_docs` only when no such page exists, and explain the gap
+      in the body
+    - `hooks` - one record per native event from `## Native Hooks`: `native_event`,
+      `claudine_event` (from `## Claudine Mapping`), `timing`, `blocking`,
+      `payload_schema`, `return_contract`, and `notes`
+    - `config_files` - one record per OS + scope + path from `## Configuration`; use
+      template paths (e.g. `~/.provider/settings.json`), and never a single record
+      claiming to cover all OSes
+    - `cli_params` - the hook-affecting flags/commands from `## Configuration` only —
+      no unrelated general flags
+    - `payload_fields` - the dot-path field records from `## Payloads and Responses`;
+      one record per meaningful field
+    - `response_actions` - one record per thing a hook response can make the provider
+      do, carrying the provider-native value (exit code or JSON) and its actual
+      effect, from `## Payloads and Responses`
+    - `execution` - one object for the provider's general execution model from
+      `## Execution Semantics`; put event-specific caveats in `hooks[].notes`
+    - `gaps` - the unverified claims listed in `## Gaps`
+    - `changes` - a list of string descriptions summarizing the changes discovered
+      since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      Claudine code or generated metadata must change because of your research —
+      not merely because documentation changed
+        - if `true`, you must also set the `reason` frontmatter property to describe
+          why
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/hooks/claude.md" has been saved with:
+
+1. all research in the body of the document, organized per the Document Structure
+2. all Frontmatter properties set
+3. running `md schema validate '<repo>/claudine/docs/research/hooks/claude.md'` returns `true` (indicating that all
+   Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Hooks Research on Codex CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Research the hook/event system for **Codex CLI (_site: https://developers.openai.com/codex/cli, repo: https://github.com/openai/codex_)**. This topic feeds Claudine's
+unified lifecycle event model, provider adapters, hook installation, and blocking
+behavior, so the goal is to understand which native events exist, when they fire, what
+payloads they carry, and what a hook's response can make the provider do.
+
+Boundaries against sibling topics:
+
+- This topic owns **event semantics**: the native event inventory, timing, payload
+  shapes, and return/response contracts.
+- Plugin `hooks.json` files and skill-scoped hooks are **containers** documented by the
+  `plugins` and `skills` topics; this topic documents the event model those containers
+  hook into. Record container file locations in `config_files` when they configure
+  hooks, but leave container packaging and discovery to those topics.
+- The `subagents` topic records only *which* events expose agent lifecycle; the full
+  semantics of those events live here.
+- The `mcp` topic owns MCP server configuration, security, and notification surfaces;
+  when MCP activity fires lifecycle events, document the event semantics here and leave
+  server config to `mcp`.
+
+Write the result to `<repo>/claudine/docs/research/hooks/codex.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Document Structure
+
+Ask "which hook mechanisms exist and how do they work", never "does Codex CLI
+support hooks". Write prose specific enough that Claudine can build a provider adapter
+from it without guessing: exact event names, exact payload fields, exact return values.
+Write the body with these H2 sections:
+
+- `## Overview`
+    - What the hook system is: the handler kinds it supports (shell commands, HTTP
+      endpoints, LLM evaluators, or other), where it sits in the provider lifecycle,
+      and a capability summary — can hooks block, mutate, or only observe?
+- `## Native Hooks`
+    - The full native event inventory — one entry per provider-native event, never one
+      per Claudine event
+    - Classify each event's timing precisely:
+        - `pre` — runs before the provider action and may affect whether it happens
+        - `post` — runs after the provider action
+        - `around` — wraps an action or can observe both request and result
+        - `async` — fire-and-forget or background notification
+        - `unknown` — the hook is documented but its timing is unclear
+    - Whether each event can block, allow, deny, mutate, replace, or stop execution,
+      and any matcher/filter mechanism that scopes when a hook fires
+- `## Configuration`
+    - Where hooks are configured or installed, by OS and scope. State macOS, Linux,
+      and Windows paths separately — never claim one path covers all OSes; Windows
+      path syntax alone makes that ambiguous
+    - CLI switches and commands that install, list, test, or disable hooks
+    - Environment variables that disable hooks entirely, redirect the config roots
+      hooks are loaded from, or otherwise alter hook execution. The schema has no
+      dedicated env-var field, so document these controls here in prose and reflect
+      execution-relevant ones in the `execution` capture — do not invent frontmatter
+      keys beyond the schema
+- `## Payloads and Responses`
+    - The payload shape for each meaningful event: use dot paths for nested fields
+      (e.g. `tool_input.command`) and cover every field useful for routing, security
+      decisions, display, or correlation
+    - The response contract per event: which exit code allows, which blocks, and where
+      stderr goes (shown to the user versus fed back to the model); JSON/stdout
+      response shapes; and whether a hook can rewrite the pending action
+    - Record provider-native return values verbatim — when the provider uses process
+      exit codes rather than JSON responses, the exit code *is* the native value
+- `## Execution Semantics`
+    - Shell selection, working directory, environment, default timeouts (per event
+      where they differ), stdin/stdout/stderr handling, sequential versus parallel
+      execution, async/background hooks, and platform caveats
+- `## Claudine Mapping`
+    - Map each native event to the closest Claudine lifecycle event; use `unknown`
+      when the timing is known but the Claudine mapping is unclear, and `none` when a
+      native hook has no useful lifecycle equivalent
+    - Call out many-to-one collisions and the provider-specific payload fields
+      Claudine must preserve on the unified payload
+- `## Gaps`
+    - Claims that could not be verified, missing provider docs, or behavior Claudine
+      cannot model yet
+- `## Changelog`
+    - only when `update` is true
+- `## Sources`
+    - all useful resources you used in your research, as Markdown links; every
+      mechanism claim needs a URL or an observed-on-host reference
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/hooks/codex.md`
+
+    > **Note:** agentic CLIs change rapidly, so assume the prior research is out of
+    > date. You are reading it primarily to report changes into the `## Changelog`
+    > section. Never substitute information from the old research for doing your own
+    > up-to-date research.
+
+- Perform research on the topic using official documentation first, then source code,
+  release notes, `--help`, and local inspection
+
+    > **Evidence requirement:** you have read access to `~/.codex` on this
+    > host. Inspect the *actual* hook configurations there — settings files, hook
+    > scripts, installed hook containers — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too ("the real settings file
+    > has no hooks key" is a finding). Unanswered is not the same as omitted — record
+    > `unknown` with a note rather than dropping a field, and never invent behavior
+    > to complete the exercise.
+
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/hooks/codex.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, expressed as a `SimpleSchema`, and
+    > `md schema validate` will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `homepage`, `docs`, `hooks_docs` - primary URLs for the product, general docs,
+      and hook-specific docs; prefer official docs and source files over third-party
+      summaries. Omit `hooks_docs` only when no such page exists, and explain the gap
+      in the body
+    - `hooks` - one record per native event from `## Native Hooks`: `native_event`,
+      `claudine_event` (from `## Claudine Mapping`), `timing`, `blocking`,
+      `payload_schema`, `return_contract`, and `notes`
+    - `config_files` - one record per OS + scope + path from `## Configuration`; use
+      template paths (e.g. `~/.provider/settings.json`), and never a single record
+      claiming to cover all OSes
+    - `cli_params` - the hook-affecting flags/commands from `## Configuration` only —
+      no unrelated general flags
+    - `payload_fields` - the dot-path field records from `## Payloads and Responses`;
+      one record per meaningful field
+    - `response_actions` - one record per thing a hook response can make the provider
+      do, carrying the provider-native value (exit code or JSON) and its actual
+      effect, from `## Payloads and Responses`
+    - `execution` - one object for the provider's general execution model from
+      `## Execution Semantics`; put event-specific caveats in `hooks[].notes`
+    - `gaps` - the unverified claims listed in `## Gaps`
+    - `changes` - a list of string descriptions summarizing the changes discovered
+      since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      Claudine code or generated metadata must change because of your research —
+      not merely because documentation changed
+        - if `true`, you must also set the `reason` frontmatter property to describe
+          why
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/hooks/codex.md" has been saved with:
+
+1. all research in the body of the document, organized per the Document Structure
+2. all Frontmatter properties set
+3. running `md schema validate '<repo>/claudine/docs/research/hooks/codex.md'` returns `true` (indicating that all
+   Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Hooks Research on Gemini CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Research the hook/event system for **Gemini CLI (_site: https://geminicli.com/, repo: https://github.com/google-gemini/gemini-cli_)**. This topic feeds Claudine's
+unified lifecycle event model, provider adapters, hook installation, and blocking
+behavior, so the goal is to understand which native events exist, when they fire, what
+payloads they carry, and what a hook's response can make the provider do.
+
+Boundaries against sibling topics:
+
+- This topic owns **event semantics**: the native event inventory, timing, payload
+  shapes, and return/response contracts.
+- Plugin `hooks.json` files and skill-scoped hooks are **containers** documented by the
+  `plugins` and `skills` topics; this topic documents the event model those containers
+  hook into. Record container file locations in `config_files` when they configure
+  hooks, but leave container packaging and discovery to those topics.
+- The `subagents` topic records only *which* events expose agent lifecycle; the full
+  semantics of those events live here.
+- The `mcp` topic owns MCP server configuration, security, and notification surfaces;
+  when MCP activity fires lifecycle events, document the event semantics here and leave
+  server config to `mcp`.
+
+Write the result to `<repo>/claudine/docs/research/hooks/gemini.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Document Structure
+
+Ask "which hook mechanisms exist and how do they work", never "does Gemini CLI
+support hooks". Write prose specific enough that Claudine can build a provider adapter
+from it without guessing: exact event names, exact payload fields, exact return values.
+Write the body with these H2 sections:
+
+- `## Overview`
+    - What the hook system is: the handler kinds it supports (shell commands, HTTP
+      endpoints, LLM evaluators, or other), where it sits in the provider lifecycle,
+      and a capability summary — can hooks block, mutate, or only observe?
+- `## Native Hooks`
+    - The full native event inventory — one entry per provider-native event, never one
+      per Claudine event
+    - Classify each event's timing precisely:
+        - `pre` — runs before the provider action and may affect whether it happens
+        - `post` — runs after the provider action
+        - `around` — wraps an action or can observe both request and result
+        - `async` — fire-and-forget or background notification
+        - `unknown` — the hook is documented but its timing is unclear
+    - Whether each event can block, allow, deny, mutate, replace, or stop execution,
+      and any matcher/filter mechanism that scopes when a hook fires
+- `## Configuration`
+    - Where hooks are configured or installed, by OS and scope. State macOS, Linux,
+      and Windows paths separately — never claim one path covers all OSes; Windows
+      path syntax alone makes that ambiguous
+    - CLI switches and commands that install, list, test, or disable hooks
+    - Environment variables that disable hooks entirely, redirect the config roots
+      hooks are loaded from, or otherwise alter hook execution. The schema has no
+      dedicated env-var field, so document these controls here in prose and reflect
+      execution-relevant ones in the `execution` capture — do not invent frontmatter
+      keys beyond the schema
+- `## Payloads and Responses`
+    - The payload shape for each meaningful event: use dot paths for nested fields
+      (e.g. `tool_input.command`) and cover every field useful for routing, security
+      decisions, display, or correlation
+    - The response contract per event: which exit code allows, which blocks, and where
+      stderr goes (shown to the user versus fed back to the model); JSON/stdout
+      response shapes; and whether a hook can rewrite the pending action
+    - Record provider-native return values verbatim — when the provider uses process
+      exit codes rather than JSON responses, the exit code *is* the native value
+- `## Execution Semantics`
+    - Shell selection, working directory, environment, default timeouts (per event
+      where they differ), stdin/stdout/stderr handling, sequential versus parallel
+      execution, async/background hooks, and platform caveats
+- `## Claudine Mapping`
+    - Map each native event to the closest Claudine lifecycle event; use `unknown`
+      when the timing is known but the Claudine mapping is unclear, and `none` when a
+      native hook has no useful lifecycle equivalent
+    - Call out many-to-one collisions and the provider-specific payload fields
+      Claudine must preserve on the unified payload
+- `## Gaps`
+    - Claims that could not be verified, missing provider docs, or behavior Claudine
+      cannot model yet
+- `## Changelog`
+    - only when `update` is true
+- `## Sources`
+    - all useful resources you used in your research, as Markdown links; every
+      mechanism claim needs a URL or an observed-on-host reference
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/hooks/gemini.md`
+
+    > **Note:** agentic CLIs change rapidly, so assume the prior research is out of
+    > date. You are reading it primarily to report changes into the `## Changelog`
+    > section. Never substitute information from the old research for doing your own
+    > up-to-date research.
+
+- Perform research on the topic using official documentation first, then source code,
+  release notes, `--help`, and local inspection
+
+    > **Evidence requirement:** you have read access to `~/.gemini` on this
+    > host. Inspect the *actual* hook configurations there — settings files, hook
+    > scripts, installed hook containers — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too ("the real settings file
+    > has no hooks key" is a finding). Unanswered is not the same as omitted — record
+    > `unknown` with a note rather than dropping a field, and never invent behavior
+    > to complete the exercise.
+
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/hooks/gemini.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, expressed as a `SimpleSchema`, and
+    > `md schema validate` will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `homepage`, `docs`, `hooks_docs` - primary URLs for the product, general docs,
+      and hook-specific docs; prefer official docs and source files over third-party
+      summaries. Omit `hooks_docs` only when no such page exists, and explain the gap
+      in the body
+    - `hooks` - one record per native event from `## Native Hooks`: `native_event`,
+      `claudine_event` (from `## Claudine Mapping`), `timing`, `blocking`,
+      `payload_schema`, `return_contract`, and `notes`
+    - `config_files` - one record per OS + scope + path from `## Configuration`; use
+      template paths (e.g. `~/.provider/settings.json`), and never a single record
+      claiming to cover all OSes
+    - `cli_params` - the hook-affecting flags/commands from `## Configuration` only —
+      no unrelated general flags
+    - `payload_fields` - the dot-path field records from `## Payloads and Responses`;
+      one record per meaningful field
+    - `response_actions` - one record per thing a hook response can make the provider
+      do, carrying the provider-native value (exit code or JSON) and its actual
+      effect, from `## Payloads and Responses`
+    - `execution` - one object for the provider's general execution model from
+      `## Execution Semantics`; put event-specific caveats in `hooks[].notes`
+    - `gaps` - the unverified claims listed in `## Gaps`
+    - `changes` - a list of string descriptions summarizing the changes discovered
+      since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      Claudine code or generated metadata must change because of your research —
+      not merely because documentation changed
+        - if `true`, you must also set the `reason` frontmatter property to describe
+          why
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/hooks/gemini.md" has been saved with:
+
+1. all research in the body of the document, organized per the Document Structure
+2. all Frontmatter properties set
+3. running `md schema validate '<repo>/claudine/docs/research/hooks/gemini.md'` returns `true` (indicating that all
+   Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Hooks Research on Goose CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Research the hook/event system for **Goose CLI (_site: https://block.github.io/goose/, repo: https://github.com/block/goose_)**. This topic feeds Claudine's
+unified lifecycle event model, provider adapters, hook installation, and blocking
+behavior, so the goal is to understand which native events exist, when they fire, what
+payloads they carry, and what a hook's response can make the provider do.
+
+Boundaries against sibling topics:
+
+- This topic owns **event semantics**: the native event inventory, timing, payload
+  shapes, and return/response contracts.
+- Plugin `hooks.json` files and skill-scoped hooks are **containers** documented by the
+  `plugins` and `skills` topics; this topic documents the event model those containers
+  hook into. Record container file locations in `config_files` when they configure
+  hooks, but leave container packaging and discovery to those topics.
+- The `subagents` topic records only *which* events expose agent lifecycle; the full
+  semantics of those events live here.
+- The `mcp` topic owns MCP server configuration, security, and notification surfaces;
+  when MCP activity fires lifecycle events, document the event semantics here and leave
+  server config to `mcp`.
+
+Write the result to `<repo>/claudine/docs/research/hooks/goose.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Document Structure
+
+Ask "which hook mechanisms exist and how do they work", never "does Goose CLI
+support hooks". Write prose specific enough that Claudine can build a provider adapter
+from it without guessing: exact event names, exact payload fields, exact return values.
+Write the body with these H2 sections:
+
+- `## Overview`
+    - What the hook system is: the handler kinds it supports (shell commands, HTTP
+      endpoints, LLM evaluators, or other), where it sits in the provider lifecycle,
+      and a capability summary — can hooks block, mutate, or only observe?
+- `## Native Hooks`
+    - The full native event inventory — one entry per provider-native event, never one
+      per Claudine event
+    - Classify each event's timing precisely:
+        - `pre` — runs before the provider action and may affect whether it happens
+        - `post` — runs after the provider action
+        - `around` — wraps an action or can observe both request and result
+        - `async` — fire-and-forget or background notification
+        - `unknown` — the hook is documented but its timing is unclear
+    - Whether each event can block, allow, deny, mutate, replace, or stop execution,
+      and any matcher/filter mechanism that scopes when a hook fires
+- `## Configuration`
+    - Where hooks are configured or installed, by OS and scope. State macOS, Linux,
+      and Windows paths separately — never claim one path covers all OSes; Windows
+      path syntax alone makes that ambiguous
+    - CLI switches and commands that install, list, test, or disable hooks
+    - Environment variables that disable hooks entirely, redirect the config roots
+      hooks are loaded from, or otherwise alter hook execution. The schema has no
+      dedicated env-var field, so document these controls here in prose and reflect
+      execution-relevant ones in the `execution` capture — do not invent frontmatter
+      keys beyond the schema
+- `## Payloads and Responses`
+    - The payload shape for each meaningful event: use dot paths for nested fields
+      (e.g. `tool_input.command`) and cover every field useful for routing, security
+      decisions, display, or correlation
+    - The response contract per event: which exit code allows, which blocks, and where
+      stderr goes (shown to the user versus fed back to the model); JSON/stdout
+      response shapes; and whether a hook can rewrite the pending action
+    - Record provider-native return values verbatim — when the provider uses process
+      exit codes rather than JSON responses, the exit code *is* the native value
+- `## Execution Semantics`
+    - Shell selection, working directory, environment, default timeouts (per event
+      where they differ), stdin/stdout/stderr handling, sequential versus parallel
+      execution, async/background hooks, and platform caveats
+- `## Claudine Mapping`
+    - Map each native event to the closest Claudine lifecycle event; use `unknown`
+      when the timing is known but the Claudine mapping is unclear, and `none` when a
+      native hook has no useful lifecycle equivalent
+    - Call out many-to-one collisions and the provider-specific payload fields
+      Claudine must preserve on the unified payload
+- `## Gaps`
+    - Claims that could not be verified, missing provider docs, or behavior Claudine
+      cannot model yet
+- `## Changelog`
+    - only when `update` is true
+- `## Sources`
+    - all useful resources you used in your research, as Markdown links; every
+      mechanism claim needs a URL or an observed-on-host reference
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/hooks/goose.md`
+
+    > **Note:** agentic CLIs change rapidly, so assume the prior research is out of
+    > date. You are reading it primarily to report changes into the `## Changelog`
+    > section. Never substitute information from the old research for doing your own
+    > up-to-date research.
+
+- Perform research on the topic using official documentation first, then source code,
+  release notes, `--help`, and local inspection
+
+    > **Evidence requirement:** you have read access to `` on this
+    > host. Inspect the *actual* hook configurations there — settings files, hook
+    > scripts, installed hook containers — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too ("the real settings file
+    > has no hooks key" is a finding). Unanswered is not the same as omitted — record
+    > `unknown` with a note rather than dropping a field, and never invent behavior
+    > to complete the exercise.
+
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/hooks/goose.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, expressed as a `SimpleSchema`, and
+    > `md schema validate` will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `homepage`, `docs`, `hooks_docs` - primary URLs for the product, general docs,
+      and hook-specific docs; prefer official docs and source files over third-party
+      summaries. Omit `hooks_docs` only when no such page exists, and explain the gap
+      in the body
+    - `hooks` - one record per native event from `## Native Hooks`: `native_event`,
+      `claudine_event` (from `## Claudine Mapping`), `timing`, `blocking`,
+      `payload_schema`, `return_contract`, and `notes`
+    - `config_files` - one record per OS + scope + path from `## Configuration`; use
+      template paths (e.g. `~/.provider/settings.json`), and never a single record
+      claiming to cover all OSes
+    - `cli_params` - the hook-affecting flags/commands from `## Configuration` only —
+      no unrelated general flags
+    - `payload_fields` - the dot-path field records from `## Payloads and Responses`;
+      one record per meaningful field
+    - `response_actions` - one record per thing a hook response can make the provider
+      do, carrying the provider-native value (exit code or JSON) and its actual
+      effect, from `## Payloads and Responses`
+    - `execution` - one object for the provider's general execution model from
+      `## Execution Semantics`; put event-specific caveats in `hooks[].notes`
+    - `gaps` - the unverified claims listed in `## Gaps`
+    - `changes` - a list of string descriptions summarizing the changes discovered
+      since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      Claudine code or generated metadata must change because of your research —
+      not merely because documentation changed
+        - if `true`, you must also set the `reason` frontmatter property to describe
+          why
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/hooks/goose.md" has been saved with:
+
+1. all research in the body of the document, organized per the Document Structure
+2. all Frontmatter properties set
+3. running `md schema validate '<repo>/claudine/docs/research/hooks/goose.md'` returns `true` (indicating that all
+   Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Hooks Research on Kimi Code CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Research the hook/event system for **Kimi Code CLI (_site: https://moonshotai.github.io/kimi-cli/, repo: https://github.com/MoonshotAI/kimi-cli_)**. This topic feeds Claudine's
+unified lifecycle event model, provider adapters, hook installation, and blocking
+behavior, so the goal is to understand which native events exist, when they fire, what
+payloads they carry, and what a hook's response can make the provider do.
+
+Boundaries against sibling topics:
+
+- This topic owns **event semantics**: the native event inventory, timing, payload
+  shapes, and return/response contracts.
+- Plugin `hooks.json` files and skill-scoped hooks are **containers** documented by the
+  `plugins` and `skills` topics; this topic documents the event model those containers
+  hook into. Record container file locations in `config_files` when they configure
+  hooks, but leave container packaging and discovery to those topics.
+- The `subagents` topic records only *which* events expose agent lifecycle; the full
+  semantics of those events live here.
+- The `mcp` topic owns MCP server configuration, security, and notification surfaces;
+  when MCP activity fires lifecycle events, document the event semantics here and leave
+  server config to `mcp`.
+
+Write the result to `<repo>/claudine/docs/research/hooks/kimi.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Document Structure
+
+Ask "which hook mechanisms exist and how do they work", never "does Kimi Code CLI
+support hooks". Write prose specific enough that Claudine can build a provider adapter
+from it without guessing: exact event names, exact payload fields, exact return values.
+Write the body with these H2 sections:
+
+- `## Overview`
+    - What the hook system is: the handler kinds it supports (shell commands, HTTP
+      endpoints, LLM evaluators, or other), where it sits in the provider lifecycle,
+      and a capability summary — can hooks block, mutate, or only observe?
+- `## Native Hooks`
+    - The full native event inventory — one entry per provider-native event, never one
+      per Claudine event
+    - Classify each event's timing precisely:
+        - `pre` — runs before the provider action and may affect whether it happens
+        - `post` — runs after the provider action
+        - `around` — wraps an action or can observe both request and result
+        - `async` — fire-and-forget or background notification
+        - `unknown` — the hook is documented but its timing is unclear
+    - Whether each event can block, allow, deny, mutate, replace, or stop execution,
+      and any matcher/filter mechanism that scopes when a hook fires
+- `## Configuration`
+    - Where hooks are configured or installed, by OS and scope. State macOS, Linux,
+      and Windows paths separately — never claim one path covers all OSes; Windows
+      path syntax alone makes that ambiguous
+    - CLI switches and commands that install, list, test, or disable hooks
+    - Environment variables that disable hooks entirely, redirect the config roots
+      hooks are loaded from, or otherwise alter hook execution. The schema has no
+      dedicated env-var field, so document these controls here in prose and reflect
+      execution-relevant ones in the `execution` capture — do not invent frontmatter
+      keys beyond the schema
+- `## Payloads and Responses`
+    - The payload shape for each meaningful event: use dot paths for nested fields
+      (e.g. `tool_input.command`) and cover every field useful for routing, security
+      decisions, display, or correlation
+    - The response contract per event: which exit code allows, which blocks, and where
+      stderr goes (shown to the user versus fed back to the model); JSON/stdout
+      response shapes; and whether a hook can rewrite the pending action
+    - Record provider-native return values verbatim — when the provider uses process
+      exit codes rather than JSON responses, the exit code *is* the native value
+- `## Execution Semantics`
+    - Shell selection, working directory, environment, default timeouts (per event
+      where they differ), stdin/stdout/stderr handling, sequential versus parallel
+      execution, async/background hooks, and platform caveats
+- `## Claudine Mapping`
+    - Map each native event to the closest Claudine lifecycle event; use `unknown`
+      when the timing is known but the Claudine mapping is unclear, and `none` when a
+      native hook has no useful lifecycle equivalent
+    - Call out many-to-one collisions and the provider-specific payload fields
+      Claudine must preserve on the unified payload
+- `## Gaps`
+    - Claims that could not be verified, missing provider docs, or behavior Claudine
+      cannot model yet
+- `## Changelog`
+    - only when `update` is true
+- `## Sources`
+    - all useful resources you used in your research, as Markdown links; every
+      mechanism claim needs a URL or an observed-on-host reference
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/hooks/kimi.md`
+
+    > **Note:** agentic CLIs change rapidly, so assume the prior research is out of
+    > date. You are reading it primarily to report changes into the `## Changelog`
+    > section. Never substitute information from the old research for doing your own
+    > up-to-date research.
+
+- Perform research on the topic using official documentation first, then source code,
+  release notes, `--help`, and local inspection
+
+    > **Evidence requirement:** you have read access to `` on this
+    > host. Inspect the *actual* hook configurations there — settings files, hook
+    > scripts, installed hook containers — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too ("the real settings file
+    > has no hooks key" is a finding). Unanswered is not the same as omitted — record
+    > `unknown` with a note rather than dropping a field, and never invent behavior
+    > to complete the exercise.
+
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/hooks/kimi.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, expressed as a `SimpleSchema`, and
+    > `md schema validate` will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `homepage`, `docs`, `hooks_docs` - primary URLs for the product, general docs,
+      and hook-specific docs; prefer official docs and source files over third-party
+      summaries. Omit `hooks_docs` only when no such page exists, and explain the gap
+      in the body
+    - `hooks` - one record per native event from `## Native Hooks`: `native_event`,
+      `claudine_event` (from `## Claudine Mapping`), `timing`, `blocking`,
+      `payload_schema`, `return_contract`, and `notes`
+    - `config_files` - one record per OS + scope + path from `## Configuration`; use
+      template paths (e.g. `~/.provider/settings.json`), and never a single record
+      claiming to cover all OSes
+    - `cli_params` - the hook-affecting flags/commands from `## Configuration` only —
+      no unrelated general flags
+    - `payload_fields` - the dot-path field records from `## Payloads and Responses`;
+      one record per meaningful field
+    - `response_actions` - one record per thing a hook response can make the provider
+      do, carrying the provider-native value (exit code or JSON) and its actual
+      effect, from `## Payloads and Responses`
+    - `execution` - one object for the provider's general execution model from
+      `## Execution Semantics`; put event-specific caveats in `hooks[].notes`
+    - `gaps` - the unverified claims listed in `## Gaps`
+    - `changes` - a list of string descriptions summarizing the changes discovered
+      since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      Claudine code or generated metadata must change because of your research —
+      not merely because documentation changed
+        - if `true`, you must also set the `reason` frontmatter property to describe
+          why
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/hooks/kimi.md" has been saved with:
+
+1. all research in the body of the document, organized per the Document Structure
+2. all Frontmatter properties set
+3. running `md schema validate '<repo>/claudine/docs/research/hooks/kimi.md'` returns `true` (indicating that all
+   Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Hooks Research on OpenCode CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Research the hook/event system for **OpenCode CLI (_site: https://opencode.ai, repo: https://github.com/anomalyco/opencode_)**. This topic feeds Claudine's
+unified lifecycle event model, provider adapters, hook installation, and blocking
+behavior, so the goal is to understand which native events exist, when they fire, what
+payloads they carry, and what a hook's response can make the provider do.
+
+Boundaries against sibling topics:
+
+- This topic owns **event semantics**: the native event inventory, timing, payload
+  shapes, and return/response contracts.
+- Plugin `hooks.json` files and skill-scoped hooks are **containers** documented by the
+  `plugins` and `skills` topics; this topic documents the event model those containers
+  hook into. Record container file locations in `config_files` when they configure
+  hooks, but leave container packaging and discovery to those topics.
+- The `subagents` topic records only *which* events expose agent lifecycle; the full
+  semantics of those events live here.
+- The `mcp` topic owns MCP server configuration, security, and notification surfaces;
+  when MCP activity fires lifecycle events, document the event semantics here and leave
+  server config to `mcp`.
+
+Write the result to `<repo>/claudine/docs/research/hooks/opencode.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Document Structure
+
+Ask "which hook mechanisms exist and how do they work", never "does OpenCode CLI
+support hooks". Write prose specific enough that Claudine can build a provider adapter
+from it without guessing: exact event names, exact payload fields, exact return values.
+Write the body with these H2 sections:
+
+- `## Overview`
+    - What the hook system is: the handler kinds it supports (shell commands, HTTP
+      endpoints, LLM evaluators, or other), where it sits in the provider lifecycle,
+      and a capability summary — can hooks block, mutate, or only observe?
+- `## Native Hooks`
+    - The full native event inventory — one entry per provider-native event, never one
+      per Claudine event
+    - Classify each event's timing precisely:
+        - `pre` — runs before the provider action and may affect whether it happens
+        - `post` — runs after the provider action
+        - `around` — wraps an action or can observe both request and result
+        - `async` — fire-and-forget or background notification
+        - `unknown` — the hook is documented but its timing is unclear
+    - Whether each event can block, allow, deny, mutate, replace, or stop execution,
+      and any matcher/filter mechanism that scopes when a hook fires
+- `## Configuration`
+    - Where hooks are configured or installed, by OS and scope. State macOS, Linux,
+      and Windows paths separately — never claim one path covers all OSes; Windows
+      path syntax alone makes that ambiguous
+    - CLI switches and commands that install, list, test, or disable hooks
+    - Environment variables that disable hooks entirely, redirect the config roots
+      hooks are loaded from, or otherwise alter hook execution. The schema has no
+      dedicated env-var field, so document these controls here in prose and reflect
+      execution-relevant ones in the `execution` capture — do not invent frontmatter
+      keys beyond the schema
+- `## Payloads and Responses`
+    - The payload shape for each meaningful event: use dot paths for nested fields
+      (e.g. `tool_input.command`) and cover every field useful for routing, security
+      decisions, display, or correlation
+    - The response contract per event: which exit code allows, which blocks, and where
+      stderr goes (shown to the user versus fed back to the model); JSON/stdout
+      response shapes; and whether a hook can rewrite the pending action
+    - Record provider-native return values verbatim — when the provider uses process
+      exit codes rather than JSON responses, the exit code *is* the native value
+- `## Execution Semantics`
+    - Shell selection, working directory, environment, default timeouts (per event
+      where they differ), stdin/stdout/stderr handling, sequential versus parallel
+      execution, async/background hooks, and platform caveats
+- `## Claudine Mapping`
+    - Map each native event to the closest Claudine lifecycle event; use `unknown`
+      when the timing is known but the Claudine mapping is unclear, and `none` when a
+      native hook has no useful lifecycle equivalent
+    - Call out many-to-one collisions and the provider-specific payload fields
+      Claudine must preserve on the unified payload
+- `## Gaps`
+    - Claims that could not be verified, missing provider docs, or behavior Claudine
+      cannot model yet
+- `## Changelog`
+    - only when `update` is true
+- `## Sources`
+    - all useful resources you used in your research, as Markdown links; every
+      mechanism claim needs a URL or an observed-on-host reference
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/hooks/opencode.md`
+
+    > **Note:** agentic CLIs change rapidly, so assume the prior research is out of
+    > date. You are reading it primarily to report changes into the `## Changelog`
+    > section. Never substitute information from the old research for doing your own
+    > up-to-date research.
+
+- Perform research on the topic using official documentation first, then source code,
+  release notes, `--help`, and local inspection
+
+    > **Evidence requirement:** you have read access to `~/.config/opencode` on this
+    > host. Inspect the *actual* hook configurations there — settings files, hook
+    > scripts, installed hook containers — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too ("the real settings file
+    > has no hooks key" is a finding). Unanswered is not the same as omitted — record
+    > `unknown` with a note rather than dropping a field, and never invent behavior
+    > to complete the exercise.
+
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/hooks/opencode.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, expressed as a `SimpleSchema`, and
+    > `md schema validate` will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `homepage`, `docs`, `hooks_docs` - primary URLs for the product, general docs,
+      and hook-specific docs; prefer official docs and source files over third-party
+      summaries. Omit `hooks_docs` only when no such page exists, and explain the gap
+      in the body
+    - `hooks` - one record per native event from `## Native Hooks`: `native_event`,
+      `claudine_event` (from `## Claudine Mapping`), `timing`, `blocking`,
+      `payload_schema`, `return_contract`, and `notes`
+    - `config_files` - one record per OS + scope + path from `## Configuration`; use
+      template paths (e.g. `~/.provider/settings.json`), and never a single record
+      claiming to cover all OSes
+    - `cli_params` - the hook-affecting flags/commands from `## Configuration` only —
+      no unrelated general flags
+    - `payload_fields` - the dot-path field records from `## Payloads and Responses`;
+      one record per meaningful field
+    - `response_actions` - one record per thing a hook response can make the provider
+      do, carrying the provider-native value (exit code or JSON) and its actual
+      effect, from `## Payloads and Responses`
+    - `execution` - one object for the provider's general execution model from
+      `## Execution Semantics`; put event-specific caveats in `hooks[].notes`
+    - `gaps` - the unverified claims listed in `## Gaps`
+    - `changes` - a list of string descriptions summarizing the changes discovered
+      since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      Claudine code or generated metadata must change because of your research —
+      not merely because documentation changed
+        - if `true`, you must also set the `reason` frontmatter property to describe
+          why
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/hooks/opencode.md" has been saved with:
+
+1. all research in the body of the document, organized per the Document Structure
+2. all Frontmatter properties set
+3. running `md schema validate '<repo>/claudine/docs/research/hooks/opencode.md'` returns `true` (indicating that all
+   Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Hooks Research on Qwen CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Research the hook/event system for **Qwen CLI (_site: https://qwenlm.github.io/qwen-code-docs/en/users/overview, repo: https://github.com/QwenLM/qwen-code_)**. This topic feeds Claudine's
+unified lifecycle event model, provider adapters, hook installation, and blocking
+behavior, so the goal is to understand which native events exist, when they fire, what
+payloads they carry, and what a hook's response can make the provider do.
+
+Boundaries against sibling topics:
+
+- This topic owns **event semantics**: the native event inventory, timing, payload
+  shapes, and return/response contracts.
+- Plugin `hooks.json` files and skill-scoped hooks are **containers** documented by the
+  `plugins` and `skills` topics; this topic documents the event model those containers
+  hook into. Record container file locations in `config_files` when they configure
+  hooks, but leave container packaging and discovery to those topics.
+- The `subagents` topic records only *which* events expose agent lifecycle; the full
+  semantics of those events live here.
+- The `mcp` topic owns MCP server configuration, security, and notification surfaces;
+  when MCP activity fires lifecycle events, document the event semantics here and leave
+  server config to `mcp`.
+
+Write the result to `<repo>/claudine/docs/research/hooks/qwen.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Document Structure
+
+Ask "which hook mechanisms exist and how do they work", never "does Qwen CLI
+support hooks". Write prose specific enough that Claudine can build a provider adapter
+from it without guessing: exact event names, exact payload fields, exact return values.
+Write the body with these H2 sections:
+
+- `## Overview`
+    - What the hook system is: the handler kinds it supports (shell commands, HTTP
+      endpoints, LLM evaluators, or other), where it sits in the provider lifecycle,
+      and a capability summary — can hooks block, mutate, or only observe?
+- `## Native Hooks`
+    - The full native event inventory — one entry per provider-native event, never one
+      per Claudine event
+    - Classify each event's timing precisely:
+        - `pre` — runs before the provider action and may affect whether it happens
+        - `post` — runs after the provider action
+        - `around` — wraps an action or can observe both request and result
+        - `async` — fire-and-forget or background notification
+        - `unknown` — the hook is documented but its timing is unclear
+    - Whether each event can block, allow, deny, mutate, replace, or stop execution,
+      and any matcher/filter mechanism that scopes when a hook fires
+- `## Configuration`
+    - Where hooks are configured or installed, by OS and scope. State macOS, Linux,
+      and Windows paths separately — never claim one path covers all OSes; Windows
+      path syntax alone makes that ambiguous
+    - CLI switches and commands that install, list, test, or disable hooks
+    - Environment variables that disable hooks entirely, redirect the config roots
+      hooks are loaded from, or otherwise alter hook execution. The schema has no
+      dedicated env-var field, so document these controls here in prose and reflect
+      execution-relevant ones in the `execution` capture — do not invent frontmatter
+      keys beyond the schema
+- `## Payloads and Responses`
+    - The payload shape for each meaningful event: use dot paths for nested fields
+      (e.g. `tool_input.command`) and cover every field useful for routing, security
+      decisions, display, or correlation
+    - The response contract per event: which exit code allows, which blocks, and where
+      stderr goes (shown to the user versus fed back to the model); JSON/stdout
+      response shapes; and whether a hook can rewrite the pending action
+    - Record provider-native return values verbatim — when the provider uses process
+      exit codes rather than JSON responses, the exit code *is* the native value
+- `## Execution Semantics`
+    - Shell selection, working directory, environment, default timeouts (per event
+      where they differ), stdin/stdout/stderr handling, sequential versus parallel
+      execution, async/background hooks, and platform caveats
+- `## Claudine Mapping`
+    - Map each native event to the closest Claudine lifecycle event; use `unknown`
+      when the timing is known but the Claudine mapping is unclear, and `none` when a
+      native hook has no useful lifecycle equivalent
+    - Call out many-to-one collisions and the provider-specific payload fields
+      Claudine must preserve on the unified payload
+- `## Gaps`
+    - Claims that could not be verified, missing provider docs, or behavior Claudine
+      cannot model yet
+- `## Changelog`
+    - only when `update` is true
+- `## Sources`
+    - all useful resources you used in your research, as Markdown links; every
+      mechanism claim needs a URL or an observed-on-host reference
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/hooks/qwen.md`
+
+    > **Note:** agentic CLIs change rapidly, so assume the prior research is out of
+    > date. You are reading it primarily to report changes into the `## Changelog`
+    > section. Never substitute information from the old research for doing your own
+    > up-to-date research.
+
+- Perform research on the topic using official documentation first, then source code,
+  release notes, `--help`, and local inspection
+
+    > **Evidence requirement:** you have read access to `` on this
+    > host. Inspect the *actual* hook configurations there — settings files, hook
+    > scripts, installed hook containers — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too ("the real settings file
+    > has no hooks key" is a finding). Unanswered is not the same as omitted — record
+    > `unknown` with a note rather than dropping a field, and never invent behavior
+    > to complete the exercise.
+
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/hooks/qwen.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, expressed as a `SimpleSchema`, and
+    > `md schema validate` will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `homepage`, `docs`, `hooks_docs` - primary URLs for the product, general docs,
+      and hook-specific docs; prefer official docs and source files over third-party
+      summaries. Omit `hooks_docs` only when no such page exists, and explain the gap
+      in the body
+    - `hooks` - one record per native event from `## Native Hooks`: `native_event`,
+      `claudine_event` (from `## Claudine Mapping`), `timing`, `blocking`,
+      `payload_schema`, `return_contract`, and `notes`
+    - `config_files` - one record per OS + scope + path from `## Configuration`; use
+      template paths (e.g. `~/.provider/settings.json`), and never a single record
+      claiming to cover all OSes
+    - `cli_params` - the hook-affecting flags/commands from `## Configuration` only —
+      no unrelated general flags
+    - `payload_fields` - the dot-path field records from `## Payloads and Responses`;
+      one record per meaningful field
+    - `response_actions` - one record per thing a hook response can make the provider
+      do, carrying the provider-native value (exit code or JSON) and its actual
+      effect, from `## Payloads and Responses`
+    - `execution` - one object for the provider's general execution model from
+      `## Execution Semantics`; put event-specific caveats in `hooks[].notes`
+    - `gaps` - the unverified claims listed in `## Gaps`
+    - `changes` - a list of string descriptions summarizing the changes discovered
+      since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      Claudine code or generated metadata must change because of your research —
+      not merely because documentation changed
+        - if `true`, you must also set the `reason` frontmatter property to describe
+          why
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/hooks/qwen.md" has been saved with:
+
+1. all research in the body of the document, organized per the Document Structure
+2. all Frontmatter properties set
+3. running `md schema validate '<repo>/claudine/docs/research/hooks/qwen.md'` returns `true` (indicating that all
+   Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Hooks Research on Pi
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Research the hook/event system for **Pi (_site: https://pi.dev/, repo: https://github.com/earendil-works/pi_)**. This topic feeds Claudine's
+unified lifecycle event model, provider adapters, hook installation, and blocking
+behavior, so the goal is to understand which native events exist, when they fire, what
+payloads they carry, and what a hook's response can make the provider do.
+
+Boundaries against sibling topics:
+
+- This topic owns **event semantics**: the native event inventory, timing, payload
+  shapes, and return/response contracts.
+- Plugin `hooks.json` files and skill-scoped hooks are **containers** documented by the
+  `plugins` and `skills` topics; this topic documents the event model those containers
+  hook into. Record container file locations in `config_files` when they configure
+  hooks, but leave container packaging and discovery to those topics.
+- The `subagents` topic records only *which* events expose agent lifecycle; the full
+  semantics of those events live here.
+- The `mcp` topic owns MCP server configuration, security, and notification surfaces;
+  when MCP activity fires lifecycle events, document the event semantics here and leave
+  server config to `mcp`.
+
+Write the result to `<repo>/claudine/docs/research/hooks/pi.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Document Structure
+
+Ask "which hook mechanisms exist and how do they work", never "does Pi
+support hooks". Write prose specific enough that Claudine can build a provider adapter
+from it without guessing: exact event names, exact payload fields, exact return values.
+Write the body with these H2 sections:
+
+- `## Overview`
+    - What the hook system is: the handler kinds it supports (shell commands, HTTP
+      endpoints, LLM evaluators, or other), where it sits in the provider lifecycle,
+      and a capability summary — can hooks block, mutate, or only observe?
+- `## Native Hooks`
+    - The full native event inventory — one entry per provider-native event, never one
+      per Claudine event
+    - Classify each event's timing precisely:
+        - `pre` — runs before the provider action and may affect whether it happens
+        - `post` — runs after the provider action
+        - `around` — wraps an action or can observe both request and result
+        - `async` — fire-and-forget or background notification
+        - `unknown` — the hook is documented but its timing is unclear
+    - Whether each event can block, allow, deny, mutate, replace, or stop execution,
+      and any matcher/filter mechanism that scopes when a hook fires
+- `## Configuration`
+    - Where hooks are configured or installed, by OS and scope. State macOS, Linux,
+      and Windows paths separately — never claim one path covers all OSes; Windows
+      path syntax alone makes that ambiguous
+    - CLI switches and commands that install, list, test, or disable hooks
+    - Environment variables that disable hooks entirely, redirect the config roots
+      hooks are loaded from, or otherwise alter hook execution. The schema has no
+      dedicated env-var field, so document these controls here in prose and reflect
+      execution-relevant ones in the `execution` capture — do not invent frontmatter
+      keys beyond the schema
+- `## Payloads and Responses`
+    - The payload shape for each meaningful event: use dot paths for nested fields
+      (e.g. `tool_input.command`) and cover every field useful for routing, security
+      decisions, display, or correlation
+    - The response contract per event: which exit code allows, which blocks, and where
+      stderr goes (shown to the user versus fed back to the model); JSON/stdout
+      response shapes; and whether a hook can rewrite the pending action
+    - Record provider-native return values verbatim — when the provider uses process
+      exit codes rather than JSON responses, the exit code *is* the native value
+- `## Execution Semantics`
+    - Shell selection, working directory, environment, default timeouts (per event
+      where they differ), stdin/stdout/stderr handling, sequential versus parallel
+      execution, async/background hooks, and platform caveats
+- `## Claudine Mapping`
+    - Map each native event to the closest Claudine lifecycle event; use `unknown`
+      when the timing is known but the Claudine mapping is unclear, and `none` when a
+      native hook has no useful lifecycle equivalent
+    - Call out many-to-one collisions and the provider-specific payload fields
+      Claudine must preserve on the unified payload
+- `## Gaps`
+    - Claims that could not be verified, missing provider docs, or behavior Claudine
+      cannot model yet
+- `## Changelog`
+    - only when `update` is true
+- `## Sources`
+    - all useful resources you used in your research, as Markdown links; every
+      mechanism claim needs a URL or an observed-on-host reference
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/hooks/pi.md`
+
+    > **Note:** agentic CLIs change rapidly, so assume the prior research is out of
+    > date. You are reading it primarily to report changes into the `## Changelog`
+    > section. Never substitute information from the old research for doing your own
+    > up-to-date research.
+
+- Perform research on the topic using official documentation first, then source code,
+  release notes, `--help`, and local inspection
+
+    > **Evidence requirement:** you have read access to `~/.pi` on this
+    > host. Inspect the *actual* hook configurations there — settings files, hook
+    > scripts, installed hook containers — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too ("the real settings file
+    > has no hooks key" is a finding). Unanswered is not the same as omitted — record
+    > `unknown` with a note rather than dropping a field, and never invent behavior
+    > to complete the exercise.
+
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/hooks/pi.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, expressed as a `SimpleSchema`, and
+    > `md schema validate` will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `homepage`, `docs`, `hooks_docs` - primary URLs for the product, general docs,
+      and hook-specific docs; prefer official docs and source files over third-party
+      summaries. Omit `hooks_docs` only when no such page exists, and explain the gap
+      in the body
+    - `hooks` - one record per native event from `## Native Hooks`: `native_event`,
+      `claudine_event` (from `## Claudine Mapping`), `timing`, `blocking`,
+      `payload_schema`, `return_contract`, and `notes`
+    - `config_files` - one record per OS + scope + path from `## Configuration`; use
+      template paths (e.g. `~/.provider/settings.json`), and never a single record
+      claiming to cover all OSes
+    - `cli_params` - the hook-affecting flags/commands from `## Configuration` only —
+      no unrelated general flags
+    - `payload_fields` - the dot-path field records from `## Payloads and Responses`;
+      one record per meaningful field
+    - `response_actions` - one record per thing a hook response can make the provider
+      do, carrying the provider-native value (exit code or JSON) and its actual
+      effect, from `## Payloads and Responses`
+    - `execution` - one object for the provider's general execution model from
+      `## Execution Semantics`; put event-specific caveats in `hooks[].notes`
+    - `gaps` - the unverified claims listed in `## Gaps`
+    - `changes` - a list of string descriptions summarizing the changes discovered
+      since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      Claudine code or generated metadata must change because of your research —
+      not merely because documentation changed
+        - if `true`, you must also set the `reason` frontmatter property to describe
+          why
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/hooks/pi.md" has been saved with:
+
+1. all research in the body of the document, organized per the Document Structure
+2. all Frontmatter properties set
+3. running `md schema validate '<repo>/claudine/docs/research/hooks/pi.md'` returns `true` (indicating that all
+   Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Hooks Research on Kilo Code
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Research the hook/event system for **Kilo Code (_site: https://kilo.ai/, repo: https://github.com/Kilo-Org/kilocode_)**. This topic feeds Claudine's
+unified lifecycle event model, provider adapters, hook installation, and blocking
+behavior, so the goal is to understand which native events exist, when they fire, what
+payloads they carry, and what a hook's response can make the provider do.
+
+Boundaries against sibling topics:
+
+- This topic owns **event semantics**: the native event inventory, timing, payload
+  shapes, and return/response contracts.
+- Plugin `hooks.json` files and skill-scoped hooks are **containers** documented by the
+  `plugins` and `skills` topics; this topic documents the event model those containers
+  hook into. Record container file locations in `config_files` when they configure
+  hooks, but leave container packaging and discovery to those topics.
+- The `subagents` topic records only *which* events expose agent lifecycle; the full
+  semantics of those events live here.
+- The `mcp` topic owns MCP server configuration, security, and notification surfaces;
+  when MCP activity fires lifecycle events, document the event semantics here and leave
+  server config to `mcp`.
+
+Write the result to `<repo>/claudine/docs/research/hooks/kilo.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Document Structure
+
+Ask "which hook mechanisms exist and how do they work", never "does Kilo Code
+support hooks". Write prose specific enough that Claudine can build a provider adapter
+from it without guessing: exact event names, exact payload fields, exact return values.
+Write the body with these H2 sections:
+
+- `## Overview`
+    - What the hook system is: the handler kinds it supports (shell commands, HTTP
+      endpoints, LLM evaluators, or other), where it sits in the provider lifecycle,
+      and a capability summary — can hooks block, mutate, or only observe?
+- `## Native Hooks`
+    - The full native event inventory — one entry per provider-native event, never one
+      per Claudine event
+    - Classify each event's timing precisely:
+        - `pre` — runs before the provider action and may affect whether it happens
+        - `post` — runs after the provider action
+        - `around` — wraps an action or can observe both request and result
+        - `async` — fire-and-forget or background notification
+        - `unknown` — the hook is documented but its timing is unclear
+    - Whether each event can block, allow, deny, mutate, replace, or stop execution,
+      and any matcher/filter mechanism that scopes when a hook fires
+- `## Configuration`
+    - Where hooks are configured or installed, by OS and scope. State macOS, Linux,
+      and Windows paths separately — never claim one path covers all OSes; Windows
+      path syntax alone makes that ambiguous
+    - CLI switches and commands that install, list, test, or disable hooks
+    - Environment variables that disable hooks entirely, redirect the config roots
+      hooks are loaded from, or otherwise alter hook execution. The schema has no
+      dedicated env-var field, so document these controls here in prose and reflect
+      execution-relevant ones in the `execution` capture — do not invent frontmatter
+      keys beyond the schema
+- `## Payloads and Responses`
+    - The payload shape for each meaningful event: use dot paths for nested fields
+      (e.g. `tool_input.command`) and cover every field useful for routing, security
+      decisions, display, or correlation
+    - The response contract per event: which exit code allows, which blocks, and where
+      stderr goes (shown to the user versus fed back to the model); JSON/stdout
+      response shapes; and whether a hook can rewrite the pending action
+    - Record provider-native return values verbatim — when the provider uses process
+      exit codes rather than JSON responses, the exit code *is* the native value
+- `## Execution Semantics`
+    - Shell selection, working directory, environment, default timeouts (per event
+      where they differ), stdin/stdout/stderr handling, sequential versus parallel
+      execution, async/background hooks, and platform caveats
+- `## Claudine Mapping`
+    - Map each native event to the closest Claudine lifecycle event; use `unknown`
+      when the timing is known but the Claudine mapping is unclear, and `none` when a
+      native hook has no useful lifecycle equivalent
+    - Call out many-to-one collisions and the provider-specific payload fields
+      Claudine must preserve on the unified payload
+- `## Gaps`
+    - Claims that could not be verified, missing provider docs, or behavior Claudine
+      cannot model yet
+- `## Changelog`
+    - only when `update` is true
+- `## Sources`
+    - all useful resources you used in your research, as Markdown links; every
+      mechanism claim needs a URL or an observed-on-host reference
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/hooks/kilo.md`
+
+    > **Note:** agentic CLIs change rapidly, so assume the prior research is out of
+    > date. You are reading it primarily to report changes into the `## Changelog`
+    > section. Never substitute information from the old research for doing your own
+    > up-to-date research.
+
+- Perform research on the topic using official documentation first, then source code,
+  release notes, `--help`, and local inspection
+
+    > **Evidence requirement:** you have read access to `~/.kilo` on this
+    > host. Inspect the *actual* hook configurations there — settings files, hook
+    > scripts, installed hook containers — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too ("the real settings file
+    > has no hooks key" is a finding). Unanswered is not the same as omitted — record
+    > `unknown` with a note rather than dropping a field, and never invent behavior
+    > to complete the exercise.
+
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/hooks/kilo.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, expressed as a `SimpleSchema`, and
+    > `md schema validate` will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `homepage`, `docs`, `hooks_docs` - primary URLs for the product, general docs,
+      and hook-specific docs; prefer official docs and source files over third-party
+      summaries. Omit `hooks_docs` only when no such page exists, and explain the gap
+      in the body
+    - `hooks` - one record per native event from `## Native Hooks`: `native_event`,
+      `claudine_event` (from `## Claudine Mapping`), `timing`, `blocking`,
+      `payload_schema`, `return_contract`, and `notes`
+    - `config_files` - one record per OS + scope + path from `## Configuration`; use
+      template paths (e.g. `~/.provider/settings.json`), and never a single record
+      claiming to cover all OSes
+    - `cli_params` - the hook-affecting flags/commands from `## Configuration` only —
+      no unrelated general flags
+    - `payload_fields` - the dot-path field records from `## Payloads and Responses`;
+      one record per meaningful field
+    - `response_actions` - one record per thing a hook response can make the provider
+      do, carrying the provider-native value (exit code or JSON) and its actual
+      effect, from `## Payloads and Responses`
+    - `execution` - one object for the provider's general execution model from
+      `## Execution Semantics`; put event-specific caveats in `hooks[].notes`
+    - `gaps` - the unverified claims listed in `## Gaps`
+    - `changes` - a list of string descriptions summarizing the changes discovered
+      since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      Claudine code or generated metadata must change because of your research —
+      not merely because documentation changed
+        - if `true`, you must also set the `reason` frontmatter property to describe
+          why
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/hooks/kilo.md" has been saved with:
+
+1. all research in the body of the document, organized per the Document Structure
+2. all Frontmatter properties set
+3. running `md schema validate '<repo>/claudine/docs/research/hooks/kilo.md'` returns `true` (indicating that all
+   Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Hooks Research on Antigravity
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Research the hook/event system for **Antigravity (_site: https://antigravity.google/product/antigravity-cli, repo: https://github.com/google-antigravity/antigravity-cli_)**. This topic feeds Claudine's
+unified lifecycle event model, provider adapters, hook installation, and blocking
+behavior, so the goal is to understand which native events exist, when they fire, what
+payloads they carry, and what a hook's response can make the provider do.
+
+Boundaries against sibling topics:
+
+- This topic owns **event semantics**: the native event inventory, timing, payload
+  shapes, and return/response contracts.
+- Plugin `hooks.json` files and skill-scoped hooks are **containers** documented by the
+  `plugins` and `skills` topics; this topic documents the event model those containers
+  hook into. Record container file locations in `config_files` when they configure
+  hooks, but leave container packaging and discovery to those topics.
+- The `subagents` topic records only *which* events expose agent lifecycle; the full
+  semantics of those events live here.
+- The `mcp` topic owns MCP server configuration, security, and notification surfaces;
+  when MCP activity fires lifecycle events, document the event semantics here and leave
+  server config to `mcp`.
+
+Write the result to `<repo>/claudine/docs/research/hooks/antigravity.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Document Structure
+
+Ask "which hook mechanisms exist and how do they work", never "does Antigravity
+support hooks". Write prose specific enough that Claudine can build a provider adapter
+from it without guessing: exact event names, exact payload fields, exact return values.
+Write the body with these H2 sections:
+
+- `## Overview`
+    - What the hook system is: the handler kinds it supports (shell commands, HTTP
+      endpoints, LLM evaluators, or other), where it sits in the provider lifecycle,
+      and a capability summary — can hooks block, mutate, or only observe?
+- `## Native Hooks`
+    - The full native event inventory — one entry per provider-native event, never one
+      per Claudine event
+    - Classify each event's timing precisely:
+        - `pre` — runs before the provider action and may affect whether it happens
+        - `post` — runs after the provider action
+        - `around` — wraps an action or can observe both request and result
+        - `async` — fire-and-forget or background notification
+        - `unknown` — the hook is documented but its timing is unclear
+    - Whether each event can block, allow, deny, mutate, replace, or stop execution,
+      and any matcher/filter mechanism that scopes when a hook fires
+- `## Configuration`
+    - Where hooks are configured or installed, by OS and scope. State macOS, Linux,
+      and Windows paths separately — never claim one path covers all OSes; Windows
+      path syntax alone makes that ambiguous
+    - CLI switches and commands that install, list, test, or disable hooks
+    - Environment variables that disable hooks entirely, redirect the config roots
+      hooks are loaded from, or otherwise alter hook execution. The schema has no
+      dedicated env-var field, so document these controls here in prose and reflect
+      execution-relevant ones in the `execution` capture — do not invent frontmatter
+      keys beyond the schema
+- `## Payloads and Responses`
+    - The payload shape for each meaningful event: use dot paths for nested fields
+      (e.g. `tool_input.command`) and cover every field useful for routing, security
+      decisions, display, or correlation
+    - The response contract per event: which exit code allows, which blocks, and where
+      stderr goes (shown to the user versus fed back to the model); JSON/stdout
+      response shapes; and whether a hook can rewrite the pending action
+    - Record provider-native return values verbatim — when the provider uses process
+      exit codes rather than JSON responses, the exit code *is* the native value
+- `## Execution Semantics`
+    - Shell selection, working directory, environment, default timeouts (per event
+      where they differ), stdin/stdout/stderr handling, sequential versus parallel
+      execution, async/background hooks, and platform caveats
+- `## Claudine Mapping`
+    - Map each native event to the closest Claudine lifecycle event; use `unknown`
+      when the timing is known but the Claudine mapping is unclear, and `none` when a
+      native hook has no useful lifecycle equivalent
+    - Call out many-to-one collisions and the provider-specific payload fields
+      Claudine must preserve on the unified payload
+- `## Gaps`
+    - Claims that could not be verified, missing provider docs, or behavior Claudine
+      cannot model yet
+- `## Changelog`
+    - only when `update` is true
+- `## Sources`
+    - all useful resources you used in your research, as Markdown links; every
+      mechanism claim needs a URL or an observed-on-host reference
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/hooks/antigravity.md`
+
+    > **Note:** agentic CLIs change rapidly, so assume the prior research is out of
+    > date. You are reading it primarily to report changes into the `## Changelog`
+    > section. Never substitute information from the old research for doing your own
+    > up-to-date research.
+
+- Perform research on the topic using official documentation first, then source code,
+  release notes, `--help`, and local inspection
+
+    > **Evidence requirement:** you have read access to `~/.gemini/antigravity-cli` on this
+    > host. Inspect the *actual* hook configurations there — settings files, hook
+    > scripts, installed hook containers — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too ("the real settings file
+    > has no hooks key" is a finding). Unanswered is not the same as omitted — record
+    > `unknown` with a note rather than dropping a field, and never invent behavior
+    > to complete the exercise.
+
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/hooks/antigravity.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, expressed as a `SimpleSchema`, and
+    > `md schema validate` will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `homepage`, `docs`, `hooks_docs` - primary URLs for the product, general docs,
+      and hook-specific docs; prefer official docs and source files over third-party
+      summaries. Omit `hooks_docs` only when no such page exists, and explain the gap
+      in the body
+    - `hooks` - one record per native event from `## Native Hooks`: `native_event`,
+      `claudine_event` (from `## Claudine Mapping`), `timing`, `blocking`,
+      `payload_schema`, `return_contract`, and `notes`
+    - `config_files` - one record per OS + scope + path from `## Configuration`; use
+      template paths (e.g. `~/.provider/settings.json`), and never a single record
+      claiming to cover all OSes
+    - `cli_params` - the hook-affecting flags/commands from `## Configuration` only —
+      no unrelated general flags
+    - `payload_fields` - the dot-path field records from `## Payloads and Responses`;
+      one record per meaningful field
+    - `response_actions` - one record per thing a hook response can make the provider
+      do, carrying the provider-native value (exit code or JSON) and its actual
+      effect, from `## Payloads and Responses`
+    - `execution` - one object for the provider's general execution model from
+      `## Execution Semantics`; put event-specific caveats in `hooks[].notes`
+    - `gaps` - the unverified claims listed in `## Gaps`
+    - `changes` - a list of string descriptions summarizing the changes discovered
+      since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      Claudine code or generated metadata must change because of your research —
+      not merely because documentation changed
+        - if `true`, you must also set the `reason` frontmatter property to describe
+          why
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/hooks/antigravity.md" has been saved with:
+
+1. all research in the body of the document, organized per the Document Structure
+2. all Frontmatter properties set
+3. running `md schema validate '<repo>/claudine/docs/research/hooks/antigravity.md'` returns `true` (indicating that all
+   Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it

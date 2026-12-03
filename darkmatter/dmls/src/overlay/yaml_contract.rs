@@ -56,6 +56,8 @@ use darkmatter::markdown::schemas::{DarkmatterSchemas, Route, YamlContract, Yaml
 use simplified_schema::yaml_documents::LoadedYamlDocument;
 use simplified_schema::resolve::buffers::{self, SourceBuffers};
 use simplified_schema::resolve::observed;
+use simplified_schema::resolve::presentation::with_legacy_sharing;
+use simplified_schema::yaml_documents::KindRegistry;
 use simplified_schema::{SchemaError, parse_selected_standalone_schema_document};
 
 use super::hosts::InstalledHosts;
@@ -64,6 +66,7 @@ use crate::config_contracts::ConfigurationFile;
 use crate::context::DocumentResolution;
 use super::registry::InstalledKinds;
 use super::yaml_document::{hash_files, present, source_hash};
+use super::sequence_states::{self, DispatchObservation, Finding};
 use super::{FrontmatterAst, NamedTypeCatalog, OverlayCache, StandaloneNamedTypes, error_dependencies};
 use crate::work_counters;
 use crate::workspace::watch::WatchedFolder;
@@ -74,6 +77,11 @@ pub(super) struct PreparedYaml {
     pub(super) version: u64,
     /// The selected schema; `Ok(None)` when none is selected.
     pub(super) contract: Result<Option<YamlContract>, Arc<SchemaError>>,
+    /// The same selection prepared under the editor's compatibility
+    /// projection ([`with_legacy_sharing`]), which hover reads; `None` when
+    /// the contract stores no definition (the projection would equal it) or
+    /// the projection failed.
+    pub(super) presentation: Option<YamlContract>,
     /// The whole judgment, for a document whose kind checks read files; it
     /// judged the text the entry's key names.
     pub(super) validation: Option<Arc<YamlValidation>>,
@@ -88,6 +96,7 @@ pub(super) struct PreparedYaml {
     /// locations name, keyed as the (resolved) error names it, so its
     /// diagnostic ranges them without reading.
     pub(super) catalog_sources: CatalogSources,
+    pub(super) sequence_findings: Arc<[Finding]>,
 }
 
 /// The text of each file a [`SchemaError::CallableCatalog`]'s related
@@ -141,7 +150,7 @@ pub(super) struct ContractJob {
     key: u64,
     context: FileResolutionContext,
     kinds: Option<InstalledKinds>,
-    hosts: Option<Arc<RegisteredHosts>>,
+    hosts: Option<InstalledHosts>,
     workspace_roots: Vec<PathBuf>,
     sources: SourceBuffers,
     epoch: u64,
@@ -155,11 +164,13 @@ pub(super) struct PreparedJob {
     epoch: u64,
     seq: u64,
     contract: Result<Option<YamlContract>, Arc<SchemaError>>,
+    presentation: Option<YamlContract>,
     validation: Option<Arc<YamlValidation>>,
     schema_references: Arc<SchemaReferenceFacts>,
     standalone: Option<StandaloneNamedTypes>,
     named_types: Arc<NamedTypeCatalog>,
     catalog_sources: CatalogSources,
+    sequence_findings: Arc<[Finding]>,
     deps: Vec<(PathBuf, u64)>,
     probes: Vec<(PathBuf, bool)>,
     folders: Vec<WatchedFolder>,
@@ -224,7 +235,7 @@ impl YamlContracts {
         key: u64,
         context: &FileResolutionContext,
         kinds: Option<InstalledKinds>,
-        hosts: Option<Arc<RegisteredHosts>>,
+        hosts: Option<InstalledHosts>,
         workspace_roots: &[PathBuf],
         sources: &SourceBuffers,
     ) -> Option<ContractJob> {
@@ -272,11 +283,13 @@ impl YamlContracts {
             prepared: Arc::new(PreparedYaml {
                 version: self.next_version,
                 contract: job.contract,
+                presentation: job.presentation,
                 validation: job.validation,
                 schema_references: job.schema_references,
                 standalone: job.standalone,
                 named_types: job.named_types,
                 catalog_sources: job.catalog_sources,
+                sequence_findings: job.sequence_findings,
             }),
             deps: job.deps,
             probes: job.probes,
@@ -422,10 +435,25 @@ impl ContractJob {
     pub(super) fn run(self) -> PreparedJob {
         work_counters::record_yaml_preparation();
         let Self { path, text, key, context, kinds, hosts, workspace_roots, sources, epoch, seq } = self;
-        let (prepared, mut observed) = buffers::with(&sources, || {
-            observed::collect(|| prepare(&path, &text, &context, kinds, hosts, &workspace_roots))
+        // WHY one retained-read scope around the whole preparation: the
+        // contract, its projection, the kind checks, a standalone schema's
+        // own resolution, and the authoring facts (`$schema` previews and
+        // links, the named-type catalog, the suggestion lint) must all
+        // describe the files the first selection chose and the texts it
+        // read, never a closer match or save that lands in between.
+        let ((prepared, mut observed), read) = buffers::with(&sources, || {
+            buffers::with_reads_retained(|| {
+                buffers::recording(|| observed::collect(|| prepare(&path, &text, &context, kinds, hosts, &workspace_roots)))
+            })
         });
-        let Prepared { mut contract, validation, schema_references, standalone, named_types, mut deps } = prepared;
+        // WHY each dependency is hashed from the text preparation first read
+        // (`read_sources`), not read again: a save after that read must
+        // leave a hash the next check finds changed, so both views advance.
+        let mut read_sources = sources.clone();
+        for (path, text) in read {
+            read_sources.insert(&path, text);
+        }
+        let Prepared { mut contract, presentation, validation, schema_references, standalone, named_types, mut deps, dispatch } = prepared;
         let mut catalog_sources = CatalogSources::default();
         if let Err(error) = &contract
             && let Some((resolved, texts)) = resolve_catalog_related(error, &path, &context, &workspace_roots, &sources, &mut observed)
@@ -434,6 +462,10 @@ impl ContractJob {
             catalog_sources = Arc::new(texts);
         }
         deps.extend(observed.read);
+        for target in dispatch.targets {
+            deps.push(target.path.clone());
+            read_sources.insert(&target.path, target.text);
+        }
         let mut probes = schema_references.probes();
         for (probe, existed) in &mut probes {
             *existed |= sources.get(probe).is_some();
@@ -445,11 +477,19 @@ impl ContractJob {
                 probes.push((probe, existed));
             }
         }
+        for probe in dispatch.observations {
+            if probe.kind == darkmatter::markdown::compose::expression::data::ObservationKind::MissingProbe {
+                let path = PathBuf::from(probe.entry);
+                if seen.insert(path.clone()) {
+                    probes.push((path, false));
+                }
+            }
+        }
         // Compared with event and buffer paths in one spelling.
         let deps: Vec<PathBuf> = deps.iter().map(|dep| SourceBuffers::key(dep)).collect();
         let probes: Vec<(PathBuf, bool)> =
             probes.into_iter().map(|(probe, existed)| (SourceBuffers::key(&probe), existed)).collect();
-        let deps = hash_files(deps.iter(), &sources);
+        let deps = hash_files(deps.iter(), &read_sources);
         let folders = watched_folders(deps.iter().map(|(dep, _)| dep).chain(probes.iter().map(|(probe, _)| probe)));
         PreparedJob {
             path,
@@ -457,11 +497,13 @@ impl ContractJob {
             epoch,
             seq,
             contract,
+            presentation,
             validation,
             schema_references,
             standalone,
             named_types,
             catalog_sources,
+            sequence_findings: dispatch.findings.into(),
             deps,
             probes,
             folders,
@@ -521,11 +563,13 @@ fn resolve_catalog_related(
 /// What [`prepare`] produced, before its reads are hashed.
 struct Prepared {
     contract: Result<Option<YamlContract>, Arc<SchemaError>>,
+    presentation: Option<YamlContract>,
     validation: Option<Arc<YamlValidation>>,
     schema_references: Arc<SchemaReferenceFacts>,
     standalone: Option<StandaloneNamedTypes>,
     named_types: Arc<NamedTypeCatalog>,
     deps: Vec<PathBuf>,
+    dispatch: DispatchObservation,
 }
 
 fn prepare(
@@ -533,16 +577,18 @@ fn prepare(
     text: &str,
     context: &FileResolutionContext,
     kinds: Option<InstalledKinds>,
-    hosts: Option<Arc<RegisteredHosts>>,
+    hosts: Option<InstalledHosts>,
     workspace_roots: &[PathBuf],
 ) -> Prepared {
     let mut prepared = Prepared {
         contract: Ok(None),
+        presentation: None,
         validation: None,
         schema_references: Arc::default(),
         standalone: None,
         named_types: Arc::default(),
         deps: Vec::new(),
+        dispatch: DispatchObservation::default(),
     };
     let Ok(loaded) = LoadedYamlDocument::load(text, path) else {
         return prepared;
@@ -552,24 +598,67 @@ fn prepare(
     // A configuration file's contract is fixed by its location; its `kind`
     // and `$schema` are data, and no registry is consulted.
     if let Some(file) = ConfigurationFile::select(path, outer_context) {
-        prepared.contract = file
-            .resolved()
-            .and_then(|resolved| {
-                DarkmatterSchemas::new(context.clone())
-                    .prepare_configuration_contract(resolved.clone(), file.definition(), path)
-                    .map_err(Arc::new)
-            })
-            .map(Some);
+        let contract = |resolved: &simplified_schema::resolve::ResolvedSchema| {
+            DarkmatterSchemas::new(context.clone())
+                .prepare_configuration_contract(resolved.clone(), file.definition(), path)
+                .map_err(Arc::new)
+        };
+        prepared.contract = file.resolved().and_then(contract).map(Some);
+        if let Ok(Some(ordinary)) = &prepared.contract
+            && !ordinary.effective().layered_definitions().is_empty()
+        {
+            prepared.presentation = file.presented().ok().and_then(|resolved| contract(resolved).ok());
+        }
         return prepared;
     }
-    let registry = kinds.map_or_else(darkmatter::markdown::schemas::shipped_kind_registry, |kinds| kinds.registry);
+    let (registry, presentation_registry) = match kinds {
+        Some(kinds) => (kinds.registry, kinds.presentation),
+        None => (darkmatter::markdown::schemas::shipped_kind_registry(), None),
+    };
     let schema_roots = registry.roots().search_paths().to_vec();
-    let mut schemas = DarkmatterSchemas::new(context.clone()).with_kind_registry(registry);
-    // Registered `kind: yaml-schema` definitions: the lowest kind tier.
-    if let Some(hosts) = hosts.filter(|hosts| !hosts.is_empty()) {
-        schemas = schemas.with_registered_hosts(hosts);
+    let (hosts, presentation_hosts) = match hosts {
+        Some(installed) if !installed.hosts.is_empty() => (Some(installed.hosts), installed.presentation),
+        _ => (None, None),
+    };
+    if let Some(hosts) = &hosts {
+        // Whole YAML has no Markdown trigger selection. A single installed
+        // sequence contract can classify its literal dispatch references.
+        let mut profiles = hosts.claims().iter().filter_map(|claim| match claim {
+            darkmatter::config::registration::HostClaim::Agreed { profile, .. } if profile.markdown_sequence_states().is_some() => Some(profile),
+            _ => None,
+        });
+        if let Some(profile) = profiles.next() && profiles.next().is_none() {
+            use darkmatter::markdown::compose::DataRuntime;
+            use darkmatter::markdown::schemas::slots::SlotSession;
+            let session = SlotSession::for_context(DataRuntime::new(), &context)
+                .with_slot_limits(crate::slot_jobs::DMLS_SLOT_LIMITS);
+            prepared.dispatch = sequence_states::observe_dispatch(
+                path, text, loaded.json(), profile, &context, &session, std::time::SystemTime::now(),
+            );
+        }
     }
-    let contract = schemas.prepare_yaml_contract(&loaded).map_err(Arc::new);
+    let contract_with = |registry: Arc<KindRegistry>, hosts: Option<Arc<RegisteredHosts>>| {
+        let schemas = DarkmatterSchemas::new(context.clone()).with_kind_registry(registry);
+        // Registered `kind: yaml-schema` definitions: the lowest kind tier.
+        let schemas = match hosts {
+            Some(hosts) => schemas.with_registered_hosts(hosts),
+            None => schemas,
+        };
+        schemas.prepare_yaml_contract(&loaded)
+    };
+    // The projection runs in the caller's retained-read scope
+    // (`ContractJob::run`), so it reads the texts the ordinary contract read,
+    // from the projected registry and registrations, and its reads join the
+    // same observation, so one invalidation advances both.
+    let contract = contract_with(Arc::clone(&registry), hosts.clone()).map_err(Arc::new);
+    prepared.presentation = match &contract {
+        Ok(Some(ordinary)) if !ordinary.effective().layered_definitions().is_empty() => {
+            let registry = presentation_registry.unwrap_or_else(|| Arc::clone(&registry));
+            let hosts = presentation_hosts.or_else(|| hosts.clone());
+            with_legacy_sharing(|| contract_with(registry, hosts)).ok().flatten()
+        }
+        _ => None,
+    };
     // A callable catalog whose semantics failed is still claimed by its
     // kind: its root `$schema`, if any, is never a fallback contract.
     let kind_route = match &contract {
@@ -655,7 +744,7 @@ mod tests {
     fn the_contract_key_follows_the_installed_registrations_version() {
         let fixture = crate::host_fixtures::Fixture::new();
         let hosts = fixture.hosts(&[&format!("../host/{}", crate::host_fixtures::MANIFEST_NAME)]);
-        let installed = |version| InstalledHosts { hosts: Arc::clone(&hosts), version, load_error: None };
+        let installed = |version| InstalledHosts { hosts: Arc::clone(&hosts), presentation: None, version, load_error: None };
         let path = fixture.path("work/team.yaml");
         let context = fixture.context().for_source(&path);
         let mut contracts = YamlContracts::default();

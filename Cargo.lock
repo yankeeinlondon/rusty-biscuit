@@ -2313,6 +2313,7 @@ dependencies = [
  "dunce",
  "iana-time-zone",
  "indexmap 2.14.2",
+ "insta",
  "libc",
  "messenger",
  "playa",

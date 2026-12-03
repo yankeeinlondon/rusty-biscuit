@@ -581,23 +581,42 @@ fn publish_with_edited_member(home: &Path, member: &str, edit: impl FnOnce(&str)
     path
 }
 
-#[test]
-fn a_changed_bundle_darkmatter_refuses_is_an_error_in_both_formats_and_is_left_without_fix() {
-    let fixture = healthy("doctor-refused-bundle");
+/// A home whose published `schemas/action.yaml` no longer parses, so
+/// Darkmatter refuses the bundle; with the home's tree before the run.
+fn refused_bundle(prefix: &str) -> (CliProcessFixture, BTreeMap<PathBuf, Option<Vec<u8>>>) {
+    let fixture = healthy(prefix);
     publish_with_edited_member(fixture.home(), "schemas/action.yaml", |text| format!("{text}\nbroken: [\n"));
     let before = tree(fixture.home());
+    (fixture, before)
+}
 
-    let (json, human) = both_formats(&fixture, &[]);
+const REFUSED_BUNDLE: &str = "Darkmatter refuses the bundle it lists as Claudine's registration";
+
+// Each format runs in its own test: a refused bundle is prepared from
+// source in every run, so two runs in one test took over 5 s.
+#[test]
+fn a_changed_bundle_darkmatter_refuses_is_a_fixable_error_in_json_and_is_left_without_fix() {
+    let (fixture, before) = refused_bundle("doctor-refused-bundle-json");
+
+    let json = doctor(&fixture, &["--json"]);
 
     assert_eq!(json.code, Some(1), "{}\n{}", json.stdout, json.stderr);
     let rows = rows(&json);
     let registration = row(&rows, "registration");
     assert_eq!(registration["severity"], "error", "{registration}");
-    let refused = "Darkmatter refuses the bundle it lists as Claudine's registration";
-    assert!(registration["summary"].as_str().unwrap().contains(refused), "{registration}");
+    assert!(registration["summary"].as_str().unwrap().contains(REFUSED_BUNDLE), "{registration}");
     assert_eq!(registration["fixable"], true, "republishing repairs it: {registration}");
+    assert_eq!(tree(fixture.home()), before, "an inspection repairs nothing");
+}
+
+#[test]
+fn a_changed_bundle_darkmatter_refuses_is_an_error_in_the_human_report_and_is_left_without_fix() {
+    let (fixture, before) = refused_bundle("doctor-refused-bundle-human");
+
+    let human = doctor(&fixture, &[]);
+
     assert_eq!(human.code, Some(1), "{}", human.stderr);
-    assert!(human.stdout.contains(&head("registration", "error")) && human.stdout.contains(refused), "{}", human.stdout);
+    assert!(human.stdout.contains(&head("registration", "error")) && human.stdout.contains(REFUSED_BUNDLE), "{}", human.stdout);
     assert_eq!(tree(fixture.home()), before, "an inspection repairs nothing");
 }
 
@@ -832,6 +851,27 @@ fn copy_tree(source: &Path, destination: &Path) {
             std::fs::copy(entry.path(), target).unwrap();
         }
     }
+}
+
+#[test]
+fn doctor_fix_leaves_a_newer_claudines_registration_and_reports_its_version() {
+    let fixture = healthy("doctor-newer-format");
+    let newer = claudine::composition::registration::LIST_FORMAT_VERSION + 1;
+    publish(fixture.home(), &RegistrationInventory::claudine_lists().clone().with_format_version(newer)).unwrap();
+    let before = tree(&registrations_dir(fixture.home()));
+    let config = std::fs::read(fixture.home().join(".darkmatter.yaml")).unwrap();
+
+    let fixed = doctor(&fixture, &["--fix", "--json"]);
+
+    assert_eq!(fixed.code, Some(1), "{}\n{}", fixed.stdout, fixed.stderr);
+    let fixed_rows = rows(&fixed);
+    let reg = row(&fixed_rows, "registration");
+    assert_eq!((reg["severity"].as_str(), reg["fixable"].as_bool()), (Some("error"), Some(false)), "{reg}");
+    let detail = reg["detail"].as_str().unwrap();
+    assert!(detail.contains(&format!("host registration format version {newer}, which is newer")), "{reg}");
+    assert!(!detail.contains("Repaired:"), "{reg}");
+    assert_eq!(tree(&registrations_dir(fixture.home())), before, "the manifest and its members are kept");
+    assert_eq!(std::fs::read(fixture.home().join(".darkmatter.yaml")).unwrap(), config);
 }
 
 #[test]

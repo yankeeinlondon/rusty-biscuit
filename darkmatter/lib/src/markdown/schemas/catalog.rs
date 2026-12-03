@@ -34,8 +34,8 @@
 //! with a non-null, non-empty, resolvable definition of the required kind; an
 //! undeclared name, a duplicate key, or trailing YAML is a [`CatalogError`]
 //! naming the field. A declaration resolves like any document schema: a
-//! recursive named type, and a structured acyclic type the declaration uses
-//! at two or more sites, is stored once in [`GlobalDeclaration::definitions`]
+//! recursive named type, and every structured acyclic type the declaration
+//! reaches (even from one site), is stored once in [`GlobalDeclaration::definitions`]
 //! and named by reference. A global typed by such a type is of the object
 //! kinds when the type's body is an object.
 
@@ -222,11 +222,73 @@ impl GlobalDeclaration {
 }
 
 /// A loaded catalog: each required global's resolved declaration, in
-/// requirement order.
+/// requirement order, and a registered host's extension of `current`.
+///
+/// The extension is kept apart from [`Self::globals`]: it declares no global
+/// of its own, only members added to Darkmatter's reserved `current` root
+/// ([`Self::current_member`]). Darkmatter's own catalog never has one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlobalCatalog {
     description: Option<String>,
     globals: IndexMap<String, GlobalDeclaration>,
+    current_extension: Option<GlobalDeclaration>,
+}
+
+/// Which declaration a [`CurrentMember`] comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurrentMemberOrigin {
+    /// Darkmatter's built-in `current` shape (the shared context type).
+    Base,
+    /// The selected host's extension of `current`.
+    Extension,
+}
+
+/// One member of the reserved `current` root as a catalog declares it,
+/// with the definition table its references point into. A base member and
+/// an extension member never share a table, so a named type in one cannot
+/// shadow a name in the other.
+#[derive(Debug, Clone, Copy)]
+pub struct CurrentMember<'a> {
+    pub name: &'a str,
+    pub definition: &'a PropertyDef,
+    pub definitions: &'a DefinitionTable,
+    pub origin: CurrentMemberOrigin,
+}
+
+/// The name of the one root a host may extend.
+pub const CURRENT_ROOT: &str = "current";
+
+/// The repository-relative path of the shipped file that declares the
+/// built-in `current` members (the shared context type).
+pub const CURRENT_BASE_PATH: &str = "darkmatter/schemas/partials/context-variables.yaml";
+
+/// Where the built-in `current` member `name` is declared in
+/// [`CURRENT_BASE_PATH`]: its key's 1-based line and column, read from the
+/// compiled-in copy of that file. Passive: nothing on the disk is read, so a
+/// caller locates the file itself (an editor in a checkout that holds it)
+/// and otherwise names the path. `None` for a name the context type does not
+/// declare.
+#[must_use]
+pub fn current_base_position(name: &str) -> Option<(usize, usize)> {
+    let text = super::embedded::SHIPPED.iter().find(|document| document.path == CURRENT_BASE_PATH)?.text;
+    let mut in_context = false;
+    for (index, line) in text.lines().enumerate() {
+        let indent = line.len() - line.trim_start().len();
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        match indent {
+            4 => in_context = line.trim_end() == "    context:",
+            8 if in_context => {
+                if line.trim_start().split_once(':').is_some_and(|(key, _)| key == name) {
+                    return Some((index + 1, indent + 1));
+                }
+            }
+            _ if indent < 4 => in_context = false,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Where a catalog's imports resolve.
@@ -400,7 +462,9 @@ impl GlobalCatalog {
             if let Some(other) = &requirement.same_as {
                 let same = globals
                     .get(other.as_ref())
-                    .is_some_and(|earlier: &GlobalDeclaration| same_shape(&earlier.definition, &definition));
+                    .is_some_and(|earlier: &GlobalDeclaration| {
+                        same_shape(&earlier.definition, &earlier.definitions, &definition, &definitions)
+                    });
                 if !same {
                     return Err(fail(&field, CatalogErrorReason::Mismatch(other.clone())));
                 }
@@ -410,15 +474,48 @@ impl GlobalCatalog {
                 GlobalDeclaration { name: requirement.name.to_string(), definition, definitions },
             );
         }
-        Ok(Self { description, globals })
+        Ok(Self { description, globals, current_extension: None })
     }
 
     /// A catalog of `declarations` prepared one by one (a registered host's
-    /// namespace files), in the given order. The caller has checked their
-    /// names are distinct.
-    pub(crate) fn from_declarations(declarations: impl IntoIterator<Item = GlobalDeclaration>) -> Self {
+    /// namespace files), in the given order, with the host's admitted
+    /// extension of `current`. The caller has checked the names are distinct
+    /// and the extension's members collide with no base member.
+    pub(crate) fn from_declarations(
+        declarations: impl IntoIterator<Item = GlobalDeclaration>,
+        current_extension: Option<GlobalDeclaration>,
+    ) -> Self {
         let globals = declarations.into_iter().map(|declaration| (declaration.name.clone(), declaration)).collect();
-        Self { description: None, globals }
+        Self { description: None, globals, current_extension }
+    }
+
+    /// The host's extension of `current`: the members it adds, never a
+    /// global of its own. `None` for Darkmatter's catalog and for a host that
+    /// extends nothing.
+    pub fn current_extension(&self) -> Option<&GlobalDeclaration> {
+        self.current_extension.as_ref()
+    }
+
+    /// The built-in `current` declaration this catalog's members extend: its
+    /// own when it declares `current` (Darkmatter's catalog), else
+    /// Darkmatter's.
+    fn current_base(&self) -> Option<&GlobalDeclaration> {
+        match self.global(CURRENT_ROOT) {
+            Some(base) => Some(base),
+            None => GlobalCatalog::darkmatter().global(CURRENT_ROOT),
+        }
+    }
+
+    /// Every member of `current` under this catalog: the built-in members in
+    /// declaration order, then the extension's.
+    pub fn current_members(&self) -> impl Iterator<Item = CurrentMember<'_>> {
+        members_of(self.current_base(), CurrentMemberOrigin::Base)
+            .chain(members_of(self.current_extension(), CurrentMemberOrigin::Extension))
+    }
+
+    /// The member `name` of `current` under this catalog, built-in first.
+    pub fn current_member(&self, name: &str) -> Option<CurrentMember<'_>> {
+        self.current_members().find(|member| member.name == name)
     }
 
     /// The catalog's `description`.
@@ -458,6 +555,39 @@ impl GlobalCatalog {
     /// (`/globals/2`) when a global is missing, extra, out of order, or not
     /// of its required kind.
     pub fn from_record(record: GlobalCatalogRecord, requirements: &[GlobalRequirement]) -> Result<Self, RecordError> {
+        // A built-in catalog extends nothing; refused before any base shape
+        // is consulted, so Darkmatter's own acceptance never asks for itself.
+        if record.current_extension.is_some() {
+            return Err(RecordError::new("/current_extension", "a built-in catalog records no extension of `current`"));
+        }
+        Self::from_globals_record(record, requirements)
+    }
+
+    /// [`Self::from_record`] for a registered host's catalog record, whose
+    /// `current_extension` may hold the host's extension of `current`. The
+    /// extension must be an object of named members (no pattern keys) of the
+    /// root `current`, none of them a built-in member.
+    ///
+    /// ## Errors
+    ///
+    /// [`Self::from_record`]'s, and a [`RecordError`] at
+    /// `/current_extension` for an extension that breaks those rules.
+    pub fn from_host_record(mut record: GlobalCatalogRecord, requirements: &[GlobalRequirement]) -> Result<Self, RecordError> {
+        let extension = record.current_extension.take();
+        let mut catalog = Self::from_globals_record(record, requirements)?;
+        if let Some(extension) = extension {
+            let declaration = GlobalDeclaration {
+                name: extension.name,
+                definition: extension.definition,
+                definitions: Arc::new(extension.definitions),
+            };
+            check_current_extension(&declaration).map_err(|message| RecordError::new("/current_extension", message))?;
+            catalog.current_extension = Some(declaration);
+        }
+        Ok(catalog)
+    }
+
+    fn from_globals_record(record: GlobalCatalogRecord, requirements: &[GlobalRequirement]) -> Result<Self, RecordError> {
         if record.globals.len() != requirements.len() {
             return Err(RecordError::new(
                 "/globals",
@@ -478,7 +608,9 @@ impl GlobalCatalog {
             if let Some(other) = &requirement.same_as {
                 let same = globals
                     .get(other.as_ref())
-                    .is_some_and(|earlier: &GlobalDeclaration| same_shape(&earlier.definition, &global.definition));
+                    .is_some_and(|earlier: &GlobalDeclaration| {
+                        same_shape(&earlier.definition, &earlier.definitions, &global.definition, &global.definitions)
+                    });
                 if !same {
                     return Err(RecordError::new(at, format!("`{}` must declare the same shape as `{other}`", global.name)));
                 }
@@ -488,8 +620,45 @@ impl GlobalCatalog {
                 GlobalDeclaration { name: global.name, definition: global.definition, definitions: Arc::new(global.definitions) },
             );
         }
-        Ok(Self { description: record.description, globals })
+        Ok(Self { description: record.description, globals, current_extension: None })
     }
+}
+
+/// The members of `declaration`'s object shape, each with its table.
+fn members_of(
+    declaration: Option<&GlobalDeclaration>,
+    origin: CurrentMemberOrigin,
+) -> impl Iterator<Item = CurrentMember<'_>> {
+    declaration.and_then(|declaration| declaration.shape().map(|shape| (declaration, shape))).into_iter().flat_map(
+        move |(declaration, shape)| {
+            shape.properties.iter().map(move |(name, definition)| CurrentMember {
+                name,
+                definition,
+                definitions: declaration.definitions(),
+                origin,
+            })
+        },
+    )
+}
+
+/// Why `declaration` cannot be a host's extension of `current`: another
+/// root, a value that is not one object of named members, or a member the
+/// built-in `current` already declares.
+pub(crate) fn check_current_extension(declaration: &GlobalDeclaration) -> Result<(), String> {
+    if declaration.name != CURRENT_ROOT {
+        return Err(format!("only `{CURRENT_ROOT}` can be extended, not `{}`", declaration.name));
+    }
+    let Some(shape) = declaration.shape() else {
+        return Err(format!("the extension of `{CURRENT_ROOT}` must be one object of named members"));
+    };
+    if !shape.pattern_keys.is_empty() {
+        return Err(format!("the extension of `{CURRENT_ROOT}` declares a pattern key; every member must be named"));
+    }
+    let base = GlobalCatalog::darkmatter().global(CURRENT_ROOT).and_then(GlobalDeclaration::shape);
+    if let Some(name) = shape.properties.keys().find(|name| base.is_some_and(|base| base.properties.contains_key(*name))) {
+        return Err(format!("`{CURRENT_ROOT}.{name}` is a built-in member and cannot be extended"));
+    }
+    Ok(())
 }
 
 /// A loaded [`GlobalCatalog`] as shipped-artifact data: the catalog's
@@ -507,6 +676,11 @@ pub struct GlobalCatalogRecord {
     #[serde(deserialize_with = "simplified_schema::shipped::present")]
     pub description: Option<String>,
     pub globals: Vec<GlobalDeclarationRecord>,
+    /// A registered host's extension of `current`; always written, `null`
+    /// for a catalog without one. Accepted only by
+    /// [`GlobalCatalog::from_host_record`].
+    #[serde(deserialize_with = "simplified_schema::shipped::present")]
+    pub current_extension: Option<GlobalDeclarationRecord>,
 }
 
 /// One global of a [`GlobalCatalogRecord`].
@@ -518,6 +692,12 @@ pub struct GlobalDeclarationRecord {
     /// `definitions`.
     pub definition: PropertyDef,
     pub definitions: DefinitionTable,
+}
+
+impl GlobalDeclarationRecord {
+    fn of(global: &GlobalDeclaration) -> Self {
+        Self { name: global.name.clone(), definition: global.definition.clone(), definitions: global.definitions.as_ref().clone() }
+    }
 }
 
 impl GlobalCatalogRecord {
@@ -545,12 +725,9 @@ impl GlobalCatalogRecord {
             description: catalog.description.clone(),
             globals: catalog
                 .globals()
-                .map(|global| GlobalDeclarationRecord {
-                    name: global.name.clone(),
-                    definition: global.definition.clone(),
-                    definitions: global.definitions.as_ref().clone(),
-                })
+                .map(GlobalDeclarationRecord::of)
                 .collect(),
+            current_extension: catalog.current_extension().map(GlobalDeclarationRecord::of),
         }
     }
 }
@@ -773,18 +950,17 @@ fn check_kind(
     }
 }
 
-/// Equal resolved members, ignoring the declarations' own descriptions.
-fn same_shape(left: &PropertyDef, right: &PropertyDef) -> bool {
-    match (left, right) {
-        (PropertyDef::Single(left), PropertyDef::Single(right)) => {
-            let mut left = left.clone();
-            let mut right = right.clone();
-            left.description = None;
-            right.description = None;
-            left == right
-        }
-        _ => left == right,
-    }
+/// Equal resolved values, each read in its own definition table, ignoring
+/// the declarations' own descriptions. A body stored under a reference
+/// equals the same body written inline or stored under another key (two
+/// files that each declare it); a recursive reference compares by key.
+fn same_shape(
+    left: &PropertyDef,
+    left_definitions: &DefinitionTable,
+    right: &PropertyDef,
+    right_definitions: &DefinitionTable,
+) -> bool {
+    simplified_schema::resolve::same_resolved_value(left, left_definitions, right, right_definitions)
 }
 
 
@@ -803,5 +979,25 @@ mod tests {
         assert!(is_global_catalog(include_str!("../../../../schemas/darkmatter.yaml")));
         assert!(!is_global_catalog(include_str!("../../../../schemas/partials/fm.yaml")));
         assert!(!is_global_catalog("$schema:\n  title: string\n"));
+    }
+}
+
+#[cfg(test)]
+mod current_base_position_tests {
+    use super::*;
+
+    /// Every built-in `current` member is located at its key in the shipped
+    /// partial; anything else is not.
+    #[test]
+    fn every_built_in_member_is_located_at_its_key() {
+        let text = include_str!("../../../../schemas/partials/context-variables.yaml");
+        let lines: Vec<&str> = text.lines().collect();
+        for member in GlobalCatalog::darkmatter().current_members() {
+            let (line, column) = current_base_position(member.name).unwrap_or_else(|| panic!("`{}` is located", member.name));
+            assert_eq!(&lines[line - 1][column - 1..column - 1 + member.name.len() + 1], format!("{}:", member.name), "{}", member.name);
+        }
+        for name in ["context", "recent-commits", "claudine_pid", "nope"] {
+            assert_eq!(current_base_position(name), None, "{name}");
+        }
     }
 }

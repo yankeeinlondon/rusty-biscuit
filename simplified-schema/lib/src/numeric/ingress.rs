@@ -56,7 +56,7 @@ pub fn load_admitted_yaml(text: &str) -> Result<serde_yaml_ng::Value, serde_yaml
 ///
 /// A document whose numbers are all admissible integers needs no spelling,
 /// so the second pass runs only when a float or an inexact integer exists.
-fn admit_yaml_numbers(text: &str, value: &serde_yaml_ng::Value) -> Result<(), serde_yaml_ng::Error> {
+pub(crate) fn admit_yaml_numbers(text: &str, value: &serde_yaml_ng::Value) -> Result<(), serde_yaml_ng::Error> {
     if !needs_spelling_pass(value) {
         return Ok(());
     }

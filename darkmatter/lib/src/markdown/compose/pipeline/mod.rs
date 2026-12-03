@@ -44,7 +44,7 @@ impl Markdown {
     pub(crate) fn run_root_pipeline_hooked(
         &mut self,
         options: crate::markdown::compose::ComposeRequest,
-        hook: Option<&mut super::ResolvedFrontmatterHook<'_>>,
+        hook: Option<&mut super::ResolvedContextHook<'_>>,
     ) -> MarkdownResult<ComposeReport> {
         self.run_root_pipeline_collecting(options, hook).0
     }
@@ -54,7 +54,7 @@ impl Markdown {
     pub(crate) fn run_root_pipeline_collecting(
         &mut self,
         mut options: crate::markdown::compose::ComposeRequest,
-        hook: Option<&mut super::ResolvedFrontmatterHook<'_>>,
+        hook: Option<&mut super::ResolvedContextHook<'_>>,
     ) -> (MarkdownResult<ComposeReport>, Vec<ComposeWarning>) {
         if let std::borrow::Cow::Owned(rooted) = options.root_document(self) {
             *self = rooted;
@@ -240,7 +240,7 @@ impl Markdown {
         mut options: crate::markdown::compose::ComposeRequest,
         runtime: &mut shell_expansion::types::PipelineRuntime,
         node: Option<(String, std::path::PathBuf)>,
-        mut hook: Option<&mut super::ResolvedFrontmatterHook<'_>>,
+        mut hook: Option<&mut super::ResolvedContextHook<'_>>,
     ) -> MarkdownResult<ComposeReport> {
         let entered = node.is_some();
         // A dry run's schema files, and every other source this node reads
@@ -383,6 +383,7 @@ impl Markdown {
             if let Some(body) = body {
                 report.body_origin = body.origin;
                 report.body_data = Some(body.data);
+                report.isolated_keys = Some(prepared_schemas.isolated_keys_for(self));
                 report.body_sites = super::body_origin::BodySites { scopes: body.scopes, authored: body.authored };
             }
 
@@ -438,11 +439,21 @@ impl Markdown {
         options: &mut crate::markdown::compose::ComposeRequest,
         runtime: &mut shell_expansion::types::PipelineRuntime,
         report: &mut ComposeReport,
-        hook: &mut Option<&mut super::ResolvedFrontmatterHook<'_>>,
+        hook: &mut Option<&mut super::ResolvedContextHook<'_>>,
         nested: Option<&super::nested::NestedCompose>,
     ) -> MarkdownResult<Box<PreparedDocument>> {
         let mut perf = perf::PerfCollector::new(options.perf_enabled);
 
+        let passive_shell = options.is_dry_run() && options.is_enabled(ComposeOperation::FrontmatterShellExpansion);
+        let inherited_pending = options.pending_shell_inputs.as_ref().map(|keys| {
+            keys.iter().filter(|key| {
+                options.external_state.as_ref().and_then(Value::as_object).is_some_and(|state| state.contains_key(*key))
+                    && self.frontmatter().as_map().get(*key).is_none_or(Value::is_null)
+                    && ![options.set_overrides.as_ref(), options.data_overrides.as_ref()].into_iter()
+                        .flatten().filter_map(Value::as_object).any(|overrides| overrides.contains_key(*key))
+                    && !options.setters.names_whole_key(key)
+            }).cloned().collect()
+        }).or_else(|| passive_shell.then(std::collections::HashSet::new));
         let mut provenance = prepare_frontmatter_for_compose(self, options);
         let mut deferred_keys = Vec::new();
         let mut provisional_keys = std::collections::HashSet::new();
@@ -466,6 +477,8 @@ impl Markdown {
         if !options.setters.is_empty() {
             options.setter_bindings = super::setters::apply_setter_plan(self, options, &prepared_schemas, &mut provenance)?;
         }
+        options.data_default_winners = super::util::apply_data_defaults(self, options, &mut provenance);
+        prepared_schemas.adopt_data_defaults(options);
         let caller_projection = schema_validation::prepare_caller_projection(
             self,
             options,
@@ -474,7 +487,35 @@ impl Markdown {
         )?;
         caller_projection.install(self);
         caller_projection.install_provenance(options);
+        report.caller_file_origins =
+            super::expression::CallerFileOrigins(options.caller_file_provenance.clone());
         prepared_schemas.adopt_supplied_values(&caller_projection);
+        options.list_isolated_keys = Some(prepared_schemas.list_isolated_keys(self));
+
+        if let Some(inherited) = inherited_pending {
+            let (outputs, sections) = frontmatter_interpolation::pending_section_targets(
+                self.frontmatter(), &provenance, inherited, &options.exclude_keys,
+                options.is_enabled(ComposeOperation::FrontmatterInterpolation),
+            );
+            if passive_shell {
+                options.pending_shell_inputs = Some(outputs.clone());
+            }
+            report.pending_shell_outputs = Some(outputs);
+            report.pending_sections = sections;
+        }
+
+        if options.is_enabled(ComposeOperation::FrontmatterTransclusion) {
+            // A section template that produces blank text still participated in the render.
+            let fm = self.frontmatter().as_map();
+            report.has_body_sections = ["prologue", "epilogue"].into_iter().any(|key| {
+                let nonblank = |value: &Value| value.as_str().is_some_and(|text| !text.trim().is_empty());
+                match fm.get(key) {
+                    Some(Value::Array(entries)) => entries.iter().any(nonblank),
+                    Some(value) => nonblank(value),
+                    None => false,
+                }
+            });
+        }
 
         // A call the design-time check proves wrong rejects the document
         // before any of its expressions (and so any sibling effect) runs.
@@ -523,6 +564,24 @@ impl Markdown {
                     perf::PerfMetricKind::FrontmatterInterpolation,
                     start.elapsed(),
                 );
+            }
+        }
+
+        // A provisional expression can turn a section into a non-string
+        // before the command runs. Keep the authored slot for the readers
+        // of this early snapshot, which are responsible for deferring it.
+        if !shell_expansion_enabled {
+            let fm = self.frontmatter_mut().as_map_mut();
+            for entry in &report.pending_sections {
+                if let Some(value) = fm.get_mut(entry.key).and_then(|value| {
+                    if entry.listed {
+                        value.as_array_mut()?.get_mut(entry.index)
+                    } else {
+                        Some(value)
+                    }
+                }) {
+                    *value = Value::String(entry.authored.clone());
+                }
             }
         }
 
@@ -774,13 +833,9 @@ impl Markdown {
         // has resolved, and may change the environment the body then
         // renders with (a launch identity chosen from that frontmatter).
         if let Some(hook) = hook.as_mut() {
-            let mut env = options.context().env().clone();
-            hook(self.frontmatter(), &mut env)?;
-            if &env != options.context().env() {
-                *options.context_mut().env_mut() = env;
-                if let Some(nested) = &nested {
-                    nested.align_environment(options.context().env());
-                }
+            hook(self.frontmatter(), options.context_mut())?;
+            if let Some(nested) = &nested {
+                nested.align_launch_identity(options.context());
             }
         }
 
@@ -796,7 +851,7 @@ impl Markdown {
         // The body's `as_markdown` content inherits this state, as this
         // document's `::file` children do.
         if let Some(nested) = nested {
-            nested.align_state(effective_state.data());
+            nested.align_state(effective_state.data(), prepared_schemas.isolated_keys_for(self));
         }
 
         // Convert ctx diagnostics to compose warnings
@@ -1115,7 +1170,7 @@ fn interpolate_frontmatter_pass(
     interpolated.map_err(|mut failure| {
         // The failed document keeps what the pass reported before failing.
         report.add_warnings(std::mem::take(&mut failure.warnings));
-        attribute_frontmatter_failure(failure, options, fm_authored_ctx, &fm_source_ctx)
+        attribute_frontmatter_failure(failure, markdown, options, fm_authored_ctx, &fm_source_ctx)
     })
 }
 
@@ -1147,6 +1202,7 @@ fn run_call_precheck(
             report.add_warnings(earlier);
             Err(attribute_frontmatter_failure(
                 failure,
+                markdown,
                 options,
                 markdown.loaded_source_context_for_errors(),
                 &markdown.full_source_context_for_errors(),
@@ -1190,11 +1246,12 @@ fn finish_document(
 }
 
 /// Attributes a frontmatter interpolation failure to where its value came
-/// from: a value inside a setter names that setter, a key a caller override
-/// supplied names the override (R5), and any other key is anchored to its
-/// authored span in the document.
+/// from: a value inside a setter names that setter, a value a supplier won (a
+/// caller override, `--state` filling it) names that supplier (R5), and any
+/// other is anchored to its authored span in the document.
 fn attribute_frontmatter_failure(
     failure: frontmatter_interpolation::LocatedFrontmatterError,
+    markdown: &Markdown,
     options: &crate::markdown::compose::ComposeRequest,
     authored: Option<biscuit_terminal::errors::SourceContext>,
     on_disk: &biscuit_terminal::errors::SourceContext,
@@ -1202,16 +1259,15 @@ fn attribute_frontmatter_failure(
     if let Some(argument) = failing_setter(&failure, options) {
         return (*failure.error).with_supplier(format!("the command-line setter `{argument}`"));
     }
-    let supplied_by_override = match failure.error.as_ref() {
-        crate::markdown::types::MarkdownError::Interpolation { key: Some(key), .. } => options
-            .set_overrides
+    if let crate::markdown::types::MarkdownError::Interpolation { key: Some(key), .. } = failure.error.as_ref()
+        && let Some(supplier) = failure
+            .location
             .as_ref()
-            .and_then(Value::as_object)
-            .is_some_and(|overrides| overrides.contains_key(key)),
-        _ => false,
-    };
-    if supplied_by_override {
-        return (*failure.error).with_supplier("a command-line override (`--set`)");
+            .and_then(|location| markdown.value_supplier_at(&location.path))
+            .or_else(|| markdown.value_supplier(key))
+    {
+        let supplier = supplier.noun().to_string();
+        return (*failure.error).with_supplier(supplier);
     }
     failure.into_anchored(authored).with_on_disk_source(on_disk)
 }

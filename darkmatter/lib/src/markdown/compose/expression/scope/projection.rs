@@ -48,6 +48,9 @@ pub struct DeclaredTypes<'s> {
     /// spans (an editor's evaluation); each replaces a matching call's
     /// provisional type wherever it is typed.
     observed_calls: Option<&'s [(simplified_schema::expression::ast::Expr, Shape)]>,
+    /// Declaration facts of `load_data` calls of lists, supplied by a caller
+    /// that already holds them; each types a matching uncontracted call.
+    list_facts: Option<&'s crate::markdown::lists::ListFacts>,
 }
 
 /// The schema a [`DeclaredTypes`] projects on first read.
@@ -89,6 +92,13 @@ pub enum BindingId {
     /// A lexical local, by frame and slot rather than spelling, so `x` and
     /// `local.x` are one binding and equal spellings in two frames are not.
     Local(LocalId),
+    /// The key listing bare `current` evaluates to, selected by a postfix
+    /// member or bracket step (`current['claudine_pid']`,
+    /// `(current).claudine_pid`). The evaluator reads such a step from the
+    /// listing's `null` placeholders, never from the live member that the
+    /// dotted path `current.claudine_pid` reads, so every path below it is
+    /// `null`.
+    CurrentListing,
 }
 
 /// One constant step below a [`BindingId`].
@@ -228,6 +238,7 @@ impl<'s> DeclaredTypes<'s> {
             host_catalog: None,
             observed: None,
             observed_calls: None,
+            list_facts: None,
         }
     }
 
@@ -253,6 +264,22 @@ impl<'s> DeclaredTypes<'s> {
         let calls = self.observed_calls.filter(|calls| !calls.is_empty())?;
         let erased = call.erase();
         calls.iter().find(|(known, _)| *known == erased).map(|(_, shape)| shape)
+    }
+
+    /// Types each uncontracted (`as` omitted or a literal `null`)
+    /// `load_data` call written as one of `facts`' calls by the rows its
+    /// list declaration describes ([`crate::markdown::lists::shape`]). The
+    /// facts are read as supplied: nothing is opened to check them.
+    pub fn with_list_facts(mut self, facts: &'s crate::markdown::lists::ListFacts) -> Self {
+        self.list_facts = Some(facts);
+        self
+    }
+
+    /// The declaration facts of a `load_data` call written as `call`, when
+    /// [`Self::with_list_facts`] supplied them.
+    pub(crate) fn list_fact(&self, call: &simplified_schema::expression::SpannedExpr) -> Option<&'s Shape> {
+        let facts = self.list_facts.filter(|facts| !facts.is_empty())?;
+        facts.get(&call.erase())
     }
 
     /// The declared layer of every layer of `schema`, after resolution and
@@ -358,8 +385,8 @@ impl<'s> DeclaredTypes<'s> {
 
     /// The stable subject `expr` reads: a variable, or constant member and
     /// index steps on one. A function result, a computed index, bare `fm`,
-    /// the lazily refreshed `current` root, and the `null` spelling have
-    /// none.
+    /// and the `null` spelling have none. A `current` path has a subject so
+    /// it is typed, but no guard refines it ([`is_current`]).
     pub fn subject(&self, expr: &Expr) -> Option<Subject> {
         self.subject_in(expr, None)
     }
@@ -373,7 +400,7 @@ impl<'s> DeclaredTypes<'s> {
             Expr::Paren(inner) => self.subject_in(inner, lexical),
             Expr::Variable(path) => self.variable_subject_in(path, lexical),
             Expr::MemberAccess { base, name } => {
-                let mut subject = self.subject_in(base, lexical)?;
+                let mut subject = listing_step(self.subject_in(base, lexical)?);
                 subject.path.extend(name.split('.').map(|segment| Member::Field(segment.to_string())));
                 Some(subject)
             }
@@ -384,7 +411,7 @@ impl<'s> DeclaredTypes<'s> {
                         path: Vec::new(),
                     });
                 }
-                let mut subject = self.subject_in(base, lexical)?;
+                let mut subject = listing_step(self.subject_in(base, lexical)?);
                 subject.path.push(constant_member(index)?);
                 Some(subject)
             }
@@ -420,9 +447,7 @@ impl<'s> DeclaredTypes<'s> {
         }
         let (binding, rest) = match class {
             VariableClass::Document { key, rest } => (BindingId::Document(key.to_string()), rest),
-            VariableClass::Namespace { root, rest } if root != CURRENT_ROOT => {
-                (BindingId::Namespace(root.to_string()), rest)
-            }
+            VariableClass::Namespace { root, rest } => (BindingId::Namespace(root.to_string()), rest),
             VariableClass::Host { root, rest } => (BindingId::Global(root.to_string()), rest),
             _ => return None,
         };
@@ -625,6 +650,8 @@ impl<'s> DeclaredTypes<'s> {
                     None => (DeclaredType::NoProjection, shape),
                 }
             }
+            BindingId::Namespace(root) if root == CURRENT_ROOT => (DeclaredType::Namespace, self.current_shape(&subject.path)),
+            BindingId::CurrentListing => (DeclaredType::Namespace, Shape::of_literal(&Value::Null)),
             BindingId::Namespace(root) => {
                 let catalog = GlobalCatalog::darkmatter().global(root);
                 let typed = |path: &[Member]| match catalog {
@@ -674,6 +701,27 @@ impl<'s> DeclaredTypes<'s> {
                 (DeclaredType::Host(availability), shape)
             }
         }
+    }
+
+    /// The type of the `current` path `path` under the host catalog: a member
+    /// the built-in shape or the host's extension declares is typed by its own
+    /// declaration and table; bare `current` (an object of member names) is
+    /// a present `unknown`; any other path is `unknown`.
+    fn current_shape(&self, path: &[Member]) -> Shape {
+        let catalog = self.host_catalog.unwrap_or_else(|| GlobalCatalog::darkmatter());
+        let Some((Member::Field(name), rest)) = path.split_first() else {
+            return Shape::Unknown { non_null: path.is_empty() };
+        };
+        match catalog.current_member(name) {
+            Some(member) => walk(Shape::from_definition(member.definition), rest, member.definitions),
+            None => Shape::Unknown { non_null: false },
+        }
+    }
+
+    /// The host catalog whose extension of `current` this layer types, when
+    /// one was given ([`Self::with_global_catalog`]).
+    pub fn global_catalog(&self) -> Option<&'s GlobalCatalog> {
+        self.host_catalog
     }
 
     /// Whether the static frontmatter holds a concrete scalar at `subject`.
@@ -936,6 +984,27 @@ static AVAILABLE: Availability = Availability::Available;
 /// `current` refreshes between expressions, so a fact about it would not
 /// survive to the guarded site.
 const CURRENT_ROOT: &str = "current";
+
+/// Whether `subject` reads the lazily refreshed `current` root, which no
+/// guard refines.
+pub(super) fn is_current(subject: &Subject) -> bool {
+    matches!(&subject.binding, BindingId::Namespace(root) if root == CURRENT_ROOT)
+        || matches!(subject.binding, BindingId::CurrentListing)
+}
+
+/// `subject` as the base of one more member or index step: a step on bare
+/// `current` selects from its key listing ([`BindingId::CurrentListing`]),
+/// as the evaluator does; only the dotted variable path reads a live member.
+fn listing_step(subject: Subject) -> Subject {
+    if subject.path.is_empty() && matches!(&subject.binding, BindingId::Namespace(root) if root == CURRENT_ROOT) {
+        Subject {
+            binding: BindingId::CurrentListing,
+            path: Vec::new(),
+        }
+    } else {
+        subject
+    }
+}
 
 fn split_root(path: &str) -> (&str, &str) {
     path.split_once('.').unwrap_or((path, ""))

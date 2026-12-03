@@ -25,9 +25,10 @@ expressions and must anchor them too.
 A name that starts with a marker for a tier whose `test-<tier>` recipe is a
 stub runs in no tier: L1 excludes it and the tier recipe does nothing.
 
-- `just check-tier-coverage` fails on that combination. It builds test
-  binaries, so it is not wired into `test`, `lint`, or a hook; run it when tier
-  markers or tier recipes change.
+- `just check-tier-coverage` fails on that combination. Run it when tier
+  markers or tier recipes change. It builds test binaries in the
+  `tier-coverage/` subdirectory of Cargo's resolved target directory to
+  preserve the launch paths of concurrently running suites.
 - CI catches the same thing for free: `scripts/ci/completion.py` refuses an L1
   expected-test listing that excludes a test marked for a stubbed tier
   (`completion-test-stranded`).

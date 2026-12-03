@@ -2,8 +2,8 @@
 //! each `prompt:` task launches before anything launches.
 //!
 //! A task's `agent`/`model` come, lowest first, from its prompt document's
-//! frontmatter, the task's `with`, and the caller's setters; runtime `set`
-//! writes outrank all three at the task's turn. Prediction reads those layers
+//! frontmatter, the sequence's live defined values, and the task's `with`.
+//! Fallbacks apply when these layers leave a key unset. Prediction reads them
 //! the way the launch will, but only what is knowable now: a value is
 //! evaluated against early-binding state only, and one that needs a later
 //! output, loop or group values, `current.*`, a runtime-written key, or a shell
@@ -30,6 +30,61 @@ use serde_json::{Map, Value};
 
 use super::shape::first_target_identity_root;
 
+/// Advisory emitted when a task's agent cannot be determined from defined
+/// values or defaults alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentAdvisory {
+    /// An eligible runtime write may supply the agent.
+    ConditionalSet,
+    /// A deferred target is unreadable and no upstream value names an agent.
+    UnverifiableTarget,
+}
+
+impl AgentAdvisory {
+    /// Registered diagnostic code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::ConditionalSet => "composition.agent_conditional_set",
+            Self::UnverifiableTarget => "composition.agent_unverifiable_target",
+        }
+    }
+
+    /// Summary shown at the task whose agent is unknown.
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::ConditionalSet => "This task relies on a runtime set to supply its agent.",
+            Self::UnverifiableTarget => "The target is resolved at execution time and no upstream value supplies an agent.",
+        }
+    }
+}
+
+pub(super) fn initializer_agent(
+    nodes: &[darkmatter::lifecycle::actions::LifecycleNode],
+    mut evidence: Option<HintSource>,
+    origin: &Path,
+) -> Option<HintSource> {
+    use darkmatter::lifecycle::actions::{LifecycleActionKind, LifecycleNode, WithValue};
+    for node in nodes {
+        match node {
+            LifecycleNode::Action(action) => {
+                if let LifecycleActionKind::RuntimeSet(set) = &action.kind
+                    && let Some(value) = set.get("agent")
+                {
+                    evidence = (!matches!(value, WithValue::Null)).then(|| HintSource {
+                        layer: HintLayer::Document, source_path: origin.to_path_buf(),
+                        property: action.path.to_string(),
+                    });
+                }
+            }
+            LifecycleNode::Conditional(branch) => {
+                let otherwise = initializer_agent(&branch.otherwise, evidence.clone(), origin);
+                evidence = initializer_agent(&branch.then, evidence, origin).or(otherwise);
+            }
+        }
+    }
+    evidence
+}
+
 /// The selection keys a prediction reads.
 pub const SELECTION_KEYS: [&str; 2] = ["agent", "model"];
 
@@ -46,6 +101,8 @@ pub enum HintLayer {
     With,
     /// A caller `key=value` / `--set` setter.
     CallerSetter,
+    /// A defined value inherited from the enclosing document.
+    Defined,
 }
 
 /// Where a hint was written.
@@ -222,7 +279,7 @@ impl ProviderPrediction {
     /// Move a static, failed, or empty-list hint that reads a key the graph writes at
     /// runtime, or that is such a key, to the launch.
     pub(crate) fn defer_runtime_written(&mut self, written: &HashSet<String>) {
-        let reads_written = !self.dependencies.is_empty() && {
+        let marked = (!self.dependencies.is_empty()).then(|| {
             let mut marked = written.clone();
             for scope in &self.dependencies {
                 if let Some(fed) = &scope.feeds
@@ -231,10 +288,17 @@ impl ProviderPrediction {
                     marked.insert(fed.clone());
                 }
             }
-            self.dependencies.iter().any(|scope| scope.feeds.is_none() && scope.reaches(&marked))
-        };
+            marked
+        });
         for (key, state) in SELECTION_KEYS.iter().zip([&mut self.agent, &mut self.model]) {
-            if !(reads_written || written.contains(*key)) {
+            let reads_written = marked.as_ref().is_some_and(|marked| self.dependencies.iter().any(|scope| {
+                scope.feeds.is_none()
+                    && (scope.entry == *key || scope.entry.strip_prefix("\0with.") == Some(*key))
+                    && scope.reaches(marked)
+            }));
+            let explicit = matches!(state, HintState::Static { source, .. }
+                if source.layer == HintLayer::With || (*key == "model" && source.layer == HintLayer::CallerSetter));
+            if !(reads_written || (written.contains(*key) && !explicit)) {
                 continue;
             }
             if let HintState::Static { source, .. }
@@ -248,6 +312,12 @@ impl ProviderPrediction {
             }
         }
     }
+}
+
+pub(super) fn apply_agent_evidence(prediction: &mut ProviderPrediction, evidence: Option<HintSource>) -> Option<AgentAdvisory> {
+    let source = evidence.filter(|_| prediction.class() == TaskProviderClass::Missing)?;
+    prediction.agent = HintState::DecidedAtLaunch { source, reason: LaunchDecision::RuntimeWritten };
+    Some(AgentAdvisory::ConditionalSet)
 }
 
 /// The layers one prompt task's hints are read from.
@@ -285,7 +355,8 @@ pub(crate) struct HintLayers<'a> {
 /// document's early-binding state (its frontmatter under the evaluated `with`
 /// and the caller's setters); it is called only for a value that reads
 /// nothing late, nothing circular, and no shell substitution. Its inner error
-/// is the value's evaluation failure, which the prediction records; its outer
+/// is the value's evaluation failure, which the prediction records; an inner
+/// `None` is a value the evaluation could not settle, decided at launch; its outer
 /// error is a resolution context that could not be built, which fails
 /// preflight.
 ///
@@ -314,7 +385,7 @@ pub(crate) fn predict(
 /// needs, built on first use and shared by the task's two keys.
 #[derive(Default)]
 struct PredictionStates {
-    /// The authored layers, caller setters over `with` over the document: what
+    /// The authored layers, `with` over the caller over the document: what
     /// a document value's reads are classified over.
     authored: Option<Map<String, Value>>,
     /// The early-binding state a document value is evaluated against: the
@@ -327,8 +398,8 @@ impl PredictionStates {
         self.authored.get_or_insert_with(|| {
             crate::note_work!(PredictionStateBuild);
             let mut state: Map<String, Value> = layers.document.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            state.extend(layers.with.iter().map(|(k, v)| (k.clone(), v.clone())));
             state.extend(layers.caller_setters.iter().map(|(k, v)| (k.clone(), v.clone())));
+            state.extend(layers.with.iter().map(|(k, v)| (k.clone(), v.clone())));
             state
         })
     }
@@ -341,8 +412,8 @@ impl PredictionStates {
                 .iter()
                 .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value)))
                 .collect();
-            state.extend(layers.with_evaluated.iter().map(|(key, value)| (key.clone(), value.clone())));
             state.extend(layers.caller_setters.iter().map(|(key, value)| (key.clone(), value.clone())));
+            state.extend(layers.with_evaluated.iter().map(|(key, value)| (key.clone(), value.clone())));
             state
         })
     }
@@ -361,13 +432,15 @@ fn reject_empty_agent_list(state: HintState) -> HintState {
 }
 
 /// What [`predict`] evaluates a document value with.
-pub(crate) type Evaluator<'a> = dyn FnMut(
-        &Value,
-        &Map<String, Value>,
-    ) -> Result<
-        Result<Value, crate::composition::lifecycle_context::LifecycleCause>,
-        crate::composition::CompositionError,
-    > + 'a;
+pub(crate) type Evaluator<'a> = dyn FnMut(&Value, &Map<String, Value>) -> EvaluatedHint + 'a;
+
+/// One [`Evaluator`] result: `Ok(Ok(Some(value)))` is the value,
+/// `Ok(Ok(None))` an evaluation that left something as written (a check's
+/// read of a file the run writes first), known only at launch.
+pub(crate) type EvaluatedHint = Result<
+    Result<Option<Value>, crate::composition::lifecycle_context::LifecycleCause>,
+    crate::composition::CompositionError,
+>;
 
 fn predict_key(
     key: &str,
@@ -376,16 +449,6 @@ fn predict_key(
     dependencies: &mut Vec<DependencyScope>,
     evaluate: &mut Evaluator<'_>,
 ) -> Result<HintState, crate::composition::CompositionError> {
-    if let Some(value) = layers.caller_setters.get(key) {
-        return Ok(HintState::Static {
-            value: value.clone(),
-            source: HintSource {
-                layer: HintLayer::CallerSetter,
-                source_path: layers.sequence_path.to_path_buf(),
-                property: key.to_string(),
-            },
-        });
-    }
     if let Some(value) = layers.with.get(key) {
         let source = HintSource {
             layer: HintLayer::With,
@@ -413,6 +476,16 @@ fn predict_key(
         return Ok(match layers.with_evaluated.get(key) {
             Some(value) => HintState::Static { value: value.clone(), source },
             None => HintState::DecidedAtLaunch { source, reason: LaunchDecision::LateValue },
+        });
+    }
+    if let Some(value) = layers.caller_setters.get(key) {
+        return Ok(HintState::Static {
+            value: value.clone(),
+            source: HintSource {
+                layer: HintLayer::CallerSetter,
+                source_path: layers.sequence_path.to_path_buf(),
+                property: key.to_string(),
+            },
         });
     }
     let Some(value) = layers.document.get(key) else {
@@ -448,7 +521,8 @@ fn predict_key(
         return Ok(HintState::Static { value: value.clone(), source });
     }
     Ok(match evaluate(value, states.early(layers))? {
-        Ok(value) => HintState::Static { value, source },
+        Ok(Some(value)) => HintState::Static { value, source },
+        Ok(None) => HintState::DecidedAtLaunch { source, reason: LaunchDecision::LateValue },
         Err(cause) => HintState::Failed { source, cause },
     })
 }
@@ -491,16 +565,15 @@ pub(crate) fn with_value_scope(
 /// runtime write can reach is recorded here.
 fn record_document_scopes(key: &str, layers: &HintLayers<'_>, dependencies: &mut Vec<DependencyScope>) {
     let lookup = |name: &str| {
-        layers.caller_setters.get(name).or_else(|| {
-            if layers.with.contains_key(name) { None } else { layers.document.get(name) }
-        })
+        if layers.with.contains_key(name) { None } else {
+            layers.caller_setters.get(name).or_else(|| layers.document.get(name))
+        }
     };
     let closure = read_closure(key, &lookup);
     let mut fed: BTreeSet<String> = BTreeSet::new();
     for value in closure.values() {
         fed.extend(value_read_roots(value).into_iter().filter(|root| {
-            !layers.caller_setters.contains_key(root)
-                && layers.with.get(root).is_some_and(reads_expression)
+            layers.with.get(root).is_some_and(reads_expression)
         }));
     }
     dependencies.push(DependencyScope { entry: key.to_string(), values: closure.into_iter().collect(), feeds: None });
@@ -515,11 +588,7 @@ fn record_document_scopes(key: &str, layers: &HintLayers<'_>, dependencies: &mut
 /// An entry a caller setter replaces is not read.
 fn failed_with_read(key: &str, layers: &HintLayers<'_>, raw_state: &Map<String, Value>) -> Option<HintState> {
     let no_roots = DeferredShellRoots::new(std::iter::empty::<&str>());
-    let mut failed: Vec<_> = layers
-        .with_failed
-        .iter()
-        .filter(|(name, _)| !layers.caller_setters.contains_key(*name))
-        .collect();
+    let mut failed: Vec<_> = layers.with_failed.iter().collect();
     failed.sort_by(|left, right| left.0.cmp(right.0));
     failed.into_iter().find_map(|(name, cause)| {
         derived_deferred_keys(raw_state.iter(), &no_roots, &HashSet::from([name.clone()]))

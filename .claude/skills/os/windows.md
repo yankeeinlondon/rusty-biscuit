@@ -278,6 +278,25 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   run extracts its binaries under `%TEMP%`, the fixtures' own volume, so the
   link can be to the extracted binary itself. The first launch of a freshly
   extracted large binary (28 MB `ci-push.exe`) took about 0.55 s once per run.
+  Claudine CLI tests install the fake provider with
+  `CliProcessFixture::install_fake_provider`, which links this way.
+- **A direct process launch needs a standalone executable.** `echo` is a
+  `cmd.exe` built-in on native Windows. A fixture for an approved `::shell echo`
+  expansion still needs `CliProcessFixture::install_echo()` so the command can
+  run after preflight.
+- **Canonicalization can contact a UNC server.** A lexical path display or
+  finding key can use the supplied share path without opening it. A synthetic
+  `\\server\share` diagnostic took 13.886 seconds on `build-win` after a
+  canonicalization call was added to finding construction.
+- **A `has_alias`-family probe in a CLI test starts the inherited login
+  shell.** `CliProcessFixture` inherits `SHELL`, and Darkmatter's
+  `has_alias`/`has_builtin_function`/`has_user_function`/`can_execute`
+  start that shell with its profile on every real evaluation. On `build-win`
+  two `claudine-cli` tests whose real run evaluates `has_alias('zz')` took
+  10–13 s, and 3 s once the child's `SHELL` was removed
+  (`dry_run_discovery_shapes.rs::command_for`); with no `SHELL`, the Windows
+  fallback looks for `pwsh`/`powershell` on the fixture's `PATH`, which holds
+  neither. Remove `SHELL` unless the probe's answer is the subject.
 - **A Python helper process costs far more than its interpreter start.**
   Measured on `build-win` (Python 3.13): `python -c pass` about 21 ms, about
   45 ms when a Git Bash recipe starts it. With `PYTHONDONTWRITEBYTECODE=1` and
@@ -464,6 +483,87 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   (`ShellExpansionError: command not found`) even though the same command
   passed in-process with `pre_approved_commands`. Use the recorder for a CLI
   sentinel command too. Do not add an interpreter fallback.
+
+## Windows PowerShell 5.1 scripts
+
+The repository's Windows sweep scripts target `powershell.exe` (5.1, .NET
+Framework), but an SSH session to `BUILD_WIN` opens PowerShell 7. Run a 5.1
+script there as `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy
+Bypass -File <script>`, or a 7-only construct passes and 5.1 fails later.
+To run `scripts/test-sweep-windows.ps1` there, `scp` every top-level file of
+`scripts/` into one fresh `$env:TEMP` directory, not only the `.ps1` files the
+suite dot-sources: it copies its whole directory as the shipped scripts, and
+its remote-loader and preflight cases read `windows-sweep-remote.ps1` and
+`storage-preflight.sh` from it, failing with "Could not find file" otherwise
+(2026-12-02). Remove that directory afterwards.
+Traps 5.1 sets that 7 does not (found 2026-12-01 writing
+`scripts/windows-sweep-scope.ps1`):
+
+- `@($list)` over an empty `System.Collections.Generic.List[object]`, and
+  `@($ordered.Values)` over an `OrderedDictionary`, throw "Argument types do
+  not match"; so does `@($listA) + @($listB)`. Use `$list.ToArray()`, copy
+  `Values` with `CopyTo`, or loop over each collection.
+- Raw `System.IO.FileSystemInfo` objects (from `GetFileSystemInfos()`) have
+  no `PSIsContainer`; that property is added by the FileSystem provider. Test
+  `-is [System.IO.DirectoryInfo]`. Under `Set-StrictMode` the missing property
+  throws.
+- `JsonReaderWriterFactory.CreateJsonReader` ignores content after the first
+  JSON value, so trailing garbage loads cleanly; check what follows the
+  document yourself.
+- A static .NET method that throws reaches PowerShell as a
+  `MethodInvocationException`; `catch [System.ComponentModel.Win32Exception]`
+  does not match it. Catch the wrapper and inspect `InnerException`.
+- `$error` is an automatic variable; assigning a result to it in a test hides
+  the failure history instead of holding your value.
+- `$x = if ($c) { @($a) } else { @() }` assigns `$null`, not an empty
+  array, when the empty branch runs; a `[string[]]` parameter given that
+  value is `$null`, and `.Count` on it throws under `Set-StrictMode`. Branch
+  on the call instead of the value (found in `windows-sweep-policy.ps1`).
+- Key an `OrderedDictionary` with strings. An integer-typed key such as a
+  volume serial (`UInt64`) can bind to the positional `this[int]` indexer.
+- `Export-ScheduledTask … | Out-String` appends a CRLF to the task XML; take
+  it with `[string](Export-ScheduledTask …)` when you will hand it back to
+  `Register-ScheduledTask -Xml` or compare it (found in
+  `windows-sweep-schedule.ps1`).
+- A function defined inside a test scope shadows a ScheduledTasks cmdlet
+  (`Register-ScheduledTask`, `Get-ScheduledTask`, …) for dot-sourced module
+  functions called from that scope, so a fixture can stub the scheduler
+  without touching the real Task Scheduler.
+- `Get-ScheduledTask -TaskName X` (with or without `-TaskPath`) and
+  `Unregister-ScheduledTask -TaskName X` enumerate every task first: about
+  1 s each on `BUILD_WIN` with 261 tasks, so three of them blew a Level 1
+  case's budget. A keyed `Get-CimInstance -CimInstance` on
+  `MSFT_ScheduledTask` (`TaskName`, `TaskPath`) takes about 30 ms, and
+  `Unregister-ScheduledTask -InputObject` about 60 ms. A raw instance's
+  `State` is an `Int32` until the `ScheduledTasks` module is imported, then
+  reads `Ready`; absence is the `ObjectNotFound` category either way
+  (measured 2026-12-02, `Get-SweepScheduledTask` in
+  `windows-sweep-schedule.ps1`).
+- Under .NET Framework, `[System.IO.Path]::IsPathRooted` throws
+  `ArgumentException` for a path holding a character such as `|`, while
+  `Test-Path -LiteralPath` on the same path writes a non-terminating
+  "Illegal characters in path." error and returns `False`. Guard a check of a
+  path read from another program (a scheduled task's `Execute`, for example)
+  so it reports the path instead of failing the whole reader (2026-12-02,
+  `Get-SweepLauncherBlocker` in `windows-sweep-schedule.ps1`).
+- Over Windows OpenSSH, `[Console]::In.ReadToEnd()` in a
+  `powershell.exe -EncodedCommand` receives the client's piped stdin whether
+  the login shell is PowerShell or `cmd.exe`; the encoded command itself must
+  stay under `cmd.exe`'s 8,191-character line (`scripts/sweep-host.sh`
+  checks this).
+- An elevated SSH session lists a directory carrying an explicit
+  `icacls /deny (RX)` ACE for its own user, so a fixture cannot produce an
+  unreadable directory that way on this rig. Probe whether the deny took
+  effect before asserting on it.
+- A write that fails after a successful open, as one to a full volume does,
+  needs no admin rights or small disk: open the file from the test with
+  `[System.IO.File]::Open($path, "Open", "ReadWrite", "ReadWrite")` and call
+  `.Lock(0, 1TB)` on it. The process under test still opens the file for
+  append, and each write then fails with "The process cannot access the file
+  because another process has locked a portion of the file." An exclusive
+  (`FileShare.None`) handle instead makes the open itself fail. `Tee-Object
+  -Append` terminates its pipeline, and the producer feeding it, on such a
+  write (measured 2026-12-02 on `build-win`, 5.1; `scripts/test-sweep-windows.ps1`).
 
 ## POSIX tools shadowed on PATH inside recipes
 

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 /// `cfg`'s `setup` sits after a two-byte `ü` on its line, so its UTF-8 and
 /// UTF-16 columns differ by one.
-const DOCUMENT: &str = "---\n$schema:\n  cfg:\n    ü: number\n    setup: \"removed(use a preceding `side_effect:` task)\"\n  name: string\n  $constraints: { closed: true }\nname: x\nnmae: y\ncfg: { ü: 1, setup: 2 }\n---\nBody\n";
+const DOCUMENT: &str = "---\n$schema:\n  cfg:\n    ü: number\n    setup: \"removed(use a preceding `side_effect:` task)\"\n  name: string\n  $constraints: { closed: true }\nnmae: y\ncfg: { ü: 1, setup: 2 }\n---\nBody\n";
 
 const OPEN: &str = "---\n$schema:\n  prompt: string\n  prompts: string\n  \"<string>\": unknown\n  $advise-unknown-keys: [promptss]\npromt: x.md\npromptss: y\ncolour: blue\n---\nBody\n";
 
@@ -93,6 +93,18 @@ removed_key_cases! {
     removed_key_utf8_crlf => ("utf-8", true);
     removed_key_utf16_lf => ("utf-16", false);
     removed_key_utf16_crlf => ("utf-16", true);
+}
+
+#[test]
+fn an_occupied_key_gets_removal_advice_at_the_typo() {
+    let text = DOCUMENT.replace("\nnmae:", "\nname: x\nnmae:");
+    let diagnostics = published(&text, "utf-16");
+    let unknown = by_code(&diagnostics, "dm.schema.unknown_key");
+    let hint = unknown["data"]["hint"].as_str().unwrap();
+    assert!(hint.starts_with("remove `nmae`"), "{unknown:#}");
+    assert!(!hint.contains("`name`"), "{unknown:#}");
+    assert!(unknown["message"].as_str().unwrap().ends_with(hint), "{unknown:#}");
+    assert_eq!(unknown["range"], range_of(&text, "nmae", 0, "utf-16"), "{unknown:#}");
 }
 
 #[test]

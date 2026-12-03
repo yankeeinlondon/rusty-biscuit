@@ -134,6 +134,12 @@ success:
       then:
           - message: phase {{phase}} of the plan made no file changes!
           - warn: phase {{phase}} of the plan made no file changes!
+    # Reaching a hold is a successful stop: end the loop after this phase's
+    # commit instead of entering the held phase and failing in `start`.
+    - when: "stop-before-phase && phase + 1 >= stop-before-phase"
+      then:
+          - message: "⏸️  `{{parent_dir(plan)}}` stopped at its hold before phase **#{{stop-before-phase}}**; {{link(plan)}} says how to resume"
+          - break: "plan hold"
 blocked:
     message: "💥  phase **{{phase}}** (_of {{total-phases}}_) was **blocked** because it has shell commands which were not approved for execution!"
 failure:

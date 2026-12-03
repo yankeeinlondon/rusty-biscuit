@@ -10,6 +10,8 @@
 //! recorder sets `PLAYA_DRY_RUN=0`, so pre-warm is live; every phrase it uses
 //! sits behind a guard that never holds or in an event that never fires, so
 //! nothing is ever spoken, and each test asserts the audio spool stays absent.
+//! The source-open log proves that the same child had the fixture feature
+//! even when preparation is expected to leave no record.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,10 +20,30 @@ use crate::common;
 use common::{CliProcessFixture, strip_ansi};
 
 const SEAM: &str = "CLAUDINE_TEST_PREWARM";
+const SOURCE_OPENS: &str = "source-opens.log";
+// Both ordering probes wait for a condition in the first provider. A second
+// leaves time for the fixture worker to run without exceeding the L1 budget
+// when there is no recorder.
+const PREWARM_POLL_ATTEMPTS: usize = 40;
 
 /// Where the recorder writes, in the fixture's own workspace.
 fn record_path(fixture: &CliProcessFixture) -> PathBuf {
     fixture.workspace_path().join("prewarm.log")
+}
+
+fn assert_recorder_build(record: &Path) {
+    let opens = record.with_file_name(SOURCE_OPENS);
+    assert!(
+        opens.is_file(),
+        "claudine opened no sources through the test-fixtures seam (expected {})",
+        opens.display()
+    );
+}
+
+fn assert_no_preparation(fixture: &CliProcessFixture, reason: &str) {
+    let record = record_path(fixture);
+    assert_recorder_build(&record);
+    assert!(!record.exists(), "{reason}");
 }
 
 /// The texts the recorder saw, in preparation order; empty when the worker
@@ -33,6 +55,7 @@ fn recorded(path: &Path) -> Vec<String> {
 /// Each recorded preparation as its text and its playback configuration
 /// serialized as JSON, in preparation order.
 fn recorded_with_config(path: &Path) -> Vec<(String, String)> {
+    assert_recorder_build(path);
     fs::read_to_string(path)
         .map(|text| {
             text.lines()
@@ -55,6 +78,7 @@ fn observed(fixture: &CliProcessFixture, mode: &str) -> assert_cmd::Command {
     let mut command = fixture.command();
     command
         .env("PLAYA_DRY_RUN", "0")
+        .env("CLAUDINE_TEST_SOURCE_OPENS", fixture.workspace_path().join(SOURCE_OPENS))
         .env(SEAM, format!("{mode}:{}", record_path(fixture).display()));
     command
 }
@@ -137,7 +161,7 @@ fn dry_run_prepares_nothing() {
         .unwrap();
 
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert!(!record_path(&fixture).exists(), "`--dry-run` starts no preparation");
+    assert_no_preparation(&fixture, "`--dry-run` starts no preparation");
 }
 
 #[test]
@@ -158,7 +182,7 @@ fn prewarm_false_in_config_prepares_nothing_and_still_launches() {
 
     assert!(output.status.success(), "{stderr}");
     assert_eq!(common::launch_recorder::launches(&launches).len(), 1, "{stderr}");
-    assert!(!record_path(&fixture).exists(), "`prewarm: false` starts no preparation");
+    assert_no_preparation(&fixture, "`prewarm: false` starts no preparation");
 }
 
 /// Under the fixture's own `PLAYA_DRY_RUN=1`, the production preparer is
@@ -246,7 +270,7 @@ mod every_accepted_playa_dry_run_spelling_prepares_nothing {
             .output()
             .unwrap();
         assert!(output.status.success(), "PLAYA_DRY_RUN={value}");
-        assert!(!record_path(&fixture).exists(), "PLAYA_DRY_RUN={value}");
+        assert_no_preparation(&fixture, &format!("PLAYA_DRY_RUN={value}"));
     }
 }
 
@@ -262,8 +286,8 @@ fn write_three_prompt_sequence(fixture: &CliProcessFixture) -> PathBuf {
     }
     write_document(
         fixture,
-        "seq.md",
-        "---\nsequence:\n    - name: one\n      prompt: a.md\n    - name: two\n      prompt: b.md\n    - name: three\n      prompt: c.md\n---\nSequence.\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n    - name: one\n      prompt: a.md\n    - name: two\n      prompt: b.md\n    - name: three\n      prompt: c.md\n",
     )
 }
 
@@ -283,9 +307,9 @@ fn a_three_prompt_sequence_submits_every_document_before_step_one() {
         &format!(
             "if [ \"$n\" = 0 ]; then\n\
              seen=timeout; i=0\n\
-             while [ $i -lt 200 ]; do\n\
+             while [ $i -lt {PREWARM_POLL_ATTEMPTS} ]; do\n\
              if grep -q '^Beta failed' '{record}' 2>/dev/null && grep -q '^Gamma failed' '{record}' 2>/dev/null; then seen=prepared; break; fi\n\
-             sleep 0.05; i=$((i + 1))\n\
+             sleep 0.025; i=$((i + 1))\n\
              done\n\
              echo $seen > \"$dir/step-one-saw\"\n\
              fi\n\
@@ -303,13 +327,14 @@ fn a_three_prompt_sequence_submits_every_document_before_step_one() {
 
     assert!(output.status.success(), "{stderr}");
     assert_eq!(common::launch_recorder::launches(&launches).len(), 3, "{stderr}");
+    let prepared = recorded(&record);
     assert_eq!(
         fs::read_to_string(launches.join("step-one-saw")).unwrap().trim(),
         "prepared",
         "steps two and three were prepared while step one ran\n{stderr}"
     );
     assert_eq!(
-        sorted(recorded(&record)),
+        sorted(prepared),
         ["Alpha failed", "Beta failed", "Gamma failed", "setting up"],
         "{stderr}"
     );
@@ -466,8 +491,8 @@ fn a_mixed_sequence_prepares_prompts_with_their_playback_configuration() {
         write_document(&fixture, name,
             &format!("---\nfailure:\n    - say: \"{name} failed\"\n---\nWork.\n"));
     }
-    let sequence = write_document(&fixture, "seq.md",
-        "---\nsequence:\n    - name: top\n      prompt: a.md\n    - name: group\n      group:\n          max_parallel: 1\n          tasks:\n              - name: first\n                prompt: m.md\n              - name: second\n                prompt: p.md\n---\nSequence.\n");
+    let sequence = write_document(&fixture, "seq.yaml",
+        "kind: sequence\nsequence:\n    - name: top\n      prompt: a.md\n    - name: group\n      group:\n          max_parallel: 1\n          tasks:\n              - name: first\n                prompt: m.md\n              - name: second\n                prompt: p.md\n");
     let output = observed(&fixture, "record")
         .args(["sequence", "--goose", sequence.to_str().unwrap()]).output().unwrap();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
@@ -486,7 +511,7 @@ fn container_captured_phrases_are_prepared_before_their_first_child_launches() {
     let record = record_path(&fixture);
     let launches = common::launch_recorder::install(&fixture, "goose", &format!(
         "seen=missing; i=0\n\
-         while [ $i -lt 40 ]; do\n\
+         while [ $i -lt {PREWARM_POLL_ATTEMPTS} ]; do\n\
          if grep -q '^root Ada' '{record}' 2>/dev/null && \
          grep -q '^group Ada' '{record}' && grep -q '^inline Ada' '{record}' && \
          grep -q '^referenced Ada' '{record}'; then seen=prepared; break; fi\n\
@@ -496,16 +521,14 @@ fn container_captured_phrases_are_prepared_before_their_first_child_launches() {
         record = record.display(),
     ));
     write_document(&fixture, "prompt.md", "---\n---\nWork.\n");
-    write_document(&fixture, "nested.md", r#"---
+    write_document(&fixture, "nested.yaml", r#"kind: sequence
 failure:
     - say: "referenced {{ env.PREWARM_NAME }}"
 sequence:
     - name: prompt
       prompt: prompt.md
----
-Nested.
 "#);
-    let sequence = write_document(&fixture, "seq.md", r#"---
+    let sequence = write_document(&fixture, "seq.yaml", r#"kind: sequence
 failure:
     - say: "root {{ env.PREWARM_NAME }}"
 sequence:
@@ -519,9 +542,7 @@ sequence:
                     - say: "inline {{ env.PREWARM_NAME }}"
                 sequence:
                     - name: referenced
-                      sequence: nested.md
----
-Sequence.
+                      sequence: nested.yaml
 "#);
     let output = observed(&fixture, "record")
         .env("PREWARM_NAME", "Ada")
@@ -530,8 +551,9 @@ Sequence.
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success(), "{stderr}");
     assert_eq!(common::launch_recorder::launches(&launches).len(), 1, "{stderr}");
+    let prepared = recorded(&record);
     assert_eq!(fs::read_to_string(launches.join("containers-seen")).unwrap().trim(), "prepared", "{stderr}");
-    assert_eq!(sorted(recorded(&record)), ["group Ada", "inline Ada", "referenced Ada", "root Ada"], "{stderr}");
+    assert_eq!(sorted(prepared), ["group Ada", "inline Ada", "referenced Ada", "root Ada"], "{stderr}");
     assert!(!fixture.audio_spool().exists(), "nothing was spoken");
 }
 
@@ -569,7 +591,7 @@ fn deferred_sequence(site: &str, stack: Option<&str>) -> String {
         other => panic!("unknown site {other}"),
     };
     let stack = stack.map(|property| deferred_stack(property, indent)).unwrap_or_default();
-    format!("---\nproject: Widget\nderived: \"{{{{ project }}}} ready\"\nsequence:\n{head}{stack}---\nSequence.\n")
+    format!("kind: sequence\nproject: Widget\nderived: \"{{{{ project }}}} ready\"\nsequence:\n{head}{stack}")
 }
 
 /// Run `claudine sequence` over one task site with the child environment
@@ -579,7 +601,7 @@ fn run_deferred(name: &str, site: &str, stack: Option<&str>) -> (Vec<(String, St
     let fixture = CliProcessFixture::named(name);
     let launches = common::launch_recorder::install(&fixture, "goose", "exit 0");
     write_document(&fixture, "doc.md", DEFERRED_DOCUMENT);
-    let sequence = write_document(&fixture, "seq.md", &deferred_sequence(site, stack));
+    let sequence = write_document(&fixture, "seq.yaml", &deferred_sequence(site, stack));
 
     let today = || chrono::Utc::now().date_naive().to_string();
     let before = today();
@@ -607,14 +629,14 @@ macro_rules! deferred_task_stack_tests {
             let fixture = CliProcessFixture::named(stringify!($test));
             let launches = common::launch_recorder::install(&fixture, "goose", "exit 0");
             write_document(&fixture, "doc.md", DEFERRED_DOCUMENT);
-            let sequence = write_document(&fixture, "seq.md", &deferred_sequence($site, Some($property)));
+            let sequence = write_document(&fixture, "seq.yaml", &deferred_sequence($site, Some($property)));
             let output = observed(&fixture, "record")
                 .args(["sequence", "--goose", sequence.to_str().unwrap()]).output().unwrap();
             let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
             assert!(!output.status.success(), "{stderr}");
             assert!(stderr.contains($property) && stderr.contains("removed"), "{stderr}");
             assert!(common::launch_recorder::launches(&launches).is_empty(), "{stderr}");
-            assert!(!record_path(&fixture).exists(), "nothing was prepared: {stderr}");
+            assert_no_preparation(&fixture, &format!("nothing was prepared: {stderr}"));
             assert!(!fixture.audio_spool().exists(), "nothing was spoken");
         }
     )*};
@@ -652,9 +674,9 @@ fn a_group_container_with_setup_is_rejected_before_any_preparation() {
     write_document(&fixture, "doc.md", DEFERRED_DOCUMENT);
     let sequence = write_document(
         &fixture,
-        "seq.md",
+        "seq.yaml",
         &format!(
-            "---\nsequence:\n    - name: group\n{}      group:\n          max_parallel: 1\n          tasks:\n              - name: member\n                prompt: doc.md\n---\nSequence.\n",
+            "kind: sequence\nsequence:\n    - name: group\n{}      group:\n          max_parallel: 1\n          tasks:\n              - name: member\n                prompt: doc.md\n",
             deferred_stack("setup", "      "),
         ),
     );
@@ -668,5 +690,5 @@ fn a_group_container_with_setup_is_rejected_before_any_preparation() {
     assert!(!output.status.success(), "{stderr}");
     assert!(stderr.contains("setup") && stderr.contains("removed"), "{stderr}");
     assert!(common::launch_recorder::launches(&launches).is_empty(), "{stderr}");
-    assert!(!record_path(&fixture).exists(), "nothing was prepared\n{stderr}");
+    assert_no_preparation(&fixture, &format!("nothing was prepared\n{stderr}"));
 }

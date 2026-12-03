@@ -46,8 +46,10 @@ fn document(repo: &TempDir, content: &str) -> Markdown {
 /// Which typed error composition raises for a malformed inclusion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Family {
-    /// `TransclusionError::ParseDirective` (body directive or frontmatter
-    /// field); the local query reports it as `ReferenceError::ParseDirective`.
+    /// `TransclusionError::ParseDirective` (a body directive) or
+    /// `TransclusionError::SectionShape` (a frontmatter field), both under
+    /// the directive parse code; the local query reports either as
+    /// `ReferenceError::ParseDirective`.
     Directive,
     TocLinking,
     FileLinks,
@@ -56,7 +58,9 @@ enum Family {
 /// The family of a graph or composition error, `None` for any other error.
 fn family(error: &MarkdownError) -> Option<Family> {
     match error {
-        MarkdownError::Transclusion(inner) if matches!(inner.as_ref(), TransclusionError::ParseDirective { .. }) => {
+        MarkdownError::Transclusion(inner)
+            if matches!(inner.as_ref(), TransclusionError::ParseDirective { .. } | TransclusionError::SectionShape { .. }) =>
+        {
             Some(Family::Directive)
         }
         MarkdownError::Reference(inner) if matches!(inner.as_ref(), ReferenceError::ParseDirective { .. }) => {

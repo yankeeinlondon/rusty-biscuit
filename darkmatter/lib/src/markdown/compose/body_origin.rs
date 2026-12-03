@@ -541,6 +541,32 @@ impl AuthoredBody {
         self.map.describes(current).then(|| self.map.project(range)).flatten()
     }
 
+    /// Replacements inside a region may change its text without changing its
+    /// boundaries. Only the authored gaps between regions must be blank.
+    pub(crate) fn blank_outside_regions<'a>(
+        &self,
+        current: &str,
+        regions: impl Iterator<Item = &'a Range<usize>>,
+    ) -> bool {
+        if !self.map.describes(current) {
+            return false;
+        }
+        let mut cursor = 0;
+        for span in regions {
+            let Some(start) = self.map.project(&(span.start..span.start + 1)) else {
+                return false;
+            };
+            let Some(end) = self.map.project(&(span.end - 1..span.end)) else {
+                return false;
+            };
+            if !self.text[cursor..start.start].trim().is_empty() {
+                return false;
+            }
+            cursor = end.end;
+        }
+        self.text[cursor..].trim().is_empty()
+    }
+
     /// Carries the map past an expansion that wrote `splices` of `before`; a
     /// map that does not describe `before` is dropped.
     pub(crate) fn spliced(self, before: &str, splices: &[Splice], after: &str) -> Option<Self> {

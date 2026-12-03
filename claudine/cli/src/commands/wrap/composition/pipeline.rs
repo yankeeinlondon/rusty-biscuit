@@ -5,6 +5,7 @@ use darkmatter::lifecycle::preflight::CheckStage;
 use darkmatter::lifecycle::run::EntryReason;
 use claudine::composition::LifecycleRunGuardExt;
 use claudine::composition::LifecycleErrorInfoExt;
+use biscuit_terminal::components::prose::Prose;
 use color_eyre::eyre::WrapErr;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -308,15 +309,14 @@ fn resolve_selection_and_launch(
 
         // -- Inline + interactive check ---------------------------------------
 
-        if request.session_interactive
-            && is_inline
-            && !profile.supports_interactive_inline_closure()
-        {
-            return Err(CompositionError::InlineInteractiveUnsupported {
-                provider: provider.to_string(),
-                source_kind: request.session_interactive_source,
-            }
-            .into());
+        let session = claudine::composition::ResolvedSessionInteractivity {
+            value: request.session_interactive,
+            source: request.session_interactive_source,
+        };
+        let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, &request.proxy_overlay, key);
+        let document = interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier, authored_setting: None };
+        if let Some(refusal) = interactivity::inline_interactive_refusal(provider, session, is_inline, &document) {
+            return Err(refusal.into());
         }
 
         let effective_non_interactive = !request.session_interactive;
@@ -693,9 +693,7 @@ fn construct_argv_and_system_prompt(
             profile,
             effective_non_interactive,
         );
-        switch_context
-            .check(&request.provider_tail)
-            .map_err(color_eyre::eyre::Report::new)?;
+        switch_context.check(&request.provider_tail)?;
         crate::commands::wrap::provider_tail_report::announce(
             &switch_context,
             &request.provider_tail,
@@ -815,28 +813,44 @@ fn construct_argv_and_system_prompt(
         // shared prep stage (see `commands::exec_prep`). Unlike the direct
         // wrapper, composition propagates every failure (including OpenCode
         // no-model) as an error.
-        let has_model_env = env_plan
-            .env
-            .contains_key(&std::ffi::OsString::from("MODEL"));
-        let _model_source: Option<super::super::profile::ModelSource> =
-            crate::commands::exec_prep::resolve_model_and_validate(
-                provider,
+        let forwarded_model = crate::commands::exec_prep::resolve_model_and_validate(
                 profile,
                 &mut child_args,
                 target.model.as_deref(),
+                &target.model_reason,
                 effective_non_interactive,
-                has_model_env,
-                &super::target::request_environment(request),
-                &mut |key, value| {
-                    env_plan.env.insert(key.into(), value.into());
-                },
+                env_plan.overlay.as_ref(),
                 &mut |warn| {
                     if !silent && !quiet {
                         log::warn(&warn);
                     }
                 },
             )
-            .map_err(crate::commands::exec_prep::ModelStageError::into_report)?;
+            .map_err(|error| match error {
+                // The provider a document's `agent` chose is named at its key.
+                crate::commands::exec_prep::ModelStageError::NoModel(_) => {
+                    let chosen_by_document = matches!(
+                        target.provider_reason,
+                        claudine::composition::ProviderResolutionReason::FrontmatterSingle
+                            | claudine::composition::ProviderResolutionReason::FrontmatterList
+                    );
+                    let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, &request.proxy_overlay, key);
+                    let document =
+                        interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier, authored_setting: None };
+                    let origin = chosen_by_document.then(|| document.origin("agent")).flatten();
+                    claudine::composition::CompositionError::model_required(provider, origin).into()
+                }
+                other => other.into_report(),
+            })?;
+        env_plan.env.remove(std::ffi::OsStr::new("MODEL"));
+        if let Some(model) = forwarded_model {
+            env_plan.env.insert("MODEL".into(), model.into());
+        }
+        if !silent && !quiet {
+            let model = target.model.as_deref().unwrap_or("default");
+            let label = format!("Model {model} ({})", target.model_reason.provenance());
+            log::message(&Prose::new(Prose::escape_text(&label)).render(term));
+        }
 
         // R8 — from here to the MCP fold, no document surface moves the system
         // prompt or `--sandbox`. What a per-attempt rebuild records is the
@@ -963,43 +977,23 @@ fn construct_argv_and_system_prompt(
 
         record_substage(perf_collector, last_checkpoint, "system prompt");
 
-        // Timeout/interactive conflict, evaluated against the RESOLVED session
-        // mode and the RESOLVED timeout plan. Interactive sessions never honor a
-        // wall-clock or step-silence deadline, so an explicitly requested timeout
-        // from any source — CLI flag, composed frontmatter, or env var — conflicts
-        // with a resolved-interactive session. The built-in 30m step_timeout
-        // default is excluded (`built_in: None` below): it is always present and
-        // is simply ignored in interactive mode, so it must not trip the conflict.
-        // The early CLI-only guards in the command entry points stay as fast
-        // syntax feedback; this is the authoritative check now that frontmatter
-        // (`interactive: true`) can also select interactive mode.
-        if request.session_interactive {
-            let fm = &request.prepared.effective_frontmatter;
-            let sp = request.prepared.resolved_path.as_path();
-            let explicit_timeout = resolve_single_timeout(TimeoutResolutionInput {
-                cli: request.timeout.clone(),
-                frontmatter: frontmatter_timeout_duration(fm, "timeout", sp),
-                env_var: "CLAUDINE_TIMEOUT",
-                built_in: None,
-            });
-            let explicit_step_timeout = resolve_single_timeout(TimeoutResolutionInput {
-                cli: request.step_timeout.clone(),
-                frontmatter: frontmatter_timeout_duration(fm, "step_timeout", sp),
-                env_var: "CLAUDINE_STEP_TIMEOUT",
-                built_in: None,
-            });
-            if explicit_timeout.is_some() {
-                return Err(eyre!(format_interactive_timeout_conflict(
-                    request.session_interactive_source,
-                    "--timeout",
-                )));
-            }
-            if explicit_step_timeout.is_some() {
-                return Err(eyre!(format_interactive_timeout_conflict(
-                    request.session_interactive_source,
-                    "--step-timeout",
-                )));
-            }
+        // Evaluated against the resolved session mode and the resolved
+        // timeout plan: `interactive: true` selects interactive mode as well
+        // as `-i`, which clap already refuses beside a timeout flag.
+        let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, &request.proxy_overlay, key);
+        let document = interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier, authored_setting: None };
+        if let Some(conflict) = interactivity::interactive_timeout_conflict(
+            claudine::composition::ResolvedSessionInteractivity {
+                value: request.session_interactive,
+                source: request.session_interactive_source,
+            },
+            request.timeout.as_deref(),
+            request.step_timeout.as_deref(),
+            frontmatter_timeout_duration(&request.prepared.effective_frontmatter, "timeout", &request.prepared.resolved_path),
+            frontmatter_timeout_duration(&request.prepared.effective_frontmatter, "step_timeout", &request.prepared.resolved_path),
+            &document,
+        ) {
+            return Err(conflict.into());
         }
 
         child_args.append(mcp_extra_args);
@@ -1097,10 +1091,6 @@ fn construct_argv_and_system_prompt(
                             .map(|value| (std::ffi::OsString::from(key), value.clone()))
                     })
                     .collect(),
-                has_model_env: env_plan
-                    .env
-                    .contains_key(&std::ffi::OsString::from("MODEL")),
-                environment: super::target::request_environment(request),
                 mcp: mcp_rebuild.clone(),
                 opencode_config_base: opencode_config_base.clone(),
                 kilo_config_base: kilo_config_base.clone(),
@@ -1120,6 +1110,7 @@ fn construct_argv_and_system_prompt(
                         yolo_requested: request.provider_yolo(),
                         is_inline,
                         model: target.model.clone(),
+                        configured_model_source: target.model_reason.configured_source().cloned(),
                         mcp_body_tags,
                         writable_document: is_inline
                             .then(|| request.prepared.resolved_path.clone()),

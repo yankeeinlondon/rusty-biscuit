@@ -110,7 +110,7 @@ For `{{ min(count, 5) }}` on line 6 of `doc.md`, with `count: string` and
 
 ```text
 $ md compose doc.md
-⚠ `min(…)` at doc.md:6: argument 1 (`a`) is string | null, expected number (category 3: some values of that type convert and others do not)
+⚠ `min(…)` at doc.md:6:8: argument 1 (`a`) is string | null, expected number (category 3: some values of that type convert and others do not)
 ```
 
 The same check covers lifecycle stacks: a category 3 call in a `when:` or an

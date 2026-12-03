@@ -371,8 +371,10 @@ pub enum ProviderResolutionReason {
 /// Why a model was chosen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelResolutionReason {
-    /// Explicit `--model` CLI flag.
+    /// A model explicitly supplied by the caller.
     ExplicitCli,
+    /// A task's explicit `with.model`.
+    TaskWith,
     /// Provider-specific environment variable (e.g. `OPENCODE_MODEL`).
     ProviderEnv(&'static str),
     /// Generic `MODEL` environment variable.
@@ -382,10 +384,39 @@ pub enum ModelResolutionReason {
     /// Frontmatter `model` list resolved to its first catalog-recognized
     /// entry, else its first entry.
     FrontmatterList,
+    /// A data fallback or a schema default.
+    DefaultValue,
+    /// The provider's configured default and its native source.
+    ConfiguredDefault(crate::provider::DefaultModelSource),
     /// Provider's built-in default (no explicit model chosen).
     ProviderDefault,
     /// User confirmed via sequence review screen.
     SequenceReview,
+}
+
+impl ModelResolutionReason {
+    /// The native configuration source, when the provider's default was selected.
+    pub fn configured_source(&self) -> Option<&crate::provider::DefaultModelSource> {
+        match self {
+            Self::ConfiguredDefault(source) => Some(source),
+            _ => None,
+        }
+    }
+
+    /// Human-readable selection provenance.
+    pub fn provenance(&self) -> String {
+        match self {
+            Self::ExplicitCli => "Tier 1, caller input".into(),
+            Self::TaskWith => "Tier 1, with.model".into(),
+            Self::ProviderEnv(var) => format!("Tier 2, ${var}"),
+            Self::GenericEnv => "Tier 3, $MODEL".into(),
+            Self::FrontmatterSingle | Self::FrontmatterList => "Tier 4, frontmatter".into(),
+            Self::DefaultValue => "Tier 5, default value".into(),
+            Self::ConfiguredDefault(source) => format!("Tier 6, {source}"),
+            Self::ProviderDefault => "provider default".into(),
+            Self::SequenceReview => "sequence review".into(),
+        }
+    }
 }
 
 /// Fully resolved provider and model for a composition run.
@@ -531,6 +562,20 @@ pub enum ModelHint {
     List(Vec<String>),
 }
 
+/// The source of a model hint in effective frontmatter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ModelInput {
+    /// A CLI input or a caller's explicit value.
+    Caller,
+    /// An explicit task input.
+    With,
+    /// A defined document or runtime value.
+    #[default]
+    Defined,
+    /// A data or schema fallback.
+    Default,
+}
+
 /// Typed selection hints parsed from effective frontmatter.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EffectiveSelectionHints {
@@ -538,6 +583,8 @@ pub struct EffectiveSelectionHints {
     pub agent: Option<AgentHint>,
     /// Parsed `model` frontmatter property.
     pub model: Option<ModelHint>,
+    /// Provenance of a model when it came from outside the document.
+    pub model_input: ModelInput,
     /// Parsed `interactive` frontmatter property.
     ///
     /// `None` means absent or explicitly `null`, preserving today's default
@@ -590,6 +637,8 @@ impl EffectiveSelectionHints {
 pub struct AnchoredOverlay {
     values: indexmap::IndexMap<String, serde_json::Value>,
     origins: BTreeMap<String, biscuit_file::FileResolutionContext>,
+    /// The keys a `retry.with` supplied; the rest are a `proxy.with`'s.
+    retried: BTreeSet<String>,
 }
 
 impl fmt::Debug for AnchoredOverlay {
@@ -610,7 +659,26 @@ impl AnchoredOverlay {
             .filter(|(_, value)| !value.is_null())
             .map(|(key, _)| (key.clone(), origin.clone()))
             .collect();
-        Self { values, origins }
+        Self { values, origins, retried: BTreeSet::new() }
+    }
+
+    /// [`Self::new`] for the values of a `retry.with`.
+    pub fn retry(
+        values: indexmap::IndexMap<String, serde_json::Value>,
+        origin: &biscuit_file::FileResolutionContext,
+    ) -> Self {
+        let mut overlay = Self::new(values, origin);
+        overlay.retried = overlay.values.keys().cloned().collect();
+        overlay
+    }
+
+    /// Who supplied `key`'s value: the action whose `with:` holds it, as a
+    /// finding about the value names it. `None` for a key the overlay does
+    /// not set, or removes.
+    pub fn supplier(&self, key: &str) -> Option<darkmatter::markdown::compose::Supplier> {
+        self.values.get(key).filter(|value| !value.is_null())?;
+        let action = if self.retried.contains(key) { "retry" } else { "proxy" };
+        Some(darkmatter::markdown::compose::Supplier::new(format!("the `{action}` action's `with.{key}`")))
     }
 
     #[allow(missing_docs)]
@@ -623,8 +691,8 @@ impl AnchoredOverlay {
         self.values.is_empty()
     }
 
-    /// `over` layered key-wise on top: a shared key takes `over`'s value and
-    /// origin.
+    /// `over` layered key-wise on top: a shared key takes `over`'s value,
+    /// origin, and supplier.
     #[must_use]
     pub fn layered(&self, over: &Self) -> Self {
         let mut layered = self.clone();
@@ -634,6 +702,11 @@ impl AnchoredOverlay {
                 Some(origin) => layered.origins.insert(key.clone(), origin.clone()),
                 None => layered.origins.remove(key),
             };
+            if over.retried.contains(key) {
+                layered.retried.insert(key.clone());
+            } else {
+                layered.retried.remove(key);
+            }
         }
         layered
     }
@@ -677,10 +750,15 @@ pub struct CallerInputLayers {
     /// Top-level keys of [`set_overrides`](Self::set_overrides) that are data
     /// (see [`PrepareOptions::data_override_keys`][super::PrepareOptions]).
     pub data_override_keys: std::collections::BTreeSet<String>,
+    /// Who supplied keys of [`set_overrides`](Self::set_overrides)
+    /// (see [`PrepareOptions::value_suppliers`][super::PrepareOptions]).
+    pub value_suppliers: std::collections::BTreeMap<String, darkmatter::markdown::compose::Supplier>,
     /// Complete lexical sequence root, carried outside frontmatter.
     pub sequence_binding: Option<serde_json::Value>,
     /// Immutable raw caller overrides paired with their launch-time origins.
     pub caller_input_records: darkmatter::markdown::compose::CallerInputRecords,
+    /// Fallback data paired with the files that supplied it.
+    pub data_defaults: darkmatter::markdown::compose::CallerInputRecords,
     /// Launch-area directory that anchors caller-supplied file references.
     pub file_ref_fallback_dir: Option<PathBuf>,
     /// The request's file-resolution context, captured before the first
@@ -697,9 +775,9 @@ pub struct CallerInputLayers {
     /// the [`ComposeContext`][darkmatter::markdown::compose::ComposeContext] for
     /// the run.
     ///
-    /// These back `ctx.agent`/`ctx.model`; without them a re-preparation's
-    /// context resolves both to the `"unknown"`/`"default"` fallbacks even
-    /// though the run has a resolved provider.
+    /// The environment also provides the legacy defaults for `ctx.agent`
+    /// and `ctx.model`. Preparation can supply an explicit model identity
+    /// through its context.
     pub env_overrides: BTreeMap<String, String>,
     /// The `loop` global of the loop iteration these layers prepare
     /// ([`PrepareOptions::loop_values`][super::PrepareOptions]).
@@ -716,8 +794,10 @@ impl CallerInputLayers {
         Self {
             set_overrides: None,
             data_override_keys: Default::default(),
+            value_suppliers: Default::default(),
             sequence_binding: None,
             caller_input_records: Default::default(),
+            data_defaults: Default::default(),
             file_ref_fallback_dir: None,
             file_resolution_context,
             pre_approved_commands: None,
@@ -745,7 +825,7 @@ impl CallerInputLayers {
                             darkmatter::markdown::compose::CallerInputRecord::new(
                                 raw.clone(),
                                 origin.clone(),
-                            ),
+                            ).explicit(),
                         )
                     })
                     .collect()
@@ -764,8 +844,10 @@ impl CallerInputLayers {
         Self {
             set_overrides: options.set_overrides.clone(),
             data_override_keys: options.data_override_keys.clone(),
+            value_suppliers: options.value_suppliers.clone(),
             sequence_binding: options.sequence_binding.clone(),
             caller_input_records: options.caller_input_records.clone(),
+            data_defaults: options.data_defaults.clone(),
             file_ref_fallback_dir: options.file_ref_fallback_dir.clone(),
             file_resolution_context: options.file_resolution_context.clone(),
             pre_approved_commands: options.pre_approved_commands.clone(),
@@ -774,9 +856,17 @@ impl CallerInputLayers {
         }
     }
 
+    /// The top-level keys the caller's layers supply, whose values the
+    /// document did not write.
+    pub fn supplied_keys(&self) -> std::collections::BTreeSet<String> {
+        let layered = self.set_overrides.as_ref().and_then(serde_json::Value::as_object);
+        layered.into_iter().flat_map(|layered| layered.keys().cloned()).collect()
+    }
+
     /// The overrides with the origin of each key.
     pub fn layered_overrides(&self) -> super::LayeredOverrides {
         super::LayeredOverrides::from_parts(self.set_overrides.as_ref(), &self.data_override_keys)
+            .with_suppliers(&self.value_suppliers)
             .with_sequence_value(self.sequence_binding.clone())
     }
 
@@ -784,6 +874,7 @@ impl CallerInputLayers {
     pub fn set_layered_overrides(&mut self, overrides: super::LayeredOverrides) {
         self.sequence_binding = overrides.sequence_value().cloned();
         self.data_override_keys = overrides.data_keys().clone();
+        self.value_suppliers = overrides.suppliers().clone();
         self.set_overrides = Some(overrides.to_value());
     }
 
@@ -792,8 +883,10 @@ impl CallerInputLayers {
     pub fn apply_to(&self, mut options: super::PrepareOptions) -> super::PrepareOptions {
         options.set_overrides = self.set_overrides.clone();
         options.data_override_keys = self.data_override_keys.clone();
+        options.value_suppliers = self.value_suppliers.clone();
         options.sequence_binding = self.sequence_binding.clone();
         options.caller_input_records = self.caller_input_records.clone();
+        options.data_defaults = self.data_defaults.clone();
         options.file_ref_fallback_dir = self.file_ref_fallback_dir.clone();
         options.file_resolution_context = self.file_resolution_context.clone();
         options.pre_approved_commands = self.pre_approved_commands.clone();
@@ -886,11 +979,20 @@ pub struct PreparedComposition {
     /// instead would silently answer `ctx.area` from wherever the process CWD
     /// had drifted to by the time it asked.
     pub compose_context: darkmatter::markdown::compose::ComposeContext,
+    /// The caller file values the document's schema projected into
+    /// [`Self::effective_frontmatter`], with each caller's spelling, so an
+    /// expression read outside composition (a sequence `template:`) still
+    /// names the caller's file when it fails.
+    pub caller_file_origins: darkmatter::markdown::compose::expression::CallerFileOrigins,
     /// Claudine-local recorder that attributes work to this exact epoch.
     ///
     /// This remains outside Darkmatter's context value: it observes Claudine
     /// ownership and consumer wiring without adding runtime identity plumbing.
     pub document_epoch: Option<crate::invocation_context::DocumentEpoch>,
+    /// The provider attempt this preparation composed for
+    /// ([`PrepareOptions::attempt_pid`](super::PrepareOptions::attempt_pid)),
+    /// handed on so the attempt's events and spawn share its cell.
+    pub attempt_pid: Option<crate::invocation_context::AttemptPid>,
 }
 
 /// How the composition result should be applied after provider execution.
@@ -991,16 +1093,12 @@ pub struct CompositionExecutionRequest {
     /// review or non-TTY resolution). When `Some`, the executor skips
     /// resolution and uses this target directly.
     pub resolved_target: Option<ResolvedExecutionTarget>,
-    /// Explicitly chosen provider (from `--claude`, `--codex`, etc.).
-    pub explicit_provider: Option<Provider>,
     /// Providers to exclude from automatic selection.
     pub excluded: BTreeSet<Provider>,
     /// CLI/environment YOLO intent; document defaults are resolved separately.
     pub yolo: bool,
     /// Preserve these env vars even when they match sensitive-name filters.
     pub include: Vec<String>,
-    /// Override the model used by the provider.
-    pub model: Option<String>,
     /// Parsed system prompt CLI args for the session.
     pub system_prompt_args: crate::system_prompt::SystemPromptArgs,
     /// Wall-clock timeout as a duration string (e.g. `30s`, `5m`, `2h`).

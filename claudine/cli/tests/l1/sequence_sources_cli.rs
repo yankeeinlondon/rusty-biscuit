@@ -664,9 +664,11 @@ fn a_referenced_formal_documents_state_declaration_validates_the_step_state() {
     assert_eq!(code, 2, "{report:#}");
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
+    assert_eq!(errors[0]["code"], "dm.list.state", "{report:#}");
     assert!(
-        errors[0]["message"].as_str().unwrap().contains("step 1 (`blue`) failed schema validation at `/rank`"),
-        "the violation must name the step index, its id, and the failing property: {report:#}"
+        errors[0]["message"].as_str().unwrap().contains("row 1 does not satisfy `$state`: \"not-a-number\" is not of type \"number\"")
+            && errors[0]["message"].as_str().unwrap().contains("at `/sequence/0/rank`"),
+        "the violation must name the row and the failing property: {report:#}"
     );
 }
 
@@ -733,8 +735,10 @@ fn a_directly_invoked_documents_state_declaration_validates_the_step_state() {
     assert_eq!(code, 2, "{report:#}");
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
+    assert_eq!(errors[0]["code"], "dm.list.state", "{report:#}");
     assert!(
-        errors[0]["message"].as_str().unwrap().contains("step 1 (`blue`) failed schema validation at `/rank`"),
+        errors[0]["message"].as_str().unwrap().contains("row 1 does not satisfy `$state`: \"not-a-number\" is not of type \"number\"")
+            && errors[0]["message"].as_str().unwrap().contains("at `/sequence/0/rank`"),
         "the direct mode must report the same step-state violation the referenced mode does: {report:#}"
     );
 }
@@ -822,20 +826,28 @@ fn a_directly_invoked_yaml_keeps_its_frontmatter_across_step_boundaries() {
 }
 
 #[test]
-fn a_bodyless_step_that_declares_no_executable_is_still_rejected() {
+fn an_actionless_markdown_sequence_is_refused_at_its_declaration() {
     let workspace = CliProcessFixture::named("sequence-sources-cli");
-    // The empty-body guard is relaxed only for a step that runs a task; a step
-    // that would send an empty prompt to a provider must still say so.
     let doc = write(&workspace, "empty.md", "---\nsequence:\n  - alpha\n---\n");
 
     let (code, report) = check(&workspace, &doc, &["--goose"]);
     assert_eq!(code, 2, "{report:#}");
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(
-        errors[0]["code"], "composition.no_executable",
-        "a step with neither body nor executable has nothing to run: {report:#}"
-    );
+    assert_eq!(errors[0]["code"], "composition.markdown_sequence_without_action", "{report:#}");
+    assert_eq!(errors[0]["source"]["line"], 2, "{report:#}");
+}
+
+#[test]
+fn a_yaml_step_without_an_executable_is_refused() {
+    let workspace = CliProcessFixture::named("sequence-sources-cli");
+    let doc = write(&workspace, "empty.yaml", "kind: sequence\nsequence:\n  - alpha\n");
+
+    let (code, report) = check(&workspace, &doc, &["--goose"]);
+    assert_eq!(code, 2, "{report:#}");
+    let errors = errors(&report);
+    assert_eq!(errors.len(), 1, "{report:#}");
+    assert_eq!(errors[0]["code"], "composition.no_executable", "{report:#}");
 }
 
 // ============================================================================
@@ -870,19 +882,14 @@ fn document_level_prompt_is_prose_while_task_level_prompt_is_a_file_reference() 
     write(&workspace, "referenced.md", "---\ntitle: r\n---\nStep {{ seq.name }}.\n");
     let task_level = write(
         &workspace,
-        "task-level.md",
-        "---\nsequence:\n  - name: alpha\n    prompt: referenced.md\n---\nUnused body\n",
+        "task-level.yaml",
+        "kind: sequence\nsequence:\n  - name: alpha\n    prompt: referenced.md\n",
     );
     let launched = launch(&workspace, &task_level, &[], false);
     assert_eq!(launched.prompts.len(), 1, "stderr:\n{}", launched.stderr);
     assert!(
         launched.prompts[0].contains("Step alpha."),
         "the referenced document composes in place of the body; prompt:\n{}",
-        launched.prompts[0]
-    );
-    assert!(
-        !launched.prompts[0].contains("Unused body"),
-        "a step with an executable does not run the source body; prompt:\n{}",
         launched.prompts[0]
     );
 }
@@ -924,8 +931,8 @@ fn external_task_group_and_catalog_references_all_load_and_run() {
 
     let doc = write(
         &workspace,
-        "refs.md",
-        "---\nsequence:\n  - name: a\n    task: task.yaml\n  - name: b\n    group: group.yaml\n  - name: c\n    group: build@catalog.yaml\n---\nUnused body\n",
+        "refs.yaml",
+        "kind: sequence\nsequence:\n  - name: a\n    task: task.yaml\n  - name: b\n    group: group.yaml\n  - name: c\n    group: build@catalog.yaml\n",
     );
 
     assert_eq!(
@@ -944,8 +951,8 @@ fn a_reference_inside_an_external_task_resolves_from_that_tasks_directory() {
     write(&workspace, "tasks/task.yaml", "kind: task\nprompt: p.md\n");
     let doc = write(
         &workspace,
-        "refs.md",
-        "---\nsequence:\n  - name: alpha\n    task: tasks/task.yaml\n---\nUnused body\n",
+        "refs.yaml",
+        "kind: sequence\nsequence:\n  - name: alpha\n    task: tasks/task.yaml\n",
     );
 
     assert_eq!(composed_steps(&workspace, &doc, &[]), ["alpha"]);
@@ -1160,7 +1167,7 @@ mod document_inputs {
         );
 
         let stderr = run(&workspace, &["sequence", "--dry-run", root.to_str().unwrap()], false);
-        assert!(stderr.contains("step 1 (`blue`) failed schema validation at `color`"), "{stderr}");
+        assert!(stderr.contains("row 1 does not satisfy `$state`: \"color\" is a required property"), "{stderr}");
         assert!(!stderr.contains("missing properties"), "{stderr}");
     }
 
@@ -1239,6 +1246,41 @@ mod document_inputs {
         let launched = launch(&workspace, &root, &[], false);
         assert_eq!(launched.prompts.len(), 1, "stderr: {}", launched.stderr);
         assert!(launched.prompts[0].contains("the nested spec text"), "prompt: {}", launched.prompts[0]);
+    }
+
+    /// A list document in `lists/` whose template reads the caller's
+    /// `file(…)` value `data`; a decoy `data.json` sits beside the list.
+    fn caller_file_list(workspace: &CliProcessFixture) -> std::path::PathBuf {
+        write(workspace, "data.json", r#"{ "who": "caller" }"#);
+        write(workspace, "lists/data.json", r#"{ "who": "decoy" }"#);
+        write(
+            workspace,
+            "lists/rows.yaml",
+            "kind: list\ntemplate:\n  who: \"{{ load_data(data).who }}\"\nlist:\n  - name: sign\n",
+        );
+        write(workspace, "flow.md", "---\n$schema:\n  data: file(required)\nsequence: lists/rows.yaml\n---\nStep {{ seq.who }}.\n")
+    }
+
+    /// The template reads the file the caller bound, not the one beside the
+    /// list.
+    #[test]
+    fn a_list_template_reads_the_callers_file_value_from_the_caller() {
+        let workspace = CliProcessFixture::named("sequence-sources-cli");
+        let root = caller_file_list(&workspace);
+
+        assert_eq!(composed_steps(&workspace, &root, &["data=data.json"]), ["caller"]);
+    }
+
+    /// The dry run reads the list with the root's prepared values, as the
+    /// run does, so a missing caller file is refused by the caller's
+    /// spelling, not the projected path.
+    #[test]
+    fn a_dry_run_refuses_a_missing_caller_file_a_list_template_reads() {
+        let workspace = CliProcessFixture::named("sequence-sources-cli");
+        let root = caller_file_list(&workspace);
+
+        let stderr = run(&workspace, &["sequence", "--dry-run", root.to_str().unwrap(), "data=missing.json"], false);
+        assert!(stderr.contains("invalid file path: missing.json"), "{stderr}");
     }
 }
 
@@ -1546,10 +1588,10 @@ mod derived_provider_reads {
     /// derived `choice` reads: its fixed, unavailable provider is refused
     /// before the writer runs.
     #[test]
-    fn a_prompts_own_property_is_not_the_sequences_derived_one() {
+    fn an_isolated_prompt_property_keeps_its_own_provider_dependency() {
         let (success, stderr, launches) = run(
             "kind: sequence\npick: goose\nchoice: \"{{ pick }}\"\nsequence:\n  - { name: writer, prompt: writes.md }\n  - { name: reader, prompt: reads.md }\n",
-            &[("reads.md", "---\nchoice: claude\nagent: \"{{ choice }}\"\n---\nRead.\n")],
+            &[("reads.md", "---\n$schema: {choice: 'string(isolated)'}\nchoice: claude\nagent: \"{{ choice }}\"\n---\nRead.\n")],
         );
         assert!(!success, "{stderr}");
         assert!(stderr.contains("the Claude provider (reads.md frontmatter agent) is not installed"), "{stderr}");

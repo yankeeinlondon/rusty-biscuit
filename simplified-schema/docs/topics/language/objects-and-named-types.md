@@ -73,6 +73,11 @@ Inline objects support the same postfix constraints as primitive atoms.
 
 - A **single inline object** with a postfix constraint — `{ host: string }(required)` — applies the constraint to the containing property. `required` hoists to the parent `required` array; `default(...)` sets a default on the object property.
 - An **inline object array** with constraints after `[]` — `{ name: string }[](min(1); required)` — applies those constraints to the array property itself (`minItems`, parent `required`). Constraints on nested properties remain inside the inline object fragment and become JSON Schema constraints on each `items` object.
+Use `isolated` to keep an object at its declaring document when a
+composition host copies values to a child. Both forms below annotate the
+property that holds the object:
+
+- `isolated` after an inline object — `{ host: string }(isolated)` — marks the containing property [`isolated`](types.md#universal-constraints), exactly as it does after a primitive: the property's top-level schema gets `x-darkmatter-isolated: true`, above the optional `null` wrapper, and nothing about validation changes. The block form `$constraints: { isolated: true }` (see [YAML Mapping vs. Inline Object](#yaml-mapping-vs-inline-object)) means the same.
 - A trailing comma after the last property is allowed: `{ foo: string, }` is identical to `{ foo: string }`.
 
 ### Nesting Depth
@@ -109,12 +114,26 @@ $schema:
 
 - **The mapping form holds what a one-line string cannot:** a
   [`$constraints` block](#object-arity-constraints-min-keys--max-keys),
-  quoted [pattern keys](#pattern--dictionary-keys), and a
-  [`$extends` directive](#object-composition-name-and-extends).
-  `required: true` or `generated: true` in its `$constraints` block applies
-  to the property, as the `(required)` postfix does on a string.
-- **Every key is a property.** A key named `type` declares a property called
-  `type`; there is no long-form `type:` descriptor.
+  quoted [pattern keys](#pattern--dictionary-keys), a
+  [`$extends` directive](#object-composition-name-and-extends), and a
+  [`$description`](#describing-a-block-object-description) in place of the
+  `-> description` a mapping has nowhere to write.
+  `required: true`, `generated: true`, or `isolated: true` in its
+  `$constraints` block applies to the property, as the `(required)` postfix
+  does on a string. Export writes these back into the block:
+
+  ```yaml
+  $schema:
+      # the same property as `guard: "{ enabled: boolean }(isolated)"`
+      guard:
+          enabled: boolean
+          $constraints:
+              isolated: true
+  ```
+- **Every key is a property,** except the reserved `$` keys this page
+  describes (`$constraints`, `$extends`, `$description`,
+  `$advise-unknown-keys`, `$key-advice-scope`). A key named `type` declares a
+  property called `type`; there is no long-form `type:` descriptor.
 - **The nesting cap counts mappings too.** Each nested mapping is one level
   of the 32-level [nesting depth](#nesting-depth).
 - **Export uses this form.** `to_simplified_yaml()` writes a spread-free
@@ -153,7 +172,7 @@ and the inline form on any other type is a schema-load error.
 
 ### Cross-File Named-Type Imports (`Name@file`)
 
-`Name@fileref` gives the use site the definition of the named type `Name` from the referenced file — structural substitution: each use validates exactly as if the definition were written there. In the generated JSON Schema most uses are such a copy. Two kinds of type are stored once and referenced instead: a type that refers back to itself (see [Recursive Named Types](#recursive-named-types)), and a structured type that two or more places use (see [Shared Named Types](#shared-named-types)). A schema file's **`types` entries are its named types** when that table is present beside an exported `$schema`; without a separate table, the mapping payload's top-level entries serve as both properties and named types (see [Standalone Schema Documents](schema-documents.md#standalone-schema-documents)). Each is a full SimplifiedSchema definition (scalar, enum, union, or an inline object with literal or pattern keys).
+`Name@fileref` gives the use site the definition of the named type `Name` from the referenced file — structural substitution: each use validates exactly as if the definition were written there. In the generated JSON Schema a scalar type is such a copy. Two kinds of type are stored once and referenced instead: a type that refers back to itself (see [Recursive Named Types](#recursive-named-types)), and a structured type (an object, dictionary, tuple, or a list or union holding one) that the schema reaches, even from one use (see [Shared Named Types](#shared-named-types)). A schema file's **`types` entries are its named types** when that table is present beside an exported `$schema`; without a separate table, the mapping payload's top-level entries serve as both properties and named types (see [Standalone Schema Documents](schema-documents.md#standalone-schema-documents)). Each is a full SimplifiedSchema definition (scalar, enum, union, or an inline object with literal or pattern keys).
 
 A type defined in the same schema may be referenced by its **bare name**: `type` and `type@this` are the same reference. See [Local Type References](local-type-references.md) for where local names live, built-in collisions, and why a bare name inside an imported definition still resolves in its defining file.
 
@@ -175,7 +194,7 @@ Grammar: `type_ref := ident ('(' constraints ')')? ('[]' ('(' constraints ')')?)
 - `@this` (or no `@` at all) — the current schema (self-target), including inline top-level documents.
 - `@darkmatter:<stem>` — a type from one of the schema partials Darkmatter ships, wherever the importing schema lives (see [Reserved Darkmatter References](#reserved-darkmatter-references-namedarkmatterstem)).
 
-A constraint list before `[]` (`Name(c)[]`) parses, but only a union-typed named type accepts one, and only its property markers; on any other named type it is a schema error, so write the list's constraints after `[]`. Adding `[]` to a named type that is already an array is an error. A reference to a **union-typed** named type accepts `[]` with list constraints, the `required`, `generated`, and `eager` markers (before or after `[]`), and a description, in all three forms (bare, `@this`, and `Name@file`); any other constraint on it is an error. See [Named Union References](unions.md#named-union-references).
+A constraint list before `[]` (`Name(c)[]`) parses, but only a union-typed named type accepts one, and only its property markers; on any other named type it is a schema error, so write the list's constraints after `[]`. Adding `[]` to a named type that is already an array is an error. A reference to a **union-typed** named type accepts `[]` with list constraints, the `required`, `generated`, `isolated`, and `eager` markers (before or after `[]`), and a description, in all three forms (bare, `@this`, and `Name@file`); any other constraint on it is an error. See [Named Union References](unions.md#named-union-references).
 
 The file reference is read as written up to the next `->`, `,`, or `}`, whichever comes first. No other punctuation in it has meaning, so `Name@./a(b.yaml` names the file `./a(b.yaml`, and `Name@./a{b.yaml -> the shared shape` names `./a{b.yaml` and describes it. Inside a YAML flow sequence, quote an arm whose filename contains `[` or `{`, because YAML ends a plain flow scalar there: `['Name@./a{b.yaml', string]`.
 
@@ -183,10 +202,11 @@ Rules:
 
 - The right side resolves as a `biscuit_file::FileReference` whose `cwd` is the schema file's directory, in the request's file-resolution context when one is supplied — the same resolution as root-union file refs and `$schema`.
 - The target must be a SimplifiedSchema file whose payload is a mapping with a matching named type. Importing from a raw JSON Schema file, from a root-union schema file, from a file whose whole payload is a reference to another file, or from a missing file is a schema error. A name the target does not define is `SchemaError::UnknownNamedType`, naming the type, the schema searched, and the property that holds the reference.
-- **Every constraint of the definition survives the reference**, including `required` and `generated`. An inherited `required` keeps its scope: on `people: person[]` it makes `people` required, and inside one arm of a property-level union it is hoisted to the property like any arm's `required`. Requiring a field *inside* an object type does not require the property that holds the object.
-- Expansion is **eager, bounded, and cycle-checked**. A named type may refer back to itself, directly or through other named types in the same or other files, as long as every cycle passes through a child value; see [Recursive Named Types](#recursive-named-types). A type that does not recurse is either copied into each use or, when it is structured and used from two or more places, stored once and referenced (see [Shared Named Types](#shared-named-types)); either way it accepts and rejects the same values. A chain of non-repeating references deeper than 32 is rejected (`SchemaError::ImportCycle`) — the same protection as the inline-object nesting cap.
+- **Every constraint of the definition survives the reference**, including `required`, `generated`, and `isolated`. An inherited `required` keeps its scope: on `people: person[]` it makes `people` required, and inside one arm of a property-level union it is hoisted to the property like any arm's `required`. Requiring a field *inside* an object type does not require the property that holds the object.
+- Expansion is **eager, bounded, and cycle-checked**. A named type may refer back to itself, directly or through other named types in the same or other files, as long as every cycle passes through a child value; see [Recursive Named Types](#recursive-named-types). A type that does not recurse is either copied into each use or, when it is structured, stored once and referenced (see [Shared Named Types](#shared-named-types)); either way it accepts and rejects the same values. A chain of non-repeating references deeper than 32 is rejected (`SchemaError::ImportCycle`) — the same protection as the inline-object nesting cap.
 - Each import of another file is a **dependency edge** recorded on the resolved schema (`ResolvedSchema.imports`) so the schema cache and DMLS index can invalidate when an imported file changes. A local reference adds no edge.
 - An inherited `example(...)` reference resolves from the file that declared it, not from the importing schema.
+- `isolated` at a use site marks the property that holds the reference, never the named type, so other uses of the same type are unaffected: `style(isolated)@./style.yaml` and `steps(required; isolated)@./sequence.yaml` lower to `x-darkmatter-isolated: true` beside the property's copy or `$ref`, and `steps` stays required. On a list of a named type write it after `[]`: `policy[](min(1); isolated)@./policy.yaml`.
 - `to_json_schema` rejects any unresolved import that reaches conversion, exactly as it rejects unresolved root-union file arms — imports are always expanded by the resolver first.
 
 #### Shared Tables and Independent Imports
@@ -219,8 +239,8 @@ $schema:
 `primary` is required, while `backup` remains optional. Neither use changes
 `name` in the library. A reference written inside an imported definition reads
 that definition's own file for `@this` and bare local names, even if the root
-document declares a type with the same name. Recursive types and repeated
-structured types share their compiled bodies as described in
+document declares a type with the same name. Recursive types and structured
+types share their compiled bodies as described in
 [Recursive Named Types](#recursive-named-types) and
 [Shared Named Types](#shared-named-types); use-site modifiers still do not
 mutate those bodies.
@@ -330,7 +350,7 @@ $schema:
 | Repeated lower bound | The larger (stricter) wins | `min(3)` + `min(5)` → `min(5)` |
 | Repeated upper bound | The smaller (stricter) wins | `max(80)` + `max(50)` → `max(50)` |
 | Contradictory bounds | `SchemaError::ConstraintConflict` | `min(10)` + `max(5)` |
-| Flags (`not-empty`, `integer`, `unique`, `eager`, `required`, `generated`) | Idempotent | `required` twice = `required` |
+| Flags (`not-empty`, `integer`, `unique`, `eager`, `required`, `generated`, `isolated`) | Idempotent | `required` twice = `required` |
 | Repeated `pattern(…)` | Every pattern applies | `pattern(^a)` + `pattern(z$)` accepts `az`, rejects `ab` and `bz` |
 | Repeated `match(…)` | Groups intersect | `file(match('*.md'))` + `match('guide*')` offers `guide-intro.md`, not `notes.md` or `guide.txt` |
 | Repeated `scheme(…)` | Intersection; empty is a `ConstraintConflict` | `scheme(http, https)` + `scheme(https)` → `https` |
@@ -530,7 +550,7 @@ flowchart TD
     N --> C
     C -->|yes| E["SchemaError::NonDescendingCycle<br/>names each reference of that cycle"]
     C -->|"no, but the types form a cycle"| R["stored once in the root $defs;<br/>every use becomes a $ref"]
-    C -->|no cycle at all| I["copied into each use, or shared<br/>(see Shared Named Types)"]
+    C -->|no cycle at all| I["structured: stored once (see Shared Named Types);<br/>otherwise copied into each use"]
 ```
 
 So a group holding a good cycle and a bad one reports only the bad one.
@@ -641,20 +661,22 @@ are the same on every run, and never contain a file path.
 
 ### Shared Named Types
 
-A structured named type that a schema uses in two or more places is stored
-once in the generated JSON Schema, and each use points to it, even when the
-type never refers back to itself. This keeps a schema that reuses large
-objects or unions from growing with every reference. It is automatic: there is
-no syntax to request or prevent it, and it never changes which values a schema
-accepts, where an error is reported, or what an editor offers. Only the shape
-of the JSON Schema changes, which matters if you read `md schema` output or a
-resolved schema's JSON directly.
+A structured named type that a schema reaches from a value is stored once in
+the generated JSON Schema, and each use points to it, even when the type is
+used only once and never refers back to itself. This keeps a schema that
+reuses large objects or unions from growing with every reference, and lets a
+host that stores many prepared schemas keep one copy of a body they all
+reach. It is automatic: there is no syntax to request or prevent it, and it
+never changes which values a schema accepts, where an error is reported, or
+what an editor offers. Only the shape of the JSON Schema changes, which
+matters if you read `md schema` output or a resolved schema's JSON directly.
 
 ```yaml
 # types.yaml
 kind: schema
 types:
     contact: "{ name: string(required), email: email }"
+    address: "{ street: string, city: string(required) }"
     slug: alphanumeric(allow-dashes)
 ```
 
@@ -662,28 +684,46 @@ types:
 $schema:
     author:   contact@./types.yaml              # stored once, referenced here
     reviewer: contact(required)@./types.yaml    # ... and here
+    office:   address@./types.yaml              # used once: still stored
     handle:   slug(min(3))@./types.yaml         # copied: a primitive alias
     nickname: slug@./types.yaml                 # copied
 ```
 
-`contact` is an object used twice, so its body appears once under the root
-`$defs` and both properties refer to it. Each use keeps its own presence,
-description, and added bounds beside the reference, exactly as for a
-[recursive type](#definitions-and-use-sites): `reviewer` is required, while
-`author` is optional and wraps its reference with a `null` arm.
-`slug` is a primitive alias, so each use is copied and stays flat and readable
-with its own narrowing (`minLength: 3` on `handle` only):
+`contact` and `address` are objects, so each body appears once under the root
+`$defs` and every property that uses it refers to it; `address` is stored
+although only `office` uses it. Each use keeps its own presence, description,
+and added bounds beside the reference, exactly as for a
+[recursive type](#definitions-and-use-sites): `reviewer` is required and is
+the bare reference, while the optional `author` and `office` wrap theirs with
+a `null` arm. `slug` is a primitive alias, so each use is copied and stays
+flat and readable with its own narrowing (`minLength: 3` on `handle` only):
 
 ```json
 {
   "properties": {
     "author":   { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/contact" }] },
     "reviewer": { "$ref": "#/$defs/contact" },
+    "office":   { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/address" }] },
     "handle":   { "type": "string", "minLength": 3, "pattern": "…" },
     "nickname": { "anyOf": [{ "type": "null" }, { "type": "string", "pattern": "…" }] }
   },
   "required": ["reviewer"],
-  "$defs": { "contact": { "type": "object", "properties": { … }, "required": ["name"] } }
+  "$defs": {
+    "contact": { "type": "object", "properties": { … }, "required": ["name"] },
+    "address": { "type": "object", "properties": { … }, "required": ["city"] }
+  }
+}
+```
+
+A use-site description or marker sits on the property schema beside the
+wrapper, never inside the stored body. The optional use
+`loop: "loop(isolated)@./events.yaml -> run the prompt repeatedly"` lowers to:
+
+```json
+{
+  "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/loop" }],
+  "description": "run the prompt repeatedly",
+  "x-darkmatter-isolated": true
 }
 ```
 
@@ -702,8 +742,9 @@ A named type outside any reference cycle is shared when **both** hold:
    | a list of structured items: `"{ n: string }[]"` | a `function(...)` signature |
    | a union with at least one structured arm: `["{ n: string }", number]` | |
 
-2. **Two or more distinct authored references reach it** (see
-   [Counting uses](#counting-uses)).
+2. **A value in the schema reaches it** (see
+   [Which types a schema reaches](#which-types-a-schema-reaches)). One use is
+   enough; how many places write the reference does not matter.
 
 Some structured types are still never shared, because what they mean depends
 on the place that uses them and a reference beside an unchanged body could not
@@ -720,35 +761,43 @@ suggesting at every use, also in a [root union](types.md#files) arm, where only 
 recursive type's globs are enforced.
 
 [Global catalog](../../../../darkmatter/docs/topics/schemas/definition.md#the-built-in-baseline) declarations, the built-in baseline
-`fm` among them, follow the same rules: a type a declaration uses at two or
-more sites is stored once in that declaration's definition table. The
-lifecycle stacks `composed`, `failed`, `cancelled`, and `finalize` of the
-built-in baseline all use `md-stack`, so it is stored once and referenced four
-times.
+`fm` among them, follow the same rules: every structured type a declaration
+reaches is stored once in that declaration's definition table. `ctx` and
+`current` each refer to the stored `context` type, and the lifecycle stacks
+`composed`, `failed`, `cancelled`, and `finalize` of the built-in baseline all
+refer to one stored `md-stack`.
 
-#### Counting uses
+#### Which types a schema reaches
 
-A use is one reference written in a schema file or inline `$schema`,
-identified by where it is written and the type it names:
+Storage follows the values a schema describes, not the references as written:
 
-- **Two places that write the reference count twice**, whether both are
-  properties (`author` and `reviewer` above), two references inside one type's
-  body, or two aliases of the type.
-- **A reference inside another type counts once**, however often that type is
-  used. With `team: "{ lead: contact }"` used by three properties, `contact`
-  has one use from `team`'s body; `team` itself has three.
-- **Unused declarations and callable signatures count for nothing.** A library
-  type no reference reaches, and a type named only inside a `function(...)`
-  signature, add no uses.
+- **A type reached from a value is stored once, wherever it is reached from.**
+  A property, a list item, a dictionary value, a tuple slot, an alias, and
+  the arms of a union all reach the type they name. With
+  `team: "{ lead: contact }"` used by three properties, both `team` and
+  `contact` are stored once.
+- **Unused declarations and callable signatures are not stored.** A library
+  type no value reaches, and a type named only inside a `function(...)`
+  signature, add nothing to `$defs`.
 - **A type is its file plus its name.** `entry@./a.yaml` and `entry@./b.yaml`
-  are two different types with one use each, so neither is shared. Two
-  spellings of one file (`entry@./a.yaml` and `entry@a.yaml`) name the same
-  type, so it has two uses and is shared. Each inline arm of a root union is
-  its own namespace.
-- **Counts belong to one resolution.** The baseline, each trigger payload, and
-  the document's `$schema` are resolved separately and never pool their uses.
-  Two triggers that each import `contact` once do not share it, even when both
-  apply to the same document.
+  are two different types, each stored under its own key (`entry`,
+  `entry-2`). Two spellings of one file (`entry@./a.yaml` and `entry@a.yaml`)
+  name the same type, stored once. Each inline arm of a root union is its own
+  namespace.
+- **Each resolution has its own definition table.** The baseline, each
+  trigger payload, and the document's `$schema` are resolved separately, so
+  two triggers that each import `contact` each store a copy in their own
+  `$defs`. Merging them keeps one body (see
+  [What the output looks like](#what-the-output-looks-like)).
+
+A named union used as an arm of another union is flattened: its arms join the
+enclosing union's list in order, and a structured arm among them can still be
+a reference. With `entry: ["{ say: string }", bundle]`, `bundle` an object,
+and `item: [entry, "{ when: string }"]`, `item` lists three alternatives in
+order: the `say` object, `{ "$ref": "#/$defs/bundle" }`, and the `when`
+object. Validation, conversion, defaults, and editors choose among those
+ordered alternatives; the reference is only how the third one is written
+(see [Named Union References](unions.md#named-union-references)).
 
 #### When one use is copied instead
 
@@ -761,20 +810,66 @@ copy to make it pass.
 
 A use keeps its reference when it adds only presence and annotation markers
 (`required`, `generated`, `eager`, `default(...)`, `example(...)`, a
-description) and, on an object, `min-keys`/`max-keys`, or on a list,
-`min`/`max`/`unique`. A use is copied when it:
+description), or a size constraint the body has nothing of its own to merge
+with: on an object, `min-keys`/`max-keys`/`uncounted-keys` over a body with no
+key count or exclusion; on a list, `min`/`max`/`unique` over a list declared
+with no item count or `unique`. A use is copied when it:
 
-- adds `suggest(...)` or any other value constraint;
-- adds `uncounted-keys(...)` that changes how the body's own key bounds count;
+- adds `suggest(...)`, `not-empty`, or any other value constraint;
+- adds a size constraint that must merge with the body's own (see below);
 - is an arm of a union and either carries a postfix or names a union, a list,
   or a type with presence markers. Copying keeps the enclosing union's
   alternatives one flat list, with markers hoisted as usual (see
   [Named Union References](unions.md#named-union-references));
-- names an alias of a shared type with a postfix the reference cannot carry.
-  The whole alias chain down to the body is copied.
+- names an alias of a shared type with a postfix the reference cannot carry,
+  such as `narrow(max-keys(1))`. The whole alias chain down to the body is
+  copied. An alias declared with such a postfix
+  (`narrow: settings(max-keys(2))`) copies `settings` into its own declaration
+  instead, so the stored `narrow` body holds the merged bound and a plain use
+  of `narrow` refers to it.
 
-Key exclusion shows why a reference cannot always stand in for a copy. In a
-type library:
+**Size constraints merge in a copy.** On one object, every `min-keys`,
+`max-keys`, `not-empty`, and `uncounted-keys` is a single assertion: one
+effective minimum, one effective maximum, and one set of keys left out of the
+count. On one list, every `min`, `max`, `not-empty`, and `unique` is too.
+Beside a reference, the stored body would check its own bounds and the use
+would check its bounds separately. So when the use and the body (or an alias
+between them) both carry a constraint of the same kind, the use is copied and
+the two merge as an inlined type always has. With this library:
+
+```yaml
+# types.yaml
+kind: schema
+types:
+    settings:
+        $constraints: { max-keys: 3 }
+        a: number
+        b: string
+        c: string
+        d: string
+        note: string
+    narrow: settings(max-keys(2))
+    rows: "row[](max(3))"
+    row: "{ width: number }"
+```
+
+| Use | Refers to the stored body? | Effective constraint |
+|---|---|---|
+| `settings@./types.yaml` | yes | `max-keys(3)` |
+| `settings(required)@./types.yaml` | yes | `max-keys(3)` |
+| `settings(max-keys(2))@./types.yaml` | no, copied | `max-keys(2)` |
+| `settings(max-keys(5))@./types.yaml` | no, copied | `max-keys(3)` |
+| `narrow@./types.yaml` | yes, the stored `narrow` body; the `settings(max-keys(2))` inside its declaration is copied | `max-keys(2)` |
+| `rows(max(2))@./types.yaml` | no, copied | at most 2 items |
+| `settings[](max(1))@./types.yaml` | yes: `max(1)` counts the list, not the object | at most 1 item, each `max-keys(3)` |
+
+A four-key `settings` value at `settings(max-keys(2))` gets exactly one
+problem, "has more than 2 properties", and a `default(...)` at that use is
+judged against the same single bound. A contradiction, such as
+`max-keys(2)` at a use of a body with `min-keys(3)`, is still a
+`SchemaError::ConstraintConflict`.
+
+Key exclusion shows why the merge matters. In a type library:
 
 ```yaml
 # types.yaml
@@ -798,14 +893,20 @@ Copied, `annotated` merges its `uncounted-keys(note)` with the inherited
 `max-keys(1)` into one count. A reference cannot: the stored body keeps
 counting `note`, and a sibling constraint cannot loosen a bound inside the
 definition. So `annotated` is copied and `ordinary` stays a reference. Had the
-body already declared `uncounted-keys(note)`, the same use would keep its
-reference.
+body already declared `uncounted-keys(note)`, the same use is still copied:
+the repeated exclusion merges into the body's one exclusion, so the value
+above stays valid. A tighter `max-keys` written beside the repeated exclusion
+merges the same way and reports a single count.
+
+A recursive type cannot be copied, so a size constraint at a use of one always
+sits beside its reference (see [the use-site rules](#recursive-named-types)
+above).
 
 ```mermaid
 flowchart TD
     T["named type"] --> C{"member of a<br/>reference cycle?"}
     C -- yes --> R["stored: recursive rules"]
-    C -- no --> S{"structured value, eligible,<br/>and two or more authored uses?"}
+    C -- no --> S{"structured value, eligible,<br/>and reached from a value?"}
     S -- no --> I["copied into every use"]
     S -- yes --> D["selected for storage"]
     D --> U{"for each use: does a reference<br/>plus this use's additions<br/>behave exactly like a copy?"}
@@ -824,7 +925,16 @@ flowchart TD
   they follow a recursive one (see
   [Where recursive types reach](#where-recursive-types-reach)), so problem
   codes, document paths, and line and column positions are those of the copy.
-  Only internal JSON Schema keyword paths can move into `$defs`.
+  Only internal JSON Schema keyword paths, such as a problem's `schema_path`
+  or an applied default's `pointer`, can move into `$defs`.
+- A default declared in a shared body applies separately at each document
+  path that uses it, so two properties using one invalid default each get
+  their own repair.
+- DMLS hover over a Markdown document's frontmatter shows a type written at
+  one place as it shows an inline type (`Type: object`), and a type written
+  at two or more places by its name and body, so a type's display does not
+  change because it is stored. Completion and diagnostics read the stored
+  schema.
 - Merged layers keep their own `$defs`: an equal body under the same key is
   kept once, and a different body is renamed with the references that layer
   wrote. Two layers that each store the same imported type therefore end up
@@ -930,10 +1040,10 @@ What else a block may hold depends on where it sits:
 
 | Block on | Accepted keys | Anything else |
 |---|---|---|
-| an object-typed property | `min-keys`, `max-keys`, `uncounted-keys`, `required`, `not-empty`, `generated`, `closed` (a no-op: the object is already closed) | schema error ("`$constraints` key `…` is not valid on an inline object") |
+| an object-typed property | `min-keys`, `max-keys`, `uncounted-keys`, `required`, `not-empty`, `generated`, `isolated`, `closed` (a no-op: the object is already closed) | schema error ("`$constraints` key `…` is not valid on an inline object") |
 | the root schema, or one arm of a root union | `min-keys`, `max-keys`, `uncounted-keys`, [`closed`](#closed-roots-closed) | schema error ("… is not valid on the root object") |
 
-On a property's object, `required: true`, `not-empty: true`, and `generated: true` mean exactly the same as the postfix spelling: they apply to the property, so this `author` is required:
+On a property's object, `required: true`, `not-empty: true`, `generated: true`, and `isolated: true` mean exactly the same as the postfix spelling: they apply to the property, so this `author` is required:
 
 ```yaml
 $schema:
@@ -1066,6 +1176,104 @@ hint `` did you mean `prompt`? ``.
   advice; `[]` means advice with no exclusions.
 - **Own declaration only.** Composition does not carry the opt-in from an
   operand.
+
+### Restrict Spelling Advice by Selection (`$key-advice-scope`)
+
+Use `$key-advice-scope` when a host allows different keys on the same object
+according to which selector an author writes. It constrains spelling advice
+for both open and closed objects. The object's property declarations still
+determine validation, and open objects still opt into advice separately.
+
+```yaml
+$schema:
+    job:
+        prompt: string
+        shell: string
+        sequence: unknown
+        with: object
+        loop: object
+        "<string>": unknown
+        $advise-unknown-keys: []
+        $key-advice-scope:
+            cases:
+                prompt: [with]
+                shell: []
+                sequence: []
+            inline-lists:
+                sequence: [loop]
+            list-defaults:
+                sequence: template
+```
+
+- `cases` names the exclusive selector keys and the options each permits.
+  With no selector written, `promt` can suggest `prompt`. With `shell`
+  already written, neither `promt` nor `wth` gets a rename suggestion.
+- `inline-lists` adds options when that selector holds an authored array.
+  `looop` suggests `loop` beside an inline `sequence` list. A sequence
+  reference gets a hint about putting `loop` beside the owning inline list.
+- `list-defaults` maps a containing list key to the key holding its item
+  defaults on the same object. With `sequence: template`, a
+  `template: { prompt: ./ask.md }` beside an inline `sequence` list lets a
+  step with `wth` get advice to use `with`. A shell template prevents
+  `promt` from suggesting a second executable. A row can replace a
+  selector or option supplied by its template. Each authored key in the
+  row still occupies its destination.
+- Candidates still come from the effective declaration and use the ordinary
+  spelling rank. A candidate already written or unavailable at that site
+  does not lead to a suggestion for a less similar key. A closed object's
+  unknown-key error can advise removing the unknown key.
+- A valid scope has a nonempty `cases` mapping. Each selector maps to a list
+  of nonempty option names, with `[]` allowing no companion options.
+  `inline-lists` can be omitted or empty, and can name only selectors in
+  `cases`. A selector cannot also be an option. `list-defaults` can be
+  omitted or empty. Its list and defaults keys must be nonempty strings
+  and distinct within each entry. Null and invalid field shapes produce
+  a located schema error.
+- Object composition carries the scope of the last operand declaring one.
+  The receiving object can supply its own scope. Layering keeps the higher
+  layer's scope when both declare one. JSON Schema export stores it as
+  `x-darkmatter-key-advice-scope`.
+
+### Describing a Block Object (`$description`)
+
+A property written as a string ends with `-> description`. A property written
+as a YAML mapping has no such place, so give the mapping a `$description` key
+instead. Its text describes the object, exactly as `-> description` would on
+the one-line form:
+
+```yaml
+$schema:
+    # the same description as `job: "{ employer: string } -> Where the person works"`
+    job:
+        $description: Where the person works
+        employer: string
+kind: schema
+types:
+    # a named type describes itself the same way
+    place:
+        $description: |-
+            Where in a file something happened. The line and column count
+            from 1.
+        file: string(required)
+        line: number
+```
+
+- **It is not a property.** A value never carries `$description`: in a closed
+  object, a `$description` key in the data is an unknown key like any other.
+- **The text must be nonempty.** Any other value (a number, a list, an empty
+  string) is a schema error at the key: `` `$description` must be nonempty
+  text describing the object ``. A block scalar (`|-`) keeps long prose
+  readable, and the text may hold any characters, commas included.
+- **Where it lands.** On a property's mapping, it is that property's
+  description: hover, problem messages, and JSON Schema `description` show it.
+  On a named type, it is the type's description, and a use site's own
+  `-> description` replaces it, under the
+  [merge rules](#merging-use-site-constraints).
+- **At the root of a `$schema`,** it is accepted and ignored: a document
+  describes itself with its own `description:` field.
+- **In a `types` table itself** (not inside an entry), `$description` is an
+  ordinary type name, as `$extends` is.
+- **Export** writes it back as the mapping's first key.
 
 ### Content-Format Types (`yaml` / `json`)
 

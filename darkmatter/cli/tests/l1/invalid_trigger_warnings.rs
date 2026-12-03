@@ -107,6 +107,58 @@ fn assert_incident_row(row: &Value, trigger: &Path) {
     );
 }
 
+#[derive(Clone, Copy)]
+enum ComposeOutput {
+    Text,
+    Json,
+}
+
+impl ComposeOutput {
+    fn args<'a>(self, document: &'a str, options: &[&'a str]) -> Vec<&'a str> {
+        let mut args = vec!["compose"];
+        args.extend_from_slice(options);
+        if matches!(self, Self::Json) {
+            args.extend(["--output", "json"]);
+        }
+        args.push(document);
+        args
+    }
+}
+
+macro_rules! compose_output_cases {
+    ($test:ident; $($case:ident: ($($arg:expr),*)),+ $(,)?) => {
+        mod $test {
+            use super::*;
+
+            $(
+                mod $case {
+                    use super::*;
+
+                    #[test]
+                    fn text() {
+                        super::super::$test($($arg,)* ComposeOutput::Text);
+                    }
+
+                    #[test]
+                    fn json() {
+                        super::super::$test($($arg,)* ComposeOutput::Json);
+                    }
+                }
+            )+
+        }
+    };
+}
+
+macro_rules! compose_lifecycle_cases {
+    ($test:ident) => {
+        compose_output_cases! {
+            $test;
+            direct: (LIFECYCLES[0]),
+            lifecycle: (LIFECYCLES[1]),
+        }
+    };
+}
+
 // ── md compose ──────────────────────────────────────────────────────────────
 
 /// The incident end to end: a `$schema`-less prompt beside the invalid
@@ -330,28 +382,34 @@ fn compose_lifecycle_skipped_by_initialize_keeps_the_bootstrap_warning() {
 /// A lifecycle that composes finds the trigger in its call check, its
 /// bootstrap, and its composition, and reports it once, on success and on
 /// an authored-schema failure, in both output modes.
-#[test]
-fn compose_lifecycle_past_initialize_warns_once() {
+fn compose_lifecycle_past_initialize_warns_once(frontmatter: &str, succeeds: bool, mode: ComposeOutput) {
     let process = CliProcessFixture::new();
     incident_repository(&process);
-    for (frontmatter, succeeds) in [("", true), ("$schema: ./missing.yaml\n", false)] {
-        let document = write(
-            process.cwd(),
-            "docs/prompt.md",
-            &format!("---\n{frontmatter}initialize:\n  - info: start\n---\nPrompt body\n"),
-        );
+    let document = write(
+        process.cwd(),
+        "docs/prompt.md",
+        &format!("---\n{frontmatter}initialize:\n  - info: start\n---\nPrompt body\n"),
+    );
 
-        let output = run(&process, &["compose", document.to_str().unwrap()]);
-        assert_eq!(output.status.success(), succeeds, "{output:?}");
-        assert_eq!(stdout_of(&output).contains("Prompt body"), succeeds, "{output:?}");
-        assert_incident_warning(&stderr_of(&output));
-
-        let output = run(&process, &["compose", "--output", "json", document.to_str().unwrap()]);
-        assert_eq!(output.status.success(), succeeds, "{output:?}");
-        let (report, rows) = report_trigger_rows(&output);
-        assert_eq!(rows, 1, "{report:#}");
-        assert_eq!(report["outcome"], if succeeds { "success" } else { "failure" }, "{report:#}");
+    let output = run(&process, &mode.args(document.to_str().unwrap(), &[]));
+    match mode {
+        ComposeOutput::Text => {
+            assert_eq!(output.status.success(), succeeds, "{output:?}");
+            assert_eq!(stdout_of(&output).contains("Prompt body"), succeeds, "{output:?}");
+            assert_incident_warning(&stderr_of(&output));
+        }
+        ComposeOutput::Json => {
+            assert_eq!(output.status.success(), succeeds, "{output:?}");
+            let (report, rows) = report_trigger_rows(&output);
+            assert_eq!(rows, 1, "{report:#}");
+            assert_eq!(report["outcome"], if succeeds { "success" } else { "failure" }, "{report:#}");
+        }
     }
+}
+compose_output_cases! {
+    compose_lifecycle_past_initialize_warns_once;
+    valid: ("", true),
+    missing_schema: ("$schema: ./missing.yaml\n", false),
 }
 
 /// A lifecycle call the passive check rejects stops the run before any
@@ -404,29 +462,31 @@ fn compose_lifecycle_blocked_call_warning_keeps_the_warning() {
 
 /// Unresolved references refuse the document before it composes, with or
 /// without a lifecycle; the refusal (exit 1) still carries the warning.
-#[test]
-fn compose_reference_refusal_keeps_the_warning() {
+fn compose_reference_refusal_keeps_the_warning(lifecycle: &str, mode: ComposeOutput) {
     let process = CliProcessFixture::new();
     incident_repository(&process);
-    for lifecycle in ["", "initialize:\n  - info: start\n"] {
-        let document = write(
-            process.cwd(),
-            "docs/prompt.md",
-            &format!("---\ntitle: prompt\n{lifecycle}---\nPrompt body\n\n::file ./nope.md\n"),
-        );
+    let document = write(
+        process.cwd(),
+        "docs/prompt.md",
+        &format!("---\ntitle: prompt\n{lifecycle}---\nPrompt body\n\n::file ./nope.md\n"),
+    );
 
-        let output = run(&process, &["compose", document.to_str().unwrap()]);
-        assert_eq!(output.status.code(), Some(1), "{lifecycle:?}: {output:?}");
-        let stderr = stderr_of(&output);
-        assert_incident_warning(&stderr);
-        assert!(stderr.contains(&compact("nope.md")), "{lifecycle:?}: {stderr}");
-
-        let output = run(&process, &["compose", "--output", "json", document.to_str().unwrap()]);
-        assert_eq!(output.status.code(), Some(1), "{lifecycle:?}: {output:?}");
-        let (report, rows) = report_trigger_rows(&output);
-        assert_eq!(rows, 1, "{lifecycle:?}: {report:#}");
+    let output = run(&process, &mode.args(document.to_str().unwrap(), &[]));
+    match mode {
+        ComposeOutput::Text => {
+            assert_eq!(output.status.code(), Some(1), "{lifecycle:?}: {output:?}");
+            let stderr = stderr_of(&output);
+            assert_incident_warning(&stderr);
+            assert!(stderr.contains(&compact("nope.md")), "{lifecycle:?}: {stderr}");
+        }
+        ComposeOutput::Json => {
+            assert_eq!(output.status.code(), Some(1), "{lifecycle:?}: {output:?}");
+            let (report, rows) = report_trigger_rows(&output);
+            assert_eq!(rows, 1, "{lifecycle:?}: {report:#}");
+        }
     }
 }
+compose_lifecycle_cases!(compose_reference_refusal_keeps_the_warning);
 
 /// A repository whose only invalid trigger is in package `alpha`'s own
 /// `schemas/` root, beside `alpha/docs/child.md`: a document outside `alpha`
@@ -441,68 +501,76 @@ fn child_only_trigger_repository(process: &CliProcessFixture) -> PathBuf {
     write(root, "alpha/schemas/memory.yaml", INCIDENT)
 }
 
-/// Reference validation prepares each transcluded child in its own context,
-/// so a refusal (exit 2) carries the trigger only the child's schema roots
-/// hold, once, though the root never composes.
+/// A root control with no transclusion cannot discover the child's trigger.
 #[test]
-fn compose_reference_refusal_keeps_a_child_only_warning() {
+fn the_root_cannot_see_the_child_only_warning() {
     let process = CliProcessFixture::new();
-    let trigger = child_only_trigger_repository(&process);
+    child_only_trigger_repository(&process);
     let control = write(process.cwd(), "docs/control.md", "---\ntitle: control\n---\nControl body\n");
     let output = run(&process, &["compose", control.to_str().unwrap()]);
     assert!(output.status.success(), "{output:?}");
     assert!(!stderr_of(&output).contains(WARNING), "the root's context holds no invalid trigger: {output:?}");
+}
 
-    for lifecycle in ["", "initialize:\n  - info: start\n"] {
-        let document = write(
-            process.cwd(),
-            "docs/prompt.md",
-            &format!("---\ntitle: prompt\n{lifecycle}---\nPrompt body\n\n::file ../alpha/docs/child.md\n\n::file ./nope.md\n"),
-        );
+/// Reference validation reports the child's trigger once even when the
+/// unresolved reference keeps composition from starting.
+fn compose_reference_refusal_keeps_a_child_only_warning(lifecycle: &str, mode: ComposeOutput) {
+    let process = CliProcessFixture::new();
+    let trigger = child_only_trigger_repository(&process);
+    let document = write(
+        process.cwd(),
+        "docs/prompt.md",
+        &format!("---\ntitle: prompt\n{lifecycle}---\nPrompt body\n\n::file ../alpha/docs/child.md\n\n::file ./nope.md\n"),
+    );
 
-        let output = run(&process, &["compose", document.to_str().unwrap()]);
-        assert_eq!(output.status.code(), Some(1), "{lifecycle:?}: {output:?}");
-        let stderr = stderr_of(&output);
-        assert_incident_warning(&stderr);
-        assert!(stderr.contains(&compact("nope.md")), "{lifecycle:?}: {stderr}");
-
-        let output = run(&process, &["compose", "--output", "json", document.to_str().unwrap()]);
-        assert_eq!(output.status.code(), Some(1), "{lifecycle:?}: {output:?}");
-        let (report, rows) = report_trigger_rows(&output);
-        assert_eq!(rows, 1, "{lifecycle:?}: {report:#}");
-        let row = report["diagnostics"].as_array().unwrap().iter().find(|row| row["code"] == CODE).unwrap();
-        assert_eq!(row["severity"], "warning", "{report:#}");
-        let message = row["message"].as_str().unwrap();
-        assert!(message.contains(&trigger.display().to_string()), "names alpha's trigger: {report:#}");
+    let output = run(&process, &mode.args(document.to_str().unwrap(), &[]));
+    match mode {
+        ComposeOutput::Text => {
+            assert_eq!(output.status.code(), Some(1), "{lifecycle:?}: {output:?}");
+            let stderr = stderr_of(&output);
+            assert_incident_warning(&stderr);
+            assert!(stderr.contains(&compact("nope.md")), "{lifecycle:?}: {stderr}");
+        }
+        ComposeOutput::Json => {
+            assert_eq!(output.status.code(), Some(1), "{lifecycle:?}: {output:?}");
+            let (report, rows) = report_trigger_rows(&output);
+            assert_eq!(rows, 1, "{lifecycle:?}: {report:#}");
+            let row = report["diagnostics"].as_array().unwrap().iter().find(|row| row["code"] == CODE).unwrap();
+            assert_eq!(row["severity"], "warning", "{report:#}");
+            let message = row["message"].as_str().unwrap();
+            assert!(message.contains(&trigger.display().to_string()), "names alpha's trigger: {report:#}");
+        }
     }
 }
+compose_lifecycle_cases!(compose_reference_refusal_keeps_a_child_only_warning);
 
 /// Reported (recovered) reference issues let the document compose; the
 /// child-only trigger reference validation found and the composition found
 /// again is reported once.
-#[test]
-fn compose_reference_report_and_composition_share_a_child_only_warning() {
+fn compose_reference_report_and_composition_share_a_child_only_warning(lifecycle: &str, mode: ComposeOutput) {
     let process = CliProcessFixture::new();
     child_only_trigger_repository(&process);
-    for lifecycle in ["", "initialize:\n  - info: start\n"] {
-        let document = write(
-            process.cwd(),
-            "docs/prompt.md",
-            &format!("---\ntitle: prompt\n{lifecycle}---\nPrompt body [gone](./nope.md)\n\n::file ../alpha/docs/child.md\n"),
-        );
-        let args = ["compose", "--allow", "missing-hyperlinks"];
+    let document = write(
+        process.cwd(),
+        "docs/prompt.md",
+        &format!("---\ntitle: prompt\n{lifecycle}---\nPrompt body [gone](./nope.md)\n\n::file ../alpha/docs/child.md\n"),
+    );
 
-        let output = run(&process, &[&args[..], &[document.to_str().unwrap()]].concat());
-        assert!(output.status.success(), "{lifecycle:?}: {output:?}");
-        assert!(stdout_of(&output).contains("Child body"), "{lifecycle:?}: {output:?}");
-        assert_incident_warning(&stderr_of(&output));
-
-        let output = run(&process, &[&args[..], &["--output", "json", document.to_str().unwrap()]].concat());
-        assert!(output.status.success(), "{lifecycle:?}: {output:?}");
-        let (report, rows) = report_trigger_rows(&output);
-        assert_eq!(rows, 1, "{lifecycle:?}: {report:#}");
+    let output = run(&process, &mode.args(document.to_str().unwrap(), &["--allow", "missing-hyperlinks"]));
+    match mode {
+        ComposeOutput::Text => {
+            assert!(output.status.success(), "{lifecycle:?}: {output:?}");
+            assert!(stdout_of(&output).contains("Child body"), "{lifecycle:?}: {output:?}");
+            assert_incident_warning(&stderr_of(&output));
+        }
+        ComposeOutput::Json => {
+            assert!(output.status.success(), "{lifecycle:?}: {output:?}");
+            let (report, rows) = report_trigger_rows(&output);
+            assert_eq!(rows, 1, "{lifecycle:?}: {report:#}");
+        }
     }
 }
+compose_lifecycle_cases!(compose_reference_report_and_composition_share_a_child_only_warning);
 
 /// An `error` in `initialize` ends the run before composition (`failed` and
 /// `finalize` run, exit 1); the trigger the bootstrap found is delivered once
@@ -537,33 +605,36 @@ fn compose_lifecycle_failing_in_initialize_keeps_the_bootstrap_warning() {
 /// its placeholder reads a missing value or because the preflight refuses it
 /// (no approval is possible on a non-interactive run), never runs; the
 /// bootstrap's trigger is delivered once with that failure.
-#[test]
-fn compose_lifecycle_shell_failing_in_preparation_keeps_the_bootstrap_warning() {
+fn compose_lifecycle_shell_failing_in_preparation_keeps_the_bootstrap_warning(command: &str, failure: &str, mode: ComposeOutput) {
     let process = CliProcessFixture::new();
     incident_repository(&process);
-    for (command, failure) in [
-        ("echo {{ nope }}", "reads `nope`, which is missing"),
-        ("echo lifecycle-shell-ran", "Approval required"),
-    ] {
-        let document = write(
-            process.cwd(),
-            "docs/prompt.md",
-            &format!("---\ncomposed:\n  - shell: \"{command}\"\n---\nPrompt body\n"),
-        );
+    let document = write(
+        process.cwd(),
+        "docs/prompt.md",
+        &format!("---\ncomposed:\n  - shell: \"{command}\"\n---\nPrompt body\n"),
+    );
 
-        let output = run(&process, &["compose", document.to_str().unwrap()]);
-        assert_eq!(output.status.code(), Some(1), "{command}: {output:?}");
-        assert!(!stdout_of(&output).contains("lifecycle-shell-ran"), "{command}: {output:?}");
-        let stderr = stderr_of(&output);
-        assert_incident_warning(&stderr);
-        assert!(stderr.contains(&compact(failure)), "{command}: {stderr}");
-
-        let output = run(&process, &["compose", "--output", "json", document.to_str().unwrap()]);
-        assert_eq!(output.status.code(), Some(1), "{command}: {output:?}");
-        let (report, rows) = report_trigger_rows(&output);
-        assert_eq!(rows, 1, "{command}: {report:#}");
-        assert_eq!(report["outcome"], "failure", "{command}: {report:#}");
+    let output = run(&process, &mode.args(document.to_str().unwrap(), &[]));
+    match mode {
+        ComposeOutput::Text => {
+            assert_eq!(output.status.code(), Some(1), "{command}: {output:?}");
+            assert!(!stdout_of(&output).contains("lifecycle-shell-ran"), "{command}: {output:?}");
+            let stderr = stderr_of(&output);
+            assert_incident_warning(&stderr);
+            assert!(stderr.contains(&compact(failure)), "{command}: {stderr}");
+        }
+        ComposeOutput::Json => {
+            assert_eq!(output.status.code(), Some(1), "{command}: {output:?}");
+            let (report, rows) = report_trigger_rows(&output);
+            assert_eq!(rows, 1, "{command}: {report:#}");
+            assert_eq!(report["outcome"], "failure", "{command}: {report:#}");
+        }
     }
+}
+compose_output_cases! {
+    compose_lifecycle_shell_failing_in_preparation_keeps_the_bootstrap_warning;
+    missing_value: ("echo {{ nope }}", "reads `nope`, which is missing"),
+    approval_required: ("echo lifecycle-shell-ran", "Approval required"),
 }
 
 /// A composed document that cannot be delivered fails after composition,
@@ -874,33 +945,40 @@ fn clean_json_schema_failure_carries_the_warning_in_the_envelope() {
 
 // ── shell approval and preparation ─────────────────────────────────────────
 
-/// Runs `document` ordinarily and as `--output json`, asserting the
-/// exit status, one trigger warning in each mode, and `fragment` on stderr.
-fn assert_compose_warns_once(process: &CliProcessFixture, document: &Path, code: i32, fragment: &str, case: &str) {
-    let output = run(process, &["compose", document.to_str().unwrap()]);
-    assert_eq!(output.status.code(), Some(code), "{case}: {output:?}");
-    let stderr = stderr_of(&output);
-    assert_incident_warning(&stderr);
-    assert!(stderr.contains(&compact(fragment)), "{case}: {stderr}");
-
-    let output = run(process, &["compose", "--output", "json", document.to_str().unwrap()]);
-    assert_eq!(output.status.code(), Some(code), "{case}: {output:?}");
-    let (report, rows) = report_trigger_rows(&output);
-    assert_eq!(rows, 1, "{case}: {report:#}");
-    assert_eq!(report["outcome"], if code == 0 { "success" } else { "failure" }, "{case}: {report:#}");
+/// Composes once and checks the warning in the requested output format.
+fn assert_compose_warns_once(
+    process: &CliProcessFixture, document: &Path, code: i32, fragment: &str, mode: ComposeOutput,
+) -> Output {
+    let output = run(process, &mode.args(document.to_str().unwrap(), &[]));
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
+    match mode {
+        ComposeOutput::Text => {
+            let stderr = stderr_of(&output);
+            assert_incident_warning(&stderr);
+            assert!(stderr.contains(&compact(fragment)), "{stderr}");
+        }
+        ComposeOutput::Json => {
+            let (report, rows) = report_trigger_rows(&output);
+            assert_eq!(rows, 1, "{report:#}");
+            assert_eq!(report["outcome"], if code == 0 { "success" } else { "failure" }, "{report:#}");
+        }
+    }
+    output
 }
 
-/// A shell no policy approves stops a non-interactive run in preparation;
-/// the trigger the preparation walk skipped is delivered with the refusal.
-#[test]
-fn compose_approval_failure_keeps_the_root_warning() {
+/// A shell no policy approves stops a non-interactive run in preparation.
+/// The trigger the preparation walk skipped is delivered with the refusal.
+fn compose_approval_failure_keeps_the_root_warning(mode: ComposeOutput) {
     let process = CliProcessFixture::new();
     incident_repository(&process);
     let document = write(process.cwd(), "docs/prompt.md", "---\ntitle: prompt\n---\nPrompt body\n\n::shell echo review-probe\n");
 
-    assert_compose_warns_once(&process, &document, 1, "Approval required", "root");
-    assert!(!stdout_of(&run(&process, &["compose", document.to_str().unwrap()])).contains("review-probe"));
+    let output = assert_compose_warns_once(&process, &document, 1, "Approval required", mode);
+    if matches!(mode, ComposeOutput::Text) {
+        assert!(!stdout_of(&output).contains("review-probe"));
+    }
 }
+compose_output_cases!(compose_approval_failure_keeps_the_root_warning; root: ());
 
 /// Writes `docs/prompt.md` with `lifecycle` frontmatter lines and `body`.
 fn prompt_with(process: &CliProcessFixture, lifecycle: &str, body: &str) -> PathBuf {
@@ -913,39 +991,33 @@ const CHILD_AND_SHELL: &str = "::file ../alpha/docs/child.md\n\n::shell echo rev
 /// A trigger only a child composition skips holds is found by the
 /// preparation walk alone; ordinary and lifecycle runs deliver it once. The
 /// root's bootstrap finds no trigger, so it cannot stand in for the walk.
-#[test]
-fn compose_skipping_a_child_keeps_its_child_only_warning() {
+fn compose_skipping_a_child_keeps_its_child_only_warning(lifecycle: &str, mode: ComposeOutput) {
     let process = CliProcessFixture::new();
     child_only_trigger_repository(&process);
-    for lifecycle in LIFECYCLES {
-        let document = prompt_with(&process, lifecycle, "::file ../alpha/docs/child.md when=false\n");
-        assert_compose_warns_once(&process, &document, 0, "", &format!("{lifecycle:?} skipped child"));
-    }
+    let document = prompt_with(&process, lifecycle, "::file ../alpha/docs/child.md when=false");
+    assert_compose_warns_once(&process, &document, 0, "", mode);
 }
+compose_lifecycle_cases!(compose_skipping_a_child_keeps_its_child_only_warning);
 
 /// Preparation that refuses an unapproved shell delivers the child-only
 /// trigger its walk found, in ordinary and lifecycle runs.
-#[test]
-fn compose_approval_failure_keeps_a_child_only_warning() {
+fn compose_approval_failure_keeps_a_child_only_warning(lifecycle: &str, mode: ComposeOutput) {
     let process = CliProcessFixture::new();
     child_only_trigger_repository(&process);
-    for lifecycle in LIFECYCLES {
-        let document = prompt_with(&process, lifecycle, CHILD_AND_SHELL);
-        assert_compose_warns_once(&process, &document, 1, "Approval required", &format!("{lifecycle:?} unapproved"));
-    }
+    let document = prompt_with(&process, lifecycle, CHILD_AND_SHELL);
+    assert_compose_warns_once(&process, &document, 1, "Approval required", mode);
 }
+compose_lifecycle_cases!(compose_approval_failure_keeps_a_child_only_warning);
 
 /// An exclusion asking about the shell keeps the walk's child-only trigger.
-#[test]
-fn compose_exclusion_keeps_a_child_only_warning() {
+fn compose_exclusion_keeps_a_child_only_warning(lifecycle: &str, mode: ComposeOutput) {
     let process = CliProcessFixture::new();
     child_only_trigger_repository(&process);
     process.shell_permissions(&["prefix echo", "!exact echo review-probe"]);
-    for lifecycle in LIFECYCLES {
-        let document = prompt_with(&process, lifecycle, CHILD_AND_SHELL);
-        assert_compose_warns_once(&process, &document, 1, "excluded by", &format!("{lifecycle:?} excluded"));
-    }
+    let document = prompt_with(&process, lifecycle, CHILD_AND_SHELL);
+    assert_compose_warns_once(&process, &document, 1, "excluded by", mode);
 }
+compose_lifecycle_cases!(compose_exclusion_keeps_a_child_only_warning);
 
 /// The prompt whose earlier child holds the only trigger and whose later
 /// sibling names a schema that does not exist.
@@ -958,7 +1030,7 @@ fn sibling_failure_prompt(process: &CliProcessFixture, lifecycle: &str) -> PathB
 /// A later sibling's failure keeps the trigger an earlier sibling's walk
 /// found, through inspection and ordinary composition.
 #[test]
-fn a_later_siblings_failure_keeps_an_earlier_child_only_warning() {
+fn inspecting_a_later_siblings_failure_keeps_an_earlier_child_only_warning() {
     let process = CliProcessFixture::new();
     let document = sibling_failure_prompt(&process, "");
 
@@ -967,18 +1039,15 @@ fn a_later_siblings_failure_keeps_an_earlier_child_only_warning() {
     let stderr = stderr_of(&output);
     assert_incident_warning(&stderr);
     assert!(stderr.contains(&compact("missing.yaml")), "{stderr}");
-
-    assert_compose_warns_once(&process, &document, 1, "missing.yaml", "ordinary sibling failure");
 }
 
-/// The same sibling failure through a lifecycle run.
-#[test]
-fn a_later_siblings_failure_keeps_an_earlier_child_only_warning_in_a_lifecycle() {
+fn a_later_siblings_failure_keeps_an_earlier_child_only_warning(lifecycle: &str, mode: ComposeOutput) {
     let process = CliProcessFixture::new();
-    let document = sibling_failure_prompt(&process, LIFECYCLES[1]);
+    let document = sibling_failure_prompt(&process, lifecycle);
 
-    assert_compose_warns_once(&process, &document, 1, "missing.yaml", "lifecycle sibling failure");
+    assert_compose_warns_once(&process, &document, 1, "missing.yaml", mode);
 }
+compose_lifecycle_cases!(a_later_siblings_failure_keeps_an_earlier_child_only_warning);
 
 // ── explicit denial before effects ─────────────────────────────────────────
 
@@ -995,75 +1064,61 @@ fn approved_effect_prompt(process: &CliProcessFixture, lifecycle: &str, marker: 
     (document, process.cwd().join("docs").join(marker))
 }
 
-/// A denied warning stops the run as a policy stop before the approved
-/// shell runs, in ordinary and `--output json` runs: the warning keeps
-/// its severity and names the trigger, never a schema-load error.
-fn assert_denied_before_the_shell(process: &CliProcessFixture, trigger: &Path, lifecycle: &str, child: &str, deny: &str) {
-    let case = format!("{lifecycle:?} {child:?} --deny {deny}");
-    let (document, marker) = approved_effect_prompt(process, lifecycle, "ran-marker", child);
-    let document = document.to_str().unwrap();
-
-    let output = run_with_git(process, &["compose", "--deny", deny, document]);
-    assert_eq!(output.status.code(), Some(1), "{case}: {output:?}");
-    let stderr = stderr_of(&output);
-    assert!(stderr.contains(&compact("memory.yaml")) && stderr.contains(&compact("found unknown keys")), "{case}: {stderr}");
-    assert!(stderr.contains(&compact("blocking")), "{case}: the policy stop: {stderr}");
-    assert_eq!(stderr.matches(WARNING).count(), 1, "{case}: shown once: {stderr}");
-    assert!(!stderr.contains(&compact("schema load failed")), "{case}: {stderr}");
-    assert!(!marker.exists(), "{case}: the approved shell ran before the stop");
-
-    let output = run_with_git(process, &["compose", "--output", "json", "--deny", deny, document]);
-    assert_eq!(output.status.code(), Some(1), "{case}: {output:?}");
-    let (report, rows) = report_trigger_rows(&output);
-    assert_eq!(rows, 1, "{case}: {report:#}");
-    assert_eq!(report["outcome"], "failure", "{case}: {report:#}");
-    assert!(report["document"].is_null(), "{case}: {report:#}");
-    let row = report["diagnostics"].as_array().unwrap().iter().find(|row| row["code"] == CODE).unwrap();
-    assert_eq!(row["severity"], "warning", "{case}: {report:#}");
-    let message = row["message"].as_str().unwrap();
-    assert!(message.contains(&trigger.display().to_string()) && message.contains("found unknown keys"), "{case}: {report:#}");
-    assert!(!marker.exists(), "{case}: the approved shell ran before the stop");
+/// The policy stop keeps the trigger warning and precedes the approved shell.
+fn compose_deny_of_a_childs_warning_stops_before_an_approved_shell(
+    lifecycle: &str, child: &str, deny: &str, mode: ComposeOutput,
+) {
+    let process = CliProcessFixture::new();
+    let trigger = child_only_trigger_repository(&process);
+    let (document, marker) = approved_effect_prompt(&process, lifecycle, "ran-marker", child);
+    let output = run_with_git(&process, &mode.args(document.to_str().unwrap(), &["--deny", deny]));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    match mode {
+        ComposeOutput::Text => {
+            let stderr = stderr_of(&output);
+            assert!(stderr.contains(&compact("memory.yaml")) && stderr.contains(&compact("found unknown keys")), "{stderr}");
+            assert!(stderr.contains(&compact("blocking")), "the policy stop: {stderr}");
+            assert_eq!(stderr.matches(WARNING).count(), 1, "shown once: {stderr}");
+            assert!(!stderr.contains(&compact("schema load failed")), "{stderr}");
+        }
+        ComposeOutput::Json => {
+            let (report, rows) = report_trigger_rows(&output);
+            assert_eq!(rows, 1, "{report:#}");
+            assert_eq!(report["outcome"], "failure", "{report:#}");
+            assert!(report["document"].is_null(), "{report:#}");
+            let row = report["diagnostics"].as_array().unwrap().iter().find(|row| row["code"] == CODE).unwrap();
+            assert_eq!(row["severity"], "warning", "{report:#}");
+            let message = row["message"].as_str().unwrap();
+            assert!(message.contains(&trigger.display().to_string()) && message.contains("found unknown keys"), "{report:#}");
+        }
+    }
+    assert!(!marker.exists(), "the approved shell ran before the stop");
 }
 
 const SKIPPED_ALPHA_CHILD: &str = "::file ../alpha/docs/child.md when=false";
+const ACTIVE_ALPHA_CHILD: &str = "::file ../alpha/docs/child.md";
 
-/// Only the shell-approval walk finds a trigger a skipped child holds; a
-/// denial of the code or of everything stops before the approved shell,
-/// while the default policy runs it and warns.
+compose_output_cases! {
+    compose_deny_of_a_childs_warning_stops_before_an_approved_shell;
+    skipped_direct_code: (LIFECYCLES[0], SKIPPED_ALPHA_CHILD, CODE),
+    skipped_direct_all: (LIFECYCLES[0], SKIPPED_ALPHA_CHILD, "all"),
+    skipped_lifecycle_code: (LIFECYCLES[1], SKIPPED_ALPHA_CHILD, CODE),
+    skipped_lifecycle_all: (LIFECYCLES[1], SKIPPED_ALPHA_CHILD, "all"),
+    active_direct_code: (LIFECYCLES[0], ACTIVE_ALPHA_CHILD, CODE),
+    active_lifecycle_code: (LIFECYCLES[1], ACTIVE_ALPHA_CHILD, CODE),
+}
+
+/// The default policy warns about the skipped child and runs the approved
+/// shell.
 #[test]
-fn compose_deny_of_a_skipped_childs_warning_stops_before_an_approved_shell() {
+fn compose_without_deny_runs_the_approved_shell_and_warns() {
     let process = CliProcessFixture::new();
-    let trigger = child_only_trigger_repository(&process);
-    for deny in [CODE, "all"] {
-        assert_denied_before_the_shell(&process, &trigger, LIFECYCLES[0], SKIPPED_ALPHA_CHILD, deny);
-    }
-
+    child_only_trigger_repository(&process);
     let (document, marker) = approved_effect_prompt(&process, LIFECYCLES[0], "allowed-marker", SKIPPED_ALPHA_CHILD);
     let output = run_with_git(&process, &["compose", document.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_incident_warning(&stderr_of(&output));
     assert!(marker.exists(), "the default policy runs the approved shell");
-}
-
-/// The same denial in a lifecycle run whose `initialize` continues.
-#[test]
-fn compose_lifecycle_deny_of_a_skipped_childs_warning_stops_before_an_approved_shell() {
-    let process = CliProcessFixture::new();
-    let trigger = child_only_trigger_repository(&process);
-    for deny in [CODE, "all"] {
-        assert_denied_before_the_shell(&process, &trigger, LIFECYCLES[1], SKIPPED_ALPHA_CHILD, deny);
-    }
-}
-
-/// An active child's trigger denied stops before the root's approved shell,
-/// in ordinary and lifecycle runs.
-#[test]
-fn compose_deny_of_an_active_childs_warning_stops_before_an_approved_shell() {
-    let process = CliProcessFixture::new();
-    let trigger = child_only_trigger_repository(&process);
-    for lifecycle in LIFECYCLES {
-        assert_denied_before_the_shell(&process, &trigger, lifecycle, "::file ../alpha/docs/child.md", CODE);
-    }
 }
 
 /// `--shell` inspection runs nothing, so a denial does not change it: it

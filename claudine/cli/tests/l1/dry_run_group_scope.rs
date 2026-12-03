@@ -62,25 +62,25 @@ fn placed_with(placement: Placement, reader: &str, with: &str, topic: &str) -> V
     };
     let mut files = match placement {
         Placement::Inline => vec![(
-            "seq.md",
-            format!("---\nagent: goose\nsequence:\n  - name: g\n    group:\n      name: g\n      variables: {variables}\n      tasks:\n{}---\n", leg("        ")),
+            "seq.yaml",
+            format!("kind: sequence\nagent: goose\nsequence:\n  - name: g\n    group:\n      name: g\n      variables: {variables}\n      tasks:\n{}", leg("        ")),
         )],
         Placement::GroupFile => vec![
-            ("seq.md", "---\nagent: goose\nsequence:\n  - name: g\n    group: g.yaml\n---\n".to_string()),
+            ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: g\n    group: g.yaml\n".to_string()),
             ("g.yaml", format!("kind: group\nname: g\nvariables: {variables}\ntasks:\n{}", leg("  "))),
         ],
         Placement::Catalog => vec![
-            ("seq.md", "---\nagent: goose\nsequence:\n  - name: g\n    group: g@catalog.yaml\n---\n".to_string()),
+            ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: g\n    group: g@catalog.yaml\n".to_string()),
             ("catalog.yaml", format!("kind: group-catalog\ngroups:\n  - name: g\n    variables: {variables}\n    tasks:\n{}", leg("      "))),
         ],
         Placement::Nested => vec![(
-            "seq.md",
+            "seq.yaml",
             format!(
-                "---\nagent: goose\nsequence:\n  - name: g\n    group:\n      name: g\n      variables: {variables}\n      tasks:\n        - name: inner\n          sequence:\n{}---\n",
+                "kind: sequence\nagent: goose\nsequence:\n  - name: g\n    group:\n      name: g\n      variables: {variables}\n      tasks:\n        - name: inner\n          sequence:\n{}",
                 leg("            ")
             ),
         )],
-        Placement::Outside => vec![("seq.md", format!("---\nagent: goose\nsequence:\n{}---\n", leg("  ")))],
+        Placement::Outside => vec![("seq.yaml", format!("kind: sequence\nagent: goose\nsequence:\n{}", leg("  ")))],
     };
     files.push(("reader.md", reader.to_string()));
     files
@@ -122,7 +122,7 @@ fn launches(fixture: &CliProcessFixture) -> usize {
     fs::read_to_string(marker(fixture)).map_or(0, |log| log.lines().count())
 }
 
-const COMMAND: [&str; 2] = ["sequence", "seq.md"];
+const COMMAND: [&str; 2] = ["sequence", "seq.yaml"];
 
 fn dry_run(fixture: &CliProcessFixture) -> (Option<i32>, Value) {
     let output = fixture

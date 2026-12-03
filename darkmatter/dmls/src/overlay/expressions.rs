@@ -20,11 +20,11 @@ use darkmatter::markdown::compose::expression::{
     identifier_prefix_start, is_whole_value_span, lint_expression,
     parse_spanned, reserved_root_descriptors, static_variable_reads, validate_expression,
 };
-use darkmatter::markdown::schemas::catalog::GlobalCatalog;
+use darkmatter::markdown::schemas::catalog::{CURRENT_ROOT, CurrentMemberOrigin, GlobalCatalog};
 use simplified_schema::expression::scan::expression_region_at;
 use simplified_schema::simplified::serialize_property_atom;
 use simplified_schema::{PropertyDef, TypeExpr};
-use simplified_schema::{DecodedScalar, decode_scalar};
+use simplified_schema::{DecodedScalar, decode_scalar, decode_scalar_node};
 use darkmatter::markdown::span::SourceSpan;
 use serde::{Deserialize, Serialize};
 
@@ -114,11 +114,23 @@ pub fn interpolation_at(text: &str, body_base: usize, offset: usize) -> Option<I
 /// edited; everything else widens to the whole scalar and offers no edit.
 /// Matching a decoded span to a separately scanned raw span by ordinal is never
 /// used: repeated spans, escapes, and folding make "the nth span" too weak.
+///
+/// A multi-line value with no exact map (a folded or literal block, a plain
+/// or quoted scalar continued across lines) may still carry a *cursor map*:
+/// the shared multi-line decoder's map, kept only when its decoded text is
+/// the parser's value. Editor requests read it through
+/// [`cursor_offset`](Self::cursor_offset) and [`locate`](Self::locate) to
+/// find what is under a cursor; it never makes the scalar exact, so
+/// diagnostics keep the whole-scalar range and no edit encodes into it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScalarProjection {
     /// The authored value node span — the fallback range.
     scalar: SourceSpan,
     mode: ProjectionMode,
+    /// The decoded-to-authored map of a [`ProjectionMode::Whole`] scalar,
+    /// with document offsets; `None` when the decoder disagrees with the
+    /// parser or the value is tagged.
+    cursor_map: Option<DecodedScalar>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,7 +161,8 @@ impl ScalarProjection {
     pub fn for_value(entry: &FmEntry, document: &str) -> Option<(Self, String)> {
         let scalar = entry.scalar.as_ref().filter(|_| entry.kind == FmValueKind::Scalar)?;
         let whole = || {
-            (Self { scalar: entry.value_span.clone(), mode: ProjectionMode::Whole }, scalar.clone())
+            let cursor_map = (!entry.tagged).then(|| multi_line_map(entry, document, scalar)).flatten();
+            (Self { scalar: entry.value_span.clone(), mode: ProjectionMode::Whole, cursor_map }, scalar.clone())
         };
         let Some(raw) = document.get(entry.value_span.clone()) else {
             return Some(whole());
@@ -172,7 +185,7 @@ impl ScalarProjection {
             }
             _ => return Some(whole()),
         };
-        Some((Self { scalar: entry.value_span.clone(), mode: exact }, scalar.clone()))
+        Some((Self { scalar: entry.value_span.clone(), mode: exact, cursor_map: None }, scalar.clone()))
     }
 
     /// Whether ranges and edits in this scalar are exact.
@@ -216,6 +229,32 @@ impl ScalarProjection {
             }
             ProjectionMode::Whole => None,
         }
+    }
+
+    /// The analyzed-text offset for a document cursor inside the scalar: the
+    /// exact map's, else the cursor map's for a cursor on the
+    /// scalar's authored text. `None` when neither describes the cursor.
+    ///
+    /// For locating what a cursor is on only; a range to report or edit goes
+    /// through [`project`](Self::project).
+    pub fn cursor_offset(&self, document_offset: usize) -> Option<usize> {
+        if let Some(offset) = self.analyzed_offset(document_offset) {
+            return Some(offset);
+        }
+        let map = self.cursor_map.as_ref()?;
+        let start = map.raw_offset(0)?;
+        let end = map.raw_offset(map.decoded().len())?;
+        (start..=end).contains(&document_offset).then(|| map.decoded_offset(document_offset))
+    }
+
+    /// The authored range of an analyzed-text range: the exact map's, else
+    /// the cursor map's. `None` when neither describes it.
+    ///
+    /// For reading what is authored there (a cursor match, a hover's or a
+    /// semantic token's range); never for an edit or a diagnostic, which
+    /// keep the exact map's ranges.
+    pub fn locate(&self, range: std::ops::Range<usize>) -> Option<SourceSpan> {
+        self.project(range.clone()).or_else(|| self.cursor_map.as_ref()?.project(range))
     }
 
     /// Encodes analyzed text as an authored fragment of this scalar's style, so
@@ -338,6 +377,30 @@ impl FrontmatterInterpolation<'_> {
         self.inner.start
     }
 
+    /// The authored `{{ … }}` range through [`ScalarProjection::locate`],
+    /// which a multi-line scalar's cursor map also answers: for matching a
+    /// cursor and for a hover's range, never an edit.
+    pub fn located_outer(&self) -> Option<SourceSpan> {
+        self.projection.locate(self.outer.clone())
+    }
+
+    /// The offset into [`text`](Self::text) of a document cursor inside this
+    /// span's located `{{ … }}`; `None` when the cursor is elsewhere, before
+    /// the expression's text, or in a scalar neither map describes.
+    pub fn cursor_offset(&self, document_offset: usize) -> Option<usize> {
+        if !self.located_outer()?.contains(&document_offset) {
+            return None;
+        }
+        let offset = self.projection.cursor_offset(document_offset)?.checked_sub(self.inner.start)?;
+        (offset <= self.text.len()).then_some(offset)
+    }
+
+    /// The authored range of a range of [`text`](Self::text) through
+    /// [`ScalarProjection::locate`]; never an edit.
+    pub fn locate(&self, range: std::ops::Range<usize>) -> Option<SourceSpan> {
+        self.projection.locate(self.inner.start + range.start..self.inner.start + range.end)
+    }
+
     /// The exact authored range of the trimmed inner expression.
     pub fn inner_span(&self) -> Option<SourceSpan> {
         self.projection.project(self.inner.clone())
@@ -424,11 +487,29 @@ pub fn interpolation_text(entry: &FmEntry, document: &str) -> Option<(ScalarProj
             let projection = ScalarProjection {
                 scalar: entry.value_span.clone(),
                 mode: ProjectionMode::Literal { base: entry.value_span.start },
+                cursor_map: None,
             };
             Some((projection, raw.to_string(), body))
         }
         _ => ScalarProjection::for_value(entry, document).map(|(projection, analyzed)| (projection, analyzed, 0)),
     }
+}
+
+/// The shared multi-line decoder's map of `entry`'s value (document
+/// offsets), when its decoded text is `scalar`, the parser's value: folded
+/// and literal blocks, and plain or quoted scalars continued across lines.
+/// `None` on any disagreement, so the map never describes other text.
+fn multi_line_map(entry: &FmEntry, document: &str, scalar: &str) -> Option<DecodedScalar> {
+    let start = entry.value_span.start;
+    let line_start = document.get(..start)?.rfind('\n').map_or(0, |at| at + 1);
+    // The column of the block collection holding the value: its key, or the
+    // `-` of its sequence entry.
+    let parent_indent = match &entry.key_span {
+        Some(key) => key.start.checked_sub(line_start)?,
+        None => document[line_start..start].rfind('-').unwrap_or(0),
+    };
+    let (map, _) = decode_scalar_node(document, start, parent_indent)?;
+    (map.decoded() == scalar).then_some(map)
 }
 
 /// Parses an expression, span-carrying, with the one grammar every surface
@@ -882,12 +963,18 @@ pub fn completion_candidates(partial: &str, frontmatter_keys: &[String]) -> Vec<
 /// reaches it).
 ///
 /// Locals come from the library's scope inventory and are typed by it; this
-/// reads names and declared types, and resolves nothing.
+/// reads names and declared types, and resolves nothing. `site` decides
+/// which labels are offered. `presented` is the same site over the
+/// compatibility projection hover reads, when the document has one: each
+/// local's detail text is its type there, so a named type used at one
+/// authored site reads as written, inline, as hover shows it, and members
+/// that both scopes describe are listed in its order.
 pub fn scoped_completion_candidates(
     partial: &str,
     frontmatter_keys: &[String],
     extra: impl IntoIterator<Item = ExprCompletion>,
     site: &TypeScope<'_>,
+    presented: Option<&TypeScope<'_>>,
 ) -> Vec<ExprCompletion> {
     let locals: Vec<String> = site
         .lexical()
@@ -912,7 +999,7 @@ pub fn scoped_completion_candidates(
         });
     }
     for name in &locals {
-        let detail = local_detail(site, name);
+        let detail = local_detail(site, presented, name);
         for label in [name.clone(), format!("{root}.{name}")] {
             if label.starts_with(partial) {
                 items.push(ExprCompletion {
@@ -925,7 +1012,7 @@ pub fn scoped_completion_candidates(
             }
         }
     }
-    items.extend(local_member_candidates(partial, &locals, site));
+    items.extend(local_member_candidates(partial, &locals, site, presented));
     items.sort_by_key(|item| item.kind != ExprCompletionKind::LocalBinding);
     items
 }
@@ -934,7 +1021,15 @@ pub fn scoped_completion_candidates(
 /// `local.name.`), typed by the library's [`TypeScope`]: a local whose type
 /// is unknown, such as the elements of a computed `load_data` contract,
 /// offers nothing. Only keys the dotted form reaches as one path are offered.
-fn local_member_candidates(partial: &str, locals: &[String], site: &TypeScope<'_>) -> Vec<ExprCompletion> {
+///
+/// `site` decides which keys are offered; their order is the one `presented`
+/// gives them when it types the same path ([`rank_by_presentation`]).
+fn local_member_candidates(
+    partial: &str,
+    locals: &[String],
+    site: &TypeScope<'_>,
+    presented: Option<&TypeScope<'_>>,
+) -> Vec<ExprCompletion> {
     let Some((base, member)) = partial.rsplit_once('.') else {
         return Vec::new();
     };
@@ -944,23 +1039,14 @@ fn local_member_candidates(partial: &str, locals: &[String], site: &TypeScope<'_
     if !locals.iter().any(|name| name == head) {
         return Vec::new();
     }
-    let Some(ty) = site.type_of_expr(&darkmatter::markdown::compose::expression::Expr::Variable(path.to_string())) else {
+    let Some(mut keys) = member_keys(site, path) else {
         return Vec::new();
     };
-    let Shape::Arms { arms, .. } = ty.shape() else {
-        return Vec::new();
-    };
-    let mut keys: Vec<&str> = Vec::new();
-    for arm in arms.iter().filter(|arm| !arm.is_array) {
-        if let TypeExpr::InlineObject(shape) = &arm.ty {
-            for key in shape.properties.keys() {
-                if !keys.contains(&key.as_str()) {
-                    keys.push(key);
-                }
-            }
-        }
+    if let Some(order) = presented.and_then(|presented| member_keys(presented, path)) {
+        rank_by_presentation(&mut keys, &order);
     }
-    keys.into_iter()
+    keys.iter()
+        .map(String::as_str)
         .filter(|key| key.starts_with(member))
         .filter_map(|key| {
             let label = format!("{base}.{key}");
@@ -972,11 +1058,53 @@ fn local_member_candidates(partial: &str, locals: &[String], site: &TypeScope<'_
                 insert_text: label.clone(),
                 label,
                 kind: ExprCompletionKind::LocalBinding,
-                detail: Some(local_detail(site, &format!("{path}.{key}"))),
+                detail: Some(local_detail(site, presented, &format!("{path}.{key}"))),
                 documentation: None,
             })
         })
         .collect()
+}
+
+/// The keys of the object alternatives of `path`'s type at `scope`, first
+/// declaration first, or `None` when `scope` does not type `path` as one or
+/// more alternatives. A stored named type offers the keys its definition
+/// declares, as the same type written inline does, even when its use is
+/// constrained.
+fn member_keys(scope: &TypeScope<'_>, path: &str) -> Option<Vec<String>> {
+    let ty = scope.type_of_expr(&darkmatter::markdown::compose::expression::Expr::Variable(path.to_string()))?;
+    let Shape::Arms { arms, .. } = ty.shape().with_member_references_opened(scope.definitions()) else {
+        return None;
+    };
+    let mut keys: Vec<String> = Vec::new();
+    for arm in arms.iter().filter(|arm| !arm.is_array) {
+        if let TypeExpr::InlineObject(shape) = &arm.ty {
+            for key in shape.properties.keys() {
+                if !keys.contains(key) {
+                    keys.push(key.clone());
+                }
+            }
+        }
+    }
+    Some(keys)
+}
+
+/// Reorders the `keys` that `order` also lists into `order`'s sequence,
+/// within the positions they already hold; a key `order` does not list
+/// keeps its position.
+///
+/// The ordinary scope orders a union's alternatives by a sort key that
+/// spells a stored type by its name, so storing a nested type can reorder
+/// the alternatives and with them the first declaration of each key. The
+/// compatibility scope (`presented`) writes single-use types inline, as the
+/// pre-change editor did, so its order is the one completion keeps. The
+/// ordinary scope still decides which keys exist.
+fn rank_by_presentation(keys: &mut [String], order: &[String]) {
+    let slots: Vec<usize> = (0..keys.len()).filter(|&index| order.contains(&keys[index])).collect();
+    let mut ranked: Vec<String> = slots.iter().map(|&index| keys[index].clone()).collect();
+    ranked.sort_by_key(|key| order.iter().position(|candidate| candidate == key));
+    for (slot, key) in slots.into_iter().zip(ranked) {
+        keys[slot] = key;
+    }
 }
 
 /// The lexical scope at a cursor, including unfinished callback bodies.
@@ -1038,9 +1166,11 @@ fn local_root_name() -> &'static str {
     darkmatter::markdown::compose::expression::LOCAL_ROOT
 }
 
-/// `local: <type>` for the binding `name` at `site`.
-fn local_detail(site: &TypeScope<'_>, name: &str) -> String {
-    let ty = site.type_of_expr(&darkmatter::markdown::compose::expression::Expr::Variable(name.to_string()));
+/// `local: <type>` for the binding `name`, typed at `presented` when that
+/// scope types it, else at `site`.
+fn local_detail(site: &TypeScope<'_>, presented: Option<&TypeScope<'_>>, name: &str) -> String {
+    let read = darkmatter::markdown::compose::expression::Expr::Variable(name.to_string());
+    let ty = presented.and_then(|presented| presented.type_of_expr(&read)).or_else(|| site.type_of_expr(&read));
     match ty {
         Some(ty) => format!("local: {}", type_text(&ty)),
         None => local_root_name().to_string(),
@@ -1095,10 +1225,67 @@ fn member_summary(def: &PropertyDef) -> String {
     }
 }
 
+/// The members of the reserved `current` root under the selected host's
+/// catalogs: the built-in members, then those the host's extension adds.
+/// Darkmatter's own catalog when no host catalog is selected.
+fn current_catalog(catalogs: &[GlobalCatalog]) -> &GlobalCatalog {
+    catalogs.first().unwrap_or_else(|| GlobalCatalog::darkmatter())
+}
+
+/// Completion candidates for `current.<member>` matching `partial`, once
+/// `partial` names `current` and a `.`: every member the selected catalog
+/// admits, built-in first. Reads declarations only.
+pub fn current_member_candidates(partial: &str, catalog: &GlobalCatalog) -> Vec<ExprCompletion> {
+    let Some(member) = current_member_path(partial) else {
+        return Vec::new();
+    };
+    catalog
+        .current_members()
+        .filter(|candidate| candidate.name.starts_with(member))
+        .map(|candidate| {
+            let label = format!("{CURRENT_ROOT}.{}", candidate.name);
+            ExprCompletion {
+                insert_text: label.clone(),
+                label,
+                kind: ExprCompletionKind::ContextVariable,
+                detail: Some(current_member_detail(candidate.origin).to_string()),
+                documentation: Some(member_summary(candidate.definition)),
+            }
+        })
+        .collect()
+}
+
+/// The hover block for `current.<member>` (and a path below it) under the
+/// selected catalog: the member's declared type and description, observed
+/// when the expression is evaluated. `None` for a path the catalog does not
+/// admit.
+pub fn current_member_hover(name: &str, catalog: &GlobalCatalog) -> Option<String> {
+    let path = current_member_path(name)?;
+    let member = catalog.current_member(path.split('.').next().unwrap_or(path))?;
+    let declared = match member.origin {
+        CurrentMemberOrigin::Base => format!(" Declared in `{}`.", darkmatter::markdown::schemas::catalog::CURRENT_BASE_PATH),
+        CurrentMemberOrigin::Extension => String::new(),
+    };
+    Some(format!(
+        "**`{CURRENT_ROOT}.{path}`** — {}\n\n{}, observed when the expression is evaluated.{declared}",
+        member_summary(member.definition),
+        current_member_detail(member.origin),
+    ))
+}
+
+fn current_member_detail(origin: CurrentMemberOrigin) -> &'static str {
+    match origin {
+        CurrentMemberOrigin::Base => "built-in `current` member",
+        CurrentMemberOrigin::Extension => "host `current` member",
+    }
+}
+
+
 /// Completion candidates for host globals matching `partial`: each declared
-/// root, and once `partial` names a root and a `.`, its declared members.
+/// root, and once `partial` names a root and a `.`, its declared members;
+/// and the members of `current` the selected catalog admits.
 pub fn host_global_candidates(partial: &str, catalogs: &[GlobalCatalog]) -> Vec<ExprCompletion> {
-    let mut items = Vec::new();
+    let mut items = current_member_candidates(partial, current_catalog(catalogs));
     for declaration in catalogs.iter().flat_map(GlobalCatalog::globals) {
         let root = declaration.name();
         let Some(shape) = declaration.shape() else { continue };
@@ -1348,6 +1535,15 @@ fn hover_markdown_from(
                 "\n\n{}\n\nThe `ctx` variable is evaluated at _compose_ time (rather than now).",
                 format_ctx_hover_block(descriptor)
             ));
+        }
+    } else if let Some(block) = current_member_path(&name)
+        .is_some()
+        .then(|| current_member_hover(&name, site.declared().global_catalog().unwrap_or_else(|| GlobalCatalog::darkmatter())))
+    {
+        // The reserved path wins over a same-named document property; a
+        // member the catalog does not admit has no description.
+        if let Some(block) = block {
+            value.push_str(&format!("\n\n{block}"));
         }
     } else if let Some(root) = reserved_root_descriptors().iter().find(|root| root.name == name) {
         // A reserved root shadows a same-named frontmatter key, so its catalog
@@ -1781,6 +1977,12 @@ pub fn undeclared_property_message(finding: &UndeclaredPropertyFinding) -> Strin
 pub fn value_completion_partial(value_text: &str, value_start: usize) -> (usize, &str) {
     let token_rel = identifier_prefix_start(value_text);
     (value_start + token_rel, &value_text[token_rel..])
+}
+
+/// The path below the reserved `current` root that `name` reads, if it
+/// reads one.
+pub fn current_member_path(name: &str) -> Option<&str> {
+    name.strip_prefix(CURRENT_ROOT)?.strip_prefix('.')
 }
 
 #[cfg(test)]
@@ -2505,7 +2707,7 @@ mod tests {
         let site = TypeScope::unguarded(&declared);
         for source in ["map([1], p => ", "map([1], p -> local.p", "map([{key: 1}], {key} => ke"] {
             let scope = cursor_scope(source, source.len(), &site);
-            let candidates = scoped_completion_candidates("", &["p".into(), "title".into()], [], &scope);
+            let candidates = scoped_completion_candidates("", &["p".into(), "title".into()], [], &scope, None);
             assert_eq!(candidates[0].kind, ExprCompletionKind::LocalBinding, "{source}");
             assert!(candidates.iter().any(|item| item.label.starts_with("local.")), "{source}");
             assert!(!candidates.iter().any(|item| item.label == "p" && item.kind == ExprCompletionKind::FrontmatterKey && source.contains("p =>")));
@@ -2514,12 +2716,20 @@ mod tests {
     }
 
     #[test]
+    fn presentation_ranks_only_the_keys_it_lists_and_leaves_the_rest_in_place() {
+        let owned = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect::<Vec<_>>();
+        let mut keys = owned(&["home", "extra", "lead", "deputy"]);
+        rank_by_presentation(&mut keys, &owned(&["deputy", "home", "lead", "absent"]));
+        assert_eq!(keys, owned(&["deputy", "extra", "home", "lead"]));
+    }
+
+    #[test]
     fn local_member_completion_offers_the_properties_the_library_types() {
         let declared = darkmatter::markdown::compose::expression::DeclaredTypes::for_schema(None);
         let site = TypeScope::unguarded(&declared);
         let members = |source: &str, partial: &str| -> Vec<String> {
             let scope = cursor_scope(source, source.len(), &site);
-            scoped_completion_candidates(partial, &[], [], &scope)
+            scoped_completion_candidates(partial, &[], [], &scope, None)
                 .into_iter()
                 .filter(|item| item.label.starts_with(partial) && item.label.contains('.'))
                 .map(|item| item.label)

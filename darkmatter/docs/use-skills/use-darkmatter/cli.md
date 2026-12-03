@@ -125,6 +125,16 @@ fi
 - `source.line` and `source.column` are 1-based positions in the **authored**
   file, including transcluded children. Either can be `null` when no position
   is known, for example for a setter value given on the command line.
+- A `load_data` failure on a malformed file, an `as` mismatch, or a list
+  also carries `data_location`
+  (`{ file, pointer, line, column }`) inside the data file. For a list
+  document (`kind: list`) the code is `dm.list.*`, the pointer names the
+  row, field, or template default at fault (`/list/1`, `/template/slug`),
+  and a row failure adds the note `row N of the list`. A failure inside a
+  schema file the list's `$state` or `$schema` names points into that file
+  (`/$schema/name`), with the list's reference under `related`. `md schema validate`
+  on a list file reports the same codes, with `code` and `detail` on each
+  problem.
 - `md get` and `md schema detect` use a bare shape,
   `{ outcome, diagnostics, value }`.
 - Each command's JSON Schema is in `darkmatter/cli/schemas/output/<cmd>.yaml`.
@@ -228,9 +238,16 @@ schema, or a provably empty body also finds a problem, it prints one combined
 report for the document instead, every finding in it, closing with
 `Checked <file>: N errors, N warnings`; `--output json` puts all of them in
 `diagnostics` (a check that could not be decided is a `dm.check.not_checked`
-record). A body that composes empty warns `dm.compose.empty_body`. The `missing-*` recoveries cover an
-absent target only: an invalid (`[x](@)`), unreadable (`failure: io`), or
-malformed target always fails.
+record). A body that composes empty warns `dm.compose.empty_body`, with a
+suggested edit and the file and position when known. For a generic
+rendered-empty warning, add text to the body, `prologue:`, or `epilogue:`.
+The `missing-*` recoveries
+cover an absent target only. An invalid (`[x](@)`), unreadable (`failure: io`),
+or malformed target always fails.
+
+A recovered missing inclusion gets one reference row per occurrence.
+The row keeps its authored location and stays in the report if a later
+check fails.
 
 ### Policy verbs
 
@@ -251,6 +268,9 @@ Commands come from body `::shell` lines, `::shell-block` blocks,
 frontmatter `$(…)` values, and lifecycle `shell` actions. They are all
 collected **before** anything runs, including the commands in branches whose
 conditions are false, and approved in one batch.
+Use a static reference for a `prologue:` or `epilogue:` target that would
+otherwise depend on frontmatter command output.
+
 
 - A built-in blacklist always refuses some commands: `rm`, `mv`, `cp`, `curl`,
   `ssh`, `sudo`, `git push`/`reset`/`checkout`, package installs, output

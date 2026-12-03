@@ -19,7 +19,9 @@
 //! cached per document. Diagnostics project the report
 //! ([`crate::diagnostics::yaml_document`]); completion and hover read the
 //! bundle and tree through the shared [`FrontmatterAnalysis`], whose root
-//! shape is the selected schema's alone.
+//! shape is the selected schema's alone. Hover reads the bundle's
+//! compatibility projection ([`SchemaBundle::presentation`]), prepared with
+//! the contract, so a named type used once is presented inline.
 //!
 //! The cached state is reused while the text, the buffer version, the
 //! document's context, and the prepared contract are unchanged. A contract
@@ -31,7 +33,7 @@ use std::sync::Arc;
 
 use biscuit_hash::xx_hash_bytes;
 use darkmatter::markdown::compose::file_resolution_context_identity;
-use darkmatter::markdown::schemas::{Route, YamlValidation};
+use darkmatter::markdown::schemas::{EffectiveSchema, Route, YamlValidation};
 use simplified_schema::yaml_documents::LoadedYamlDocument;
 use simplified_schema::{SchemaError, SuggestionLintProblem};
 use simplified_schema::resolve::buffers::SourceBuffers;
@@ -77,11 +79,12 @@ pub struct YamlDocumentOverlay {
     /// The text of each other file a failed callable catalog's related
     /// locations name, read when the failure was prepared.
     pub(crate) catalog_sources: CatalogSources,
+    pub(crate) sequence_findings: Arc<[super::sequence_states::Finding]>,
 }
 
 impl YamlDocumentOverlay {
     fn new(outcome: YamlDocumentOutcome) -> Self {
-        Self { outcome, catalog_sources: CatalogSources::default() }
+        Self { outcome, catalog_sources: CatalogSources::default(), sequence_findings: Arc::default() }
     }
 
     /// The validated document, when a schema was selected and prepared.
@@ -113,6 +116,7 @@ pub(super) struct CachedYaml {
 #[derive(Clone)]
 pub(super) struct YamlState {
     pub(super) overlay: Arc<YamlDocumentOverlay>,
+    pub(super) host: Option<Arc<super::hosts::HostView>>,
     /// The whole document's tree; on a load failure, the last tree that
     /// loaded (then [`Self::stale`]).
     pub(super) ast: Option<Arc<FrontmatterAst>>,
@@ -177,7 +181,15 @@ impl OverlayCache {
             .get(uri_key)
             .map(|cached| cached.state.clone())
             .filter(|state| state.ast.is_some());
-        let state = build(text, path, revision, key, resolution, prepared.as_deref(), last_good, &self.shared_schema);
+        let mut state = build(text, path, revision, key, resolution, prepared.as_deref(), last_good, &self.shared_schema);
+        if let Some(source) = prepared.as_ref()
+            .and_then(|prepared| prepared.contract.as_ref().ok().and_then(Option::as_ref))
+            .and_then(|contract| contract.registered())
+            && let Ok(context) = resolution.context()
+            && let Some(installed) = self.hosts.lookup(context)
+        {
+            state.host = super::hosts::HostView::for_yaml_kind(&installed, source).map(Arc::new);
+        }
         self.yaml_documents.insert(uri_key.to_owned(), CachedYaml { key, state: state.clone() });
         state
     }
@@ -226,14 +238,25 @@ fn build(
         (Ok(Some(contract)), None) => YamlDocumentOutcome::Validated(Arc::new(contract.validate(&loaded))),
     };
     let bundle = match &outcome {
-        YamlDocumentOutcome::Validated(validation) => Some(Arc::new(bundle(validation))),
+        YamlDocumentOutcome::Validated(validation) => {
+            let mut ordinary = bundle(validation, validation.effective());
+            ordinary.presentation = prepared
+                .presentation
+                .as_ref()
+                .map(|presentation| Arc::new(bundle(validation, presentation.effective())));
+            Some(Arc::new(ordinary))
+        }
         _ => None,
     };
     let failures = match &outcome {
         YamlDocumentOutcome::Failed(error) => file_failures(error),
         _ => FileFailures::default(),
     };
-    let overlay = YamlDocumentOverlay { outcome, catalog_sources: Arc::clone(&prepared.catalog_sources) };
+    let overlay = YamlDocumentOverlay {
+        outcome,
+        catalog_sources: Arc::clone(&prepared.catalog_sources),
+        sequence_findings: Arc::clone(&prepared.sequence_findings),
+    };
     let mut state = parsed_state(overlay, bundle, revision, text, key, shared);
     state.file_failures = failures;
     state.schema_references = Arc::clone(&prepared.schema_references);
@@ -274,11 +297,12 @@ pub(super) fn probes_unchanged(probes: &[(PathBuf, bool)], sources: &SourceBuffe
     probes.iter().all(|(path, existed)| present(path, sources) == *existed)
 }
 
-/// The selected schema alone as the frontmatter providers read it. On the
-/// root-`$schema` route the document's `$schema` names the schema and is not
-/// data, as in Markdown frontmatter; on the kind route it is data.
-fn bundle(validation: &YamlValidation) -> SchemaBundle {
-    let effective = validation.effective();
+/// `effective`, the selected schema alone or its compatibility projection,
+/// as the frontmatter providers read it, with `validation`'s document as
+/// data. On the root-`$schema` route the document's `$schema` names the
+/// schema and is not data, as in Markdown frontmatter; on the kind route it
+/// is data.
+fn bundle(validation: &YamlValidation, effective: &Arc<EffectiveSchema>) -> SchemaBundle {
     let mut document = validation.document_json().clone();
     if validation.route == Route::RootSchema
         && let serde_json::Value::Object(map) = &mut document
@@ -293,10 +317,13 @@ fn bundle(validation: &YamlValidation) -> SchemaBundle {
         advisories: effective.advisories().to_vec(),
         effective: (**effective).clone(),
         frontmatter_json: document,
+        standalone_kind: validation.route != Route::RootSchema,
         extension_shapes: Vec::new(),
         extension_dependencies: Vec::new(),
         extension_definitions: Vec::new(),
         templated: false,
+        // Set by the caller on the ordinary view.
+        presentation: None,
     }
 }
 
@@ -315,6 +342,7 @@ fn parsed_state(
     let suggestions = ast.as_deref().map(|ast| suggestions::yaml_document_lints(text, ast)).unwrap_or_default();
     YamlState {
         overlay: Arc::new(overlay),
+        host: None,
         ast,
         stale: false,
         bundle,
@@ -336,6 +364,7 @@ fn empty_state(
 ) -> YamlState {
     YamlState {
         overlay: Arc::new(YamlDocumentOverlay::new(outcome)),
+        host: None,
         ast: None,
         stale: false,
         bundle: None,

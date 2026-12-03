@@ -7,11 +7,9 @@ fn check_codes_are_cataloged_unique_and_disjoint_from_darkmatter_findings() {
         SELECTION_KEY_AS_DATA,
         NO_EXECUTABLE,
         MULTIPLE_EXECUTABLES,
-        SEQUENCE_SHAPE,
         PROVIDER_UNRESOLVED,
         PROVIDER_UNKNOWN,
         PROVIDER_NOT_INSTALLED,
-        MODEL_REQUIRED,
         INVALID_ARGUMENTS,
         FILE_CHOICE_PENDING,
         OPTIONAL_DROPPED,
@@ -35,7 +33,7 @@ fn the_summary_line_counts_findings_checks_and_previews() {
     let subject = sink.register_subject(Subject::document("doc.md", None));
     sink.push(subject, Diagnostic::actionable("x.error", Severity::Error, "bad", "fix it"));
     sink.not_checked(subject, "provider", "no executable", None);
-    let outcome = Outcome { file: None, report: sink.finish(), previews: vec!["text".into()], tasks: 2 };
+    let outcome = Outcome { file: None, report: sink.finish(), previews: vec!["text".into()], tasks: 2, models: Vec::new() };
     assert_eq!(
         outcome.summary_line(),
         "Dry run found 1 error and 0 warnings; 1 check not run. Previewed 1 of 2 tasks."
@@ -162,7 +160,7 @@ fn a_markdown_frontmatter_failure_is_located_in_the_files_frame() {
         };
         let shared = Probe::try_parse_from(["probe", "--dry-run"]).unwrap().shared;
         let check = Check::new(Mode::Sequence, shared, false);
-        let source = check.error_source(&error)?;
+        let source = check.task_error_source(&error, None)?;
         Some((source.file?, source.line?, source.column?))
     };
     for n in [0, 3] {

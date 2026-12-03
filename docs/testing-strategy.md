@@ -465,6 +465,51 @@ device.
 all thirteen recipes and names any that are missing. CI runs the same check. A
 new area must pass it before it joins the curated list.
 
+### Running a slice while you work
+
+While a change is in progress, run only the tests it touches with
+`just test-slice` from the package area:
+
+```sh
+cd claudine
+just test-slice 'test(/^dry_run_check::/)'                  # one test module
+just test-slice 'test(=dry_run_check::a_failed_task_does_not_stop_the_tasks_after_it)'  # one test
+just test-slice 'package(claudine) & test(/^list_sequence_routes::/)'  # one module of one package
+```
+
+The argument is a [nextest filter expression](https://nexte.st/docs/filtersets/).
+`test(...)` matches anywhere in a test's path, module names included, so a
+plain word such as `test(sequence)` can select hundreds of tests. Anchor it
+with `^` and `::` as above.
+
+A slice behaves differently from calling `cargo nextest run` yourself in four ways:
+
+- **It builds what `just test` builds.** The slice runs the area's own
+  `just test`, narrowed to your filter, so it compiles the same packages with
+  the same features. A hand-written `cargo nextest run -p claudine --features
+  work-counters` resolves a different feature set (`claudine-cli`'s
+  `test-fixtures` feature turns on `claudine/test-fixtures`), so it is a
+  separate build, and every edit makes Cargo rebuild each such variant.
+- **One slice runs per host at a time.** Others wait, printing who holds the
+  lock. Several agents or terminals testing at once otherwise overload the
+  host, and timing-sensitive tests fail for reasons unrelated to the change.
+- **It sizes the selection first.** A filter that selects no tests, or more than
+  `BISCUIT_SLICE_MAX_TESTS` (default 200), is refused before anything runs, with
+  a count per test binary to show where the filter is too wide.
+- **It refuses flags that defeat its purpose.** `--no-fail-fast`, a second
+  `-E`, and flags that change the build (`-p`, `--features`, `--release`, …)
+  are rejected. Other nextest options pass through.
+
+A slice does not record slow tests, because it is not the full run that
+`target/slow-tests/current.md` describes. It does not replace `just test`: run
+the full suite once the work is done.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `BISCUIT_SLICE_MAX_TESTS` | `200` | Largest selection a slice will run |
+| `BISCUIT_SLICE_LOCK_WAIT` | `1800` | Seconds to wait for the lock before giving up |
+| `BISCUIT_TEST_LOCK_DIR` | `$TMPDIR` or `/tmp` | Where the host-wide lock lives |
+
 ### Root-level commands
 
 From the repository root the same names fan out across areas:
@@ -488,6 +533,11 @@ selected test binary and one failure cannot hide the rest. Selector-narrowed
 runs inherit the flag by design; see the `rust-testing` skill for why.
 Ctrl+C stops it immediately with exit code 130, and
 `just check-test-interrupts` verifies that contract for every area.
+
+`just check-tier-coverage claudine` checks whether tests are assigned to a
+tier the area does not run. The audit builds its roster in `tier-coverage/`
+under Cargo's resolved target directory, so a concurrently running suite
+keeps the executables Cargo selected for it.
 
 ### How long a run took
 

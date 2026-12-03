@@ -1,5 +1,8 @@
 # The sequence document's catalog, applied to any Markdown document that sets
-# `sequence` to a non-null value or declares `kind: sequence`.
+# `sequence` to a non-null value or declares `kind: sequence`. Referenced
+# tasks, groups, and group catalogs are selected by their own kinds. A
+# `kind: list` document is a data list, never a sequence document: a stray
+# `sequence` in it is the shared list contract's diagnostic to report.
 # Hand-maintained; see claudine/docs/topics/schemas.md.
 #
 # `sequence` is matched once per non-null YAML type, so a value of the wrong
@@ -17,20 +20,37 @@
 # selects inline-composition.yaml, so it declares neither `prompt` nor
 # `sections`. The payload requires only `sequence` and leaves the document
 # open, so a body step's frontmatter data is kept.
+#
+# Every key here is `isolated`, so a sequence never passes its own controls
+# to a task implicitly. `kind`, `replace`, `tags`, and `draft` are
+# redeclared over Darkmatter's baseline, which leaves them inheritable for
+# plain `::file` partials; `title`, `description`, and `metadata` are
+# isolated by composition.yaml's shared attributes, and redeclaring them
+# here would conflict with those. `default-values` comes from there too.
 kind: schema-trigger
 name: sequence-document
 description: the sequence keys of a Markdown sequence document
 match:
-    group:
-        - kind: literal(sequence; required)
-        - sequence: string(required)
-        - sequence: number(required)
-        - sequence: boolean(required)
-        - sequence: object(required)
-        - sequence: "unknown[](required)"
+    all:
+        - none:
+              - kind: literal(task; required)
+              - kind: literal(group; required)
+              - kind: literal(group-catalog; required)
+              - kind: literal(list; required)
+        - group:
+              - kind: literal(sequence; required)
+              - sequence: string(required)
+              - sequence: number(required)
+              - sequence: boolean(required)
+              - sequence: object(required)
+              - sequence: "unknown[](required)"
 $schema:
-    sequence: "steps(required)@./sequence.yaml -> the sequence's steps: an inline list, or a reference to one"
+    sequence: "states(required; isolated)@./markdown-sequence-state.yaml -> the sequence's states: an inline list, or a reference to one"
     template: |-
-        object -> key/values which are _composed_ with each step's state; these key/values are then merged with the existing key/values from the step. This allows for expressions like: `slug: {{ dasherize(name) }}`, etc.
-    $state: "schema -> the schema each step's normalized state in this document's inline `sequence:` list must satisfy; root `$schema` describes the document itself"
+        object(isolated) -> key/values which are _composed_ with each step's state; these key/values are then merged with the existing key/values from the step. This allows for expressions like: `slug: {{ dasherize(name) }}`, etc.
+    $state: "schema(isolated) -> the schema each step's normalized state in this document's inline `sequence:` list must satisfy; root `$schema` describes the document itself"
     fail_fast: "removed(set fail_fast on a group object)"
+    kind: "string(isolated) -> the document kind; `sequence` marks a sequence document"
+    replace: "object(isolated) -> Literal text replacement map applied during compose. Keys are source strings and values are replacement strings."
+    tags: "string[](isolated) -> Freeform document tags."
+    draft: "boolish(isolated) -> Author-controlled draft marker. Darkmatter does not use this for compose control but commonly ignores it during hash workflows."

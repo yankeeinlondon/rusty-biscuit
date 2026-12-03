@@ -6,6 +6,14 @@ policy, and the `md get`/`set`/`rm` CLI. Use [schema.md](schema.md) for validati
 and coercion, and [rendering.md](rendering.md) when a `style:` value is being
 lowered into render policy.
 
+## Inheriting frontmatter
+
+Composition filters parent state through `PreparedSchemas::isolated_keys_for`
+before handing it to a child. Keep that key set through body and
+frontmatter transclusion, `as_markdown()`, inclusion preflight, and
+reference graph walks. Explicit directive setters remain child inputs.
+See [frontmatter inheritance](darkmatter/docs/transclusion/fm-transclusion.md#which-values-an-included-document-inherits).
+
 ## Basic Usage
 
 ```rust

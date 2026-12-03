@@ -36,6 +36,7 @@ fn step_options(
     let caller_input_records = BTreeMap::new();
     let child_cwd = source.resolved_path.parent().unwrap().to_path_buf();
     let context = StepComposeContext {
+        model_identity: None,
         lifecycle_group: None,
         prepared_context: None,
         document_epoch: None,
@@ -46,6 +47,7 @@ fn step_options(
         approval_cache: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         inline_mode: false,
         file_resolution_context: source_context.file_resolution_context(),
+        data_defaults: Default::default(),
         caller_input_records: &caller_input_records,
         invocation,
         run_evidence: None,
@@ -82,6 +84,7 @@ fn sequence_step_preparation_is_one_exact_document_epoch() {
         ),
     )]);
     let context = StepComposeContext {
+        model_identity: None,
         lifecycle_group: None,
         prepared_context: None,
         document_epoch: None,
@@ -92,6 +95,7 @@ fn sequence_step_preparation_is_one_exact_document_epoch() {
         approval_cache,
         inline_mode: false,
         file_resolution_context: source_context.file_resolution_context(),
+        data_defaults: Default::default(),
         caller_input_records: &caller_input_records,
         invocation: &invocation,
         run_evidence: None,
@@ -399,6 +403,7 @@ mod layering {
         RuntimeSnapshot {
             seq: None,
             proxy_chain: Vec::new(),
+            mutation_sources: Default::default(),
             mutations: mutations
                 .iter()
                 .map(|(k, v)| ((*k).to_string(), v.clone()))

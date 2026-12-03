@@ -11,14 +11,15 @@ blast_radius:
 ---
 # Claudine's `sequence` command
 
-`claudine sequence` runs a document whose frontmatter has a `sequence:` list,
-one step at a time. Each step composes and runs one unit of work, such as a
-prompt document, a shell command, or a group of tasks. Later steps can read
-what earlier steps produced.
+`claudine sequence` runs the action of a Markdown document once for each
+state row. A YAML or JSON-family sequence dispatches its tasks in order,
+including prompt documents, commands, and groups. Data files can hold a
+root `sequence:` mapping entry or a bare array of rows. For JSONL and NDJSON,
+each non-empty line supplies one row. Later steps can read earlier outputs.
 
-This page covers the command: how to call it, how it chooses providers, and
-its flags. How steps, tasks, state, groups, and `seq.outputs` behave is in
-[Sequences](../topics/flow-control/sequences.md).
+Use this page for invocation and flags. The
+[Sequences guide](claudine/docs/topics/flow-control/sequences.md) covers
+state sources, YAML calls, and `seq.outputs`.
 
 ## Usage
 
@@ -58,12 +59,7 @@ Error: missing file reference: expected exactly one file reference plus optional
 
 ## The sequence file
 
-The file can be either of these:
-
-- a **Markdown document** whose frontmatter has a `sequence:` key;
-- a **`.yaml` / `.yml` file**, whose top-level mapping is read as frontmatter
-  with no body. Every step then needs an executable, because there is no body
-  for a plain step to compose.
+Save a Markdown document with a prompt and a `sequence:` of state rows.
 
 ```markdown
 ---
@@ -72,19 +68,36 @@ sequence:
     - name: research
       topic: parsing
     - name: review
-      prompt: "@prompts/review.md"
-      with:
-          topic: "{{ seq.topic }}"
-    - name: stage
-      shell: git add .
+      topic: validation
 ---
-Research {{ seq.topic }} and write up what you find.
+Work on {{ seq.topic }}.
 ```
 
-The `research` step has no executable, so it composes this document's body.
-`review` composes `prompts/review.md` with `topic` set, and `stage` runs a
-shell command. The step fields, the ways to supply a list (`sources`), and
-groups are covered in [Sequences](../topics/flow-control/sequences.md).
+Use `sequence: ./roster.yaml` to read the rendered rows of a Darkmatter
+`kind: list` file. An explicit selection such as
+`./roster.yaml -> list` reads the rows as written. A reference to a whole
+`kind: sequence` file or an unkinded `sequence:` wrapper keeps that file's
+executable tasks.
+
+Save a `.yaml` or `.yml` workflow when steps need different actions. The
+following YAML sequence calls the Markdown file above as `./review.md`,
+then runs a shell command.
+
+```yaml
+kind: sequence
+sequence:
+    - name: review
+      sequence: ./review.md
+    - name: check
+      shell: just check
+```
+
+The Markdown child starts from its own frontmatter and inherits caller
+values that its schema and the caller's schema allow to pass down.
+An executable `prompt: ./review.md` can call it too. Whole list files
+are refused at executable targets with `composition.list_not_runnable`.
+See [Sequences](../topics/flow-control/sequences.md) for source and task
+options.
 
 ### A file with no `sequence`
 
@@ -92,8 +105,9 @@ A file without a `sequence` key is not a sequence, whatever else it holds.
 `claudine sequence` refuses it after its `initialize` event and before any
 task, with the code `composition.sequence_undefined`; `--dry-run` reports the
 same error and checks no tasks. An empty list (`sequence: []`) is a sequence
-with no steps and runs nothing successfully. To run a prompt document on its
-own, use `claudine compose`.
+with no steps and runs nothing successfully. An empty Markdown sequence
+still needs an authored body, document-level `prompt:`, `prologue:`, or
+`epilogue:`. To run a prompt document on its own, use `claudine compose`.
 
 The refusal happens before `start`, so a `blocked` handler sees it:
 
@@ -138,30 +152,36 @@ and [Requiring caller input](../topics/flow-control/sequences.md#requiring-calle
 
 ## Choosing providers
 
-Every task that launches a provider (a `prompt:` task, or a step that runs
-the sequence body) chooses its own. Before any task starts, preflight
-predicts each one's provider from its own `agent`, the same way its launch
-will choose it:
+Each prompt task or Markdown body step needs an agent. Claudine checks the
+reachable tasks before starting the sequence. A sequence that only runs
+shell commands and side effects needs no agent.
 
 ```mermaid
 flowchart TD
-    A["provider flag given? (--claude, --provider …)"] -- yes --> F["every task uses it; no review screen"]
-    A -- no --> B{"does the task name its own agent?"}
-    B -- "yes, a static value" --> P["predicted: resolved now"]
-    P -- "not installed, unknown, or wrong type" --> X["run fails before any task starts"]
-    B -- "yes, but it reads a later value" --> D["decided at launch"]
-    B -- no --> N{"does an enclosing sequence document's agent resolve?"}
-    N -- yes --> S["the task runs on that agent"]
-    N -- no --> C{"stderr is a terminal?"}
-    C -- yes --> R["review screen: an editable row for this task"]
-    C -- no --> E["run fails before any task starts"]
+    A["Read provider flag and setters"] --> B{Root source}
+    B -->|Markdown| M["Flag defines root agent"]
+    B -->|YAML or data| Y["Flag replaces default-values.agent"]
+    M --> C["Fold caller inputs for each reachable prompt"]
+    Y --> C
+    C --> D{Agent after folding inputs?}
+    D -->|Known| E["Check provider availability"]
+    D -->|Depends on launch-time state| F["Resolve at task launch"]
+    D -->|Missing| T{Terminal available and silent off?}
+    T -->|Yes| R["Review and select a provider"]
+    T -->|No| N["Report unresolved agent before any task starts"]
 ```
 
-A task's own `agent` comes, lowest first, from its prompt document's
-frontmatter, its `with:`, and a caller setter (`agent=…` or
-`--set '{"agent": …}'`, which therefore overrides every task). A runtime
-`set` of `agent` outranks all three when the task runs. `--claude`,
-`--codex`, …, or `--provider <name>` decides every task and skips the rest.
+A task’s `with.agent` takes precedence over inherited live `agent` and the
+prompt’s authored `agent`. A cleared or missing value can use
+`default-values.agent`. See [task inputs](claudine/docs/topics/flow-control/sequences.md#task-inputs-with).
+
+A task that relies on its own or an ancestor’s `initialize`, or an earlier
+sequential `set: { agent: ... }`, reports
+`composition.agent_conditional_set`. Claudine resolves the agent at the
+task’s turn. A deferred file target without upstream agent evidence reports
+`composition.agent_unverifiable_target`. Both are warnings. See
+[Supplied selection inputs](#supplying-agent-and-model-from-the-command-line)
+for how flags and setters affect this walk.
 
 ```yaml
 # No document `agent`: every task names its own, so the run just starts.
@@ -181,10 +201,10 @@ Each task falls into one of three classes:
 | :--- | :--- | :--- |
 | **predicted** | its `agent` is known now | checked now; an unusable one fails the run, naming the task, the property, and the enclosing containers |
 | **decided at launch** | its `agent` reads `seq.outputs`, `loop.*`, `group.*`, `current.*`, a key a lifecycle `set` writes (even one with no value before that write), or a `$( … )` | evaluated when the task is prepared; an unusable value fails that task before it spawns, after earlier tasks ran |
-| **missing a provider** | no `agent` of its own: absent, or `null` in whichever layer decides it (a caller's `agent=[]` too) | takes the nearest enclosing sequence document's `agent` (a referenced sequence file's own first, then outward to the root); with none, a terminal reviews it and anything else fails |
+| **missing a provider** | no `agent` of its own: absent, or `null` in whichever layer decides it (a caller's `agent=[]` too) | an interactive terminal reviews the missing choice; a headless or `--silent` run fails |
 
-`null` is not a hint, so an `agent: null` in a task's `with:` or a caller's
-`agent=null` hides a lower layer's `agent` and leaves the task missing one.
+Use `with: {agent: null}` to clear the defined agent for one call. Claudine
+then checks that call's `default-values.agent` and any inherited fallback.
 An empty string `""` is an invalid provider name, not an empty hint. A caller
 setter also applies to the sequence document, so `agent=null` or `agent=[]`
 leaves nothing to inherit.
@@ -203,7 +223,7 @@ launches, even when its `when:` is false:
 
 ```text
 ⤫ CompositionError: task provider selection failed
-  step 2 (`later`) in seq.md names its provider with tasks[1].with.agent in seq.md.
+  step 2 (`later`) in seq.yaml names its provider with tasks[1].with.agent in seq.yaml.
 ```
 
 A hint that reads the provider it selects (`agent: "{{ env.AGENT }}"`, or
@@ -217,7 +237,7 @@ decides that key. That includes a read through another value: with
 | `agent: "{{ env.AGENT }}"` (or `ctx.agent`) | `--claude`, `--provider claude`, or a caller's `agent=` |
 | `model: "{{ env.MODEL }}"` (or `ctx.model`) | `--model`, a `MODEL` or provider-specific model variable (`CLAUDE_MODEL` for Claude), or a caller's `model=` |
 
-So `claudine sequence seq.md --claude` runs a task whose prompt says
+So `claudine sequence seq.yaml --claude` runs a task whose prompt says
 `agent: "{{ env.AGENT }}"` on Claude, and the prompt reads `claude` there.
 A provider flag does not excuse a circular `model`.
 
@@ -234,18 +254,17 @@ A hint written as a plain value, with no `{{ … }}` and no `$( … )`, is
 taken as written: `agent: codex` in any layer is predicted without
 evaluating anything. Only a hint that reads another value is evaluated, and
 only against what is known before the run: the prompt document's
-frontmatter under the task's evaluated `with:` and the caller's setters. A
+frontmatter under the caller’s live values and the task’s evaluated `with:`. A
 plain value is still decided at launch when a lifecycle `set` writes that
 key, and a hint that reads a plain-text key a lifecycle `set` writes is
-decided at launch too, whatever that key holds now. That second rule covers
-the task as a whole: once either hint reads a key a lifecycle `set` writes,
-both `agent` and `model` are decided at launch, plain values included:
+decided at launch too, whatever that key holds now. Provider and model
+dependencies are checked independently.
 
 ```yaml
 # prompts/review.md
 pick: codex
 agent: "{{ pick }}"   # decided at launch if any lifecycle `set` writes `pick`
-model: big            # predicted as written, unless `agent` is decided at launch
+model: big            # predicted as written
 ```
 
 A hint is followed through every value it reads, in the place that value
@@ -264,40 +283,26 @@ sequence:
   - { name: reader, prompt: plain.md, with: { agent: "{{ choice }}" } }
 ```
 
-A prompt's own properties are its own. A prompt whose frontmatter says
-`choice: claude` and `agent: "{{ choice }}"` is predicted as `claude` even
-when the sequence, or any other document in the run, has a `choice` that
-reads a written key; if Claude is not installed, the run fails before the
-writer starts. A prompt hint that reads a `with:` key (`agent: "{{ who }}"`
+A prompt whose schema marks `choice` as isolated uses its own `choice`
+when predicting `agent: "{{ choice }}"`. A prompt hint that reads a `with:`
+key (`agent: "{{ who }}"`
 with `with: { who: "{{ choice }}" }`) follows that key into the sequence's
 properties, where `with:` is evaluated.
 
 A graph of only `shell:` and `side_effect:` tasks needs no
 provider at all.
 
-A body step composes the sequence document itself, so its `agent` is the
-document's. A group has no `agent`: each task in it chooses its own.
+A top-level body step composes the invocation document and reads its
+`agent`, even when that document references an entire task list in another
+file. A called Markdown sequence uses the call’s folded values and
+fallbacks for each body step. Each group leg resolves its own agent.
 
-**The model** follows its own order: `--model` first, then the selected
-provider's model environment variable (for example, `CLAUDE_MODEL`), then
-the generic `MODEL`, then the task's own `model`, then a compatible inherited
-or review-selected model, and finally the provider's default. Environment
-values come from the map captured for that document, so a later task can see
-a file-backed environment change without changing an earlier task's choice.
-An inherited model goes only with the provider it belongs to: a
-task that switches provider gets that provider's own default, and its
-process gets no stale `MODEL`.
-
-```yaml
-agent: claude
-model: claude-opus-4-8              # Claude's model
-sequence:
-    - name: draft
-      prompt: "@prompts/draft.md"   # runs claude-opus-4-8
-    - name: other
-      prompt: "@prompts/draft.md"
-      with: { agent: codex }        # Codex's default model, not Claude's
-```
+**The model** follows the [six selection tiers](../topics/composition.md#model-resolution).
+For example, `default-values: {model: claude-opus-4-8}` supplies a
+fallback to prompt tasks, and `with: {agent: codex, model: gpt-5}` pins
+the model for one call. The environment is captured for each document.
+A later task can see a file-backed environment change without changing
+an earlier task's selection.
 
 **What a step reports is what launched.** The step's status line names the
 provider that spawned, and lists every attempt when a `retry` or `proxy`
@@ -308,10 +313,11 @@ switched provider:
 ✓ step 2/2 succeeded (via Codex; attempts: Claude → Codex)
 ```
 
-A skipped task, a preview, and a task that launched nothing claim no
-provider. `{{ env.AGENT }}` and `{{ env.MODEL }}` in a task's composed
-prompt name the provider and model the task launches with, and so does the
-child's environment. That holds for a task decided at launch too: its
+Execution statuses name a provider only for tasks that launched one.
+A dry run separately reports its predicted provider and model.
+In the prompt, `{{ env.AGENT }}` names the selected provider and
+`{{ ctx.model }}` shows the selected model or `default`. Claudine
+sets the child's `MODEL` when a model is forwarded. That holds for a task decided at launch too: its
 document's frontmatter is evaluated first, the provider is chosen from it,
 and only then does the body render. It holds when an earlier task rewrote the
 prompt document to name another provider: the task launches on the fresh
@@ -349,7 +355,8 @@ frontmatter names without the command's answer.
 
 ### The review screen
 
-The screen opens only on a terminal, and only when some task is missing a
+With `--silent`, an unresolved selection fails preflight. Otherwise the
+screen opens only on a terminal, and only when some task is missing a
 provider (or names a list with more than one installed provider). It shows
 one row per provider-launching task, labeled with its root step's position
 and its name:
@@ -413,9 +420,10 @@ task one (sequence[0])
 task two (sequence[1])
   ✗ the prompt file does not exist
       prompt: ./missing.md
-      resolved to missing.md (relative to seq.md)
-      at seq.md:7:13
-      hint: create missing.md before a real run, or correct the reference
+      resolved to missing.md (relative to seq.yaml)
+      at seq.yaml:7:13
+      hint: create missing.md before a real run, or correct the
+            `prompt:` reference
 
 The run stopped at: <the error the run returned>
 ```
@@ -431,33 +439,101 @@ When preflight passes, warnings that no earlier stage showed (a step's own
 `Sequence preflight found 0 errors and 1 warning; the sequence runs`, before
 the first task starts. `--silent` leaves them out.
 
+Pass `--dry-run` to check the full plan without starting it. Its status
+distinguishes a clean or informational result (0), warnings (1), and
+errors or invalid arguments (2). The JSON report uses these codes
+for common authoring problems:
+
+| Code | What to check |
+| --- | --- |
+| `usage.invalid_argument` | Supply each selection key through either a flag or a setter. |
+| `composition.operation_mismatch` | Choose a task executable that accepts the target's class. |
+| `composition.task_target_invalid` | Use a plain file reference for `compose:`, `inline-compose:`, or `prompt:`. |
+| `composition.task_option_invalid` | Check which options the executable accepts. |
+| `composition.default_values_invalid` | Use a mapping of fallback inputs and omit reserved sequence keys. |
+| `composition.agent_conditional_set` | Check that the eligible agent assignment runs before the task. |
+| `composition.agent_unverifiable_target` | Provide an agent upstream or check the target when its path resolves. |
+| `config.provider_default_unreadable` | Inspect the reported native config candidate. Claudine can still look in lower-priority sources. |
+
 ## Interactive sessions
 
 A sequence document may not set `interactive: true`. A run is serial
 automation, and a document-level default would be ambiguous across steps, so
 `interactive: true` is a hard error. `interactive: false`, `null`, or no key
-at all is fine.
+at all is fine. No flag overrides the key: `--interactive` and
+`--no-interactive` are refused alike while it is there, in a dry run too.
 
-To run the steps interactively anyway, pass `--interactive` (`-i`).
-`--timeout` and `--step-timeout` cannot be combined with it.
+Remove the key first. Then choose the session mode for one run with
+`--interactive` (`-i`) or `--no-interactive`, or for one task with
+`interactive` in its prompt document or its `with:`:
+
+```sh
+claudine sequence plan.md -i     # after removing `interactive: true` from plan.md
+```
+
+`--timeout` and `--step-timeout` cannot be combined with `-i`: clap refuses
+the pair at parse time with exit `2`, in a dry run too.
+
+A `prompt:` task's own document, its `with: interactive`, and an
+`interactive=` setter decide its session as they do for `compose`, so a
+task whose document says `interactive: true` runs interactively. Such a
+session is refused before its provider starts when it composes inline on a
+provider that cannot capture the final assistant message
+(`composition.inline_interactive_unsupported`), or when a timeout was asked
+for (`composition.interactive_timeout_conflict`); the dry run reports both
+as errors under the task. Both read the task's prepared document, so an
+`interactive` or a timeout given by a `$schema` default or a `{{ … }}`
+expression counts as a literal one does. A task's own `initialize` editing
+its document on disk does not change the values that launch already loaded. See
+[Composition → The `--interactive` flags](../topics/composition.md#the---interactive-and---no-interactive-flags).
 
 ## Environment of each step
 
-Each step's provider session gets these variables:
+A step that launches a provider sets these variables for its session:
 
 | Variable | Value |
 |---|---|
 | `AGENT` | the provider that launched, such as `codex` |
-| `MODEL` | the model that launched, when one was chosen |
+| `MODEL` | the model forwarded on the provider command line, when present |
 | `YOLO` | `true` when `--yolo` is set |
-| `OPERATION` | the step's `operation`, or `--operation` |
+| `OPERATION` | the composition task's [operation](claudine/docs/topics/flow-control/sequences.md#operations), including a group default when applicable, or `--operation` |
+
+### Supplying agent and model from the command line
+
+For a Markdown sequence, `--claude` and `--model sonnet` define the root
+`agent` and `model`. For a YAML, JSON, JSON5, JSONL or NDJSON sequence, they update the
+matching root `default-values` entries. For example, given a data sequence
+with one task that names Goose and one without an agent,
+`claudine sequence jobs.yaml --claude` runs the first on Goose and the
+second on Claude. `claudine sequence jobs.yaml agent=claude` defines the
+root agent, so both tasks inherit Claude. A task's explicit `with.agent`
+takes priority over either form.
+
+Supply each key once. `--claude agent=goose` and
+`--model sonnet --set '{"model":null}'` both report `usage.invalid_argument` and exit 2.
 
 ## Dry run
 
 `--dry-run` checks the sequence and previews what composes, without running
 anything: no provider, shell command, lifecycle event, prompt for input, or
 write. It reports every problem in one pass instead of stopping at the
-first.
+first. Exit `0` means clean or informational findings only, exit `1`
+means warnings only, and exit `2` means errors or invalid CLI usage.
+
+Read the hint for the task named in the report. A provider or model
+written as step data can move under `with:` on the prompt task that needs
+it. For `task: ./review.yaml`, add the input beside `prompt:` inside
+`review.yaml`. For a body step, set it in the document whose body runs.
+Keep the value's YAML quoting when you move it. On a shell or side-effect
+step, remove unused provider or model data. On a group or sequence, put
+the setting on the child prompt task that uses it.
+When a list's `template:` supplies the step data, the warning names that
+template key under the task that received it.
+
+Spelling advice uses the same rules in the CLI and the editor. For
+example, `wth: { topic: review }` on a `prompt:` task can be renamed to
+`with:`. A `shell:` step has no prompt inputs, so the report offers no
+such rename. A closed group leg still reports an unknown key.
 
 A sequence is checked in two stages. The dry run is the first: it sees
 everything it can without an effect, so you can fix the document before
@@ -468,17 +544,19 @@ task, with the same report, or warns once and runs.
 ```mermaid
 flowchart TD
     A["claudine sequence plan.yaml --dry-run"] --> B[Passive check of every task<br/>report on stderr, previews on stdout]
-    B --> C{any error or warning?}
-    C -- yes --> D[exit 2: fix the document]
+    B --> C{highest severity?}
+    C -- error --> D[exit 2: fix the document]
     D --> A
-    C -- no --> E[exit 0]
+    C -- warning --> W[exit 1: review the warnings]
+    C -- info or clean --> E[exit 0]
     E --> F["claudine sequence plan.yaml"]
     F --> G[Preflight: the same checks,<br/>with collected inputs and providers]
     G -- a problem stops the run --> H["report, then 'The run stopped at: …'<br/>no task runs, exit 1"]
     G -- passes --> I[new warnings, once] --> J[task 1, task 2, …]
 ```
 
-Given this sequence, where `_find.md` exists and names no `agent`:
+Run the following sequence where `_find.md` exists, its provider is unset,
+and Goose is the only installed provider.
 
 ```yaml
 # renderers/_fleet.yaml
@@ -504,28 +582,28 @@ task find (sequence[0])
   ⚠ `agent: opencode` is step data (read as `seq.agent`), not the task's
     provider
       at renderers/_fleet.yaml:5:7
-      hint: to choose the provider, move it into the task's inputs:
-            `with: { agent: opencode }`
+      hint: to choose the provider, set `agent:` in the task's `with:`
   ⚠ `model: gemini/neon` is step data (read as `seq.model`), not the task's
     model
       at renderers/_fleet.yaml:6:7
-      hint: to choose the model, move it into the task's inputs: `with: {
-            model: gemini/neon }`
+      hint: to choose the model, set `model:` in the task's `with:`
   ✗ no provider for this task; a non-interactive run fails here
       1. --provider flag             not given
       2. agent= setter               not given
       3. with.agent                  not set (see `agent:` above)
       4. _find.md frontmatter agent  not set
       5. _fleet.yaml agent           not set
-      hint: add `with: { agent: opencode }`, or run with `--provider
-            opencode`
+      hint: set `agent:` to an installed provider in the task's `with:`, or
+            run with `--provider <provider>`
   ℹ not checked: model requirement (no provider)
 
 task metadata (sequence[1])
   ✗ this task has no executable, so it would compose the body of
     renderers/_fleet.yaml, and a YAML file has no body
       at renderers/_fleet.yaml:10:7
-      hint: add an executable such as `prompt: ./metadata.md`
+      hint: add an executable that names a document: a compose file
+            (`compose: ./metadata.md`), an inline-compose file (`inline-
+            compose: ./metadata.md`), or a prompt file (`prompt: ./metadata.md`)
   ℹ not checked: provider, inputs (no executable)
 
 Dry run found 2 errors and 2 warnings; 3 checks not run. Previewed 1 of 2 tasks.
@@ -551,12 +629,34 @@ names what failed and why, the place it was written when that is known, and
 a hint with the next step. A check that could not run is an `ℹ not checked`
 row that says what blocked it, instead of silence.
 
+A missing prompt leaves the provider and input checks unchecked, including
+when `task: ./review.yaml` reads `prompt: ./review.md` from the task file.
+The rows link to the missing prompt. If `review.yaml` itself is missing, the
+report marks the task unchecked because its executable is unknown. A group
+or sequence whose list cannot be read gets one unchecked row for its children.
+The report still checks siblings it can reach. A missing or unparseable
+invocation document leaves the whole task walk unchecked.
+
+The invocation document's `prompt:` must be a string when present, even if
+every task names another executable. For example, replace `prompt: null`
+with `prompt: Review this draft.` to supply an inline prompt. If the
+invocation has a usable Markdown body, you can remove the invalid property
+to compose that body. You can also remove it when all tasks supply their own
+executables. A referenced prompt document can compose its body when its own
+`prompt:` is absent or `null`.
+If a local optional schema rejects a string for its content, such as an
+`enum` that excludes it, the run warns and proceeds as if the property were
+absent.
+
 What the check does:
 
 - No command runs, even with `--yolo`: `$( … )` values, `::shell` lines, and
   `shell:` and `side_effect:` tasks are skipped and reported as not checked,
   no approval is asked for, and no cache is read or written. No lifecycle
-  event, `prep` target, or loop pass runs.
+  event, `prep` target, or loop pass runs. A command the built-in blacklist
+  refuses (a `shell:` task, a `::shell` line, or a lifecycle `shell` action)
+  is still an error row (`composition.shell_approval`), because the real run
+  refuses it before any task.
 - A remote read (`load_data`, a read-side function, `::file`, `::code`, a
   `prologue`, or a `$schema` slot given an `http`/`https` URL) follows
   `permissions.network`, as the real run would:
@@ -600,7 +700,8 @@ What the check does:
 - Each task is checked for a step-level `agent:`/`model:` (step data, not the
   provider), a missing executable over a body-less document, a missing
   `prompt:` file (with the resolved path and up to three nearby files), the
-  provider, and a model the provider requires.
+  provider, a model the provider requires, and provider switches before `--`
+  the provider cannot take (`composition.provider_tail_mismatch`).
 - The provider is chosen by the same rules a real run uses, and the finding
   lists each source it read, in order, up to the one that decided:
 
@@ -612,7 +713,8 @@ What the check does:
         3. with.agent                  not set (see `agent:` above)
         4. _find.md frontmatter agent  not set
         5. _fleet.yaml agent           not set
-        hint: add `with: { agent: opencode }`, or run with `--provider opencode`
+        hint: set `agent:` to an installed provider in the task's `with:`, or
+              run with `--provider <provider>`
   ```
 
   On a terminal the same finding is a warning, because a real run opens the
@@ -685,11 +787,53 @@ What the check does:
   a task writes, so a body wholly guarded by `length(seq.outputs) > 0` is
   empty there. The dry run reports each as the error the real run stops at,
   and still leaves the later value unchecked.
+- The pre-run probe composes the invocation document for every root step,
+  even one that names its own `prompt:` (an empty body is accepted there).
+  A missing `::file`, `::code`, `::toc-linking`, `prologue:`, or
+  `epilogue:` target in the document's body or inline `prompt`, a
+  `{{ 10 / divisor }}` with `divisor: 0`, or an unterminated `::block` is
+  therefore an error row under the document, as it stops the real run
+  before any task. A target the root's `initialize` creates is
+  `not checked`. Every root step's position is probed, even past one that
+  refuses, which is where the real run stops: a step composing the
+  document's body is probed by its own preview, and every other step's
+  position under the document, each row naming the step it was met at, so
+  a `{{ seq.index == 2 ? 10 / divisor : 1 }}` is still an error when step 2
+  names an executable and step 1 composes the body. A missing `::file`
+  beside the division is reported too: the composition leaves the missing
+  file out. When the document's own values fail their checks, its
+  composition is `not checked`, while its inclusions, and each task
+  prompt's, are still checked. A failure only the launch environment
+  decides (a value reading `env.AGENT`) is judged by each position's probe
+  instead, under that step's provider, as the real run judges it.
+- Each pass composes with the launch environment its real stage has. Once
+  a task's provider is chosen, `env.AGENT`, `env.MODEL`, `ctx.agent`, and
+  `ctx.model` name it, and `env.YOLO` is `--yolo`, for the pre-run probe of
+  each root step (under that step's provider), for a root body step and a
+  `prompt:` task at their turn, and for a task's input check. A body wholly
+  guarded by `::block when="env.AGENT == 'goose'"` is previewed for a Goose
+  task and is an empty prompt for any other, as in the real run. A
+  provider decided at launch (`with: { agent: "{{ choice }}" }` after a
+  `set` of `choice`) leaves what reads it `not checked`:
+
+  ```text
+  task child (sequence[0])
+    ℹ not checked: `::block` condition (reads `env.AGENT`, which the run
+      writes before this point, so it is known only at launch)
+  ```
+
+  The passes made before any provider is chosen bind none: the inclusion
+  walk, and shell approval discovery of a `prompt:` task's document. A
+  referenced document's `prompt: "{{ env.AGENT == 'goose' ? 'Read.' :
+  10 / 0 }}"` therefore fails there for every provider, in both runs. A
+  looping `prompt:` document also reads its task's `operation` as
+  `env.OPERATION`; one a group supplies is `not checked`.
 - Approval discovery also refuses a document's shape, whatever its values:
   `::file ./{{ topic }}.md` beside its own `topic: "{{ has_alias('zz') }}"`
   names a file the walk cannot know, so a `prompt:` task or a root body
   step built that way is an error row (`dm.shell.failure`, "dynamic
-  command shape") in the dry run and stops the real run. The same probe in
+  command shape") in the dry run and stops the real run; a division by
+  zero beside it is still reported. The same probe in
   the task's `with:` is data the walk reads, so that inclusion is only
   `not checked`.
 - A schema problem is graded by the route that meets it. An optional
@@ -742,6 +886,20 @@ What the check does:
   and column (`at rows.yaml:3:3`); a row computed by an expression is
   located only by the file that holds the expression.
 
+  An invalid list value still leaves its document available for inspection.
+  With `sequence: null` and `start: 5`, the report locates both the
+  invalid list and the malformed lifecycle stack. A separate malformed
+  `failure:` stack has its own finding. The task walk is unchecked and
+  links to the list refusal. A bare `sequence:` is located
+  at its key. The same independent authoring checks run when a
+  `sequence:` reference opens a document with a malformed list.
+
+  For example, a loaded sequence with `sequence: null`, `mode: true`, and
+  `::file ./gone.md` reports the invalid list, the invalid mode, and the
+  missing inclusion. Creating `gone.md` clears just the inclusion finding.
+  The inclusion check follows the captured file-read policy even if the
+  list is missing or needs a command to produce it.
+
   A file that does not parse at all has no rows to tell apart, so its whole
   list is reported as one problem, at the line and column where the parser
   stopped: a YAML or Markdown frontmatter syntax error or repeated key, a
@@ -760,7 +918,9 @@ What the check does:
   ```
 
   A list built by `$( … )` is reported as not checked, since only running its
-  command can produce it.
+  command can produce it. A command the built-in blacklist refuses is an
+  error at the root (`composition.shell_approval`), as the real run refuses
+  it before any task starts; the command is never run.
 
   The same holds for every expression that decides the tasks: a
   `sequence: "{{ … }}"` list, a `::template(…)` operator, and a `template:`
@@ -774,7 +934,7 @@ What the check does:
   ```
 
   ```text
-  seq.md
+  seq.yaml
     ℹ not checked: tasks (`has_alias()` starts the login shell, which a dry run
       does not do)
   ```
@@ -786,18 +946,18 @@ What the check does:
   entry of a group catalog that no step selects reports nothing. The
   sequence parser refuses the same key in a real run; the dry run shows that
   refusal once, as the schema's finding. Here `child.yaml` holds a step with
-  `promt:` beside its `prompt:`, and the root runs it twice:
+  `wth:` beside its `prompt:`, and the root runs it twice:
 
   ```text
   task a → s (sequence[0])
-    ⚠ key `promt` is not a declared field, so it is kept as data
+    ⚠ key `wth` is not a declared field, so it is kept as data
         at child.yaml:5:5
-        hint: did you mean `prompt`?
+        hint: did you mean `with`?
 
   task b → s (sequence[0])
-    ⚠ key `promt` is not a declared field, so it is kept as data
+    ⚠ key `wth` is not a declared field, so it is kept as data
         at child.yaml:5:5
-        hint: did you mean `prompt`?
+        hint: did you mean `with`?
   ```
 
   In `--json` output every row of a task, including its `not checked`
@@ -811,6 +971,9 @@ What the check does:
   `inline-compose` prompt, or a sequence step with a string `prompt:`, is
   judged as its launch judges it: a `required` value that is not `eager`
   may stay absent for the agent to fill in, and is not reported.
+  For a task file reference, the hint names the file where the prompt
+  task accepts `with:`. A body step can take a caller setter or a
+  schema default.
 
   A missing input never hides anything else. The check is never prompted
   for it; what reads it stays in the preview as written, marked
@@ -854,10 +1017,15 @@ What the check does:
   exist yet (an inclusion, a `prompt:`/`task:`/`group:`/`sequence:` file, a
   `$schema`, `load_data`, `file_exists`, `find_files`) is one
   `ℹ not checked` row, known only at launch, and what depends on it is
-  not checked either. A file it appends to (`append_line`, `append_jsonl`)
-  that exists already still exists, but what reads its content waits for
+  not checked either. A file that exists already and whose contents it
+  changes (`append_line`, `append_jsonl`, or a frontmatter verb such as
+  `set_frontmatter`) still exists, but what reads its content waits for
   launch the same way. A prompt's own `initialize` and an earlier task
-  create their files too late for this; see
+  create their files too late for the pre-flight's reads, though a later
+  task's own checks (its `with:` values, inputs, and preview) read an
+  earlier task's writes the same way, as well as those of the root's
+  `start`, of an enclosing group's or nested sequence's `initialize` and
+  `start`, and of every event of an earlier group or nested sequence; see
   [Files the root's `initialize` creates](../topics/flow-control/sequences.md#files-the-roots-initialize-creates). A task whose sequence is missing an input reads
   the answer the real run would collect: the input is reported once, by the
   sequence, and the task's preview marks what reads it, including a
@@ -917,16 +1085,36 @@ What the check does:
   line or `::shell-block`, a `::block` whose condition reads such a value, a
   function that would start the login shell, send network packets, or query
   a provider's API (`has_alias`, `ping`, `pr`, …), and a `$schema` slot whose
-  read would need approval. A task's `with:` values known at launch are
-  passed to its prompt as its turn would pass them. A prompt that composes
+  read would need approval. A `prompt:` task's `with:` values known at launch
+  are passed to its prompt as its turn would pass them. A prompt that composes
   to nothing is an error that says why: no body, only whitespace, or each
   `::block` left out by a false condition, with its line.
-- Each prompt's inclusions (`::file`, `::code`, `prologue:`, `epilogue:`,
-  and whatever they include) are checked on their own, the way a real run
-  checks them before anything runs: without reading any condition, so a
-  broken inclusion inside a `::block` whose condition is false is still an
-  error, as it is when the document runs. A preview that fails is its own
-  finding and hides no inclusion:
+  A root step without an executable can get its entire prompt from the
+  document's `prologue:` or `epilogue:`, including in a YAML invocation.
+  If the section file will be created by `initialize` or needs network
+  approval, the dry run reports the section as unchecked.
+  For a nested body step, a prior lifecycle write can also add or replace
+  a section on the prompt document. For example,
+  `initialize: [{set_frontmatter: [./nested.md, prologue, ./intro.md]}]`
+  in `nested.md` leaves the prologue unchecked at that step. A broken
+  `::file` in the unchanged body still has its own finding.
+  An append to the prompt's Markdown body can complete syntax at its
+  old end, so the dry run leaves that body unchecked and still checks
+  independently available sections.
+  A `merge_frontmatter` whose keys come from a value known only at
+  launch leaves that task's inputs and preview unchecked. An early
+  preflight read still uses the values available before the merge.
+- A loop cap that fails the sequence grammar and the same built-in schema
+  rule appears once at its `loop.max` value. For example, `max: 0` produces
+  one cap finding. A separate authored constraint or invalid property
+  can still produce its own finding.
+- The invocation document and explicit `prompt:` tasks have an inclusion
+  check before any task starts. It checks `::file`, `::code`, `prologue:`,
+  `epilogue:`, and their inclusions without reading conditions, including
+  a broken inclusion inside a `::block` whose condition is false. A nested
+  body step reads its document at its own turn, so its inclusion check
+  accounts for writes that can reach that step. A preview that fails can
+  still report an independently broken inclusion:
 
   ```markdown
   Intro.
@@ -945,18 +1133,28 @@ What the check does:
   ```
 
   Repairing either removes only its own row; a preview that stops at the
-  broken inclusion itself is not reported a second time, and neither is a
+  broken inclusion itself is not reported a second time, nor is the
+  approval check's refusal of a `::toc-linking` none of whose alternatives
+  exists (the walk reports it at its first alternative), and neither is a
   failure that both the input check and the preview meet (an
   `inline-compose` `prompt:` is read as a frontmatter value first): it is
-  one row, at the line where it is written.
+  one row, at the line where it is written. A retired `{{ outputs }}`
+  read in the invocation document is likewise one finding, even when several
+  steps check that document. If the read appears on two lines, both lines are
+  reported. A nested document used by two tasks keeps a finding for each
+  occurrence. When a malformed `start:` value and another invalid setting
+  fail schema validation together, the report keeps the lifecycle finding for
+  `start:` and the schema finding for the other setting. A `null` task
+  beside `mode: true` works the same way. The task has its own finding, and
+  the owner schema finding points to `mode`. Fixing the task clears just
+  its finding.
 
   Whether a broken inclusion is tolerated is decided by the document that
-  writes it, as in a real run: a document with `ignore_invalid: true` (its
-  own, or passed down from the document that includes it) or
-  `IGNORE_INVALID` set tolerates its broken inclusions, so this check
-  reports none of them and one the preview reaches is the warning the real
-  run would print. A child that writes `ignore_invalid: false` is checked
-  even when its parent tolerates:
+  writes it, as in a real run: a document that writes `ignore_invalid: true`
+  itself, or a run with `IGNORE_INVALID` set, tolerates its broken
+  inclusions, so this check reports none of them and one the preview
+  reaches is the warning the real run would print. `ignore_invalid` is
+  isolated, so a parent's value never reaches the documents it includes:
 
   ```markdown
   ---
@@ -965,9 +1163,9 @@ What the check does:
   ::file ./child.md
   ```
 
-  If `child.md` writes `ignore_invalid: false`, its broken `::file` is an
-  error; if it writes nothing, it takes its parent's `true` and the row is
-  the real run's warning:
+  If `child.md` writes nothing (or `ignore_invalid: false`), its broken
+  `::file` is an error; if it writes `ignore_invalid: true`, the row is the
+  real run's warning:
 
   ```text
   doc.md
@@ -1020,6 +1218,7 @@ What the check does:
   | `.claudine/inline-compose.md` still holds retired instructions | one warning at that file, however many inline prompts read it |
   | the launch directory's `.git` names no repository | one error, since a real run refuses to start |
   | the launch directory cannot be read | one `io.read_failed` error, still in the dry run's report |
+  | a `--timeout`, `--step-timeout`, or `--stall-timeout` value is not a duration (`--step-timeout abc`) | one `composition.lifecycle_invalid` error naming the flag, since a real run refuses it before it reads the document |
 
   An absent or `null` setting is never an error: it takes its default. A
   `permissions` block in `~/.claudine/config.yaml` that `~/.darkmatter.yaml`
@@ -1049,10 +1248,13 @@ empty:
   "file": "/work/renderers/_fleet.yaml",
   "outcome": "failure",
   "diagnostics": [{ "code": "composition.provider_unresolved", "severity": "error", "...": "..." }],
-  "summary": { "errors": 1, "warnings": 0, "info": 1 }
+  "summary": { "errors": 1, "warnings": 0, "info": 1 },
+  "models": []
 }
 ```
 
+The `models` array lists the task name, provider, model, and selection source
+for each predicted selection.
 `outcome` is `failure` when any finding is an error or a warning, else
 `success`; `file` is `null` when the root document could not be resolved. Each entry of
 `diagnostics` is the record Darkmatter's `md --output json` uses (see
@@ -1061,14 +1263,34 @@ script tells findings apart by `code`, never by message text. Every failure
 the check meets, even a root document that cannot be read or an invalid
 configuration, is a finding in this one report.
 
+For a selected list such as `./steps.yaml -> rows::map(candidate, prompt)`,
+a missing prompt points to the `candidate` value that supplied the path,
+and its trail ends at `rows[0].candidate` for the first row. The task heading
+names `rows[0]`. For a standalone task, the trail keeps the outer `task:`
+reference and then names the field in the task file.
+When a default supplies the reference, the trail names `template.prompt`.
+A computed list gives the list declaration as context when its generated
+rows have no authored position.
+When `map(incoming, sequence)` moves an inline list into the plan, a child
+key warning such as `wth` points to the key under `incoming`. A row-name
+expression like `template(sequence[0].name)` still permits that suggestion.
+If the expression reads `sequence[0].wth` or `sequence[0].with`, changing
+the spelling could change the expression's result, so the check suppresses
+the suggestion.
+Block and inline YAML use the coordinates of the authored token when available.
+A direct `kind: sequence` YAML file with `prompt: 42` reports one task error.
+Fixing the prompt clears that error even if the document has a separate
+invalid field.
+
 | Situation | Exit | Output |
 |---|---|---|
 | No finding, or only `info` findings | `0` | report and previews (or one JSON report) |
-| Any `error` or `warning` finding | `2` | the full report and previews (or one JSON report) |
+| Any `error` finding | `2` | the full report and previews (or one JSON report) |
+| Warnings without errors | `1` | the full report and previews (or one JSON report) |
 | A refused command line (`--json` without `--dry-run`, `--dry-run-shell`, a provider switch before the file) | `2` | the usage message on stderr; no report and no JSON |
 
-A dry run never exits `1`: tell a usage error apart from a report by
-whether a report (or JSON) was printed.
+A refused argument at parse time prints a usage message. A flag and setter
+conflict found after reading the file appears in the dry-run report.
 
 `--dry-run-shell` was removed. It is a usage error, with or without
 `--dry-run`:
@@ -1084,7 +1306,7 @@ Flags shared with `compose`:
 
 | Group | Flags |
 |---|---|
-| Provider | `--claude`, `--codex`, `--gemini`, `--goose`, `--kimi`, `--opencode`, `--qwen`, `--provider <NAME>`, `--exclude <PROVIDER>`, `-m`/`--model <MODEL>` |
+| Provider | `--claude`, `--codex`, `--gemini`, `--goose`, `--kimi`, `--opencode`, `--qwen`, `--provider <NAME>`, `--exclude <PROVIDER>`, `-m`/`--model <MODEL>`. A provider flag conflicts with an `agent` setter and a model flag conflicts with a `model` setter. |
 | Session | `-y`/`--yolo` (the provider's auto-approval mode, also set by `CLAUDINE_YOLO`), `-i`/`--interactive`, `--no-interactive`, `--sandbox`, `--include <ENV_NAME>` |
 | Timeouts | `-t`/`--timeout <DURATION>`, `--step-timeout <DURATION>`, `--stall-timeout <DURATION>` |
 | Loops | `--max-iterations <N>` (caps every loop's iterations, overriding `loop.max`; `CLAUDINE_MAX_ITERATIONS` applies when the flag is absent), `--on-rate-limit pause\|abort\|continue` (overrides `loop.on_rate_limit` in a looping prompt document) |
@@ -1092,7 +1314,7 @@ Flags shared with `compose`:
 | System prompt | `--append-system-prompt`/`--asp <FILE>`, `--replace-system-prompt`/`--rsp <FILE>` |
 | Output | `-q`/`--quiet`, `--silent`, `--perf` (`-o`/`--output` is refused; see [What Claudine Writes](../topics/output.md)) |
 | Values | `--set <JSON>`, `--operation`/`--op <OP>` |
-| Rehearsal | `--dry-run`, `--json` (with `--dry-run`) |
+| Rehearsal | `--dry-run` (exit 0 clean or info-only, 1 warnings only, 2 errors), `--json` (with `--dry-run`) |
 
 `-y` is `--yolo`, not "answer yes". It turns on each provider's own
 auto-approval mode, and it approves every shell command during preflight

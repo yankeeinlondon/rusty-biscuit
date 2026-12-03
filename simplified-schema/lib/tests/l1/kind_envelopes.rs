@@ -141,6 +141,126 @@ fn namespace_schema_envelope_shapes() {
     }
 }
 
+/// `NAMESPACE` with `line` added after its `namespace`.
+fn namespace_with(line: &str) -> String {
+    NAMESPACE.replacen("namespace: loop\n", &format!("namespace: loop\n{line}\n"), 1)
+}
+
+fn schema_document_span(error: &SchemaError) -> Option<std::ops::Range<usize>> {
+    match error {
+        SchemaError::SchemaDocument { span, .. } => span.clone(),
+        other => panic!("expected a schema-document error, got {other:?}"),
+    }
+}
+
+#[test]
+fn namespace_extend_mode_reads_written_booleans_only() {
+    let read = |text: &str| parse_namespace_schema_document(text, "loop.yaml").expect(text).expect("claimed");
+    // Control: the explicit marker, and the two ordinary spellings.
+    let extended = read(&namespace_with("extend: true"));
+    assert!(extended.extend, "`extend: true` is the extension form");
+    assert_eq!(extended.schema.properties.keys().collect::<Vec<_>>(), ["count", "item"], "the payload is unchanged");
+    assert!(!read(NAMESPACE).extend, "omitted `extend` is an ordinary declaration");
+    assert!(!read(&namespace_with("extend: false")).extend, "`extend: false` is an ordinary declaration");
+    let admission = admit_envelope_text(&namespace_with("extend: true"), "loop.yaml").unwrap().expect("claimed");
+    assert!(admission.is_admitted(), "{:?}", admission.problems);
+
+    for (line, value) in [
+        ("extend: null", "null"),
+        ("extend: ~", "~"),
+        ("extend: \"true\"", "\"true\""),
+        ("extend: 1", "1"),
+        ("extend: \"\"", "\"\""),
+        ("extend: []", "[]"),
+        ("extend: [true]", "[true]"),
+        ("extend: {}", "{}"),
+    ] {
+        let text = namespace_with(line);
+        let error = parse_namespace_schema_document(&text, "loop.yaml").expect_err(line);
+        assert!(error.to_string().contains("extend"), "{line}: {error}");
+        let span = schema_document_span(&error).unwrap_or_else(|| panic!("{line}: the refusal is located"));
+        assert_eq!(&text[span], value, "{line}: located at the `extend` value");
+    }
+    // A bare `extend:` is YAML null too; it has no value text to point at,
+    // so its refusal is still `extend`'s.
+    let error = parse_namespace_schema_document(&namespace_with("extend:"), "loop.yaml").expect_err("bare null");
+    assert!(error.to_string().contains("`extend`") && error.to_string().contains("null"), "{error}");
+}
+
+#[test]
+fn extend_belongs_to_the_namespace_envelope_alone() {
+    assert!(StandaloneSchemaEnvelope::NamespaceSchema.admits_top_level_key("extend"));
+    for envelope in [
+        StandaloneSchemaEnvelope::Pure,
+        StandaloneSchemaEnvelope::Tagged,
+        StandaloneSchemaEnvelope::YamlSchema,
+        StandaloneSchemaEnvelope::ExpressionSchema,
+        StandaloneSchemaEnvelope::MutationSchema,
+    ] {
+        assert!(!envelope.admits_top_level_key("extend"), "{envelope:?}");
+    }
+    for text in [
+        "kind: yaml-schema\nextend: true\n$schema:\n  a: string\n",
+        "kind: schema\nname: lib\nextend: true\ntypes:\n  Id: string\n",
+    ] {
+        let error = parse_standalone_schema_document(text, "other.yaml").expect_err(text);
+        assert!(error.to_string().contains("extend"), "{text}: {error}");
+    }
+    // An untagged mapping with `extend` is not the informal envelope.
+    assert_eq!(parse_standalone_schema_document("extend: true\n$schema:\n  a: string\n", "x.yaml").unwrap(), None);
+}
+
+#[test]
+fn an_extension_payload_is_judged_as_any_namespace_payload() {
+    let empty = parse_namespace_schema_document("kind: namespace-schema\nnamespace: current\nextend: true\n$schema: {}\n", "current.yaml")
+        .expect("`$schema: {}` is an empty extension")
+        .expect("claimed");
+    assert!(empty.extend && empty.schema.properties.is_empty());
+    let imported = "kind: namespace-schema\nnamespace: current\nextend: true\n$schema:\n  host: Host@./host-types.yaml\n";
+    assert!(parse_namespace_schema_document(imported, "current.yaml").expect("an import is read, not resolved").is_some());
+    for (text, needle) in [
+        ("kind: namespace-schema\nnamespace: current\nextend: true\n", "$schema"),
+        ("kind: namespace-schema\nnamespace: current\nextend: true\n$schema: null\n", "$schema"),
+        ("kind: namespace-schema\nnamespace: current\nextend: true\n$schema: 5\n", "$schema"),
+        ("kind: namespace-schema\nnamespace: current\nextend: true\n$schema:\n  pid: \"number(integer; min(\"\n", "pid"),
+    ] {
+        let error = parse_namespace_schema_document(text, "current.yaml").expect_err(text);
+        assert!(error.to_string().contains(needle), "{text}: {error}");
+    }
+}
+
+#[test]
+fn a_malformed_namespace_document_keeps_the_loaders_position() {
+    // Control: a commented, flow-style extension is one valid document.
+    let flow = "# Host additions\nkind: namespace-schema # the kind\nnamespace: current\nextend: true\n$schema: { pid: \"number(integer) -> a pid\" }\n";
+    let document = parse_namespace_schema_document(flow, "current.yaml").unwrap().expect("claimed");
+    assert!(document.extend && document.schema.properties.contains_key("pid"));
+
+    let duplicate = "kind: namespace-schema\nnamespace: current\nextend: true\nextend: false\n$schema: {}\n";
+    let error = parse_namespace_schema_document(duplicate, "current.yaml").expect_err("a duplicate key");
+    let span = schema_document_span(&error).expect("the duplicate is located");
+    assert_eq!(span.start, duplicate.find("extend: false").unwrap(), "{error}");
+
+    let trailing = "kind: namespace-schema\nnamespace: current\nextend: true\n$schema: {}\n]garbage\n";
+    let error = parse_namespace_schema_document(trailing, "current.yaml").expect_err("trailing content");
+    let span = schema_document_span(&error).expect("trailing content is located");
+    assert!(span.start >= trailing.find("]garbage").unwrap(), "{error}: {span:?}");
+
+    let second = "kind: namespace-schema\nnamespace: current\nextend: true\n$schema: {}\n---\nkind: namespace-schema\n";
+    let error = parse_namespace_schema_document(second, "current.yaml").expect_err("a second document");
+    let span = schema_document_span(&error).expect("the second document is located");
+    assert_eq!(span.start, second.find("---").unwrap(), "{error}");
+
+    // The same document shapes through the structural member admission.
+    use simplified_schema::member_envelope::{MemberKind, admit_member_text};
+    assert_eq!(admit_member_text(flow).expect("admitted").kind, MemberKind::Namespace);
+    let refusal = admit_member_text(&flow.replace("extend: true", "extend: \"true\"")).expect_err("a quoted boolean");
+    assert_eq!(refusal.field.as_deref(), Some("extend"), "{}", refusal.message);
+    for text in [duplicate, trailing, second] {
+        assert!(admit_member_text(text).is_err(), "{text}");
+    }
+}
+
 #[test]
 fn namespace_schema_is_not_a_schema_object() {
     let error = SimplifiedSchema::try_from(NAMESPACE).expect_err("a namespace is a catalog input");

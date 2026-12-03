@@ -161,8 +161,8 @@ impl SetterPlan {
 
     /// Gives a schema problem on a setter's value to that setter: the message
     /// names it, and the position goes, because the value was never at the on-disk
-    /// scalar the position would point to.
-    pub(crate) fn attribute_problem(&self, problem: &mut simplified_schema::ValidationProblem) {
+    /// scalar the position would point to. Returns whether a setter supplied it.
+    pub(crate) fn attribute_problem(&self, problem: &mut simplified_schema::ValidationProblem) -> bool {
         // A required or unknown-key problem points at the parent, and names its
         // children separately. One naming none is about the value at its path.
         let parent = problem.instance_path.segments();
@@ -177,6 +177,7 @@ impl SetterPlan {
             problem.line = None;
             problem.column = None;
         }
+        covering.is_some()
     }
 
     fn covering(&self, location: &[String]) -> Option<&PlannedSetter> {
@@ -334,17 +335,25 @@ pub(crate) fn apply_setter_plan(
 
     let frontmatter = markdown.frontmatter().as_map();
     let as_json = Value::Object(frontmatter.iter().map(|(key, value)| (key.clone(), value.clone())).collect());
+    let mut supplied = Vec::new();
     for setter in &active {
         let path = typed_path(setter, frontmatter);
         match path.as_slice() {
             [ValuePathSegment::Key(key)] => {
                 provenance.data_mut().clear_key(key);
                 provenance.set_authored_source(key, frontmatter.get(key));
+                supplied.push((key.clone(), setter.argument.clone()));
             }
             nested => provenance.data_mut().clear_path(nested, &as_json),
         }
     }
-    Ok(bindings_of(&active, frontmatter, options))
+    let bindings = bindings_of(&active, frontmatter, options);
+    // A setter that replaced the whole key won it.
+    for (key, argument) in supplied {
+        provenance.mark_supplied(&key);
+        markdown.record_value_supplier(&key, crate::markdown::compose::value_origin::Supplier::setter(&argument));
+    }
+    Ok(bindings)
 }
 
 /// Applies the plan on a pre-flight walk's copy of a document, preparing the

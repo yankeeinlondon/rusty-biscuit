@@ -1339,6 +1339,139 @@ fn an_observed_absence_is_not_the_same_answer_as_an_unheld_capability() {
     );
 }
 
+/// `current.claudine_pid` is the running wrapper, never the launch
+/// environment's `CLAUDINE_PID`, which a caller can set to anything.
+#[test]
+fn the_wrapper_pid_is_the_running_process_whatever_the_environment_says() {
+    let fixture = TempDir::new().unwrap();
+    let invocation = InvocationContext::capture_at(&crate::test_support::snapshot(), fixture.path()).unwrap();
+    let spoofed = invocation.enter_document(DocumentEnvironment::new(
+        [("CLAUDINE_PID".to_string(), "424242".to_string())].into_iter().collect(),
+    ));
+    for provider in [invocation.current_provider(), spoofed.current_provider()] {
+        assert_eq!(observed(provider.refresh("claudine_pid")), serde_json::json!(std::process::id()));
+    }
+    assert_eq!(
+        observed(claudine_current_provider(None, None).refresh("claudine_pid")),
+        serde_json::json!(std::process::id()),
+        "a preparation with no invocation still knows its own process"
+    );
+}
+
+/// The child is the attempt cell's: an observed `null` until a spawn records
+/// one (never an unsupported read), and only that attempt's cell answers.
+#[test]
+fn the_agent_pid_is_the_attempts_own_cell_and_an_observed_null_without_one() {
+    let fixture = TempDir::new().unwrap();
+    let invocation = InvocationContext::capture_at(&crate::test_support::snapshot(), fixture.path()).unwrap();
+    let attempt = AttemptPid::default();
+    let other = AttemptPid::default();
+    let provider = claudine_current_provider(Some(&invocation), Some(&attempt));
+
+    assert_eq!(provider.refresh("agent_pid"), CurrentRefresh::Observed(serde_json::Value::Null));
+    attempt.set(Some(4242));
+    other.set(Some(9999));
+    assert_eq!(observed(provider.refresh("agent_pid")), serde_json::json!(4242));
+    assert_eq!(
+        invocation.current_provider().refresh("agent_pid"),
+        CurrentRefresh::Observed(serde_json::Value::Null),
+        "a scope with no attempt owns no child"
+    );
+    assert_eq!(
+        claudine_current_provider(None, None).refresh("agent_pid"),
+        CurrentRefresh::Observed(serde_json::Value::Null)
+    );
+    attempt.set(None);
+    assert_eq!(attempt.get(), None);
+}
+
+/// Adding Claudine's members leaves every other key where it was: built-in
+/// keys still refresh through the invocation, an uncataloged name is still
+/// unsupported, and without an invocation a built-in key is unsupported.
+#[test]
+fn claudines_members_leave_unrelated_refreshes_unchanged() {
+    let fixture = TempDir::new().unwrap();
+    let invocation = InvocationContext::capture_at(&crate::test_support::snapshot(), fixture.path()).unwrap();
+    let attempt = AttemptPid::default();
+    let provider = claudine_current_provider(Some(&invocation), Some(&attempt));
+    assert_eq!(provider.refresh("branch"), invocation.current_provider().refresh("branch"));
+    assert_eq!(provider.refresh("not_a_context_variable"), CurrentRefresh::Unsupported);
+    assert_eq!(claudine_current_provider(None, Some(&attempt)).refresh("branch"), CurrentRefresh::Unsupported);
+}
+
+/// Counts the keys Claudine's provider is asked for, then answers as it.
+#[derive(Debug)]
+struct CountingProvider {
+    inner: Arc<dyn CurrentProvider>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl CurrentProvider for CountingProvider {
+    fn refresh(&self, key: &str) -> CurrentRefresh {
+        self.asked.lock().unwrap().push(key.to_string());
+        self.inner.refresh(key)
+    }
+}
+
+/// Bare `current`, composed with the catalog and provider a Claudine
+/// preparation installs, names the PID members without asking the provider
+/// for anything; a member read through the same options does ask (the
+/// control that the counter sees the provider).
+#[test]
+fn bare_current_composes_without_asking_claudines_provider() {
+    use darkmatter::markdown::Markdown;
+    use darkmatter::markdown::compose::{ComposeOptions, ComposeRequest};
+
+    let fixture = TempDir::new().unwrap();
+    let invocation = InvocationContext::capture_at(&crate::test_support::snapshot(), fixture.path()).unwrap();
+    let attempt = AttemptPid::default();
+    attempt.set(Some(4242));
+    let provider = Arc::new(CountingProvider {
+        inner: claudine_current_provider(Some(&invocation), Some(&attempt)),
+        asked: Mutex::new(Vec::new()),
+    });
+    let compose = |body: &str| {
+        let options = ComposeOptions::new()
+            .with_current_provider(provider.clone())
+            .with_global_catalog(crate::composition::schema::globals::claudine_globals().into());
+        let request = ComposeRequest::with_context(options, crate::test_support::context()).unwrap();
+        let (composed, report) = Markdown::from(body).compose_with(&request).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        composed.content().trim().to_string()
+    };
+
+    let keys: Vec<String> = serde_json::from_str(&compose("{{ keys(current) }}\n")).unwrap();
+    assert_eq!(keys[keys.len() - 2..], ["claudine_pid", "agent_pid"]);
+    assert!(provider.asked.lock().unwrap().is_empty(), "{:?}", provider.asked);
+
+    assert_eq!(compose("{{ current.agent_pid }}\n"), "4242");
+    assert_eq!(*provider.asked.lock().unwrap(), ["agent_pid"]);
+}
+
+/// The PID members answer from the process and the attempt cell, never
+/// through the invocation's launch repository: with that repository
+/// unreadable after launch, a built-in key the invocation refreshes has no
+/// answer, while both PIDs still do and no invocation work is recorded.
+#[test]
+fn the_pid_members_answer_without_the_launch_repository() {
+    let fixture = TempDir::new().unwrap();
+    init_repo(fixture.path());
+    commit_all(fixture.path(), "fixture");
+    let invocation = InvocationContext::capture_at(&crate::test_support::snapshot(), fixture.path()).unwrap();
+    let attempt = AttemptPid::default();
+    attempt.set(Some(4242));
+    let provider = claudine_current_provider(Some(&invocation), Some(&attempt));
+    assert_eq!(observed(provider.refresh("branch")), serde_json::json!("main"), "the control reads the repository");
+
+    fs::write(fixture.path().join(".git/HEAD"), "not a reference\n").unwrap();
+    assert_eq!(provider.refresh("branch"), CurrentRefresh::Unsupported, "the launch repository is now unreadable");
+    let before = invocation.work_snapshot();
+
+    assert_eq!(observed(provider.refresh("claudine_pid")), serde_json::json!(std::process::id()));
+    assert_eq!(observed(provider.refresh("agent_pid")), serde_json::json!(4242));
+    assert_eq!(invocation.work_snapshot(), before, "a PID read records no invocation work");
+}
+
 /// The five scope positions project the same way through supplied evidence as
 /// they are specified to (R24–R26): `""` for a miss, never a sentinel and
 /// never `null`.

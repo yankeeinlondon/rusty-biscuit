@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use test_toolkit::argv_recorder::{ARGV_RECORDER_FILE, read_argv_records};
 
 struct Run {
+    document_name: &'static str,
     fixture: CliProcessFixture,
     records: PathBuf,
 }
@@ -26,7 +27,7 @@ struct Outcome {
 }
 
 impl Run {
-    /// `document` as `doc.md`, with `rules` as its shell whitelist.
+    /// Write a Markdown or YAML fixture with the supplied shell permissions.
     fn new(name: &str, document: &str, rules: &str) -> Self {
         let fixture = CliProcessFixture::named(name);
         let suffix = std::env::consts::EXE_SUFFIX;
@@ -40,13 +41,14 @@ impl Run {
             fixture.bin_dir().join(format!("goose{suffix}")),
         )
         .expect("the fake provider is built with `test-fixtures`");
-        std::fs::write(fixture.cwd().join("doc.md"), document).unwrap();
+        let document_name = if document.starts_with("kind: sequence\n") { "doc.yaml" } else { "doc.md" };
+        std::fs::write(fixture.cwd().join(document_name), document).unwrap();
         crate::common::write_shell_permissions(fixture.home(), rules);
         let records = fixture.cwd().join("argv.bin");
-        Self { fixture, records }
+        Self { document_name, fixture, records }
     }
 
-    /// `claudine <command> --goose doc.md <setters>`; the recorder is cleared
+    /// `claudine <command> --goose <document> <setters>`; the recorder is cleared
     /// first, so [`Self::runs`] holds this run's commands only.
     fn run(&self, command: &str, setters: &[&str]) -> Outcome {
         self.run_with_plan(command, setters, None)
@@ -64,7 +66,7 @@ impl Run {
             Some(plan) => claudine.env("FAKE_PLAN", plan),
             None => claudine.env("PROVIDER_MARKER", self.fixture.cwd().join("launches.txt")),
         };
-        let output = claudine.args([command, "--goose", "doc.md"]).args(setters).output().expect("claudine runs");
+        let output = claudine.args([command, "--goose", self.document_name]).args(setters).output().expect("claudine runs");
         assert!(!self.fixture.audio_spool().exists(), "shell acceptance must publish no audio");
         let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
         Outcome {
@@ -188,7 +190,7 @@ Body.
 fn a_task_guard_proves_its_shell_value_present() {
     let sequence = Run::new(
         "guarded-sequence-task",
-        "---\nsequence:\n    - name: commit\n      when: msg\n      shell: argv-recorder commit -m {{ msg }}\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: commit\n      when: msg\n      shell: argv-recorder commit -m {{ msg }}\n",
         COMMIT_RULE,
     );
 
@@ -201,7 +203,7 @@ fn a_task_guard_proves_its_shell_value_present() {
     assert_eq!(sequence.runs(), vec![argv(&["commit", "-m", "a b"])]);
 }
 
-const GROUP: &str = r#"---
+const GROUP: &str = r#"kind: sequence
 sequence:
     - name: first
       shell: argv-recorder first
@@ -214,8 +216,6 @@ sequence:
                 shell: argv-recorder reader {{ seq.outputs[5] }}
               - name: plain
                 shell: argv-recorder plain
----
-Body.
 "#;
 
 const GROUP_RULES: &str =
@@ -260,7 +260,7 @@ fn prompt_guard_case(index: usize) {
     let expected = if selected { vec![argv(&["guarded", "a b"])] } else { Vec::new() };
     let sequence = Run::new(
         "guarded-prompt-lifecycle",
-        &format!("---\nsequence:\n    - name: review\n      prompt: prompt.md\n{with}---\nBody.\n"),
+        &format!("kind: sequence\nsequence:\n    - name: review\n      prompt: prompt.md\n{with}"),
         "template argv-recorder guarded {{ string }}\n",
     );
     std::fs::write(

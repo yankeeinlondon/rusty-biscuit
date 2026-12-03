@@ -10,6 +10,7 @@ use tempfile::TempDir;
 
 use super::super::*;
 use super::{HintLayer, HintState, LaunchDecision, TaskProviderClass};
+use crate::composition::sequence::preflight::runtime_fixture::load_sequence_fixture;
 use crate::composition::sequence::resolve_sequence_plan;
 
 fn write(dir: &Path, name: &str, text: &str) {
@@ -22,14 +23,14 @@ fn write(dir: &Path, name: &str, text: &str) {
 
 /// A sequence document whose steps are `sequence`, as YAML flow.
 fn sequence(dir: &Path, sequence: Value, extra: &str) -> String {
-    let text = format!("---\n{extra}sequence: {}\n---\n\nBody.\n", serde_json::to_string(&sequence).unwrap());
-    write(dir, "seq.md", &text);
-    dir.join("seq.md").display().to_string()
+    let text = format!("kind: sequence\n{extra}sequence: {}\n", serde_json::to_string(&sequence).unwrap());
+    write(dir, "seq.yaml", &text);
+    dir.join("seq.yaml").display().to_string()
 }
 
 /// Build the graph with `setters` as the caller's values.
 fn build(path: &str, setters: Value) -> PreflightGraph {
-    let source = crate::composition::resolve_fixture_source(path).unwrap();
+    let source = load_sequence_fixture(path).unwrap();
     let resolution = crate::test_support::context_for(&source.resolved_path);
     let plan = resolve_sequence_plan(&source, &resolution).unwrap().expect("a sequence");
     let context = darkmatter::markdown::compose::ComposeContext::capture_for_content(
@@ -82,7 +83,7 @@ fn a_task_with_agent_outranks_the_document_and_names_its_property() {
 }
 
 #[test]
-fn a_caller_setter_outranks_the_task_with() {
+fn task_with_outranks_a_caller_setter() {
     let dir = TempDir::new().unwrap();
     write(dir.path(), "review.md", "---\nagent: opencode\n---\n\nReview.\n");
     let path = sequence(
@@ -91,7 +92,7 @@ fn a_caller_setter_outranks_the_task_with() {
         "",
     );
     let graph = build(&path, json!({ "agent": "gemini" }));
-    assert_eq!(static_agent(&prediction(&graph, 0).agent), (&json!("gemini"), HintLayer::CallerSetter, "agent"));
+    assert_eq!(static_agent(&prediction(&graph, 0).agent), (&json!("codex"), HintLayer::With, "tasks[0].with.agent"));
 }
 
 #[test]
@@ -158,10 +159,10 @@ fn a_hint_reading_a_key_the_graph_writes_at_runtime_is_decided_at_launch() {
         "{:?}",
         prediction(&graph, 1)
     );
-    // A runtime write of `agent` itself moves every static `agent` to the launch.
+    // The first task must select its own provider before its success handler can write `agent`.
     write(dir.path(), "first.md", "---\nagent: claude\nsuccess:\n  - set:\n      agent: opencode\n---\n\nFirst.\n");
     let graph = build(&path, json!({}));
-    assert!(matches!(prediction(&graph, 0).agent, HintState::DecidedAtLaunch { reason: LaunchDecision::RuntimeWritten, .. }));
+    assert_eq!(static_agent(&prediction(&graph, 0).agent).0, &json!("claude"));
 }
 
 #[test]
@@ -230,15 +231,15 @@ fn prediction_calls_the_evaluator_only_for_an_evaluable_template() {
             with_evaluated: &empty,
             with_deferred: &[],
             with_failed: &Default::default(),
-            with_origin: Path::new("/seq.md"),
+            with_origin: Path::new("/seq.yaml"),
             task_property: "tasks[0]",
             step_frontmatter: &Default::default(),
             step_authored: &empty,
             caller_setters: &empty,
-            sequence_path: Path::new("/seq.md"),
+            sequence_path: Path::new("/seq.yaml"),
         };
         let mut evaluate = |_: &Value, _: &serde_json::Map<String, Value>| -> Result<
-            Result<Value, crate::composition::lifecycle_context::LifecycleCause>,
+            Result<Option<Value>, crate::composition::lifecycle_context::LifecycleCause>,
             crate::composition::CompositionError,
         > { panic!("`{key}` must not be evaluated at preflight") };
         super::predict(&layers, &mut evaluate).unwrap();
@@ -324,9 +325,11 @@ fn a_document_hint_reading_a_failed_with_entry_is_that_entrys_failure() {
     let (property, cause) = failed_at(&prediction(&graph, 0).agent);
     assert_eq!(property, "tasks[0].with.pick");
     assert!(cause.contains("no_such_function"), "{cause}");
-    // A caller setter replacing the entry means the document never reads it.
+    // A caller setter cannot replace an explicit input on the call.
     let graph = build(&path, json!({ "pick": "codex" }));
-    assert_eq!(static_agent(&prediction(&graph, 0).agent).0, &json!("codex"));
+    let (property, cause) = failed_at(&prediction(&graph, 0).agent);
+    assert_eq!(property, "tasks[0].with.pick");
+    assert!(cause.contains("no_such_function"), "{cause}");
 }
 
 /// A failed `with` entry no selection input reads changes no prediction.
@@ -415,7 +418,7 @@ fn an_empty_agent_hint_is_missing_a_provider_or_a_located_failure() {
         let empty_list = empty == json!([]);
         // The prompt document's own frontmatter.
         write(dir.path(), "empty.md", &format!("---\nagent: {flow}\nmodel: {flow}\n---\n\nEmpty.\n"));
-        let path = sequence(dir.path(), json!([{ "name": "a", "prompt": "empty.md" }]), "agent: claude\n");
+        let path = sequence(dir.path(), json!([{ "name": "a", "prompt": "empty.md" }]), "");
         let graph = build(&path, json!({}));
         let task = prediction(&graph, 0);
         assert_eq!(task.class(), expected, "document {flow}: {task:?}");
@@ -447,10 +450,11 @@ fn an_empty_agent_hint_is_missing_a_provider_or_a_located_failure() {
             assert_eq!(static_agent(&task.agent).1, HintLayer::With, "with {flow}");
             assert!(task.failure().is_none(), "with {flow}");
         }
-        // A caller setter, over both: `[]` is no hint here.
+        // A caller setter over the document: `[]` is no hint here.
+        let path = sequence(dir.path(), json!([{ "name": "a", "prompt": "named.md" }]), "agent: claude\n");
         let graph = build(&path, json!({ "agent": empty.clone() }));
         let task = prediction(&graph, 0);
-        let setter_expected = if empty_list { TaskProviderClass::Missing } else { expected };
+        let setter_expected = if empty_list { TaskProviderClass::Missing } else { TaskProviderClass::Predicted };
         assert_eq!(task.class(), setter_expected, "setter {flow}: {task:?}");
         assert!(task.failure().is_none(), "{flow}");
     }

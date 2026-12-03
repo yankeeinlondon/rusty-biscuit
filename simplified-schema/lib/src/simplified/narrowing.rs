@@ -75,8 +75,9 @@ pub fn families(atom: &PropertyAtom) -> &'static [Family] {
             _ => ALL_FAMILIES,
         },
         TypeExpr::Tuple(_) => &[Family::Array],
-        // A recursive reference stays a named arm, so narrowing never expands
-        // it; without its definition table a guard keeps it on both sides.
+        // A stored reference needs its definition table to be classified;
+        // without one a guard keeps it on both sides. A caller holding the
+        // table opens it first.
         // A pending template type may be any family: it proves no fact.
         TypeExpr::Imported { .. } | TypeExpr::Union(_) | TypeExpr::Function(_) | TypeExpr::Ref(_) | TypeExpr::Slot(_) => {
             ALL_FAMILIES
@@ -171,6 +172,7 @@ pub fn has_ordinary_constraints(atom: &PropertyAtom) -> bool {
             Constraint::Required
                 | Constraint::Default(_)
                 | Constraint::Generated
+                | Constraint::Isolated
                 | Constraint::Eager
                 | Constraint::Suggest(_)
                 | Constraint::Example(_)
@@ -196,6 +198,7 @@ pub fn type_identity(mut atom: PropertyAtom) -> PropertyAtom {
             Constraint::Required
                 | Constraint::Default(_)
                 | Constraint::Generated
+                | Constraint::Isolated
                 | Constraint::Eager
                 | Constraint::Suggest(_)
                 | Constraint::Example(_)

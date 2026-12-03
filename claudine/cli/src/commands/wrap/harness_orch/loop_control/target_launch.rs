@@ -35,10 +35,9 @@
 //! ## Scope
 //!
 //! [`rebuild_launch_identity`] recomputes every launch property a resume cannot
-//! renegotiate that a document can move: provider (frontmatter `agent:` under
-//! explicit-CLI precedence), the profile and binary that provider selects, the
-//! resume protocol that profile supports, model (frontmatter `model:` under
-//! explicit `--model`, over the invocation's planned model), interactivity (frontmatter `interactive:`), the
+//! renegotiate that a document can move: provider and model from the effective
+//! selection inputs, the profile and binary that provider selects, the resume
+//! protocol that profile supports, interactivity (frontmatter `interactive:`), the
 //! permission mode `--yolo` actually achieves in that mode for that provider,
 //! the structured-output mode the pair implies, and the MCP tag set the
 //! refreshed document composed. It is the input both sides of the R8
@@ -178,9 +177,9 @@ use super::super::MaterializedHarnessPrompt;
 /// the document half of the rebuild moves.
 #[derive(Clone)]
 pub(crate) struct LaunchRebuildIntent {
-    /// Explicit `--claude` / `--codex` / … — authoritative over any frontmatter
-    /// `agent:`, exactly as it is for a direct invocation.
-    pub(crate) explicit_provider: Option<Provider>,
+    /// Fixed execution identity of a bare provider wrapper.
+    pub(crate) fixed_provider: Option<Provider>,
+    pub(crate) invocation: Option<claudine::invocation_context::InvocationContext>,
     /// The provider the invocation resolved, used when neither an explicit flag
     /// nor the refreshed document's `agent:` names one.
     pub(crate) fallback_provider: Provider,
@@ -378,6 +377,7 @@ pub(crate) fn rebuild_launch_identity(
         yolo_requested: document.selection_hints.yolo_enabled(intent.cli_yolo),
         is_inline: intent.is_inline,
         model: model.clone(),
+        configured_model_source: model_reason.configured_source().cloned(),
         mcp_body_tags: mcp_tags.clone(),
         // The active document is the one the agent must write; a proxied
         // target therefore moves this facet with the hand-off.
@@ -389,7 +389,8 @@ pub(crate) fn rebuild_launch_identity(
     let use_structured = facets.use_structured();
     let plan = launch_plan::build_launch_plan(&intent.launch_plan_inputs, &facets)?;
 
-    let env_overrides = launch_env_overrides(provider, model.as_deref(), plan.yolo_applied);
+    let env_model = if matches!(model_reason, ModelResolutionReason::ConfiguredDefault(_)) { None } else { model.as_deref() };
+    let env_overrides = launch_env_overrides(provider, env_model, plan.yolo_applied);
 
     // `env_overrides` can only *set*, and it is applied over a base child
     // environment the invocation stamped its own resolved `MODEL` into. A
@@ -447,7 +448,7 @@ pub(crate) fn rebuild_launch_identity(
         }
     });
     let dispatch_context = if plan.replayed {
-        let provider_reason = if intent.explicit_provider.is_some() {
+        let provider_reason = if intent.fixed_provider.is_some() {
             ProviderResolutionReason::ExplicitFlag
         } else {
             match document.selection_hints.agent.as_ref() {
@@ -463,7 +464,7 @@ pub(crate) fn rebuild_launch_identity(
         );
         context.insert(
             "resolved_model".into(),
-            serde_json::Value::String(model.clone().unwrap_or_default()),
+            serde_json::Value::String(model.clone().unwrap_or_else(|| "default".into())),
         );
         context.insert(
             "model_selection_reason".into(),
@@ -524,7 +525,7 @@ pub(crate) fn rebuild_launch_identity(
 ///
 /// With no recorded snapshot there is nothing to classify against. Only the
 /// direct wrapper passthrough is in that state, and it always pins
-/// `explicit_provider`, so the permissive arm below is unreachable from
+/// `fixed_provider`, so the permissive arm below is unreachable from
 /// production selection.
 fn select_rebuilt_provider(
     intent: &LaunchRebuildIntent,
@@ -542,19 +543,22 @@ fn provider_from_hints(
     hints: &claudine::composition::EffectiveSelectionHints,
     source_path: Option<&Path>,
 ) -> Result<Provider, claudine::composition::CompositionError> {
-    if let Some(provider) = intent.explicit_provider {
+    if let Some(provider) = intent.fixed_provider {
         return Ok(provider);
     }
-    let Some(hint) = hints.agent.as_ref() else {
+    // Only a document naming no agent keeps the planned provider. One naming
+    // only unknown providers is refused, as at its first launch.
+    if !hints.names_agent() {
         return Ok(intent.fallback_provider);
-    };
+    }
     let Some(snapshot) = intent.installed_snapshot.as_ref() else {
-        return Ok(match hint {
-            AgentHint::Single(provider) => *provider,
-            AgentHint::List(providers) => providers
+        return Ok(match hints.agent.as_ref() {
+            Some(AgentHint::Single(provider)) => *provider,
+            Some(AgentHint::List(providers)) => providers
                 .first()
                 .copied()
                 .unwrap_or(intent.fallback_provider),
+            None => intent.fallback_provider,
         });
     };
     let state = claudine::composition::classify_agent_resolution(hints, snapshot);
@@ -573,14 +577,18 @@ pub(super) fn refreshed_identity_env(
     repo_root: Option<&Path>,
     source_path: &Path,
     installed: &std::collections::BTreeMap<String, String>,
-) -> Result<std::collections::BTreeMap<String, String>, claudine::composition::CompositionError> {
+) -> Result<claudine::composition::ResolvedIdentity, claudine::composition::CompositionError> {
     let provider = provider_from_hints(intent, hints, Some(source_path))?;
-    let (model, _) = resolve_launch_model(intent, provider, cli_model, repo_root, hints);
+    let (model, reason) = resolve_launch_model(intent, provider, cli_model, repo_root, hints);
     let mut overrides = installed.clone();
     overrides.remove("AGENT");
     overrides.remove("MODEL");
-    overrides.extend(launch_env_overrides(provider, model.as_deref(), hints.yolo_enabled(intent.cli_yolo)));
-    Ok(overrides)
+    let env_model = (!matches!(reason, ModelResolutionReason::ConfiguredDefault(_))).then_some(model.as_deref()).flatten();
+    overrides.extend(launch_env_overrides(provider, env_model, hints.yolo_enabled(intent.cli_yolo)));
+    Ok(claudine::composition::ResolvedIdentity {
+        env: overrides,
+        model: Some(model.unwrap_or_else(|| "default".into())),
+    })
 }
 
 /// The binary the rebuilt provider launches.
@@ -644,7 +652,13 @@ fn resolve_launch_model(
     repo_root: Option<&Path>,
     hints: &claudine::composition::EffectiveSelectionHints,
 ) -> (Option<String>, ModelResolutionReason) {
-    if cli_model.is_none()
+    if intent.fixed_provider.is_some() && !intent.launch_plan_inputs.replay_supported {
+        let recorded = &intent.launch_plan_inputs.invocation.facets;
+        let reason = recorded.configured_model_source.clone()
+            .map_or(ModelResolutionReason::ProviderDefault, ModelResolutionReason::ConfiguredDefault);
+        return (recorded.model.clone(), reason);
+    }
+    if cli_model.is_none_or(str::is_empty)
         && hints.model.is_none()
         && provider == intent.fallback_provider
         && let Some((model, reason)) = &intent.fallback_model
@@ -657,14 +671,26 @@ fn resolve_launch_model(
         Some(cfg) => ModelCatalogService::with_overrides(cfg.model_overrides.clone()),
         None => ModelCatalogService::new(),
     };
-    crate::commands::wrap::composition::resolve_document_model(
+    let (model, model_reason) = crate::commands::wrap::composition::resolve_document_model(
         &catalog,
         provider,
         hints,
         cli_model,
         crate::commands::wrap::composition::ModelResolveMode::REBUILD,
         &intent.environment,
-    )
+    );
+    let mut target = claudine::composition::ResolvedExecutionTarget {
+        provider, provider_reason: intent.fallback_provider_reason, model, model_reason,
+    };
+    if let Some(invocation) = &intent.invocation {
+        let workspace = invocation.launch_workspace_context(repo_root);
+        crate::commands::wrap::composition::report_model_config(
+            &mut target, invocation, &workspace,
+            hints.interactive.map_or(intent.default_non_interactive, |interactive| !interactive),
+            intent.launch_plan_inputs.provider_tail.launch_args(), true,
+        );
+    }
+    (target.model, target.model_reason)
 }
 
 /// The [`LaunchRebuildIntent::fallback_model`] for a composition launching
@@ -678,6 +704,9 @@ pub(crate) fn planned_fallback_model(
     target: &claudine::composition::ResolvedExecutionTarget,
     document_hints: &claudine::composition::EffectiveSelectionHints,
 ) -> Option<(String, ModelResolutionReason)> {
+    if matches!(target.model_reason, ModelResolutionReason::ConfiguredDefault(_)) {
+        return None;
+    }
     let from_launched_document = matches!(
         target.model_reason,
         ModelResolutionReason::FrontmatterSingle | ModelResolutionReason::FrontmatterList
@@ -709,11 +738,9 @@ fn launch_env_overrides(
 
 /// Recompute a proxied target's launch identity from its own frontmatter.
 ///
-/// `cli_model` is the explicit `--model`, which stays authoritative over any
-/// target frontmatter `model:`. The model is re-resolved against the target's
-/// own [`EffectiveSelectionHints`] with the same catalog semantics as a direct
-/// invocation: the catalog may order list hints and warn on an unrecognized
-/// value during initial preparation, but it never demotes the document model.
+/// The model resolves from the target's effective hints and the invocation's
+/// model inputs. The catalog can order a model list, and the provider remains
+/// responsible for accepting the resulting model name.
 pub(super) fn rebuild_target_launch(
     intent: &LaunchRebuildIntent,
     cli_model: Option<&str>,

@@ -9,8 +9,9 @@
 //! incompatible artifact) is refused as a whole, and the owner prepares the
 //! text as it always has ([`load_or_prepare`]). An owner that accepts with
 //! [`accept_deferred`] checks each payload section on its first read
-//! instead, and a damaged section is refused on its own: only that item is
-//! prepared from text.
+//! instead. A damaged section is refused, and so is each section whose
+//! records depend on it when that section is first read; only their items
+//! are prepared from text, and sections that do not read it keep serving.
 //!
 //! Three crates own one artifact each, in dependency order: Simplified
 //! Schema (its envelope definitions), Darkmatter, and Claudine. This module
@@ -38,10 +39,16 @@
 //!
 //! ## Fresh generation
 //!
-//! [`generate`] encodes a payload the owner prepared with
-//! [`PreparationMode::Uncached`]: from current text, consulting no artifact,
-//! registry, or identity-keyed memo along its whole dependency chain. A freshness test
-//! compares that output with the checked-in bytes ([`check_fresh`]).
+//! [`generate`] encodes a payload the owner prepared from current text,
+//! never from its own checked-in artifact. Simplified Schema and Darkmatter
+//! prepare with [`PreparationMode::Uncached`], consulting no artifact,
+//! registry, or identity-keyed memo along their whole dependency chain.
+//! Claudine resolves inside a bundle scope that has no uncached mode, so its
+//! preparation reads the lower owners' process registries, which serve an
+//! artifact only when its recorded sources match the compiled text; its
+//! candidate is then accepted over the freshly generated lower artifacts. A
+//! freshness test compares that output with the checked-in bytes
+//! ([`check_fresh`]).
 
 pub(crate) mod records;
 pub mod registry;
@@ -59,7 +66,7 @@ pub use records::{NamedTypeTableRecord, PreparedNamedTypes, PreparedSourcesDescr
 pub use wire_support::present;
 
 /// The artifact wire-format version this library reads and writes.
-pub const WIRE_VERSION: u32 = 1;
+pub const WIRE_VERSION: u32 = 2;
 
 /// An xxHash-64 digest (`biscuit_hash::xx_hash_bytes`), written on the wire
 /// as exactly sixteen lowercase hexadecimal digits.
@@ -433,6 +440,26 @@ impl RecordError {
     }
 }
 
+/// Why a deferred section's validator ([`Section::get_with_dependencies`])
+/// refused its entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SectionError {
+    /// A record of this section breaks an invariant; it is refused as
+    /// [`FallbackReason::UnusableRecord`] at the record's pointer, prefixed
+    /// with the section's.
+    Record(RecordError),
+    /// A section this one depends on (such as a pool its records reference)
+    /// was refused; this section is refused with that refusal unchanged:
+    /// its reason, pointer, coordinates, and detail.
+    Dependency(Refusal),
+}
+
+impl From<RecordError> for SectionError {
+    fn from(error: RecordError) -> Self {
+        Self::Record(error)
+    }
+}
+
 /// The scope of one artifact's acceptance, handed to its payload
 /// validation: the header already matched. Only [`accept`] constructs one,
 /// so a record type that takes it (such as
@@ -556,13 +583,16 @@ where
 /// The artifact must be in the canonical layout [`generate`] writes, each
 /// payload member on its own line; anything else is
 /// [`FallbackReason::MalformedArtifact`]. `validate` takes each member it
-/// expects from [`Sections`] and refuses one it does not
-/// ([`Sections::finish`]).
+/// expects from [`Sections`] ([`Sections::take`]), and a member it leaves
+/// untaken refuses the artifact.
 ///
-/// A section refused on first use refuses only that section: its owner
-/// prepares that item from text, as it would for a refused artifact. Every
-/// other section's entries remain those of an artifact whose header proved
-/// it describes the compiled text. [`Section::get`] counts the refusal.
+/// A section refused on first use is refused for the process, and so is
+/// each section whose validator depends on it (for example through
+/// [`Section::get_with_dependencies`]) when that section is first read; the
+/// owner prepares those items from text, as it would for a refused artifact.
+/// A section that does not read the refused one keeps the entries of an
+/// artifact whose header proved it describes the compiled text. Each refused
+/// section counts its refusal once.
 ///
 /// ## Errors
 ///
@@ -684,11 +714,32 @@ impl<T> Section<T> {
         &self,
         validate: impl FnOnce(&Acceptance<'_>, R) -> Result<T, RecordError>,
     ) -> Result<&T, &Refusal> {
+        self.get_with_dependencies(|acceptance, record| validate(acceptance, record).map_err(SectionError::Record))
+    }
+
+    /// [`Self::get`] for a section whose records depend on another section:
+    /// `validate` may read that section and return its refusal as
+    /// [`SectionError::Dependency`], which becomes this section's cached
+    /// refusal verbatim. Like every refusal it is computed (and counted)
+    /// once; later calls return it without decoding or validating again.
+    ///
+    /// ## Errors
+    ///
+    /// As [`Self::get`], plus a dependency's [`Refusal`].
+    pub fn get_with_dependencies<R: serde::de::DeserializeOwned>(
+        &self,
+        validate: impl FnOnce(&Acceptance<'_>, R) -> Result<T, SectionError>,
+    ) -> Result<&T, &Refusal> {
         self.value
             .get_or_init(|| {
                 let decoded = wire::decode_section::<R>(&self.text, &self.pointer, self.line, self.column).and_then(|record| {
-                    validate(&Acceptance { header: &self.header }, record).map_err(|error| {
-                        Refusal::at(FallbackReason::UnusableRecord, format!("{}{}", self.pointer, error.pointer), error.message)
+                    validate(&Acceptance { header: &self.header }, record).map_err(|error| match error {
+                        SectionError::Record(error) => Refusal::at(
+                            FallbackReason::UnusableRecord,
+                            format!("{}{}", self.pointer, error.pointer),
+                            error.message,
+                        ),
+                        SectionError::Dependency(refusal) => refusal,
                     })
                 });
                 if let Err(refusal) = &decoded {

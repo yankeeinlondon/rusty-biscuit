@@ -307,6 +307,73 @@ fn a_kind_check_is_published_once_on_the_node_it_judges() {
     assert_eq!(diagnostic.range.start.line, 2, "{diagnostic:#?}");
 }
 
+/// A list document's structural findings are published under their own
+/// `dm.list.*` codes, at the token the library located, and the closed
+/// definition's problem at the same pointer is not published beside them.
+#[test]
+fn a_list_documents_structural_findings_carry_their_list_codes() {
+    let probe = Probe::new();
+    let valid = "kind: list\nlist:\n    - WezTerm\n    - name: Kitty\n";
+    assert_eq!(probe.schema_diagnostics("roster.yaml", valid), Vec::new());
+
+    let text = "kind: list\ncolour: red\nlist:\n    - ada\n    - 5\n    - name: bo\n      id: custom\n";
+    let diagnostics = probe.schema_diagnostics("roster.yaml", text);
+    assert_eq!(
+        codes(&diagnostics),
+        ["dm.list.invalid_root", "dm.list.invalid_row", "dm.list.reserved_field"],
+        "{diagnostics:#?}"
+    );
+    assert!(diagnostics.iter().all(|diagnostic| diagnostic.severity == Some(lsp_types::DiagnosticSeverity::ERROR)));
+    let starts: Vec<_> = diagnostics.iter().map(start).collect();
+    assert_eq!(starts, [position_of(text, "colour"), position_of(text, "5"), position_of(text, "id:")], "{diagnostics:#?}");
+    let (line, character) = position_of(text, "colour");
+    assert_eq!((diagnostics[0].range.end.line, diagnostics[0].range.end.character), (line, character + 6));
+
+    // A missing rows property ranges the mapping that lacks it.
+    let missing = only(&probe.schema_diagnostics("roster.yaml", "kind: list\ntitle: none\n")).clone();
+    assert_eq!(code_of(&missing), "dm.list.invalid_root", "{missing:#?}");
+    assert_eq!(start(&missing), (0, 0), "{missing:#?}");
+}
+
+/// A malformed inline declaration field is one `dm.list.invalid_declaration`
+/// at the field, with no schema-shape diagnostic on either carrier, even
+/// when the list has no rows; a bad union arm is one at that arm.
+#[test]
+fn a_malformed_list_declaration_is_published_once_at_the_field() {
+    let probe = Probe::new();
+    let text = "kind: list\n$state:\n    name: \"number(min(\"\n$schema:\n    topic: \"string(\"\nlist: []\n";
+    let diagnostics = probe.schema_diagnostics("roster.yaml", text);
+    assert_eq!(codes(&diagnostics), ["dm.list.invalid_declaration", "dm.list.invalid_declaration"], "{diagnostics:#?}");
+    let starts: Vec<_> = diagnostics.iter().map(start).collect();
+    assert_eq!(starts, [position_of(text, "\"number"), position_of(text, "\"string(")], "{diagnostics:#?}");
+
+    let text = "kind: list\n$state: [{name: string}, 12]\nlist: [ada]\n";
+    let diagnostic = only(&probe.schema_diagnostics("roster.yaml", text)).clone();
+    assert_eq!(code_of(&diagnostic), "dm.list.invalid_declaration", "{diagnostic:#?}");
+    assert_eq!(start(&diagnostic), position_of(text, "12"), "{diagnostic:#?}");
+}
+
+/// A `kind: list` document that carries a host sequence's `sequence:` key is
+/// judged as a list (an unknown root key) and offered list keys, never a
+/// sequence's task actions.
+#[test]
+fn an_invalid_list_carrying_sequence_gets_list_diagnostics_not_sequence_actions() {
+    let probe = Probe::new();
+    let control = "kind: list\nlist:\n    - a\n";
+    assert_eq!(probe.schema_diagnostics("roster.yaml", control), Vec::new());
+    let text = "kind: list\nlist:\n    - a\nsequence:\n    - prompt: hello\n";
+    let diagnostic = only(&probe.schema_diagnostics("roster.yaml", text)).clone();
+    assert_eq!(code_of(&diagnostic), "dm.list.invalid_root", "{diagnostic:#?}");
+    assert_eq!(start(&diagnostic), position_of(text, "sequence"), "{diagnostic:#?}");
+    let root = probe.completion_labels("roster.yaml", "kind: list\n", "kind: list\n".len());
+    assert!(root.iter().any(|label| label == "template"), "list keys are offered: {root:?}");
+    let row = "kind: list\nsequence:\n    - ";
+    let labels = probe.completion_labels("roster.yaml", row, row.len());
+    for action in ["prompt", "agent", "parallel", "shell"] {
+        assert!(labels.iter().all(|label| label != action), "no sequence action `{action}`: {labels:?}");
+    }
+}
+
 /// A namespace file gets the check a host's registration runs: the
 /// unedited published namespace is clean, and a `description:` its
 /// definition reads as absent is the registration's refusal, on the field.
@@ -739,6 +806,81 @@ fn the_root_schema_route_completes_its_contract_and_assists_the_reference() {
     // selects, as a Markdown document's does.
     let hover = probe.hover("service.yaml", text, text.find("contract").unwrap());
     assert!(hover.as_deref().is_some_and(|body| body.contains("the service contract")), "{hover:?}");
+}
+
+// ── Compatibility hover ─────────────────────────────────────────────────────
+//
+// Ordinary preparation stores every named object, even one used once;
+// hover presents such a single use inline, as written, while a type used
+// at two sites keeps its name.
+
+/// A `team` kind whose `platform` object is used once and whose `contact`
+/// object is used twice.
+const TEAM_DEFINITION: &str = "\
+kind: yaml-schema
+types:
+    platform:
+        name: string(required) -> the platform's name
+    contact:
+        email: string -> where to write
+$schema:
+    kind: literal(team; required)
+    platform: platform(required) -> the supported platform
+    lead: contact -> who leads
+    deputy: contact
+";
+
+const TEAM: &str = "kind: team\nplatform:\n    name: slack\nlead:\n    email: a@b.c\n";
+
+/// The hover of the single-use `platform` and the shared `lead` data keys
+/// in `text` (after any inline `$schema` declaring them).
+fn team_hovers(probe: &Probe, name: &str, text: &str) -> (String, String) {
+    let at = |needle: &str| text.rfind(needle).unwrap() + 2;
+    let hover = |needle| probe.hover(name, text, at(needle)).unwrap_or_else(|| panic!("no hover at {needle}"));
+    (hover("\nplatform:"), hover("\nlead:"))
+}
+
+/// The inline display of the single-use object, as hover showed it before
+/// every named object was stored.
+const INLINE_PLATFORM: &str = "**`platform`**\n\nType: **object**\n\nRequired\n\n\n\nthe supported platform";
+
+/// [`INLINE_PLATFORM`] for an optional use (an import takes no options).
+const OPTIONAL_PLATFORM: &str = "**`platform`**\n\nType: **object**\n\n\n\nthe supported platform";
+
+fn assert_team_hovers(probe: &Probe, name: &str, text: &str, inline: &str) {
+    assert_eq!(probe.outcome(name, text), "validated", "{name}");
+    assert_eq!(probe.schema_diagnostics(name, text), Vec::new(), "{name}");
+    let (platform, lead) = team_hovers(probe, name, text);
+    assert_eq!(platform, inline, "{name}: the single use is presented as written");
+    assert!(lead.contains("contact"), "{name}: the shared type keeps its name: {lead}");
+}
+
+#[test]
+fn a_workspace_kinds_single_use_object_hovers_inline() {
+    let probe = Probe::new();
+    write(&probe.path("schemas/team.yaml"), TEAM_DEFINITION);
+    assert_team_hovers(&probe, "team.data.yaml", TEAM, INLINE_PLATFORM);
+}
+
+#[test]
+fn a_root_schema_files_single_use_object_hovers_inline() {
+    let probe = Probe::new();
+    let contract = TEAM_DEFINITION.replace("kind: yaml-schema\n", "").replace("    kind: literal(team; required)\n", "");
+    write(&probe.path("contract.yaml"), &contract);
+    let text = TEAM.replace("kind: team\n", "$schema: ./contract.yaml\n");
+    assert_team_hovers(&probe, "service.yaml", &text, INLINE_PLATFORM);
+}
+
+#[test]
+fn an_inline_root_schemas_imported_single_use_object_hovers_inline() {
+    let probe = Probe::new();
+    write(
+        &probe.path("types.yaml"),
+        "kind: schema\ntypes:\n    platform:\n        name: string(required) -> the platform's name\n    contact:\n        email: string -> where to write\n",
+    );
+    let schema = "$schema:\n    platform: platform@./types.yaml -> the supported platform\n    lead: contact@./types.yaml -> who leads\n    deputy: contact@./types.yaml\n";
+    let text = format!("{schema}{}", TEAM.replace("kind: team\n", ""));
+    assert_team_hovers(&probe, "service.yaml", &text, OPTIONAL_PLATFORM);
 }
 
 #[test]

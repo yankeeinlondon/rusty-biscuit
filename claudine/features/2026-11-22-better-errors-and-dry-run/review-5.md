@@ -5,15 +5,19 @@ findings:
   - id: R4-F1
     priority: high
     description: Dry runs judge initializer-dependent files against stale filesystem state
+    result: fixed
   - id: R5-F1
     priority: high
     description: Dry runs overlook frontmatter rewrites during initialization
+    result: fixed
   - id: R5-F2
     priority: high
     description: A repeated destination pattern can discard a content-changing write
+    result: fixed
   - id: R5-F3
     priority: high
     description: A later task preview ignores files written by an earlier task
+    result: fixed
 human-review: false
 human-in-the-loop: null
 has-blocked-findings: false
@@ -22,10 +26,13 @@ reviewed-by: codex/gpt-6.2-sol
 recurrence: true
 created: "2026-11-27T16:49:46+00:00"
 spec: 2026-11-22-better-errors-and-dry-run/spec.md
-implemented: false
+implemented: true
 description: "A **feature** review of `2026-11-22-better-errors-and-dry-run/spec.md`"
 feature: 2026-11-22-better-errors-and-dry-run/review-5.md
 previous: 2026-11-22-better-errors-and-dry-run/review-4.md
+next: 2026-11-22-better-errors-and-dry-run/review-6.md
+implemented-by: claude/opus
+repaired-on: "2026-11-27T18:23:35+00:00"
 ---
 
 # Review 5 — Better errors and a diagnostic dry run
@@ -162,3 +169,34 @@ The focused Linux Claudine run returned 815 passing assertions and flagged six t
 | The nested owner's schema failure matches the live refusal | 5.232 s | 2.642 s |
 
 The implementation log now describes where Darkmatter emits an inclusion-only JSON trail. The dated correction records the direct CLI comparison that verified the distinction. [Implementation log](./implementation-log.md#2026-11-27-review-5-correction)
+
+## Repair
+
+> **started at:** 2026-11-27T18:20:16+00:00
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R4-F1 | Dry runs judge initializer-dependent files against stale filesystem state (carried: `::toc-linking`, `::file-links`) | pending | |
+| R4-F1.15a | TOC target selection, reference walk, missing-target report: defer for a matching ensure, keep the missing error for an unrelated one | pending | |
+| R4-F1.15b | TOC heading read, generated links, empty-body check: defer on a matching append, keep the proven empty result otherwise | pending | |
+| R4-F1.15c | `::file-links` glob and `--dir` listing, preview, empty-body: defer only when the write may change the listing | pending | |
+| R4-F1.15d | Repeated `::file`, ordinary block/section, fragment validation, `find_files`, root load, location reads: retain boundaries | pending | |
+| R5-F1 | Dry runs overlook frontmatter rewrites during initialization | pending | |
+| R5-F1.1 | Seven frontmatter verbs → page-block and empty-body checks (literal, unrelated, templated single-key) | pending | |
+| R5-F1.2 | `frontmatter`, `try_frontmatter(...).value`, `validate_schema` defer changed content | pending | |
+| R5-F1.3 | Reference graph, approval discovery, nested composition (`::file`, `prologue:`, `epilogue:`) defer dependent content | pending | |
+| R5-F1.4 | Claudine task graph (task, group, catalog, nested sequence, root sequence source) and a prompt's guard value defer the rewritten document | pending | |
+| R5-F1.5 | Self-target rewrites mark changed keys where the live flow rereads them, including later initializer operands | pending | |
+| R5-F1.6 | Existence, listing, body/title, `load_data`, raw `::code`, link existence: stable results kept, raw content reads deferred | pending | |
+| R5-F1.7 | Child reference interpolation through `::file` and `as_markdown` defers the rewritten child | pending | |
+| R5-F2 | A repeated destination pattern can discard a content-changing write | pending | |
+| R5-F2.1 | Unresolved destination merge keeps the strongest effect (ensure then append defers) | pending | |
+| R5-F2.2 | Resolved destination merge and the existence/listing decisions retained | pending | |
+| R5-F3 | A later task preview ignores files written by an earlier task | pending | |
+| R5-F3.1 | Earlier `side_effect` writer → later expression and empty-body verdict deferred; unrelated keeps verdict | pending | |
+| R5-F3.2 | Static missing `::file` and prompt-own `initialize`: early verdicts preserved | pending | |
+| R5-F3.3 | Task `with:` and inline prompt preparation use the task-turn observations | pending | |
+| R5-F3.4 | Reader before writer keeps the proven verdict | pending | |
+| R5-F3.5 | Existing-inclusion preview: early existence kept, later content deferred | pending | |

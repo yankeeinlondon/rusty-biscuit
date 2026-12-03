@@ -119,16 +119,16 @@ fn inline_compose_reports_the_reference_beside_a_failed_preview() {
 #[test]
 fn a_prompt_task_reports_the_reference_beside_a_failed_preview() {
     let fixture = fixture("dry-run-refs-prompt-task");
-    fs::write(fixture.cwd().join("seq.md"), "---\nagent: claude\nsequence:\n  - name: write\n    prompt: ./task.md\n---\n")
+    fs::write(fixture.cwd().join("seq.yaml"), "kind: sequence\nagent: claude\nsequence:\n  - name: write\n    prompt: ./task.md\n")
         .unwrap();
     fs::write(fixture.cwd().join("task.md"), format!("---\ntitle: x\n---\n{BODY}")).unwrap();
 
-    let (code, codes) = check(&fixture, &["sequence", "seq.md"]);
+    let (code, codes) = check(&fixture, &["sequence", "seq.yaml"]);
     assert_eq!(code, Some(2), "{codes:?}");
     assert_eq!(codes, [REFERENCE, EVALUATION]);
 
     fs::write(fixture.cwd().join("task.md"), format!("---\ntitle: x\n---\n{}", BODY.replace("{{ 3 / 0 }}", "3"))).unwrap();
-    let (code, codes) = check(&fixture, &["sequence", "seq.md"]);
+    let (code, codes) = check(&fixture, &["sequence", "seq.yaml"]);
     assert_eq!(code, Some(2), "{codes:?}");
     assert_eq!(codes, [REFERENCE]);
 }
@@ -224,24 +224,24 @@ fn a_directive_target_reading_a_command_value_is_the_discovery_refusal() {
 #[test]
 fn a_directive_target_reading_an_effectful_with_value_is_not_checked() {
     let fixture = fixture("dry-run-refs-effectful-target");
-    let seq = |topic: &str| format!("---\nagent: claude\nsequence:\n  - name: write\n    prompt: ./task.md\n    with:\n      topic: \"{topic}\"\n---\n");
-    fs::write(fixture.cwd().join("seq.md"), seq("{{ has_alias('zz') }}")).unwrap();
+    let seq = |topic: &str| format!("kind: sequence\nagent: claude\nsequence:\n  - name: write\n    prompt: ./task.md\n    with:\n      topic: \"{topic}\"\n");
+    fs::write(fixture.cwd().join("seq.yaml"), seq("{{ has_alias('zz') }}")).unwrap();
     fs::write(fixture.cwd().join("task.md"), "---\ntitle: t\n$schema:\n  topic: string(required)\n---\nT\n\n::file ./{{ topic }}.md\n").unwrap();
 
-    let (code, rows) = check_rows(&fixture, &["sequence", "seq.md"]);
+    let (code, rows) = check_rows(&fixture, &["sequence", "seq.yaml"]);
     assert_eq!(code, Some(0), "{rows:?}");
     let codes: Vec<&str> = rows.iter().map(|row| row["code"].as_str().unwrap()).collect();
     assert!(codes.iter().all(|held| *held == NOT_CHECKED), "{rows:?}");
     assert!(rows.iter().any(|row| row["message"].as_str().unwrap().starts_with("not checked: transclusion (reads `topic`")), "{rows:?}");
 
-    fs::write(fixture.cwd().join("seq.md"), seq("zz")).unwrap();
-    let (code, codes) = check(&fixture, &["sequence", "seq.md"]);
+    fs::write(fixture.cwd().join("seq.yaml"), seq("zz")).unwrap();
+    let (code, codes) = check(&fixture, &["sequence", "seq.yaml"]);
     assert_eq!((code, codes), (Some(2), vec![REFERENCE.to_string()]));
 }
 
 /// A sequence whose one task runs `./task.md` with `topic` as its `with:`.
 fn effectful_task(topic: &str) -> String {
-    format!("---\nagent: claude\nsequence:\n  - name: write\n    prompt: ./task.md\n    with:\n      topic: \"{topic}\"\n---\n")
+    format!("kind: sequence\nagent: claude\nsequence:\n  - name: write\n    prompt: ./task.md\n    with:\n      topic: \"{topic}\"\n")
 }
 
 const EFFECTFUL: &str = "{{ has_alias('zz') }}";
@@ -253,16 +253,16 @@ const EFFECTFUL: &str = "{{ has_alias('zz') }}";
 #[test]
 fn a_prologue_target_reading_an_effectful_with_value_is_not_checked() {
     let fixture = fixture("dry-run-refs-effectful-prologue");
-    fs::write(fixture.cwd().join("seq.md"), effectful_task(EFFECTFUL)).unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), effectful_task(EFFECTFUL)).unwrap();
     fs::write(fixture.cwd().join("task.md"), "---\n$schema:\n  topic: string(required)\nprologue: \"./{{ topic }}.md\"\n---\nT\n").unwrap();
 
-    let (code, rows) = check_rows(&fixture, &["sequence", "seq.md"]);
+    let (code, rows) = check_rows(&fixture, &["sequence", "seq.yaml"]);
     assert_eq!(code, Some(0), "{rows:?}");
     assert!(rows.iter().all(|row| row["code"] == NOT_CHECKED), "{rows:?}");
     assert!(rows.iter().any(|row| row["message"].as_str().unwrap().starts_with("not checked: transclusion (reads `topic`")), "{rows:?}");
 
-    fs::write(fixture.cwd().join("seq.md"), effectful_task("zz")).unwrap();
-    let (code, codes) = check(&fixture, &["sequence", "seq.md"]);
+    fs::write(fixture.cwd().join("seq.yaml"), effectful_task("zz")).unwrap();
+    let (code, codes) = check(&fixture, &["sequence", "seq.yaml"]);
     assert_eq!((code, codes), (Some(2), vec![REFERENCE.to_string()]));
 }
 
@@ -270,15 +270,15 @@ fn a_prologue_target_reading_an_effectful_with_value_is_not_checked() {
 #[test]
 fn a_code_target_reading_an_effectful_with_value_is_not_checked() {
     let fixture = fixture("dry-run-refs-effectful-code");
-    fs::write(fixture.cwd().join("seq.md"), effectful_task(EFFECTFUL)).unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), effectful_task(EFFECTFUL)).unwrap();
     fs::write(fixture.cwd().join("task.md"), "---\n$schema:\n  topic: string(required)\n---\nT\n\n::code ./{{ topic }}.md\n").unwrap();
 
-    let (code, rows) = check_rows(&fixture, &["sequence", "seq.md"]);
+    let (code, rows) = check_rows(&fixture, &["sequence", "seq.yaml"]);
     assert_eq!(code, Some(0), "{rows:?}");
     assert!(rows.iter().all(|row| row["code"] == NOT_CHECKED), "{rows:?}");
 
-    fs::write(fixture.cwd().join("seq.md"), effectful_task("zz")).unwrap();
-    let (code, codes) = check(&fixture, &["sequence", "seq.md"]);
+    fs::write(fixture.cwd().join("seq.yaml"), effectful_task("zz")).unwrap();
+    let (code, codes) = check(&fixture, &["sequence", "seq.yaml"]);
     assert_eq!((code, codes), (Some(2), vec![REFERENCE.to_string()]));
 }
 
@@ -288,16 +288,16 @@ fn a_code_target_reading_an_effectful_with_value_is_not_checked() {
 #[test]
 fn an_empty_body_beside_an_unread_prologue_is_not_proven_empty() {
     let fixture = fixture("dry-run-refs-unread-prologue-body");
-    fs::write(fixture.cwd().join("seq.md"), effectful_task(EFFECTFUL)).unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), effectful_task(EFFECTFUL)).unwrap();
     let task = |front: &str| format!("---\n$schema:\n  topic: string(required)\n{front}---\n");
     fs::write(fixture.cwd().join("task.md"), task("prologue: \"./{{ topic }}.md\"\n")).unwrap();
 
-    let (code, rows) = check_rows(&fixture, &["sequence", "seq.md"]);
+    let (code, rows) = check_rows(&fixture, &["sequence", "seq.yaml"]);
     assert_eq!(code, Some(0), "{rows:?}");
     assert!(rows.iter().all(|row| row["code"] == NOT_CHECKED), "{rows:?}");
 
     fs::write(fixture.cwd().join("task.md"), task("")).unwrap();
-    let (code, codes) = check(&fixture, &["sequence", "seq.md"]);
+    let (code, codes) = check(&fixture, &["sequence", "seq.yaml"]);
     assert_eq!(code, Some(2), "{codes:?}");
     assert!(codes.iter().any(|held| held == "dm.compose.empty_body"), "{codes:?}");
 }
@@ -311,10 +311,9 @@ fn a_root_body_probe_beside_an_unread_prologue_is_not_proven_empty() {
     let fixture = fixture("dry-run-refs-probe-unread-prologue");
     let seq = |front: &str| {
         format!(
-            "---\nagent: claude\ntopic: \"{EFFECTFUL}\"\n{front}sequence:\n  - name: first\n    prompt: writer.md\n  - name: body\n---\n\n::block when=\"length(seq.outputs) > 0\"\nRead.\n::end-block\n"
+            "---\nagent: claude\ntopic: \"{EFFECTFUL}\"\n{front}sequence:\n  - name: first\n  - name: body\n---\n\n::block when=\"seq.index == 1 || length(seq.outputs) > 0\"\nRead.\n::end-block\n"
         )
     };
-    fs::write(fixture.cwd().join("writer.md"), "Write.\n").unwrap();
     fs::write(fixture.cwd().join("seq.md"), seq("prologue: \"./{{ topic }}.md\"\n")).unwrap();
 
     let (code, rows) = check_rows(&fixture, &["sequence", "seq.md"]);
@@ -339,7 +338,7 @@ fn a_childs_own_ignore_invalid_tolerates_its_inclusion() {
     fs::write(fixture.cwd().join("child.md"), child("ignore_invalid: true\n")).unwrap();
 
     let (code, rows) = check_rows(&fixture, &["compose", "doc.md"]);
-    assert_eq!(code, Some(2), "{rows:?}");
+    assert_eq!(code, Some(1), "{rows:?}");
     assert_eq!(summary(&rows), pairs(&[(REFERENCE, "warning")]));
 
     fs::write(fixture.cwd().join("child.md"), child("")).unwrap();
@@ -348,11 +347,11 @@ fn a_childs_own_ignore_invalid_tolerates_its_inclusion() {
     assert_eq!(summary(&rows), pairs(&[(REFERENCE, "error")]));
 }
 
-/// A child that writes `ignore_invalid: false` under a tolerant parent is
-/// refused, as composition refuses it; without its own value it takes the
-/// parent's and is tolerated.
+/// Under a tolerant parent, a child decides for itself: `ignore_invalid` is
+/// isolated, so a child that writes nothing, or `false`, is refused, as
+/// composition refuses it, and one that writes `true` is tolerated.
 #[test]
-fn a_childs_own_ignore_invalid_false_refuses_under_a_tolerant_parent() {
+fn a_child_decides_its_own_ignore_invalid_under_a_tolerant_parent() {
     let fixture = fixture("dry-run-refs-child-refuses");
     fs::write(
         fixture.cwd().join("doc.md"),
@@ -360,14 +359,15 @@ fn a_childs_own_ignore_invalid_false_refuses_under_a_tolerant_parent() {
     )
     .unwrap();
     let child = |front: &str| format!("---\ntitle: c\n{front}---\nChild\n\n::file ./missing.md\n");
-    fs::write(fixture.cwd().join("child.md"), child("ignore_invalid: false\n")).unwrap();
+    for front in ["ignore_invalid: false\n", ""] {
+        fs::write(fixture.cwd().join("child.md"), child(front)).unwrap();
+        let (code, rows) = check_rows(&fixture, &["compose", "doc.md"]);
+        assert_eq!(code, Some(2), "{front:?}: {rows:?}");
+        assert_eq!(summary(&rows), pairs(&[(REFERENCE, "error")]), "{front:?}");
+    }
 
+    fs::write(fixture.cwd().join("child.md"), child("ignore_invalid: true\n")).unwrap();
     let (code, rows) = check_rows(&fixture, &["compose", "doc.md"]);
-    assert_eq!(code, Some(2), "{rows:?}");
-    assert_eq!(summary(&rows), pairs(&[(REFERENCE, "error")]));
-
-    fs::write(fixture.cwd().join("child.md"), child("")).unwrap();
-    let (code, rows) = check_rows(&fixture, &["compose", "doc.md"]);
-    assert_eq!(code, Some(2), "{rows:?}");
+    assert_eq!(code, Some(1), "{rows:?}");
     assert_eq!(summary(&rows), pairs(&[(REFERENCE, "warning")]));
 }

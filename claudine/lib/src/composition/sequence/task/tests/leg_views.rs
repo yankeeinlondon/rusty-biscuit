@@ -11,7 +11,7 @@ fn group_of(legs: usize) -> Fixture {
         .map(|index| json!({ "name": format!("leg-{index}"), "shell": format!("echo {index}") }))
         .collect();
     let step = json!({ "name": "fan-out", "group": { "name": "legs", "max_parallel": 4, "tasks": tasks } });
-    let source = write_source(dir.path(), "seq.md", &[("title", json!("T")), ("sequence", json!([step]))], "Body.\n");
+    let source = write_sequence_fixture(dir.path(), "seq.yaml", &[("title", json!("T")), ("sequence", json!([step]))]);
     Fixture::build(dir, &source).unwrap()
 }
 

@@ -1,5 +1,7 @@
 //! Page-blocks compose stage (conditional content regions).
 
+use std::ops::Range;
+
 use super::super::super::Markdown;
 use super::super::super::types::MarkdownResult;
 use super::super::context::effective_state as state;
@@ -75,6 +77,7 @@ pub(crate) fn run_stage(
     let Some((rendered, edits)) = rendered else {
         return Err(stopped.expect("the stop recorded its error"));
     };
+    prove_excluded_body(report, body, markdown.content(), &rendered, regions.iter().map(|region| &region.span));
     report.unknown_root_candidates.relocate_from(recorded, |locus| match locus {
         CandidateLocus::BodyLine(line) => {
             super::super::unknown_identifiers::directive_locus(markdown, *line)
@@ -84,6 +87,22 @@ pub(crate) fn run_stage(
     body.advance(markdown.content(), &edits, &rendered)?;
     *markdown.content_mut() = rendered;
     Ok(())
+}
+
+/// Both structural traversals must exclude every top-level region and have
+/// no other authored body content before attributing emptiness to blocks.
+pub(super) fn prove_excluded_body<'a>(
+    report: &mut ComposeReport,
+    body: &BodyProvenance,
+    current: &str,
+    rendered: &str,
+    regions: impl ExactSizeIterator<Item = &'a Range<usize>>,
+) {
+    report.all_body_blocks_excluded = !report.excluded_blocks.is_empty()
+        && report.excluded_blocks.len() == regions.len()
+        && rendered.trim().is_empty()
+        && (report.replacements_applied == 0
+            || body.authored.as_ref().is_some_and(|authored| authored.blank_outside_regions(current, regions)));
 }
 
 /// Reports each unknown option of `region` and its nested blocks.

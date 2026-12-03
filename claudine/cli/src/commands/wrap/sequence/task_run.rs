@@ -85,6 +85,9 @@ pub(super) fn run_step_task(
     let state = match EffectiveStateBuilder::new()
         .with_frontmatter(frontmatter.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
         .with_allow_ctx_override(true)
+        // Task values read the invocation's provider-free `current`, as the
+        // task's guard and container events do.
+        .with_current_authority(run.prep_context.invocation.current_authority())
         .build()
     {
         Ok(state) => state,
@@ -97,6 +100,7 @@ pub(super) fn run_step_task(
                 compose_perf,
                 tasks: Vec::new(),
                 secondary: Vec::new(),
+                launch_block: None,
             };
         }
     };
@@ -125,6 +129,7 @@ pub(super) fn run_step_task(
                 compose_perf,
                 tasks: Vec::new(),
                 secondary: Vec::new(),
+                launch_block: None,
             };
         }
     };
@@ -193,6 +198,7 @@ pub(super) fn run_step_task(
         graph: run.graph,
         stack: &stack,
         state: &state,
+        owning_inputs: None,
         runtime: Some(runtime_state),
         user_setters: run.user_set_overrides.as_ref(),
         overlay: Some(overlay),
@@ -224,6 +230,7 @@ pub(super) fn run_step_task(
             tasks,
         },
         TaskStatus::Failed => StepOutcome::Failed {
+            launch_block: outcome.error.as_ref().and_then(|d| prompt_runner.launch_block(&d.info.msg)),
             message: outcome
                 .error
                 .as_ref()
@@ -362,24 +369,7 @@ fn push_task_scan(task: &PreflightTask, scan: &mut String) {
         flow,
         setup,
         teardown,
-        // Resolved by preflight to real directories; a path holds no expression.
-        origin_dir: _,
-        origin_path: _,
-        // Authored key names and a JSON Pointer, never expression text.
-        authored: _,
-        diagnostic: _,
-        // Bytes approval already resolved; they hold no expression to read.
-        approved_stack_commands: _,
-        // Re-resolved from the context preflight approved them under, never
-        // from this one.
-        preflight_approvals: _,
-        position: _,
-        // Authored commands the action and stacks above already carry.
-        shell_sites: _,
-        approved_set_values: _,
-        // A graph position and evaluated selection hints, never expression text.
-        identity: _,
-        provider: _,
+        ..
     } = task;
     push_json_scan(
         &(name, label, with, timeout, when, operation, flow, setup, teardown),
@@ -400,6 +390,7 @@ fn push_action_scan(action: &PreflightAction, scan: &mut String) {
             }
         }
         PreflightAction::SideEffect { action, .. } => push_json_scan(action, scan),
+        PreflightAction::Deferred(target) => push_json_scan(target.authored_value(), scan),
         PreflightAction::Sequence(sequence) => {
             for step in &sequence.steps {
                 if let Some(task) = &step.task { push_task_scan(task, scan); }
@@ -473,7 +464,7 @@ fn task_requirements(
             }
             PreflightAction::Group(nested) => pending.extend(nested.tasks.iter()),
             PreflightAction::Sequence(nested) => pending.extend(nested.steps.iter().filter_map(|step| step.task.as_ref())),
-            PreflightAction::Shell { .. } | PreflightAction::SideEffect { .. } => {}
+            PreflightAction::Shell { .. } | PreflightAction::SideEffect { .. } | PreflightAction::Deferred(_) => {}
         }
     }
     darkmatter::markdown::compose::ContextRequirements::for_content(&scan).union(&documents)
@@ -539,6 +530,14 @@ struct WrapperPromptRunner<'a> {
     /// sibling threads; the step summary carries one record, so the last writer
     /// wins exactly as it did when only one task could run at a time.
     last_run: std::sync::Mutex<PromptRunRecord>,
+    /// Launch plans whose files first became known at a task's turn.
+    deferred_selections: std::sync::Mutex<std::collections::HashMap<
+        composition::sequence::preflight::TaskIdentity, super::providers::TaskSelection,
+    >>,
+    /// The block of each launch refusal a prompt run of this step raised,
+    /// keyed by the message of the task failure that carries it, for the
+    /// step status line (see [`Self::launch_block`]).
+    launch_blocks: std::sync::Mutex<Vec<(String, String)>>,
 }
 
 /// What a prompt run reports back out of band, for the step's perf report.
@@ -566,9 +565,10 @@ impl<'a> WrapperPromptRunner<'a> {
             env_overrides.insert("OPERATION".to_string(), operation.clone());
         }
         let task_scope = StepScope {
-            shell_approvals: Some(self.run.approved.clone()),
+            shell_approvals: Some(request.approved_shell_commands.as_ref().unwrap_or(&self.run.approved).clone()),
             lifecycle_group: request.lifecycle_group.clone(),
             caller_overrides: request.set_overrides.clone(),
+            data_defaults: request.data_defaults.clone(),
             runtime_state: request.runtime.clone().unwrap_or_else(|| std::sync::Arc::clone(self.runtime_state)),
             suppress_output_commit: true,
             task_frame_writer: request.frame_writer.clone(),
@@ -591,13 +591,7 @@ impl<'a> WrapperPromptRunner<'a> {
             document,
             source_context,
         )
-        .map_err(|error| CompositionError::SequenceTaskPromptLaunch {
-            task: request.reference.clone(),
-            path: request.path.clone(),
-            message: error.to_string(),
-            snapshot: DiagnosticSnapshot::select(error.as_ref()).map(Box::new),
-            site: Box::new(claudine::composition::SequenceSite::file(&request.path).in_task(request.reference.clone())),
-        })?;
+        .map_err(|error| self.launch_failure(request, &error))?;
         Ok(PromptRunOutcome {
             withheld: final_output.is_none(),
             stdout: final_output.unwrap_or_default(),
@@ -621,7 +615,47 @@ impl<'a> WrapperPromptRunner<'a> {
             prewarm,
             launches: claudine::composition::LaunchLog::default(),
             last_run: std::sync::Mutex::new(PromptRunRecord::default()),
+            deferred_selections: Default::default(),
+            launch_blocks: std::sync::Mutex::default(),
         }
+    }
+
+    /// The task failure for a prompt run whose wrapper failed with `error`,
+    /// recording the block of a launch refusal in its chain.
+    fn launch_failure(&self, request: &PromptTaskRequest, error: &color_eyre::Report) -> CompositionError {
+        let failure = CompositionError::SequenceTaskPromptLaunch {
+            task: request.reference.clone(),
+            path: request.path.clone(),
+            message: error.to_string(),
+            // `Report` boxes its source rather than discarding it, so the typed
+            // diagnostic the wrapper raised is still reachable by downcast here
+            // — the last point that has it.
+            snapshot: DiagnosticSnapshot::select(error.as_ref()).map(Box::new),
+            site: Box::new(claudine::composition::SequenceSite::file(&request.path).in_task(request.reference.clone())),
+        };
+        // A root step's task is named by its step, as the dry run names it.
+        let step_name = self.run.plan.steps.iter().enumerate()
+            .find(|(index, _)| claudine::composition::sequence::preflight::TaskIdentity::root(*index) == request.task_identity)
+            .map(|(_, step)| step.name.as_str());
+        let task = claudine::composition::LaunchTask {
+            name: step_name.unwrap_or(&request.task_name),
+            trail: &request.task_identity.authored_trail(),
+            prompt: &request.path,
+        };
+        if let Some(block) = super::iterate::launch_refusal_block(error, task) {
+            // Keyed as the task's diagnostic reads it: `err.msg`'s one line.
+            let message = <claudine::composition::lifecycle::context::LifecycleErrorInfo as claudine::composition::LifecycleErrorInfoExt>::from_composition_error(&failure).msg;
+            self.launch_blocks.lock().expect("launch blocks poisoned").push((message, block));
+        }
+        failure
+    }
+
+    /// The block of the launch refusal behind the task failure whose
+    /// message is `message`, the most recent one when a retry raised it
+    /// again; `None` when that failure was not a launch refusal.
+    fn launch_block(&self, message: &str) -> Option<String> {
+        let blocks = self.launch_blocks.lock().expect("launch blocks poisoned");
+        blocks.iter().rev().find(|(raised, _)| raised == message).map(|(_, block)| block.clone())
     }
 
     fn record(&self) -> std::sync::MutexGuard<'_, PromptRunRecord> {
@@ -642,7 +676,8 @@ impl<'a> WrapperPromptRunner<'a> {
         document: &InvocationContext,
         identity: &claudine::composition::sequence::preflight::TaskIdentity,
     ) -> (Option<ResolvedExecutionTarget>, BTreeMap<String, String>) {
-        let selected = self.run.task_selections.get(identity);
+        let selected = self.task_selection(identity);
+        let selected = selected.as_deref();
         let planned = match selected {
             Some(selection) => selection.target.planned().cloned(),
             None => self.target.cloned(),
@@ -655,6 +690,14 @@ impl<'a> WrapperPromptRunner<'a> {
         });
         let env_overrides = identity_env(self.env_overrides.clone(), target.as_ref());
         (target, env_overrides)
+    }
+
+    fn task_selection(&self, identity: &composition::sequence::preflight::TaskIdentity) -> Option<std::borrow::Cow<'_, super::providers::TaskSelection>> {
+        if let Some(selection) = self.run.task_selections.get(identity) {
+            return Some(std::borrow::Cow::Borrowed(selection));
+        }
+        self.deferred_selections.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(identity).cloned().map(std::borrow::Cow::Owned)
     }
 
     /// The target a task launches under, from its document's effective
@@ -677,21 +720,18 @@ impl<'a> WrapperPromptRunner<'a> {
     /// [`CompositionError::SequenceTaskProviderSelection`] when the hint
     /// selects no installed provider, before the task spawns.
     #[allow(clippy::result_large_err)]
-    fn launch_target(
+    fn select_launch_target(
         &self,
-        identity: &claudine::composition::sequence::preflight::TaskIdentity,
+        request: &PromptTaskRequest,
         planned: Option<ResolvedExecutionTarget>,
         composed: &claudine::composition::EffectiveSelectionHints,
         document: &InvocationContext,
     ) -> Result<Option<ResolvedExecutionTarget>, CompositionError> {
-        let Some(selection) = self.run.task_selections.get(identity) else {
-            return Ok(planned);
-        };
-        let at_launch = matches!(selection.target, super::providers::TaskTarget::AtLaunch(_));
-        let explicit = self.run.shared.explicit_provider().is_some();
+        let selection = self.task_selection(&request.task_identity);
+        let selection = selection.as_deref();
+        let at_launch = selection.is_none_or(|selection| matches!(selection.target, super::providers::TaskTarget::AtLaunch(_)));
         let keeps_provider = |planned: &ResolvedExecutionTarget| {
-            explicit
-                || !composed.names_agent()
+            !composed.names_agent()
                 || (!at_launch
                     && composed.agent_invalid.is_empty()
                     && match &composed.agent {
@@ -701,16 +741,17 @@ impl<'a> WrapperPromptRunner<'a> {
                     })
         };
         if let Some(planned) = planned.as_ref().filter(|planned| keeps_provider(planned)) {
-            let document_model = match &selection.site.own {
-                super::providers::OwnHints::Task(prediction) => matches!(
+            let document_model = match selection.map(|selection| &selection.site.own) {
+                Some(super::providers::OwnHints::Task(prediction)) => matches!(
                     &prediction.model,
-                    claudine::composition::sequence::preflight::providers::HintState::Static { source, .. }
+                    claudine::composition::sequence::preflight::providers::HintState::Static { value, source }
                         if source.layer == claudine::composition::sequence::preflight::providers::HintLayer::Document
+                            && claudine::composition::hints::parse_model_hint(value).is_ok_and(|hint| hint.is_some())
                 ),
-                super::providers::OwnHints::Body(Some((_, hints))) => hints.model.is_some(),
+                Some(super::providers::OwnHints::Body(Some((_, hints)))) => hints.model.is_some(),
                 _ => false,
             };
-            if composed.model.is_none() && !document_model {
+            if composed.model.is_none() && !document_model && !matches!(planned.model_reason, composition::ModelResolutionReason::ExplicitCli | composition::ModelResolutionReason::TaskWith) {
                 return Ok(Some(planned.clone()));
             }
             return Ok(Some(self.run.selection.for_document(
@@ -720,19 +761,25 @@ impl<'a> WrapperPromptRunner<'a> {
             )));
         }
         // A predicted task with no planned target stays without one until its document names an `agent`.
-        if explicit || (!at_launch && !composed.names_agent()) {
+        if !at_launch && !composed.names_agent() {
             return Ok(planned);
         }
         let snapshot = &self.run.prep_context.installed_snapshot;
         let state = claudine::composition::classify_agent_resolution(composed, snapshot);
         let Some(provider) = super::providers::auto_selected(&state) else {
-            return Err(super::providers::launch_error(
-                selection,
-                claudine::composition::SequenceTaskProviderProblem::Unresolvable {
-                    state,
-                    installed: snapshot.runnable.clone(),
+            let problem = composition::SequenceTaskProviderProblem::Unresolvable {
+                state, installed: snapshot.runnable.clone(),
+            };
+            return Err(match selection {
+                Some(selection) => super::providers::launch_error(selection, problem),
+                None => CompositionError::SequenceTaskProviderSelection {
+                    task: request.task_name.clone(), task_path: request.with_origin_path.clone(),
+                    hint_path: request.path.clone(), property: "agent".into(),
+                    containers: vec![request.task_identity.authored_trail()].into_boxed_slice(),
+                    problem: Box::new(problem),
+                    site: Box::new(composition::SequenceSite::file(&request.with_origin_path)),
                 },
-            ));
+            });
         };
         let (model, model_reason) = crate::commands::wrap::composition::resolve_document_model(
             self.run.selection.catalog,
@@ -756,6 +803,26 @@ impl<'a> WrapperPromptRunner<'a> {
 }
 
 impl WrapperPromptRunner<'_> {
+    #[allow(clippy::result_large_err)]
+    fn launch_target(
+        &self,
+        request: &PromptTaskRequest,
+        planned: Option<ResolvedExecutionTarget>,
+        hints: &composition::EffectiveSelectionHints,
+        invocation: &InvocationContext,
+    ) -> Result<Option<ResolvedExecutionTarget>, CompositionError> {
+        let mut target = self.select_launch_target(request, planned, hints, invocation)?;
+        if let Some(target) = &mut target {
+            let shared = self.run.shared;
+            let workspace = &self.run.prep_context.launch_workspace;
+            let non_interactive = !shared.resolve_session_interactivity(hints.interactive).value;
+            crate::commands::wrap::composition::report_model_config(
+                target, invocation, workspace, non_interactive, shared.provider_tail.launch_args(), shared.silent,
+            );
+        }
+        Ok(target)
+    }
+
     /// The caller records a prompt task's document composes under: its
     /// `with` values, supplied from the file that authored them, below the
     /// step's own caller records. A key a runtime write or the reserved
@@ -766,6 +833,9 @@ impl WrapperPromptRunner<'_> {
         document: &InvocationContext,
         request: &PromptTaskRequest,
     ) -> darkmatter::markdown::compose::CallerInputRecords {
+        if let Some(records) = &request.sequence_caller_inputs {
+            return records.clone();
+        }
         let with_source_context = document
             .derive_source(&request.with_origin_path)
             .expect("a preflight task always has an authoring source");
@@ -778,7 +848,9 @@ impl WrapperPromptRunner<'_> {
         caller_input_records.extend(self.run.compose.caller_input_records.clone());
         if let Some(runtime) = &request.runtime {
             for key in runtime.mutation_keys() {
-                caller_input_records.remove(&key);
+                if key != "model" {
+                    caller_input_records.remove(&key);
+                }
             }
         }
         for key in claudine::composition::sequence::reserved::ROOT_OVERLAY_KEYS {
@@ -789,7 +861,7 @@ impl WrapperPromptRunner<'_> {
 }
 
 /// `env` with `AGENT`/`MODEL` naming `target`; with no target, neither.
-fn identity_env(
+pub(super) fn identity_env(
     mut env: BTreeMap<String, String>,
     target: Option<&ResolvedExecutionTarget>,
 ) -> BTreeMap<String, String> {
@@ -797,8 +869,9 @@ fn identity_env(
         Some(target) => {
             env.insert("AGENT".to_string(), target.provider.as_slug().to_string());
             match &target.model {
-                Some(model) => env.insert("MODEL".to_string(), model.clone()),
-                None => env.remove("MODEL"),
+                Some(model) if !matches!(target.model_reason, composition::ModelResolutionReason::ConfiguredDefault(_)) =>
+                    env.insert("MODEL".to_string(), model.clone()),
+                _ => env.remove("MODEL"),
             };
         }
         None => {
@@ -809,7 +882,69 @@ fn identity_env(
     env
 }
 
+#[allow(clippy::result_large_err)]
+fn validate_prompt_task_source(
+    request: &PromptTaskRequest, source: &composition::ResolvedCompositionSource,
+) -> Result<(), CompositionError> {
+    if request.body_only { return Ok(()) }
+    let actual = composition::classify_document(&source.resolved_path, Some(source.markdown.frontmatter()));
+    let expected = if request.inline_compose {
+        composition::DocumentClass::InlineCompose
+    } else {
+        composition::DocumentClass::Compose
+    };
+    if actual == Some(expected)
+        || request.executable == composition::ExecutableField::Prompt
+            && matches!(actual, Some(composition::DocumentClass::Compose | composition::DocumentClass::InlineCompose))
+    {
+        return Ok(());
+    }
+    Err(CompositionError::SequenceOperationMismatch {
+        executable: request.executable, reference: request.reference.clone(), target: source.resolved_path.clone(),
+        class: actual, site: Box::new(composition::SequenceSite::file(&request.with_origin_path)),
+    })
+}
+
 impl PromptTaskRunner for WrapperPromptRunner<'_> {
+    fn admit_deferred_graph(
+        &self, graph: &composition::PreflightGraph, task: &PreflightTask, state: &darkmatter::markdown::compose::EffectiveState,
+    ) -> Result<(), CompositionError> {
+        let invocation = self.run.compose.invocation;
+        let snapshot = &self.run.prep_context.installed_snapshot;
+        let selections = super::providers::select(super::providers::collect_deferred_sites(task), &super::providers::SelectionInputs {
+            snapshot, catalog: self.run.selection.catalog, cli_model: self.run.selection.cli_model,
+            favorite: None,
+            environment: invocation.document_environment(), silent: self.run.silent,
+        })?;
+        if let Some(unresolved) = selections.first_unresolved()
+            && let super::providers::TaskTarget::Unresolved { state, .. } = &unresolved.target
+        {
+            return Err(super::providers::launch_error(unresolved, composition::SequenceTaskProviderProblem::Unresolvable {
+                state: state.clone(), installed: snapshot.runnable.clone(),
+            }));
+        }
+        use claudine::invocation_context::InvocationContextError;
+        let context = invocation.derive_source(&task.origin_path).map_err(|error| match error {
+            InvocationContextError::ResolutionContext(source) => CompositionError::ResolutionContext(source),
+            InvocationContextError::SourceWithoutParent(path) => CompositionError::SequenceReferenceInvalid {
+                context: task.label.clone(), path, problem: "the source has no authoring directory".into(),
+                site: Box::new(task.error_site()),
+            },
+        })?;
+        let caller = super::ApprovalValues {
+            overrides: Default::default(),
+            records: self.run.compose.caller_input_records.clone(),
+        };
+        super::approve_preflight_graph(
+            graph, &context, self.run.compose.approval_cache.clone(), self.run.shared,
+            self.run.compose.launch_area, invocation, state.context(),
+            (!self.run.shared.yolo).then_some(&self.run.approved), &caller,
+        )?;
+        self.deferred_selections.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(selections.iter().map(|selection| (selection.site.identity.clone(), selection.clone())));
+        Ok(())
+    }
+
     fn loop_cap_override(&self, source: &std::path::Path) -> Result<Option<usize>, CompositionError> {
         // The flag outranks the variable, which is read only when the flag is
         // absent, so a malformed value fails only a loop that would use it.
@@ -821,12 +956,33 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             ),
         }
     }
+    fn expand_sequence_source(
+        &self, command: &str, path: &std::path::Path,
+        approved: Option<&darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals>,
+    ) -> Result<String, CompositionError> {
+        let source = self.run.prep_context.invocation.derive_source(path)
+            .expect("a sequence source always has a parent directory");
+        let mut options = super::super::apply_composition_shell_overrides(
+            super::super::build_harness_shell_options_with_cache(
+                claudine::harness::CapturedPermissions::for_source(&self.run.prep_context.invocation, source.file_resolution_context()),
+                Some(Arc::clone(&self.run.compose.approval_cache)),
+            ), self.run.shared.yolo,
+        );
+        options.closed_approvals = Some(approved.unwrap_or(&self.run.approved).clone());
+        options.approval_handler = None;
+        crate::commands::sequence::expand_shell_source(command, path, &options)
+    }
+
     fn validate(&self, request: &PromptTaskRequest) -> Result<(), CompositionError> {
         let document = request.document.as_ref().unwrap_or(&self.run.prep_context.invocation);
-        let source = composition::resolve_composition_source_in_context(
+        let source = match &request.authored_sequence {
+            Some(source) => composition::without_formal_sequence_keys(source),
+            None => composition::resolve_composition_source_in_context(
             &request.path.display().to_string(),
             self.run.compose.file_resolution_context,
-        )?;
+        )?,
+        };
+        validate_prompt_task_source(request, &source)?;
         let source_context = document.derive_source(&source.resolved_path)
             .expect("resolved prompt document always has a parent directory");
         // The barrier judges the task's `with` files from their author, as
@@ -834,6 +990,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         let caller_input_records = self.task_caller_records(document, request);
         let mut context = self.run.compose.for_referenced_document(request.inline_compose, &source_context);
         context.caller_input_records = &caller_input_records;
+        context.data_defaults = request.data_defaults.clone();
         context.lifecycle_group = request.lifecycle_group.clone();
         context.invocation = document;
         context.run_evidence = request.run_evidence.as_ref();
@@ -861,7 +1018,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             ), context.shared.yolo,
         );
         let mut approval_options = approval_options;
-        approval_options.closed_approvals = Some(self.run.approved.clone());
+        approval_options.closed_approvals = Some(request.approved_shell_commands.as_ref().unwrap_or(&self.run.approved).clone());
         approval_options.approval_handler = None;
         #[allow(clippy::result_large_err)]
         let audit = || {
@@ -966,10 +1123,14 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             .with_prewarm_injected_keys(request.set_overrides.values().keys().cloned());
         // Just-in-time, like the step itself: the referenced document is read
         // now, so a document an earlier step rewrote is composed as it stands.
-        let source = composition::resolve_composition_source_in_context(
+        let source = match &request.authored_sequence {
+            Some(source) => composition::without_formal_sequence_keys(source),
+            None => composition::resolve_composition_source_in_context(
             &request.path.display().to_string(),
             self.run.compose.file_resolution_context,
-        )?;
+        )?,
+        };
+        validate_prompt_task_source(request, &source)?;
         let prompt_source_context = document
             .derive_source(&source.resolved_path)
             .expect("resolved prompt document always has a parent directory");
@@ -988,6 +1149,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         prompt_compose_context.document_epoch = request.document_epoch.lock().expect("prompt document epoch poisoned").clone();
         prompt_compose_context.prepared_context = request.prepared_context.lock().expect("prompt document context poisoned").clone();
         prompt_compose_context.caller_input_records = &caller_input_records;
+        prompt_compose_context.data_defaults = request.data_defaults.clone();
         prompt_compose_context.run_evidence = request.run_evidence.as_ref();
         prompt_compose_context.invocation = &document;
         prompt_compose_context.deferred_shell_roots = request.deferred_shell_roots.clone();
@@ -1001,15 +1163,18 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         // name the provider and model that launch, not the prediction's.
         #[allow(clippy::result_large_err)]
         let select_identity = |hints: &claudine::composition::EffectiveSelectionHints| {
-            let target = self.launch_target(&request.task_identity, planned_target.clone(), hints, &document)?;
-            Ok(identity_env(document_env_overrides.clone(), target.as_ref()))
+            let target = self.launch_target(request, planned_target.clone(), hints, &document)?;
+            Ok(composition::ResolvedIdentity {
+                env: identity_env(document_env_overrides.clone(), target.as_ref()),
+                model: target.map(|target| target.model.unwrap_or_else(|| "default".into())),
+            })
         };
         let composed = super::jit::compose_step_selecting(
             &source,
             &prompt_compose_context,
             &overrides,
             &document_env_overrides,
-            self.run.approved.clone(),
+            request.approved_shell_commands.as_ref().unwrap_or(&self.run.approved).clone(),
             // A referenced prompt document *is* its body; composing it to
             // nothing is the error the empty-body guard exists to name.
             false,
@@ -1019,7 +1184,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         // The composed hints decide the launch; they are the ones the
         // selector saw before the body rendered.
         let document_target = self.launch_target(
-            &request.task_identity,
+            request,
             planned_target,
             &composed.prepared.selection_hints,
             &document,
@@ -1058,12 +1223,10 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             file_ref: request.reference.clone(),
             prepared: composed.prepared,
             resolved_target: document_target,
-            explicit_provider: shared.explicit_provider(),
             excluded: shared.excluded(),
             sequence: true,
             yolo: shared.yolo,
             include: shared.include.clone(),
-            model: shared.model.clone(),
             system_prompt_args: SystemPromptArgs {
                 append_file: shared.append_system_prompt.clone(),
                 replace_file: shared.replace_system_prompt.clone(),
@@ -1082,7 +1245,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             quiet: shared.quiet,
             silent: shared.silent,
             env_overrides,
-            closed_shell_approvals: Some(self.run.approved.clone()),
+            closed_shell_approvals: Some(request.approved_shell_commands.as_ref().unwrap_or(&self.run.approved).clone()),
             shared_approval_cache: Some(Arc::clone(&self.run.compose.approval_cache)),
             installed_snapshot: Some(self.run.prep_context.installed_snapshot.clone()),
             prep_env_context: Some(document.environment_context()),
@@ -1118,9 +1281,10 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         // is the task's. Setup, teardown, and output publication belong to the
         // task executor around this call, so each still happens once.
         let task_scope = StepScope {
-            shell_approvals: Some(self.run.approved.clone()),
+            shell_approvals: Some(request.approved_shell_commands.as_ref().unwrap_or(&self.run.approved).clone()),
             lifecycle_group: request.lifecycle_group.clone(),
             caller_overrides: request.set_overrides.clone(),
+            data_defaults: request.data_defaults.clone(),
             runtime_state,
             suppress_output_commit: true,
             task_frame_writer: request.frame_writer.clone(),
@@ -1148,16 +1312,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             }
             Ok(outcome)
         })
-        .map_err(|error| CompositionError::SequenceTaskPromptLaunch {
-            task: request.reference.clone(),
-            path: request.path.clone(),
-            message: error.to_string(),
-            // `Report` boxes its source rather than discarding it, so the typed
-            // diagnostic the wrapper raised is still reachable by downcast here
-            // — the last point that has it.
-            snapshot: DiagnosticSnapshot::select(error.as_ref()).map(Box::new),
-            site: Box::new(claudine::composition::SequenceSite::file(&request.path).in_task(request.reference.clone())),
-        })?;
+        .map_err(|error| self.launch_failure(request, &error))?;
 
         *self.record() = PromptRunRecord {
             perf: outcome.agent_perf,

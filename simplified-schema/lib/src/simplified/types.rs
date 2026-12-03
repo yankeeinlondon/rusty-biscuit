@@ -60,12 +60,25 @@ pub struct KeyDeclarations {
     /// carry it from an operand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advise_unknown_keys: Option<Vec<String>>,
+    /// A placement rule shared by open and closed key advice. It follows
+    /// the fields through object composition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice_scope: Option<crate::validation::KeyAdviceScope>,
 }
 
 impl KeyDeclarations {
     /// `Some` boxed declarations, or `None` when there are none.
     pub fn boxed(removed: IndexMap<String, String>, advise_unknown_keys: Option<Vec<String>>) -> Option<Box<Self>> {
-        (!removed.is_empty() || advise_unknown_keys.is_some()).then(|| Box::new(Self { removed, advise_unknown_keys }))
+        Self::with_scope(removed, advise_unknown_keys, None)
+    }
+
+    pub(crate) fn with_scope(
+        removed: IndexMap<String, String>,
+        advise_unknown_keys: Option<Vec<String>>,
+        advice_scope: Option<crate::validation::KeyAdviceScope>,
+    ) -> Option<Box<Self>> {
+        (!removed.is_empty() || advise_unknown_keys.is_some() || advice_scope.is_some())
+            .then(|| Box::new(Self { removed, advise_unknown_keys, advice_scope }))
     }
 }
 
@@ -104,11 +117,8 @@ pub struct SchemaShape {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composition: Option<Box<ObjectComposition>>,
 
-    /// The object's key declarations: named properties declared
-    /// `removed(<replacement>)` and the `$advise-unknown-keys` opt-in. `None`
-    /// when it has neither, which is also omitted when serialized. Boxed so
-    /// an ordinary shape (and every atom holding one) stays small; read it
-    /// through [`Self::removed`] and [`Self::advise_unknown_keys`].
+    /// Removed keys and advisory metadata. Omitted when there are none and
+    /// boxed to keep ordinary shapes small.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_declarations: Option<Box<KeyDeclarations>>,
 
@@ -134,6 +144,11 @@ impl SchemaShape {
     /// not opt in.
     pub fn advise_unknown_keys(&self) -> Option<&[String]> {
         self.key_declarations.as_ref()?.advise_unknown_keys.as_deref()
+    }
+
+    /// The placement of rename candidates on this object.
+    pub fn key_advice_scope(&self) -> Option<&crate::validation::KeyAdviceScope> {
+        self.key_declarations.as_ref()?.advice_scope.as_ref()
     }
 }
 
@@ -366,6 +381,16 @@ impl PropertyDef {
         match self {
             Self::Single(atom) => atom.marks_required(),
             Self::Union(atoms) => atoms.iter().any(PropertyAtom::marks_required),
+        }
+    }
+
+    /// Whether the property is `isolated`: some atom carries the marker,
+    /// written, inherited from a named type, or on any union arm, as
+    /// lowering hoists it. Expects a **resolved** definition.
+    pub fn is_isolated(&self) -> bool {
+        match self {
+            Self::Single(atom) => atom.is_isolated(),
+            Self::Union(atoms) => atoms.iter().any(PropertyAtom::is_isolated),
         }
     }
 
@@ -921,19 +946,30 @@ pub struct PropertyAtom {
     pub ty: TypeExpr,
 
     /// Whether the type was suffixed with `[]`.
+    #[serde(default, skip_serializing_if = "is_false")]
     pub is_array: bool,
 
     /// Constraints inside the parens that precede `[]` (or the only paren list
     /// when `is_array` is `false`). These bind to *items* for arrays and to
     /// the value otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<Constraint>,
 
     /// Constraints in the parens that follow `[]`. Empty for non-array atoms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub array_constraints: Vec<Constraint>,
 
     /// Optional human-readable description supplied via `-> {description}`.
-    #[serde(deserialize_with = "crate::shipped::wire_support::present")]
+    /// An empty string is an explicit description and is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+}
+
+// The serialized atom is a shipped-artifact wire form: a field at its
+// default value is omitted, and an omitted (or, for `description`, `null`)
+// field reads back as that default.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl PropertyAtom {
@@ -1050,6 +1086,16 @@ impl PropertyAtom {
             || self
                 .union_arms()
                 .is_some_and(|arms| arms.iter().any(PropertyAtom::is_generated))
+    }
+
+    /// Whether this atom marks its containing property as isolated. Like
+    /// [`PropertyAtom::is_required`], a union type's arms count.
+    pub(crate) fn is_isolated(&self) -> bool {
+        self.property_constraints()
+            .any(|constraint| matches!(constraint, Constraint::Isolated))
+            || self
+                .union_arms()
+                .is_some_and(|arms| arms.iter().any(PropertyAtom::is_isolated))
     }
 
     /// Whether this atom supplies a default for its containing property.
@@ -1280,6 +1326,15 @@ pub enum Constraint {
     /// host-supplied values. Orthogonal to `Required`, which controls
     /// type/nullability.
     Generated,
+
+    /// The property belongs to the document that declares it, for a host
+    /// that passes a parent document's values down to a child to leave out.
+    /// Metadata only; it never changes what validates or whether the
+    /// property is `required`, and it is refused in a root `$constraints`. Lowers to
+    /// `x-darkmatter-isolated: true` on the property's top-level schema,
+    /// hoisted above an optional `null` wrapper and above a property union's
+    /// arms.
+    Isolated,
 
     /// A value here that is a `{{ … }}` template (as the host's pending
     /// classification decides) is supplied later, when the template is rendered, so
@@ -1595,6 +1650,7 @@ impl Constraint {
             Constraint::Required => "required",
             Constraint::Default(_) => "default",
             Constraint::Generated => "generated",
+            Constraint::Isolated => "isolated",
             Constraint::Deferred => "deferred",
             Constraint::Min(_) => "min",
             Constraint::Max(_) => "max",
@@ -1906,6 +1962,7 @@ mod tests {
     #[test]
     fn generated_keyword_is_canonical() {
         assert_eq!(Constraint::Generated.keyword(), "generated");
+        assert_eq!(Constraint::Isolated.keyword(), "isolated");
     }
 
     #[test]

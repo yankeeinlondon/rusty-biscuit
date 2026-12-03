@@ -111,6 +111,8 @@ pub struct SlotSession {
     /// URLs a reference check left unread because they needed an approval
     /// it never asks for, not yet taken by [`Self::take_unapproved_urls`].
     unapproved_urls: Mutex<Vec<String>>,
+    /// The list kinds a slot's `load_data` recognizes.
+    lists: crate::markdown::lists::ListAuthority,
 }
 
 /// Where a session's permissions come from.
@@ -144,6 +146,9 @@ impl std::fmt::Debug for SlotSession {
 /// confirmed at and the inputs and captured calls that confirm it.
 struct Pin {
     outcome: Outcome,
+    /// The values a successful resolution's slots evaluated to, so the
+    /// editor's compatibility projection replays it without evaluating.
+    values: Option<SlotValues>,
     generation: u64,
     inputs: Vec<InputCheck>,
     dependencies: SlotDependencies,
@@ -181,6 +186,13 @@ fn in_progress(session: u64, template: &str) -> bool {
 /// resolution's request context.
 fn active() -> Option<(Arc<SlotSession>, FileResolutionContext)> {
     RESOLVING.with_borrow(|stack| stack.last().map(|(session, _, context)| (Arc::clone(session), context.clone())))
+}
+
+/// The session whose slot is evaluating on this thread, if any: a schema a
+/// slot's evaluation prepares (a list's `$state`) resolves its own
+/// templates through it.
+pub(crate) fn active_session() -> Option<Arc<SlotSession>> {
+    active().map(|(session, _)| session)
 }
 
 /// The id of the session whose slot is evaluating on this thread; the data
@@ -231,6 +243,7 @@ impl SlotSession {
             grants: OnceLock::new(),
             pinned: Mutex::new(HashMap::new()),
             unapproved_urls: Mutex::new(Vec::new()),
+            lists: Default::default(),
         }
     }
 
@@ -279,6 +292,7 @@ impl SlotSession {
             SessionObservations::for_request_in_checkout(options.context(), options.context_authority(), checkout)
         });
         session.remote = options.remote_fetch.clone();
+        session.lists = options.list_authority();
         session.shared = options.passive_session().map(|passive| passive.observations().clone());
         session.configuration = Configuration::CapturedFor(
             Arc::clone(request.config_snapshot()),
@@ -450,6 +464,14 @@ impl SlotSession {
         self
     }
 
+    /// Recognizes the host list kinds `hosts` registers when a slot reads a
+    /// list with `load_data`, as a document's own reads do.
+    #[must_use]
+    pub fn with_registered_hosts(mut self, hosts: Arc<crate::config::registration::RegisteredHosts>) -> Self {
+        self.lists = self.lists.with_registered_hosts(Some(hosts));
+        self
+    }
+
     /// The URLs a [`SessionMode::ReferenceCheck`] resolution left unread
     /// since the last call because they needed an approval it never asks
     /// for (`permissions.network: ask`), each once, in the order met.
@@ -517,6 +539,11 @@ impl SlotSession {
         (self.run_grants(), self.cancel.clone(), self.limits.unwrap_or_default(), self.data.clone())
     }
 
+    /// The list kinds this session's reads recognize.
+    pub(crate) fn list_authority(&self) -> crate::markdown::lists::ListAuthority {
+        self.lists.clone()
+    }
+
     /// The run's grants, built on first use.
     fn run_grants(&self) -> Arc<SlotGrants> {
         Arc::clone(self.grants.get_or_init(|| {
@@ -545,6 +572,15 @@ impl SlotSession {
     /// [`SchemaError::UnresolvedSlots`] when the session is passive (or only
     /// pins may be used and none is pinned); [`SchemaError::SlotResolution`]
     /// when resolving failed, with the slots' typed causes.
+    ///
+    /// Under the editor's compatibility projection
+    /// ([`with_legacy_sharing`](simplified_schema::resolve::presentation::with_legacy_sharing))
+    /// nothing is evaluated, whatever `pins_only` says: the pinned
+    /// resolution is replayed with the values it evaluated, in that shape
+    /// ([`PendingSchema::replay`]); a template type's returned definition
+    /// makes only the reads the pinned resolution's gates admitted, from the
+    /// texts read then. A replay that fails serves the pinned resolution as
+    /// it is.
     pub(crate) fn resolve(
         self: &Arc<Self>,
         pending: &PendingSchema,
@@ -584,7 +620,16 @@ impl SlotSession {
     ) -> Result<Arc<ResolvedSchema>, SchemaError> {
         let unresolved = || unresolved_template(pending);
         let key = cache::resolution_key(pending, template, context, self.repository_root.as_deref());
-        if let Some(outcome) = self.pinned(&key) {
+        if simplified_schema::resolve::presentation::legacy_sharing() {
+            // The projection presents what the session pinned; it never
+            // evaluates or caches a resolution of its own.
+            return match self.pinned(&key) {
+                Some((Ok(resolved), Some(values))) => Ok(pending.replay(&values).map(Arc::new).unwrap_or(resolved)),
+                Some((outcome, _)) => failure_of(outcome, pending),
+                None => Err(unresolved()),
+            };
+        }
+        if let Some((outcome, _)) = self.pinned(&key) {
             return failure_of(outcome, pending);
         }
         if pins_only {
@@ -603,7 +648,7 @@ impl SlotSession {
                 self.data.observe(check.observation.clone());
             }
             dependencies::replay(&entry.dependencies);
-            self.pin(key, entry.outcome.clone(), entry.inputs.clone(), entry.dependencies.clone());
+            self.pin(key, entry.outcome.clone(), entry.values.clone(), entry.inputs.clone(), entry.dependencies.clone());
             return failure_of(entry.outcome.clone(), pending);
         }
         let outcome = self.resolve_fresh(key, pending, &template_key, context);
@@ -628,8 +673,12 @@ impl SlotSession {
         let ((result, consumed), observed) = {
             let _resolving = Resolving::enter(self, template_key.to_string(), context);
             crate::markdown::compose::expression::data::runtime::capture_observations(|| {
-                dependencies::collect(|| pending.resolve(&host, &SlotRunRequest { context: context.clone() }))
+                dependencies::collect(|| pending.resolve_recording(&host, &SlotRunRequest { context: context.clone() }))
             })
+        };
+        let (result, values) = match result {
+            Ok((resolved, values)) => (Ok(resolved), Some(values)),
+            Err(error) => (Err(error), None),
         };
         let outcome: Outcome = result.map(Arc::new).map_err(Arc::new);
         let cacheable = match &outcome {
@@ -650,12 +699,13 @@ impl SlotSession {
         let only_for = (consumed.volatile || inputs.iter().any(|input| !input.rechecks())).then_some(self.id);
         let entry = CacheEntry {
             outcome: outcome.clone(),
+            values: values.clone(),
             inputs: inputs.clone(),
             dependencies: consumed.clone(),
             only_for,
         };
         cache::store(key, Arc::new(entry));
-        self.pin(key, outcome.clone(), inputs, consumed);
+        self.pin(key, outcome.clone(), values, inputs, consumed);
         outcome
     }
 
@@ -675,7 +725,8 @@ impl SlotSession {
         let evaluator = SlotEvaluator::new(self.data.clone())
             .with_gates(gates)
             .with_remote(self.slot_remote(grants))
-            .with_session_observations(Arc::clone(&self.observations));
+            .with_session_observations(Arc::clone(&self.observations))
+            .with_lists(self.lists.clone());
         match self.limits {
             Some(limits) => evaluator.with_limits(limits),
             None => evaluator,
@@ -713,7 +764,7 @@ impl SlotSession {
     /// memo moved on since it was pinned (a command ran, and may have
     /// changed a file or removed an executable); a pin whose inputs or
     /// captured calls changed is dropped.
-    fn pinned(&self, key: &ResolutionKey) -> Option<Outcome> {
+    fn pinned(&self, key: &ResolutionKey) -> Option<(Outcome, Option<SlotValues>)> {
         let generation = self.data.memo_generation();
         let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);
         let pin = pinned.get_mut(key)?;
@@ -726,15 +777,22 @@ impl SlotSession {
         }
         // An enclosing resolution depends on what the pinned one consumed.
         dependencies::replay(&pin.dependencies);
-        Some(pin.outcome.clone())
+        Some((pin.outcome.clone(), pin.values.clone()))
     }
 
-    fn pin(&self, key: ResolutionKey, outcome: Outcome, inputs: Vec<InputCheck>, dependencies: SlotDependencies) {
+    fn pin(
+        &self,
+        key: ResolutionKey,
+        outcome: Outcome,
+        values: Option<SlotValues>,
+        inputs: Vec<InputCheck>,
+        dependencies: SlotDependencies,
+    ) {
         let generation = self.data.memo_generation();
         self.pinned
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, Pin { outcome, generation, inputs, dependencies });
+            .insert(key, Pin { outcome, values, generation, inputs, dependencies });
     }
 }
 
@@ -803,6 +861,28 @@ fn unapproved_urls(error: &SlotResolutionError) -> Vec<String> {
             None
         })
         .collect()
+}
+
+/// The first read a gate refused among `error`'s failed slots, as the
+/// [`ExpressionError::SlotReadRefused`] the slot raised: why a template a
+/// list declaration names did not resolve, when that is a missing approval,
+/// a deny, or a refused network read rather than a fault in the template.
+pub(crate) fn gate_refusal(error: &SlotResolutionError) -> Option<ExpressionError> {
+    let SlotResolutionError::Failed(failed) = error else {
+        return None;
+    };
+    failed.iter().find_map(|(_, failure)| {
+        let mut current: Option<&(dyn std::error::Error + 'static)> = Some(failure.error());
+        while let Some(error) = current {
+            if let Some(refused @ ExpressionError::SlotReadRefused { .. }) =
+                error.downcast_ref::<ExpressionError>().map(ExpressionError::without_callbacks)
+            {
+                return Some(refused.clone());
+            }
+            current = error.source();
+        }
+        None
+    })
 }
 
 /// The key a template is known by on the resolution stack: the schema file

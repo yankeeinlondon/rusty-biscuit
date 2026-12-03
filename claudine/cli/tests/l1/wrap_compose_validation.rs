@@ -742,10 +742,10 @@ fn sequence_referencing_the_incident_in_step_two_starts_no_step() {
         format!("---\nagent: goose\n{DEFECT_LIFECYCLE}---\nSecond step\n"),
     )
     .unwrap();
-    let sequence = fixture.cwd().join("sequence.md");
+    let sequence = fixture.cwd().join("sequence.yaml");
     fs::write(
         &sequence,
-        "---\nagent: goose\nsequence:\n    - name: first\n      prompt: ./first.md\n    - name: second\n      prompt: second.md\n---\nSequence body\n",
+        "kind: sequence\nagent: goose\nsequence:\n    - name: first\n      prompt: ./first.md\n    - name: second\n      prompt: second.md\n",
     )
     .unwrap();
 

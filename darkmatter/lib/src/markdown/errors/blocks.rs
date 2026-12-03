@@ -28,6 +28,40 @@ use crate::markdown::highlighting::highlight_yaml_lines;
 use simplified_schema::{ValidationProblem, ValidationProblemKind};
 use crate::markdown::types::{AuthoredSpan, SourceRef};
 
+/// The remedies [`MarkdownError::remedy`](crate::markdown::MarkdownError::remedy)
+/// gives its leaf failures, which their blocks show as their hint.
+pub(crate) const FILE_LOAD_REMEDY: &str = "confirm the path exists and your process has permission to read it";
+pub(crate) const URL_FETCH_REMEDY: &str = "verify the URL is reachable and that any required auth headers are set";
+pub(crate) const FENCE_MISMATCH_REMEDY: &str = "use exactly three dashes (`---`) for Markdown frontmatter fences";
+pub(crate) const FRONTMATTER_PARSE_REMEDY: &str = "check the YAML between the leading `---` markers for syntax errors";
+pub(crate) const FRONTMATTER_MERGE_REMEDY: &str = "review the frontmatter merge strategy for conflicting keys";
+pub(crate) const FRONTMATTER_TEXT_EDIT_REMEDY: &str =
+    "edit the frontmatter text by hand; the reason names the edit that could not be placed safely";
+pub(crate) const THEME_LOAD_REMEDY: &str = "use `md --list-themes` to see available theme names";
+pub(crate) const AST_PARSE_REMEDY: &str = "the document is not well-formed GFM markdown — check the reported location";
+pub(crate) const INVALID_LINE_RANGE_REMEDY: &str = "line ranges are 1-based and must satisfy `start <= end` within the file";
+pub(crate) const SERIALIZATION_REMEDY: &str = "check the input for invalid JSON tokens or unsupported types";
+pub(crate) const TRANSFORM_REMEDY: &str = "review the transform pipeline inputs and any configured rules";
+pub(crate) const BLOCKED_DIAGNOSTICS_REMEDY: &str =
+    "these warnings fail the command because its policy denies them; fix them, or narrow the denial";
+pub(crate) const CALLER_FILE_CLASSIFICATION_REMEDY: &str = "make this property's eager `file(eager)` declaration \
+     unconditional in the baseline or document schema, or remove the frontmatter dependency on it";
+pub(crate) const MALFORMED_STORED_HASH_REMEDY: &str =
+    "fix or remove the `hash` frontmatter property, or rerun `md hash --save` to rewrite it";
+pub(crate) const MALFORMED_DISCLOSURE_REMEDY: &str = "disclosure blocks need `::disclosure`, `::details`, and \
+     `::end-disclosure`; the summary must contain only phrasing content";
+pub(crate) const PARAMETER_BINDING_REMEDY: &str =
+    "use `file(eager)` when the reference needs filesystem search or recursive matching";
+pub(crate) const SETTER_REMEDY: &str =
+    "correct the `key=value` setter argument so its path and value fit the document's schema";
+pub(crate) const STRICT_RENDER_REMEDY: &str =
+    "rewrite the content strict rendering rejects, or render without strict mode";
+pub(crate) const PAGE_FEATURE_REMEDY: &str =
+    "remove the page feature the message names, or render to a target that supports it";
+/// The hint of a schema preparation failure whose error has none of its own.
+const SCHEMA_PREPARATION_REMEDY: &str =
+    "check that the document's `$schema` (or the baseline schema) is well-formed and resolvable";
+
 /// Build the [`StatusBlock`] for [`MarkdownError::FileLoad`].
 pub(crate) fn file_load_block(source: &std::io::Error) -> StatusBlock {
     let kind = format!("{:?}", source.kind());
@@ -38,7 +72,7 @@ pub(crate) fn file_load_block(source: &std::io::Error) -> StatusBlock {
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "file load failed"))
         .body(Prose::new(body).with_line_breaks(LineBreaks::Hard))
-        .hint("Confirm the path exists and your process has permission to read it.")
+        .hint(super::remedy_hint(FILE_LOAD_REMEDY))
 }
 
 /// Build the [`StatusBlock`] for [`MarkdownError::UrlFetch`].
@@ -58,7 +92,7 @@ pub(crate) fn url_fetch_block(source: &reqwest::Error) -> StatusBlock {
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "URL fetch failed"))
         .body(Prose::new(body).with_line_breaks(LineBreaks::Hard))
-        .hint("Verify the URL is reachable and that any required auth headers are set.")
+        .hint(super::remedy_hint(URL_FETCH_REMEDY))
 }
 
 /// Build the [`StatusBlock`] for [`MarkdownError::FrontmatterFenceMismatch`].
@@ -91,7 +125,7 @@ pub(crate) fn frontmatter_fence_mismatch_block(
             "frontmatter fence mismatch",
         ))
         .body(body)
-        .hint("Use exactly three dashes (---) for Markdown frontmatter fences.")
+        .hint(super::remedy_hint(FENCE_MISMATCH_REMEDY))
 }
 
 /// Build the [`StatusBlock`] for [`MarkdownError::FrontmatterParse`].
@@ -128,7 +162,7 @@ pub(crate) fn frontmatter_parse_block(ctx: SourceContext, source: &YamlParseErro
             "frontmatter parse failed",
         ))
         .body(body)
-        .hint("Check the YAML between the leading `---` markers for syntax errors.")
+        .hint(super::remedy_hint(FRONTMATTER_PARSE_REMEDY))
 }
 
 /// Translate a `serde_yaml_ng` error line into a 1-based line in the full
@@ -201,7 +235,7 @@ pub(crate) fn frontmatter_merge_block(message: &str) -> StatusBlock {
             "frontmatter merge failed",
         ))
         .body(Prose::new(message.to_string()).with_line_breaks(LineBreaks::Hard))
-        .hint("Review the frontmatter merge strategy for conflicting keys.")
+        .hint(super::remedy_hint(FRONTMATTER_MERGE_REMEDY))
 }
 
 /// Build the [`StatusBlock`] for [`MarkdownError::ThemeLoad`].
@@ -209,7 +243,7 @@ pub(crate) fn theme_load_block(message: &str) -> StatusBlock {
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "theme load failed"))
         .body(Prose::new(message.to_string()).with_line_breaks(LineBreaks::Hard))
-        .hint("Use `md --list-themes` to see available theme names.")
+        .hint(super::remedy_hint(THEME_LOAD_REMEDY))
 }
 
 /// Build the [`StatusBlock`] for [`MarkdownError::AstParse`].
@@ -217,7 +251,7 @@ pub(crate) fn ast_parse_block(message: &str) -> StatusBlock {
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "AST parse failed"))
         .body(Prose::new(message.to_string()).with_line_breaks(LineBreaks::Hard))
-        .hint("The document is not well-formed GFM markdown — check the reported location.")
+        .hint(super::remedy_hint(AST_PARSE_REMEDY))
 }
 
 /// Build the [`StatusBlock`] for [`MarkdownError::InvalidLineRange`].
@@ -225,7 +259,7 @@ pub(crate) fn invalid_line_range_block(message: &str) -> StatusBlock {
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "invalid line range"))
         .body(Prose::new(message.to_string()).with_line_breaks(LineBreaks::Hard))
-        .hint("Line ranges are 1-based and must satisfy `start <= end` within the file.")
+        .hint(super::remedy_hint(INVALID_LINE_RANGE_REMEDY))
 }
 
 /// Build the [`StatusBlock`] for [`MarkdownError::Serialization`].
@@ -238,7 +272,7 @@ pub(crate) fn serialization_block(source: &serde_json::Error) -> StatusBlock {
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "serialization failed"))
         .body(Prose::new(body).with_line_breaks(LineBreaks::Hard))
-        .hint("Check the input for invalid JSON tokens or unsupported types.")
+        .hint(super::remedy_hint(SERIALIZATION_REMEDY))
 }
 
 /// Build the [`StatusBlock`] for [`MarkdownError::Transform`].
@@ -246,23 +280,18 @@ pub(crate) fn transform_block(message: &str) -> StatusBlock {
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "transform failed"))
         .body(Prose::new(message.to_string()).with_line_breaks(LineBreaks::Hard))
-        .hint("Review the transform pipeline inputs and any configured rules.")
 }
 
-/// Build the block for warnings a blocking policy made fatal. Each row is
-/// the warning's own message, which is already Prose markup.
+/// Build the policy stop with each warning's own details and code.
 pub(crate) fn blocked_diagnostics_block(blocking: &[crate::markdown::compose::ComposeWarning]) -> StatusBlock {
     let rows: Vec<String> = blocking
         .iter()
-        .map(|warning| match &warning.code {
-            Some(code) => format!("{} <dim>({})</dim>", warning.message, Prose::escape_text(code)),
-            None => warning.message.clone(),
-        })
+        .map(|warning| warning.terminal_markup(None, true))
         .collect();
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "blocking diagnostics"))
         .body(Prose::new(rows.join("\n")).with_line_breaks(LineBreaks::Hard))
-        .hint("These warnings fail the command because its policy denies them; fix them, or narrow the denial.")
+        .hint(super::remedy_hint(BLOCKED_DIAGNOSTICS_REMEDY))
 }
 
 /// Build the block for unstable caller file typing.
@@ -276,9 +305,7 @@ pub(crate) fn caller_file_classification_changed_block(property: &str) -> Status
             "The caller-supplied <inverse>{}</inverse> property changed file modes after frontmatter expressions had begun.",
             Prose::escape_text(property)
         ))
-        .hint(
-            "Make this property's eager `file(eager)` declaration unconditional in the baseline or document schema, or remove the frontmatter dependency on it.",
-        )
+        .hint(super::remedy_hint(CALLER_FILE_CLASSIFICATION_REMEDY))
 }
 
 /// Build the [`StatusBlock`] for [`MarkdownError::Interpolation`].
@@ -316,10 +343,13 @@ pub(crate) fn interpolation_block(
     let file_reference = cause.file_reference_diagnostic().filter(|diagnostic| {
         !matches!(diagnostic.kind, FileRefFailure::RemoteDenied | FileRefFailure::RemoteNeedsApproval)
     });
+    let hint = super::remedy_hint(&interpolation_remedy(cause));
     match cause {
+        // The callback is where the inner failure ran; its remedy is the
+        // inner failure's.
         ExpressionError::Callback { function, position, source: inner } => {
             interpolation_block(key, expression, source, inner)
-                .hint(format!("Callback: {function}[{position}]"))
+                .prepend_body_line(Prose::new(format!("<dim>Callback:</dim> {}", Prose::escape_text(&format!("{function}[{position}]")))))
         }
         _ if let Some(diagnostic) = file_reference => {
             let headline = match diagnostic.kind {
@@ -380,10 +410,7 @@ pub(crate) fn interpolation_block(
             StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("MarkdownError", headline))
                 .body(body)
-                .hint(
-                    "Confirm the path is correct, or guard an optional reference with \
-                     `file_exists(...)` so a missing file is not treated as an error.",
-                )
+                .hint(hint)
         }
         ExpressionError::ContextNotCaptured { .. }
         | ExpressionError::ContextProjectionInvariant { .. } => {
@@ -406,16 +433,9 @@ pub(crate) fn interpolation_block(
                 SourceRef::Supplied { .. } => push_on_disk_locus(&mut body, key, expression, source),
                 _ => {}
             }
-            let (headline, hint) = match cause {
-                ExpressionError::ContextNotCaptured { .. } => (
-                    "runtime context not captured",
-                    "Composition reads `ctx.*` only from the request's captured context \
-                     and never captures a group on demand.",
-                ),
-                _ => (
-                    "runtime context projection invariant",
-                    "This is a Darkmatter bug; please report it with the variable name.",
-                ),
+            let headline = match cause {
+                ExpressionError::ContextNotCaptured { .. } => "runtime context not captured",
+                _ => "runtime context projection invariant",
             };
             StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("MarkdownError", headline))
@@ -432,11 +452,7 @@ pub(crate) fn interpolation_block(
             StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("MarkdownError", "malformed literal token"))
                 .body(body)
-                .hint(
-                    "A literal token stores one string as data and is written by tools, not \
-                     by hand. Restore the value the tool wrote, or replace the whole token \
-                     with ordinary text.",
-                )
+                .hint(hint)
         }
         other => {
             let mut body = vec![Prose::new(format!(
@@ -451,8 +467,32 @@ pub(crate) fn interpolation_block(
             StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("MarkdownError", "interpolation failed"))
                 .body(body)
-                .hint("Review the expression and the values it references.")
+                .hint(hint)
         }
+    }
+}
+
+/// The remedy of an interpolation failure with `cause`: the hint of its
+/// block ([`interpolation_block`]) and of its record alike.
+pub(crate) fn interpolation_remedy(cause: &ExpressionError) -> String {
+    let file_reference = cause.file_reference_diagnostic().filter(|diagnostic| {
+        !matches!(diagnostic.kind, FileRefFailure::RemoteDenied | FileRefFailure::RemoteNeedsApproval)
+    });
+    match cause {
+        ExpressionError::Callback { source, .. } => interpolation_remedy(source),
+        _ if file_reference.is_some() => "confirm the path is correct, or guard an optional reference with \
+             `file_exists(...)` so a missing file is not treated as an error"
+            .to_string(),
+        ExpressionError::ContextNotCaptured { .. } => "composition reads `ctx.*` only from the request's captured \
+             context and never captures a group on demand"
+            .to_string(),
+        ExpressionError::ContextProjectionInvariant { .. } => {
+            "this is a Darkmatter bug; please report it with the variable name".to_string()
+        }
+        ExpressionError::MalformedLiteralToken(_) => "a literal token stores one string as data and is written by \
+             tools, not by hand. Restore the value the tool wrote, or replace the whole token with ordinary text"
+            .to_string(),
+        _ => "review the expression and the values it references".to_string(),
     }
 }
 
@@ -573,7 +613,6 @@ pub(crate) fn render_tree_block(message: &str) -> StatusBlock {
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "render failed"))
         .body(Prose::new(message.to_string()).with_line_breaks(LineBreaks::Hard))
-        .hint("The document produced a render tree the target renderer rejected.")
 }
 
 /// Build the [`StatusBlock`] for [`MarkdownError::MalformedStoredHash`].
@@ -586,7 +625,7 @@ pub(crate) fn malformed_stored_hash_block(property: &str, reason: &str) -> Statu
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "malformed stored hash"))
         .body(Prose::new(body).with_line_breaks(LineBreaks::Hard))
-        .hint("Fix or remove the `hash` frontmatter property, or rerun `md hash --save` to rewrite it.")
+        .hint(super::remedy_hint(MALFORMED_STORED_HASH_REMEDY))
 }
 
 /// Build the [`StatusBlock`] for [`MarkdownError::MalformedDisclosure`].
@@ -600,7 +639,7 @@ pub(crate) fn malformed_disclosure_block(reason: &str, range: &std::ops::Range<u
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "malformed disclosure block"))
         .body(Prose::new(body).with_line_breaks(LineBreaks::Hard))
-        .hint("Disclosure blocks need `::disclosure`, `::details`, and `::end-disclosure`; the summary must contain only phrasing content.")
+        .hint(super::remedy_hint(MALFORMED_DISCLOSURE_REMEDY))
 }
 
 /// Build the [`StatusBlock`] for [`MarkdownError::ParameterBinding`].
@@ -618,7 +657,7 @@ pub(crate) fn parameter_binding_block(
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "parameter binding failed"))
         .body(Prose::new(body).with_line_breaks(LineBreaks::Hard))
-        .hint("Use `file(eager)` when the reference needs filesystem search or recursive matching.")
+        .hint(super::remedy_hint(PARAMETER_BINDING_REMEDY))
 }
 
 /// Build the [`StatusBlock`] for [`MarkdownError::Setter`].
@@ -632,6 +671,7 @@ pub(crate) fn setter_block(argument: &str, path: &str, reason: &str) -> StatusBl
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "invalid setter"))
         .body(Prose::new(body).with_line_breaks(LineBreaks::Hard))
+        .hint(super::remedy_hint(SETTER_REMEDY))
 }
 
 /// Build the [`StatusBlock`] for [`MarkdownError::SchemaValidationFailed`].
@@ -651,7 +691,7 @@ pub(crate) fn schema_validation_failed_block(
     path: &std::path::Path,
     problems: &[ValidationProblem],
     summary: &str,
-    description: &Option<String>,
+    description: Option<&str>,
     preparation_hint: Option<&'static str>,
     expression_origins: &std::collections::BTreeMap<String, crate::markdown::ExpressionMetadata>,
 ) -> StatusBlock {
@@ -696,9 +736,7 @@ pub(crate) fn schema_validation_failed_block(
                 "schema validation failed",
             ))
             .body(Prose::new(body_lines.join("\n")).with_line_breaks(LineBreaks::Hard))
-            .hint(preparation_hint.unwrap_or(
-                "Check that the document's $schema (or the baseline schema) is well-formed and resolvable.",
-            ));
+            .hint(super::remedy_hint(&schema_validation_remedy(problems, preparation_hint)));
     }
 
     // One bullet per problem. The category label is chosen from
@@ -787,28 +825,48 @@ pub(crate) fn schema_validation_failed_block(
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "schema validation failed"))
         .body(Prose::new(body_lines.join("\n")).with_line_breaks(LineBreaks::Hard))
-        .hint(schema_problems_hint(problems))
+        .hint(super::remedy_hint(&schema_validation_remedy(problems, preparation_hint)))
 }
 
-/// The hint of a schema-validation block: correct the frontmatter, unless
-/// some problems are about values a schema default supplied, which no
-/// frontmatter text holds; those name the default to repair instead.
-fn schema_problems_hint(problems: &[ValidationProblem]) -> String {
-    const FRONTMATTER: &str = "Correct the frontmatter so it satisfies the declared $schema (or baseline schema).";
+/// The remedy of a schema-validation failure, one line per step: correct
+/// the frontmatter when some problem is about authored text; a problem about
+/// a value a schema default supplied, which no frontmatter text holds, names
+/// the default to repair instead, one line per default and instance path.
+/// Paths that share a stored type share its default's pointer, so each keeps
+/// its own line. A preparation failure (no problems) gives its schema
+/// error's own hint, when it has one.
+pub(crate) fn schema_validation_remedy(problems: &[ValidationProblem], preparation_hint: Option<&str>) -> String {
+    const FRONTMATTER: &str = "correct the frontmatter so it satisfies the declared `$schema` (or baseline schema)";
+    if problems.is_empty() {
+        return preparation_hint.map_or_else(|| SCHEMA_PREPARATION_REMEDY.to_string(), markup_as_code_spans);
+    }
     let mut defaults: Vec<&simplified_schema::AppliedDefault> = Vec::new();
     for applied in problems.iter().filter_map(|problem| problem.default.as_ref()) {
-        if !defaults.iter().any(|seen| seen.pointer == applied.pointer && seen.origin == applied.origin) {
+        if !defaults
+            .iter()
+            .any(|seen| seen.pointer == applied.pointer && seen.origin == applied.origin && seen.path == applied.path)
+        {
             defaults.push(applied);
         }
     }
     let mut rows: Vec<String> = Vec::new();
-    if defaults.len() < problems.len() {
+    if problems.iter().any(|problem| problem.default.is_none()) {
         rows.push(FRONTMATTER.to_string());
     }
-    rows.extend(defaults.into_iter().map(|applied| {
-        Prose::escape_text_outside_code_spans(&crate::markdown::errors::schema_default_repair(applied))
-    }));
-    crate::markdown::errors::hint_rows(&rows.join("\n"))
+    rows.extend(defaults.into_iter().map(crate::markdown::errors::schema_default_repair));
+    rows.join("\n")
+}
+
+/// The remedy of one schema problem's record when the problem carries no
+/// hint of its own: its line of [`schema_validation_remedy`].
+pub(crate) fn schema_problem_remedy(problem: &ValidationProblem) -> String {
+    schema_validation_remedy(std::slice::from_ref(problem), None)
+}
+
+/// `hint`, a schema error's Prose hint, as plain text: its highlighted
+/// literals become code spans.
+fn markup_as_code_spans(hint: &str) -> String {
+    hint.replace("<cyan>", "`").replace("</cyan>", "`")
 }
 
 #[cfg(test)]
@@ -1314,7 +1372,7 @@ mod tests {
     fn schema_validation_failed_block_renders_summary_when_problems_empty() {
         let path = std::path::PathBuf::from("/tmp/test/bad-schema.md");
         let summary = "schema could not be prepared: could not resolve ./missing.yaml";
-        let block = schema_validation_failed_block(&path, &[], summary, &None, None, &Default::default());
+        let block = schema_validation_failed_block(&path, &[], summary, None, None, &Default::default());
         let out = render_block(&block);
         assert!(out.contains("schema could not be prepared"), "missing summary: {out}");
         assert!(out.contains("could not resolve ./missing.yaml"), "missing detail: {out}");
@@ -1326,7 +1384,7 @@ mod tests {
     #[test]
     fn schema_validation_failed_block_handles_empty_summary() {
         let path = std::path::PathBuf::from("/tmp/test/empty.md");
-        let block = schema_validation_failed_block(&path, &[], "", &None, None, &Default::default());
+        let block = schema_validation_failed_block(&path, &[], "", None, None, &Default::default());
         let out = render_block(&block);
         assert!(out.contains("schema could not be prepared"), "missing fallback summary: {out}");
     }
@@ -1349,6 +1407,7 @@ mod tests {
             offending_properties: Vec::new(),
             file_reference: None,
             caller_file: None,
+            evidence: None,
             default: None,
         }
     }
@@ -1359,7 +1418,7 @@ mod tests {
     fn schema_validation_failed_block_renders_problem_description() {
         let path = std::path::PathBuf::from("/tmp/test/post.md");
         let problem = problem_with_description(Some("The headline shown in listing pages"));
-        let block = schema_validation_failed_block(&path, std::slice::from_ref(&problem), "", &None, None, &Default::default());
+        let block = schema_validation_failed_block(&path, std::slice::from_ref(&problem), "", None, None, &Default::default());
         let out = render_block(&block);
         assert!(out.contains("type"), "missing problem bullet: {out}");
         assert!(
@@ -1374,12 +1433,11 @@ mod tests {
     fn schema_validation_failed_block_coexists_doc_and_problem_descriptions() {
         let path = std::path::PathBuf::from("/tmp/test/post.md");
         let problem = problem_with_description(Some("The headline shown in listing pages"));
-        let doc_description = Some("A blog post about anything".to_string());
         let block = schema_validation_failed_block(
             &path,
             std::slice::from_ref(&problem),
             "",
-            &doc_description,
+            Some("A blog post about anything"),
             None, &Default::default(),
         );
         let out = render_block(&block);
@@ -1399,7 +1457,7 @@ mod tests {
     fn schema_validation_failed_block_omits_absent_problem_description() {
         let path = std::path::PathBuf::from("/tmp/test/post.md");
         let problem = problem_with_description(None);
-        let block = schema_validation_failed_block(&path, std::slice::from_ref(&problem), "", &None, None, &Default::default());
+        let block = schema_validation_failed_block(&path, std::slice::from_ref(&problem), "", None, None, &Default::default());
         let out = render_block(&block);
         // The bullet is present, but no extra description text rides beneath it.
         assert!(out.contains("type"), "missing problem bullet: {out}");
@@ -1426,10 +1484,52 @@ mod tests {
             nested("/content_policy/0", ValidationProblemKind::Missing, Some("rule")),
             nested("", ValidationProblemKind::Missing, Some("title")),
         ];
-        let out = render_block(&schema_validation_failed_block(&path, &problems, "", &None, None, &Default::default()));
+        let out = render_block(&schema_validation_failed_block(&path, &problems, "", None, None, &Default::default()));
         assert!(out.contains("invalid content_policy/1/rule: "), "{out}");
         assert!(out.contains("missing content_policy/0/rule: "), "{out}");
         assert!(out.contains("missing title: "), "{out}");
+    }
+
+    /// A schema default is repaired once per instance path it filled: two
+    /// problems at one path give one repair line, and two paths that share
+    /// a stored type's default pointer give one line each, in problem order.
+    #[test]
+    fn schema_validation_remedy_keeps_one_repair_per_default_and_instance_path() {
+        let defaulted = |path: &str, message: &str| {
+            let pointer = format!("/{}", path.replace('.', "/"));
+            ValidationProblem {
+                path: pointer.clone(),
+                message: message.to_string(),
+                line: None,
+                column: None,
+                instance_path: simplified_schema::JsonPointer::parse(&pointer),
+                default: Some(simplified_schema::AppliedDefault {
+                    path: simplified_schema::PropertyPath::parse(path).expect("path"),
+                    value: "./note.md".into(),
+                    pointer: "/$defs/Holder/properties/target/default".to_string(),
+                    origin: Some(simplified_schema::SchemaOrigin::referenced_file("/tmp/test/types.yaml")),
+                }),
+                ..problem_with_description(None)
+            }
+        };
+        let repair = |path: &str| {
+            format!(
+                "Repair the schema default at schema location `/$defs/Holder/properties/target/default` in \
+                 `/tmp/test/types.yaml`, or set `{path}` in the frontmatter so the default is not used."
+            )
+        };
+
+        let repeated = schema_validation_remedy(
+            &[defaulted("first.target", "file not found"), defaulted("first.target", "not a Markdown file")],
+            None,
+        );
+        let shared = schema_validation_remedy(
+            &[defaulted("first.target", "file not found"), defaulted("second.target", "file not found")],
+            None,
+        );
+
+        assert_eq!(repeated, repair("first.target"));
+        assert_eq!(shared, [repair("first.target"), repair("second.target")].join("\n"));
     }
 
     /// `reqwest::Error` cannot be constructed without firing a real HTTP

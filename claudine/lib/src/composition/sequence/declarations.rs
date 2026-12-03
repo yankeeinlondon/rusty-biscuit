@@ -1,13 +1,14 @@
 //! Sequence declarations: where `$state`, `template`, and an inline
 //! container's `$schema` may be written, which shapes they accept, and the
-//! prepared `$state` contract that judges a list's normalized step states.
+//! prepared inline-container `$schema` check.
 //!
 //! A sequence owner is a document root carrying `sequence:`, or a task whose
 //! `sequence:` is an inline list. Each owner declares its own contract and
 //! nothing is inherited:
 //!
-//! - `$state` types the owner's immediate steps' normalized state;
-//! - `template` fills defaults into the owner's immediate items;
+//! - `$state` types the owner's immediate rows' finished state, and
+//!   `template` fills defaults into them; both are prepared and applied by
+//!   the shared list renderer ([`super::formal`]);
 //! - `$schema` on an inline container task is a check of the values that
 //!   container sees at its turn. A document root's `$schema` is not a
 //!   declaration here: it is the document schema and stays with composition.
@@ -25,7 +26,6 @@ use serde_json::{Map, Value};
 use super::super::error::{CompositionError, SequenceLoadCause};
 use super::super::json_util::json_type_name;
 use super::grammar::child_property;
-use super::model::SequencePlan;
 use super::reserved;
 
 /// The step-state schema key.
@@ -40,8 +40,9 @@ const TASK_DECLARATION_KEYS: [&str; 3] = [CHECK_KEY, STATE_KEY, TEMPLATE_KEY];
 
 /// The raw, shape-checked declarations of one owner.
 ///
-/// Values borrow the authored map; preparing `state` (and, at its turn,
-/// `check`) into a schema is [`PreparedSequenceSchema::prepare`]'s job.
+/// Values borrow the authored map; `state` and `template` are rendered by
+/// [`super::formal`], and `check` is prepared, at its turn, by
+/// [`PreparedSequenceSchema::prepare`].
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OwnerDeclarations<'a> {
     /// The `$state` declaration.
@@ -67,30 +68,47 @@ pub fn root_declarations<'a>(
     root: &'a Map<String, Value>,
     source_path: &Path,
 ) -> Result<OwnerDeclarations<'a>, CompositionError> {
-    if !matches!(root.get("sequence"), Some(Value::Array(_)))
-        && let Some(key) = reserved::SEQUENCE_DECLARATION_KEYS.iter().find(|key| root.contains_key(**key))
-    {
-        return Err(CompositionError::SequenceDeclarationMisplaced {
-            source_path: source_path.to_path_buf(),
-            property: (*key).to_string(),
-            hint: format!(
-                "`{key}` declares the document's own inline `sequence:` list; this document's \
-                 `sequence:` is not a list, so put `{key}` in the referenced whole document, \
-                 beside its list"
-            ),
-        });
+    visit_root_declarations(root, source_path, &mut Err)
+}
+
+/// The root declaration rules in launch order. A passive caller can retain
+/// each refusal before continuing to the next declaration.
+pub(super) fn visit_root_declarations<'a>(
+    root: &'a Map<String, Value>,
+    source_path: &Path,
+    report: &mut impl FnMut(CompositionError) -> Result<(), CompositionError>,
+) -> Result<OwnerDeclarations<'a>, CompositionError> {
+    if !matches!(root.get("sequence"), Some(Value::Array(_))) {
+        // `default-values` is an owner's fallback values, not a declaration
+        // of its inline list, so a root written with a reference keeps it.
+        for key in [STATE_KEY, TEMPLATE_KEY].iter().filter(|key| root.contains_key(**key)) {
+            report(CompositionError::SequenceDeclarationMisplaced {
+                source_path: source_path.to_path_buf(),
+                property: (*key).to_string(),
+                hint: format!(
+                    "`{key}` declares the document's own inline `sequence:` list; this document's \
+                     `sequence:` is not a list, so put `{key}` in the referenced whole document, \
+                     beside its list"
+                ),
+            })?;
+        }
+        return Ok(OwnerDeclarations::default());
     }
-    Ok(OwnerDeclarations {
-        state: root
-            .get(STATE_KEY)
-            .map(|value| schema_shape(value, source_path, STATE_KEY).map(|()| value))
-            .transpose()?,
-        template: root
-            .get(TEMPLATE_KEY)
-            .map(|value| template_shape(value, source_path, TEMPLATE_KEY))
-            .transpose()?,
-        check: None,
-    })
+    let state = match root.get(STATE_KEY).map(|value| schema_shape(value, source_path, STATE_KEY).map(|()| value)).transpose() {
+        Ok(state) => state,
+        Err(error) => {
+            report(error)?;
+            None
+        }
+    };
+    let template = match root.get(TEMPLATE_KEY).map(|value| template_shape(value, source_path, TEMPLATE_KEY)).transpose() {
+        Ok(template) => template,
+        Err(error) => {
+            report(error)?;
+            None
+        }
+    };
+    Ok(OwnerDeclarations { state, template, check: None })
 }
 
 /// Read and judge a sequence task's declarations.
@@ -211,8 +229,8 @@ fn misplaced_task_hint(task: &Map<String, Value>, key: &str) -> String {
 
 /// Judge a schema declaration's shape: an inline mapping (`{}` is an open
 /// schema), a non-empty reference string, or a non-empty root union of
-/// mappings and references. Parsing and resolution are left to
-/// [`PreparedSequenceSchema::prepare`].
+/// mappings and references. Parsing and resolution are left to their
+/// preparation.
 fn schema_shape(value: &Value, source_path: &Path, property: &str) -> Result<(), CompositionError> {
     let invalid = |message: String| CompositionError::SequenceDeclarationShape {
         source_path: source_path.to_path_buf(),
@@ -298,13 +316,13 @@ fn describe(value: &Value) -> String {
     }
 }
 
-/// A resolved `$state` (or inline `$schema`) declaration, prepared once per
-/// owner and reused for every row it judges.
+/// A resolved inline-container `$schema` check, prepared once per declaration
+/// revision.
 ///
 /// Preparation runs in the declaring file's context with no trigger discovery
 /// and no baseline: the contract is exactly what the author declared.
 /// Validation is passive; the converted working copy a report is built from
-/// is discarded, so no step value is coerced or defaulted.
+/// is discarded, so no value the container sees is coerced or defaulted.
 #[derive(Clone)]
 pub struct PreparedSequenceSchema {
     /// `None` for a declaration that constrains nothing (`{}`).
@@ -336,6 +354,17 @@ impl PreparedSequenceSchema {
         property: &str,
         file_resolution_context: &biscuit_file::FileResolutionContext,
     ) -> Result<Self, CompositionError> {
+        Self::prepare_in_context(declaration, source_path, property, file_resolution_context.for_source(source_path))
+    }
+
+    /// Prepare within the supplied resolution scope, which can differ from
+    /// the diagnostic's source when a selection supplies the declaration.
+    pub(super) fn prepare_in_context(
+        declaration: &Value,
+        source_path: &Path,
+        property: &str,
+        file_resolution_context: biscuit_file::FileResolutionContext,
+    ) -> Result<Self, CompositionError> {
         let load = |source: simplified_schema::SchemaError| CompositionError::SequenceDeclarationLoad {
             source_path: source_path.to_path_buf(),
             property: property.to_string(),
@@ -353,7 +382,7 @@ impl PreparedSequenceSchema {
         })?;
         let view = darkmatter::markdown::Markdown::with_frontmatter(frontmatter, "");
         crate::note_work!(SequenceSchemaPrepare, 1);
-        let schema = DarkmatterSchemas::new(file_resolution_context.for_source(source_path))
+        let schema = DarkmatterSchemas::new(file_resolution_context)
             .effective_for(&view)
             .map_err(load)?;
         Ok(Self {
@@ -368,7 +397,7 @@ impl PreparedSequenceSchema {
         &self.source_path
     }
 
-    /// The declaration's authored path (`$state`, `sequence[1].$state`).
+    /// The declaration's authored path (`sequence[1].$schema`).
     pub fn property(&self) -> &str {
         &self.property
     }
@@ -378,60 +407,14 @@ impl PreparedSequenceSchema {
         self.schema.as_deref().map_or(&[], EffectiveSchema::dependencies)
     }
 
+    pub(super) fn isolated_keys(&self) -> impl Iterator<Item = &String> {
+        self.schema.iter().flat_map(|schema| schema.isolated_keys())
+    }
+
     /// Judge `instance` (an object) passively. `None` when the declaration
     /// constrains nothing.
     pub fn validate(&self, instance: &Value) -> Option<ValidationReport> {
         self.schema.as_ref().map(|schema| schema.validate(instance))
-    }
-
-    /// Judge every step's normalized state in `plan`, the list authored at
-    /// `container` in this declaration's file.
-    ///
-    /// Only the state portion is judged: executables and task options
-    /// (including a nested container's own declarations) were partitioned out
-    /// during normalization.
-    ///
-    /// ## Errors
-    ///
-    /// [`CompositionError::SequenceStateSchemaViolation`] for the first
-    /// failing step.
-    pub fn validate_states(&self, plan: &SequencePlan, container: &str) -> Result<(), CompositionError> {
-        for step in &plan.steps {
-            self.validate_step(step, step.index, container)?;
-        }
-        Ok(())
-    }
-
-    /// [`Self::validate_states`] for one step, reported at `index`: the
-    /// step's position in the authored list, which a check that set
-    /// unreadable items aside knows and the plan does not.
-    ///
-    /// ## Errors
-    ///
-    /// As [`Self::validate_states`].
-    pub fn validate_step(&self, step: &super::model::SequenceStep, index: usize, container: &str) -> Result<(), CompositionError> {
-        let Some(report) = self.validate(&step.state.to_value()) else {
-            return Ok(());
-        };
-        if let Some(problem) = report.problems.first() {
-            // A top-level missing property has no pointer of its own, so it
-            // is named; every other problem, including a field missing
-            // inside a value, keeps its instance pointer (the message names
-            // the field).
-            let property = match &problem.property {
-                Some(name) if problem.path.is_empty() => name.clone(),
-                _ => problem.path.clone(),
-            };
-            return Err(CompositionError::SequenceStateSchemaViolation {
-                index,
-                id: step.state.id.clone(),
-                property,
-                message: problem.message.clone(),
-                source_path: self.source_path.clone(),
-                container: container.to_string(),
-            });
-        }
-        Ok(())
     }
 }
 

@@ -83,6 +83,7 @@ pub use discovery::{
 };
 pub use error_kind::code_for_error_kind;
 pub use facets::{Category, Disposition, Origin, Severity};
+pub(crate) use registry::markdown_state_errors;
 pub use registry::{CODES, CodeSpec, code_spec};
 pub use restored::RestoredDiagnostic;
 pub use snapshot::{

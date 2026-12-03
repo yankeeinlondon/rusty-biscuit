@@ -1,0 +1,58 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/rows.yaml",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "composition.list_not_runnable",
+      "severity": "error",
+      "message": "a whole `kind: list` document cannot run as an executable",
+      "source": {
+        "file": "/work/rows.yaml",
+        "line": 1,
+        "column": 1,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "detail": {
+        "source": "/work/rows.yaml",
+        "document": null,
+        "property": null
+      },
+      "hint": "Read the list as states with `sequence: ./list.yaml` in a Markdown document with a prompt source."
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: tasks (the file has no `sequence`)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "a whole `kind: list` document cannot run as an executable",
+          "source": {
+            "file": "/work/rows.yaml",
+            "line": 1,
+            "column": 1,
+            "inserted": false
+          }
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 1
+  },
+  "models": []
+}

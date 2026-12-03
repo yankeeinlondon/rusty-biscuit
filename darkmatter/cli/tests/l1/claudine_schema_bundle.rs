@@ -7,7 +7,7 @@
 //! registration, as Claudine's setup publishes it, and a representative
 //! subset of Claudine's AC5 and sequence-schema fixture corpora, which carry
 //! no `$schema:` pointer, is judged through the CLI by the registered
-//! triggers. The full corpora are judged in-process by Claudine's
+//! Markdown triggers and YAML sequence kind. The full corpora are judged in-process by Claudine's
 //! `claudine_schemas` and `sequence_schema` suites.
 
 use crate::common;
@@ -37,6 +37,7 @@ fn repository(process: &CliProcessFixture, bundle: &[(&str, &str)], documents: &
     let root = process.cwd();
     initialize_repository(root);
     let mut registration = Bundle {
+        format_version: 3,
         host: "claudine".to_string(),
         version: "0.0.1".to_string(),
         files: Vec::new(),
@@ -53,7 +54,8 @@ fn repository(process: &CliProcessFixture, bundle: &[(&str, &str)], documents: &
     documents
         .iter()
         .map(|(name, text)| {
-            let path = root.join("docs").join(format!("{name}.md"));
+            let path = root.join("docs").join(name);
+            let path = if path.extension().is_none() { path.with_extension("md") } else { path };
             write(&path, text);
             path
         })
@@ -73,8 +75,8 @@ fn validate(process: &CliProcessFixture, documents: &[PathBuf]) -> (Option<i32>,
     let records = common::schema_validate_records(&output.stdout)
         .into_iter()
         .map(|record| {
-            let file = record["file"].as_str().expect("file").replace('\\', "/");
-            let name = file.rsplit('/').next().expect("file name").trim_end_matches(".md").to_string();
+            let file = Path::new(record["file"].as_str().expect("file"));
+            let name = file.file_stem().expect("file name").to_string_lossy().into_owned();
             (name, record)
         })
         .collect();
@@ -172,10 +174,12 @@ fn claudine_bundle_loads_and_its_triggers_are_discovered() {
         ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
         ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
         ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
         ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
         ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
         ("sequence.yaml", include_str!("../../../../claudine/registration/sequence.yaml")),
         ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../../claudine/registration/markdown-sequence-state.yaml")),
         ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
         ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
     ];
@@ -184,13 +188,13 @@ fn claudine_bundle_loads_and_its_triggers_are_discovered() {
         &bundle,
         &[
             ("controls-beside-ticket", include_str!("../../../../claudine/lib/tests/fixtures/claudine-schemas/controls-beside-ticket.md")),
-            ("cancelled-container", "---\ncancelled: [{stderr: cancelled}]\nsequence: [{name: child, sequence: []}]\n---\n"),
+            ("cancelled-markdown-sequence", "---\ncancelled: [{stderr: cancelled}]\nsequence: [{name: child}]\n---\nReview.\n"),
         ],
     );
     let (code, records) = validate(&process, &documents);
     assert_eq!(code, Some(0), "{records:?}");
     assert_record(&records, "controls-beside-ticket", true, &[]);
-    assert_record(&records, "cancelled-container", true, &[]);
+    assert_record(&records, "cancelled-markdown-sequence", true, &[]);
 
     // A prompt document is an inline composition, which `composition.yaml`
     // excludes.
@@ -213,10 +217,12 @@ fn lifecycle_defects_are_reported_at_their_event_and_key() {
         ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
         ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
         ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
         ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
         ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
         ("sequence.yaml", include_str!("../../../../claudine/registration/sequence.yaml")),
         ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../../claudine/registration/markdown-sequence-state.yaml")),
         ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
         ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
     ];
@@ -254,10 +260,12 @@ fn single_action_dictionaries_validate_through_the_cli() {
         ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
         ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
         ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
         ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
         ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
         ("sequence.yaml", include_str!("../../../../claudine/registration/sequence.yaml")),
         ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../../claudine/registration/markdown-sequence-state.yaml")),
         ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
         ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
     ];
@@ -298,10 +306,12 @@ fn malformed_templates_in_string_operands_are_positioned_problems() {
         ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
         ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
         ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
         ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
         ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
         ("sequence.yaml", include_str!("../../../../claudine/registration/sequence.yaml")),
         ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../../claudine/registration/markdown-sequence-state.yaml")),
         ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
         ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
     ];
@@ -352,10 +362,12 @@ fn malformed_templates_in_hand_written_actions_are_positioned_problems() {
         ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
         ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
         ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
         ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
         ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
         ("sequence.yaml", include_str!("../../../../claudine/registration/sequence.yaml")),
         ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../../claudine/registration/markdown-sequence-state.yaml")),
         ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
         ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
     ];
@@ -398,10 +410,12 @@ fn malformed_identifying_values_select_the_trigger_and_unrelated_data_does_not()
         ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
         ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
         ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
         ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
         ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
         ("sequence.yaml", include_str!("../../../../claudine/registration/sequence.yaml")),
         ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../../claudine/registration/markdown-sequence-state.yaml")),
         ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
         ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
     ];
@@ -435,10 +449,12 @@ fn parser_only_defects_pass_schema_validation() {
         ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
         ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
         ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
         ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
         ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
         ("sequence.yaml", include_str!("../../../../claudine/registration/sequence.yaml")),
         ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../../claudine/registration/markdown-sequence-state.yaml")),
         ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
         ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
     ];
@@ -472,10 +488,13 @@ fn sequence_documents_select_the_sequence_trigger_and_validate_through_the_cli()
         ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
         ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
         ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
         ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
         ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
         ("sequence.yaml", include_str!("../../../../claudine/registration/sequence.yaml")),
         ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../../claudine/registration/markdown-sequence-state.yaml")),
+        ("formal-sequence-file.yaml", include_str!("../../../../claudine/registration/formal-sequence-file.yaml")),
         ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
         ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
     ];
@@ -483,10 +502,11 @@ fn sequence_documents_select_the_sequence_trigger_and_validate_through_the_cli()
         &process,
         &bundle,
         &[
-            ("example-containers-kinds", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/example-containers-kinds.md")),
-            ("level3-valid", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/level3-valid.md")),
-            ("group-execution", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/group-execution.md")),
-            ("root-fail-fast", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/root-fail-fast.md")),
+            ("markdown-states", "---\nsequence: [{name: draft, stage: review}]\n---\nReview.\n"),
+            ("example-containers-kinds.yaml", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/example-containers-kinds.yaml")),
+            ("level3-valid.yaml", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/level3-valid.yaml")),
+            ("group-execution.yaml", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/group-execution.yaml")),
+            ("root-fail-fast.yaml", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/root-fail-fast.yaml")),
             ("sequence-mapping", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/sequence-mapping.md")),
         ],
     );
@@ -507,7 +527,9 @@ fn sequence_documents_select_the_sequence_trigger_and_validate_through_the_cli()
 
     let (code, records) = validate(&process, &documents);
     assert_eq!(code, Some(1), "{records:?}");
+    assert_record(&records, "markdown-states", true, &[]);
     assert_record(&records, "example-containers-kinds", true, &[]);
+    assert_eq!(records["example-containers-kinds"]["layers"]["document"]["form"], "definition");
     assert_record(&records, "level3-valid", true, &[]);
     // A removed key's problem points at its owner and names the key.
     assert_record(&records, "group-execution", false, &[("/sequence/0/group", "key `execution` has been removed")]);
@@ -534,10 +556,12 @@ fn recursive_lifecycle_corpus_gets_the_agreed_verdicts_and_positions() {
         ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
         ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
         ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
         ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
         ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
         ("sequence.yaml", include_str!("../../../../claudine/registration/sequence.yaml")),
         ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../../claudine/registration/markdown-sequence-state.yaml")),
         ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
         ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
     ];
@@ -640,15 +664,18 @@ fn depth_four_container_controls_validate_and_their_innermost_defects_are_locate
         ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
         ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
         ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
         ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
         ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
         ("sequence.yaml", include_str!("../../../../claudine/registration/sequence.yaml")),
         ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../../claudine/registration/markdown-sequence-state.yaml")),
+        ("formal-sequence-file.yaml", include_str!("../../../../claudine/registration/formal-sequence-file.yaml")),
         ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
         ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
     ];
-    let seq_seq = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/containers-depth4-seq-seq.md");
-    let group_group = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/containers-depth4-group-group.md");
+    let seq_seq = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/containers-depth4-seq-seq.yaml");
+    let group_group = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/containers-depth4-group-group.yaml");
     let edit = |text: &str, from: &str, to: &str| {
         assert!(text.contains(from), "the control still holds `{from}`");
         text.replacen(from, to, 1)
@@ -660,21 +687,20 @@ fn depth_four_container_controls_validate_and_their_innermost_defects_are_locate
         &process,
         &bundle,
         &[
-            ("containers-depth4-seq-seq", seq_seq),
-            ("containers-depth4-seq-group", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/containers-depth4-seq-group.md")),
-            ("containers-depth4-group-seq", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/containers-depth4-group-seq.md")),
-            ("containers-depth4-group-group", group_group),
-            ("seq-seq-misspelled-verb", &misspelled_verb),
-            ("seq-seq-cancelled-retry", &cancelled_retry),
-            ("group-group-initialize-shell", &initialize_shell),
+            ("containers-depth4-seq-seq.yaml", seq_seq),
+            ("containers-depth4-seq-group.yaml", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/containers-depth4-seq-group.yaml")),
+            ("containers-depth4-group-seq.yaml", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/containers-depth4-group-seq.yaml")),
+            ("containers-depth4-group-group.yaml", group_group),
+            ("seq-seq-misspelled-verb.yaml", &misspelled_verb),
+            ("seq-seq-cancelled-retry.yaml", &cancelled_retry),
+            ("group-group-initialize-shell.yaml", &initialize_shell),
         ],
     );
 
     let (code, records) = validate(&process, &documents);
     assert_eq!(code, Some(1), "{records:?}");
     let sequence = &records["containers-depth4-seq-seq"];
-    assert_applied_trigger(&process, sequence, "sequence-document.yaml", true);
-    assert_applied_trigger(&process, sequence, "composition.yaml", true);
+    assert_eq!(sequence["layers"]["document"]["form"], "definition");
     for name in ["containers-depth4-seq-seq", "containers-depth4-seq-group", "containers-depth4-group-seq", "containers-depth4-group-group"] {
         assert_record(&records, name, true, &[]);
     }
@@ -712,15 +738,18 @@ fn generated_verb_registration_rules_decide_through_the_cli() {
         ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
         ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
         ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
         ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
         ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
         ("sequence.yaml", include_str!("../../../../claudine/registration/sequence.yaml")),
         ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../../claudine/registration/markdown-sequence-state.yaml")),
+        ("formal-sequence-file.yaml", include_str!("../../../../claudine/registration/formal-sequence-file.yaml")),
         ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
         ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
     ];
     let excluded = include_str!("../../../../claudine/lib/tests/fixtures/claudine-schemas/generated-verb-excluded-source.md");
-    let seq_seq = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/containers-depth4-seq-seq.md");
+    let seq_seq = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/containers-depth4-seq-seq.yaml");
     let innermost = "        start:\n        - info: start";
     assert!(seq_seq.contains(innermost), "the control still holds its innermost `start`");
     let nested_recovery = seq_seq.replacen(innermost, "        start:\n        - number: [pear, 7]", 1);
@@ -731,8 +760,8 @@ fn generated_verb_registration_rules_decide_through_the_cli() {
         &[
             ("generated-verb-numeric-recovery", include_str!("../../../../claudine/lib/tests/fixtures/claudine-schemas/generated-verb-numeric-recovery.md")),
             ("generated-verb-excluded-source", excluded),
-            ("seq-seq-numeric-recovery", &nested_recovery),
-            ("seq-seq-excluded-source", &nested_excluded),
+            ("seq-seq-numeric-recovery.yaml", &nested_recovery),
+            ("seq-seq-excluded-source.yaml", &nested_excluded),
         ],
     );
 

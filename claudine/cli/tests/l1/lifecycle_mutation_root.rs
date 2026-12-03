@@ -176,7 +176,7 @@ fn initialize_ensure_file_into_launch_repo_is_allowed_from_foreign_prompt_repo()
 /// `target`, relative to the sequence document.
 fn sequence_writing(target: &str) -> String {
     format!(
-        "---\n\
+        "kind: sequence\n\
          initialize:\n  \
            - append_line: [\"{target}\", \"initialize\"]\n\
          sequence:\n  \
@@ -184,8 +184,7 @@ fn sequence_writing(target: &str) -> String {
              side_effect:\n      \
                append_line:\n        \
                  - {target}\n        \
-                 - task\n\
-         ---\n"
+                 - task\n"
     )
 }
 
@@ -195,7 +194,7 @@ fn sequence_writing(target: &str) -> String {
 #[test]
 fn a_sequence_in_a_subdirectory_writes_to_the_launch_root_from_initialize_and_a_task() {
     let staged = CrossRepo::stage();
-    let sequence = staged.fixture.cwd().join("sequences").join("seq.md");
+    let sequence = staged.fixture.cwd().join("sequences").join("seq.yaml");
     let (status, output) = staged.sequence(&sequence, &sequence_writing("../events.log"));
 
     assert!(status.success(), "the run succeeds; output was:\n{output}");
@@ -212,7 +211,7 @@ fn a_sequence_in_a_subdirectory_writes_to_the_launch_root_from_initialize_and_a_
 #[test]
 fn a_foreign_sequence_cannot_write_beside_itself_from_initialize() {
     let staged = CrossRepo::stage();
-    let sequence = staged.library.join("prompts").join("seq.md");
+    let sequence = staged.library.join("prompts").join("seq.yaml");
 
     let (status, output) = staged.sequence(&sequence, &sequence_writing("events.log"));
 
@@ -230,15 +229,14 @@ fn a_foreign_sequence_cannot_write_beside_itself_from_initialize() {
 #[test]
 fn a_foreign_sequence_cannot_write_beside_itself_from_a_task() {
     let staged = CrossRepo::stage();
-    let sequence = staged.library.join("prompts").join("seq.md");
-    let task_only = "---\n\
+    let sequence = staged.library.join("prompts").join("seq.yaml");
+    let task_only = "kind: sequence\n\
          sequence:\n  \
            - name: first\n    \
              side_effect:\n      \
                append_line:\n        \
                  - events.log\n        \
-                 - task\n\
-         ---\n";
+                 - task\n";
 
     let (status, output) = staged.sequence(&sequence, task_only);
 
@@ -456,6 +454,6 @@ a_failed_launch_discovery_stops_the_run! {
         "---\nprompt: Summarize.\ninitialize:\n  - ensure_file: '{first}'\nstart:\n  - ensure_file: '{second}'\n---\n";
     a_looping_compose_stops_before_its_first_pass: "compose", "loop.md",
         "---\nloop:\n  max: 1\n  until: 'loop.count >= 1'\ninitialize:\n  - ensure_file: '{first}'\nstart:\n  - ensure_file: '{second}'\n---\nBody\n";
-    a_sequence_stops_before_initialize_and_its_task: "sequence", "seq.md",
-        "---\ninitialize:\n  - ensure_file: '{first}'\nsequence:\n  - name: first\n    side_effect:\n      ensure_file: '{second}'\n---\n";
+    a_sequence_stops_before_initialize_and_its_task: "sequence", "seq.yaml",
+        "kind: sequence\ninitialize:\n  - ensure_file: '{first}'\nsequence:\n  - name: first\n    side_effect:\n      ensure_file: '{second}'\n";
 }

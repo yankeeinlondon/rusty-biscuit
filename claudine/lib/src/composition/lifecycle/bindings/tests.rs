@@ -266,6 +266,29 @@ fn approval_diagnostics_name_late_globals_and_namespaces_in_any_branch() {
         .is_empty());
 }
 
+/// Claudine's process IDs extend `current`, and stay late like every member
+/// of it: approval refuses them in both scopes exactly as it refuses
+/// `current.branch`, alone, beside another hole, and in a dead branch.
+#[test]
+fn approval_diagnostics_refuse_the_process_ids_like_any_current_read() {
+    for scope in [LifecycleScope::LifecycleShellApproval, LifecycleScope::SequenceShellApproval] {
+        for member in ["claudine_pid", "agent_pid"] {
+            for raw in [
+                format!("echo {{{{ current.{member} }}}}"),
+                format!("echo {{{{ x }}}} {{{{ current.{member} }}}}"),
+                format!("echo {{{{ false ? current.{member} : 1 }}}}"),
+            ] {
+                let roots = |raw: &str| -> Vec<String> {
+                    let diagnostics = approval_diagnostics(raw, scope).expect("parses");
+                    diagnostics.iter().filter_map(|d| unavailable_root(&d.error).map(str::to_string)).collect()
+                };
+                assert_eq!(roots(&raw), ["current"], "{scope:?}: `{raw}`");
+                assert_eq!(roots(&raw), roots(&raw.replace(member, "branch")), "{scope:?}: `{raw}`");
+            }
+        }
+    }
+}
+
 #[test]
 fn prepared_approval_diagnostics_equal_the_text_entry_point() {
     use darkmatter::markdown::compose::expression::PreparedInterpolation;

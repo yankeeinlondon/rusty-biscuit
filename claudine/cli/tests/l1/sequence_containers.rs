@@ -13,16 +13,15 @@ fn install_windows_goose(fixture: &CliProcessFixture, output: &str, action: &str
     }).to_string()).unwrap();
 }
 
-fn run(document: &str, dry_run: bool) -> (String, String, i32) {
+fn run(name: &str, document: &str) -> (String, String, i32) {
     let fixture = CliProcessFixture::named("sequence-containers");
     write_executable(&fixture.bin_dir().join("goose"), "#!/bin/sh\nprintf 'body-result\\n'\n");
     #[cfg(windows)]
     install_windows_goose(&fixture, "body-result", "exit 0");
-    let path = fixture.cwd().join("sequence.md");
+    let path = fixture.cwd().join(name);
     fs::write(&path, document).unwrap();
     let mut command = fixture.command();
     command.args(["sequence", "--goose", "--yolo", "--silent"]);
-    if dry_run { command.arg("--dry-run"); }
     let output = command.arg(&path).assert().get_output().clone();
     assert_eq!(fs::read_to_string(&path).unwrap(), document, "runtime values must not be written back");
     assert!(!fixture.audio_spool().exists());
@@ -32,7 +31,7 @@ fn run(document: &str, dry_run: bool) -> (String, String, i32) {
 
 #[test]
 fn root_events_wrap_all_children_once_and_expose_native_results() {
-    let (stdout, stderr, code) = run(r#"---
+    let (stdout, stderr, code) = run("sequence.yaml", r#"kind: sequence
 initialize: [{ stdout: root-initialize }]
 start: [{ stdout: root-start }]
 success: [{ stdout: "{{ seq.outputs }}" }]
@@ -48,8 +47,7 @@ sequence:
       name: checks
       tasks:
         - { name: lint, shell: echo clean }
----
-"#, false);
+"#);
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains(r#"["one",["two","three"],{"lint":"clean"}]"#), "{stdout}");
     assert_eq!(stdout.matches("root-initialize").count(), 1, "{stdout}");
@@ -59,21 +57,21 @@ sequence:
 
 #[test]
 fn root_initialize_skip_precedes_invalid_static_preflight() {
-    let (stdout, stderr, code) = run("---\ninitialize: [{ stdout: entered }, skip]\nfinalize: [{ stdout: forbidden }]\nsequence:\n  - name: missing\n    prompt: missing.md\n---\n", false);
+    let (stdout, stderr, code) = run("sequence.yaml", "kind: sequence\ninitialize: [{ stdout: entered }, skip]\nfinalize: [{ stdout: forbidden }]\nsequence:\n  - name: missing\n    prompt: missing.md\n");
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(stdout.trim(), "entered");
 }
 
 #[test]
 fn preflight_failure_emits_blocked_then_finalize_without_start() {
-    let (stdout, stderr, code) = run("---\ninitialize: [{ stdout: entered }]\nstart: [{ stdout: forbidden }]\nblocked: [{ stdout: blocked }]\nfinalize: [{ stdout: cleaned }]\nsequence:\n  - name: missing\n    prompt: missing.md\n---\n", false);
+    let (stdout, stderr, code) = run("sequence.yaml", "kind: sequence\ninitialize: [{ stdout: entered }]\nstart: [{ stdout: forbidden }]\nblocked: [{ stdout: blocked }]\nfinalize: [{ stdout: cleaned }]\nsequence:\n  - name: missing\n    prompt: missing.md\n");
     assert_eq!(code, 1, "{stderr}");
     assert_eq!(stdout.lines().collect::<Vec<_>>(), ["entered", "blocked", "cleaned"]);
 }
 
 #[test]
 fn root_retry_retains_writes_clears_abandoned_outputs_and_finalizes_once() {
-    let (stdout, stderr, code) = run(r#"---
+    let (stdout, stderr, code) = run("sequence.yaml", r#"kind: sequence
 ready: false
 initialize: [{ stdout: initialize }]
 start: [{ stdout: start }]
@@ -92,8 +90,7 @@ sequence:
     start:
       - when: "!ready"
         then: [{ error: not-ready }]
----
-"#, false);
+"#);
     assert_eq!(code, 0, "{stderr}\n{stdout}");
     assert_eq!(stdout.matches("initialize").count(), 1, "{stdout}");
     assert_eq!(stdout.matches("start").count(), 2, "{stdout}");
@@ -104,7 +101,7 @@ sequence:
 
 #[test]
 fn nested_sequence_retry_overlay_is_runtime_only_and_clears_abandoned_results() {
-    let (stdout, stderr, code) = run(r#"---
+    let (stdout, stderr, code) = run("sequence.yaml", r#"kind: sequence
 ready: false
 attempt_note: original
 success: [{ stdout: "root={{ seq.outputs }}" }]
@@ -123,8 +120,7 @@ sequence:
         start:
           - when: "!ready"
             then: [{ error: not-ready }]
----
-"#, false);
+"#);
     assert_eq!(code, 0, "{stderr}\n{stdout}");
     assert_eq!(stdout.lines().collect::<Vec<_>>(), [
         "nested-initialize", "nested-start=false:original", "nested-failure",
@@ -134,7 +130,7 @@ sequence:
 
 #[test]
 fn nested_group_retry_overlay_reaches_legs_without_persisting_or_duplicate_results() {
-    let (stdout, stderr, code) = run(r#"---
+    let (stdout, stderr, code) = run("sequence.yaml", r#"kind: sequence
 ready: false
 attempt_note: original
 success: [{ stdout: "root={{ seq.outputs }}" }]
@@ -155,8 +151,7 @@ sequence:
             - when: "!ready"
               then: [{ error: not-ready }]
           success: [{ stdout: "leg={{ attempt_note }}" }]
----
-"#, false);
+"#);
     assert_eq!(code, 0, "{stderr}\n{stdout}");
     assert_eq!(stdout.lines().collect::<Vec<_>>(), [
         "group-initialize", "group-start=false:original", "group-failure",
@@ -166,7 +161,7 @@ sequence:
 
 #[test]
 fn finalize_failure_changes_success_to_failure() {
-    let (stdout, stderr, code) = run("---\nfinalize: [{ error: cleanup-failed }]\nsequence: [{ name: first, shell: echo first }]\n---\n", false);
+    let (stdout, stderr, code) = run("sequence.yaml", "kind: sequence\nfinalize: [{ error: cleanup-failed }]\nsequence: [{ name: first, shell: echo first }]\n");
     assert_eq!(code, 1, "{stderr}\n{stdout}");
 }
 
@@ -176,8 +171,8 @@ fn recursive_dry_run_fires_no_container_events() {
     write_executable(&fixture.bin_dir().join("goose"), "#!/bin/sh\nprintf launched > provider-ran.txt\n");
     #[cfg(windows)]
     install_windows_goose(&fixture, "", "echo launched > provider-ran.txt");
-    let source = fixture.cwd().join("source.md");
-    let document = "---\ninitialize: [{ stdout: forbidden }]\nfinalize: [{ stdout: forbidden }]\nsequence:\n  - name: nested\n    sequence: [{ name: child, shell: 'echo child > shell-ran.txt' }]\n    start: [{ stdout: forbidden }]\n---\n";
+    let source = fixture.cwd().join("source.yaml");
+    let document = "kind: sequence\ninitialize: [{ stdout: forbidden }]\nfinalize: [{ stdout: forbidden }]\nsequence:\n  - name: nested\n    sequence: [{ name: child, shell: 'echo child > shell-ran.txt' }]\n    start: [{ stdout: forbidden }]\n";
     fs::write(&source, document).unwrap();
     let output = fixture.command().args(["sequence", "--goose", "--yolo", "--silent", "--dry-run"])
         .arg(&source).assert().success().get_output().clone();
@@ -193,14 +188,14 @@ fn recursive_dry_run_fires_no_container_events() {
 
 #[test]
 fn empty_root_sequence_runs_one_lifecycle_with_empty_outputs() {
-    let (stdout, stderr, code) = run("---\ninitialize: [{ stdout: entered }]\nsuccess: [{ stdout: \"{{ seq.outputs }}\" }]\nfinalize: [{ stdout: cleaned }]\nsequence: []\n---\n", false);
+    let (stdout, stderr, code) = run("sequence.yaml", "kind: sequence\ninitialize: [{ stdout: entered }]\nsuccess: [{ stdout: \"{{ seq.outputs }}\" }]\nfinalize: [{ stdout: cleaned }]\nsequence: []\n");
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(stdout.lines().collect::<Vec<_>>(), ["entered", "[]", "cleaned"]);
 }
 
 #[test]
 fn root_resume_reports_typed_no_session_error_and_cleans_up() {
-    let (stdout, stderr, code) = run("---\nfailure: [{ resume: try-again }]\nfinalize: [{ stdout: cleaned }]\nsequence: [{ name: fail, shell: exit 9 }]\n---\n", false);
+    let (stdout, stderr, code) = run("sequence.yaml", "kind: sequence\nfailure: [{ resume: try-again }]\nfinalize: [{ stdout: cleaned }]\nsequence: [{ name: fail, shell: exit 9 }]\n");
     assert_eq!(code, 1, "{stderr}\n{stdout}");
     assert!(stderr.contains("requires a live provider session"), "{stderr}");
     assert_eq!(stdout.lines().filter(|line| *line == "cleaned").count(), 1, "{stdout}");
@@ -209,7 +204,7 @@ fn root_resume_reports_typed_no_session_error_and_cleans_up() {
 
 #[test]
 fn body_only_steps_run_root_success_once() {
-    let (stdout, stderr, code) = run("---\nsuccess: [{ stdout: root-success }]\nfailure: [{ stderr: \"{{ err.msg }}\" }]\nfinalize: [{ stdout: root-cleanup }]\nsequence: [first, second]\n---\nBody for {{ seq.name }}.\n", false);
+    let (stdout, stderr, code) = run("sequence.md", "---\nsuccess: [{ stdout: root-success }]\nfailure: [{ stderr: \"{{ err.msg }}\" }]\nfinalize: [{ stdout: root-cleanup }]\nsequence: [first, second]\n---\nBody for {{ seq.name }}.\n");
     assert_eq!(code, 0, "{stderr}\n{stdout}");
     assert_eq!(stdout.matches("root-success").count(), 1, "{stdout}");
     assert_eq!(stdout.matches("root-cleanup").count(), 1, "{stdout}");
@@ -219,8 +214,8 @@ fn body_only_steps_run_root_success_once() {
 #[test]
 fn blocked_cleanup_cannot_run_shell_commands() {
     let fixture = CliProcessFixture::named("sequence-container-blocked");
-    let source = fixture.cwd().join("source.md");
-    fs::write(&source, "---\nfinalize: [{ shell: 'echo escaped > escaped.txt' }]\nsequence: [{ name: missing, prompt: missing.md }]\n---\n").unwrap();
+    let source = fixture.cwd().join("source.yaml");
+    fs::write(&source, "kind: sequence\nfinalize: [{ shell: 'echo escaped > escaped.txt' }]\nsequence: [{ name: missing, prompt: missing.md }]\n").unwrap();
     fixture.command().args(["sequence", "--yolo"]).arg(&source).assert().code(1);
     assert!(!fixture.cwd().join("escaped.txt").exists());
 }
@@ -231,8 +226,8 @@ fn root_failure_proxy_runs_target_cleanup_without_source_cleanup() {
     write_executable(&fixture.bin_dir().join("goose"), "#!/bin/sh\nprintf 'target-result\\n'\n");
     #[cfg(windows)]
     install_windows_goose(&fixture, "target-result", "exit 0");
-    let source = fixture.cwd().join("source.md");
-    fs::write(&source, "---\nfailure: [{ proxy: target.md }]\nfinalize: [{ stdout: source-finalize }]\nsequence: [{ name: bad, shell: exit 9 }]\n---\n").unwrap();
+    let source = fixture.cwd().join("source.yaml");
+    fs::write(&source, "kind: sequence\nfailure: [{ proxy: target.md }]\nfinalize: [{ stdout: source-finalize }]\nsequence: [{ name: bad, shell: exit 9 }]\n").unwrap();
     fs::write(fixture.cwd().join("target.md"), "---\nfinalize: [{ stdout: target-finalize }]\n---\nTarget body.\n").unwrap();
     let output = fixture.command().args(["sequence", "--goose", "--yolo", "--silent"])
         .arg(&source).assert().success().get_output().clone();
@@ -244,8 +239,8 @@ fn root_failure_proxy_runs_target_cleanup_without_source_cleanup() {
 
 #[test]
 fn shipped_container_example_runs_through_the_normal_sequence_command() {
-    let example = include_str!("../../../docs/examples/sequence-containers.md");
-    let (stdout, stderr, code) = run(example, false);
+    let example = include_str!("../../../docs/examples/sequence-containers.yaml");
+    let (stdout, stderr, code) = run("sequence-containers.yaml", example);
     assert_eq!(code, 0, "{stderr}\n{stdout}");
     assert!(stdout.contains(r#"["outer",["inner"],{"lint":"clean"}]"#), "{stdout}");
 }
@@ -260,19 +255,29 @@ fn shipped_container_example_corpus_has_parseable_lifecycles() {
             files.extend(fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
             continue;
         }
-        if path.extension().is_none_or(|extension| extension != "md") { continue; }
+        let text = match path.extension().and_then(std::ffi::OsStr::to_str) {
+            Some("md" | "yaml") => fs::read_to_string(&path).unwrap(),
+            _ => continue,
+        };
         count += 1;
-        let document = darkmatter::markdown::Markdown::try_from(path.as_path()).unwrap();
+        let is_yaml = claudine::composition::is_yaml_source(&path);
+        let document = if is_yaml {
+            claudine::composition::load_yaml_document_from_text(&path, &text).unwrap().0
+        } else {
+            darkmatter::markdown::Markdown::try_from_content(text.clone()).unwrap()
+        };
         if document.frontmatter().as_map().contains_key("sequence") {
             let source = claudine::composition::ResolvedCompositionSource {
                 original_ref: path.display().to_string(), resolved_path: path.clone(),
-                original_text: document.as_string(), markdown: document.clone(),
+                original_text: text, markdown: document.clone(),
             };
             let resolution = biscuit_file::FileResolutionContext::new(path.parent().unwrap());
             let plan = claudine::composition::resolve_sequence_plan(&source, &resolution).unwrap().unwrap();
             let graph = claudine::composition::build_preflight_graph(&plan, &source, &resolution).unwrap();
             assert!(graph.root_lifecycle.is_some(), "{}", path.display());
-            assert!(!graph.shell_commands.is_empty(), "shipped executable examples must contribute commands");
+            if is_yaml {
+                assert!(!graph.shell_commands.is_empty(), "shipped executable examples must contribute commands");
+            }
         }
         let root = serde_json::Value::Object(document.frontmatter().as_map().iter()
             .map(|(key,value)| (key.clone(),value.clone())).collect());
@@ -295,7 +300,7 @@ fn shipped_container_example_corpus_has_parseable_lifecycles() {
 
 #[test]
 fn invalid_root_retry_state_still_finalizes_once() {
-    let (stdout, stderr, code) = run("---\nfailure: [{ retry: { max_attempts: 1, with: { seq: invalid } } }]\nfinalize: [{ stdout: cleaned }]\nsequence: [{ name: fail, shell: exit 9 }]\n---\n", false);
+    let (stdout, stderr, code) = run("sequence.yaml", "kind: sequence\nfailure: [{ retry: { max_attempts: 1, with: { seq: invalid } } }]\nfinalize: [{ stdout: cleaned }]\nsequence: [{ name: fail, shell: exit 9 }]\n");
     assert_eq!(code, 1, "{stderr}\n{stdout}");
     assert_eq!(stdout.lines().filter(|line| *line == "cleaned").count(), 1, "{stdout}");
 }
@@ -335,8 +340,8 @@ while [ ! -s provider.ready ]; do
 done
 exit 1
 "#);
-    let source = fixture.cwd().join("sequence.md");
-    fs::write(&source, r#"---
+    let source = fixture.cwd().join("sequence.yaml");
+    fs::write(&source, r#"kind: sequence
 sequence:
   - name: checks
     group:
@@ -346,7 +351,6 @@ sequence:
         - { name: bad, shell: ./fail.sh }
       failure: [{ append_line: [events.log, "failed={{ as_csv(group.failed) }};cancelled={{ as_csv(group.cancelled) }}"] }]
   - { name: later, shell: echo forbidden }
----
 "#).unwrap();
     let output = fixture.command().args(["sequence", "--goose", "--yolo", "--silent"])
         .arg(&source).timeout(Duration::from_secs(5)).assert().failure().get_output().clone();
@@ -369,9 +373,9 @@ fn container_shells_use_event_time_values_and_lexical_group_outcomes() {
     let fixture = CliProcessFixture::named("container-event-arguments");
     fs::copy(biscuit_test_harness::bin_exe!("claudine-argv-recorder"),
         fixture.bin_dir().join(format!("argv-recorder{}", std::env::consts::EXE_SUFFIX))).unwrap();
-    let source = fixture.cwd().join("source.md");
+    let source = fixture.cwd().join("source.yaml");
     let records = fixture.cwd().join("argv.bin");
-    fs::write(&source, r#"---
+    fs::write(&source, r#"kind: sequence
 value: before
 finalize: [{ shell: 'argv-recorder root-{{ value }}' }]
 sequence:
@@ -392,7 +396,6 @@ sequence:
         - { name: a, shell: 'argv-recorder {{ group.label }}' }
       finalize: [{ shell: 'argv-recorder passed-{{ first(group.succeeded) }}' }]
 success: [{ stdout: '{{ seq.outputs }}' }]
----
 "#).unwrap();
     let output = fixture.command().env(ARGV_RECORDER_FILE, &records).env("ARGV_RECORDER_STDOUT", "captured\n")
         .args(["sequence", "--goose", "--yolo", "--silent"]).arg(&source).assert().success().get_output().clone();
@@ -407,8 +410,8 @@ success: [{ stdout: '{{ seq.outputs }}' }]
 #[test]
 fn nested_event_command_is_rejected_before_any_child_effect() {
     let fixture = CliProcessFixture::named("container-event-policy");
-    let source = fixture.cwd().join("source.md");
-    fs::write(&source, "---\nsequence:\n  - name: nested\n    sequence: [{ name: child, shell: 'echo unsafe > child-ran' }]\n    finalize: [{ shell: 'echo {{ current.model }}' }]\n---\n").unwrap();
+    let source = fixture.cwd().join("source.yaml");
+    fs::write(&source, "kind: sequence\nsequence:\n  - name: nested\n    sequence: [{ name: child, shell: 'echo unsafe > child-ran' }]\n    finalize: [{ shell: 'echo {{ current.model }}' }]\n").unwrap();
     let output = fixture.command().args(["sequence", "--goose", "--yolo", "--silent"])
         .arg(&source).assert().failure().get_output().clone();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
@@ -423,8 +426,8 @@ fn root_proxy_refuses_a_new_shell_after_approval_closes_even_with_yolo() {
     write_executable(&fixture.bin_dir().join("goose"), "#!/bin/sh\nprintf should-not-launch > provider-ran\n");
     #[cfg(windows)]
     install_windows_goose(&fixture, "", "echo should-not-launch > provider-ran");
-    let source = fixture.cwd().join("source.md");
-    fs::write(&source, "---\nfailure: [{ proxy: target.md }]\nsequence: [{ name: fail, shell: exit 9 }]\n---\n").unwrap();
+    let source = fixture.cwd().join("source.yaml");
+    fs::write(&source, "kind: sequence\nfailure: [{ proxy: target.md }]\nsequence: [{ name: fail, shell: exit 9 }]\n").unwrap();
     fs::write(fixture.cwd().join("target.md"), "---\nstart: [{ shell: 'echo forbidden > shell-ran' }]\n---\nTarget.\n").unwrap();
     let output = fixture.command().args(["sequence", "--goose", "--yolo", "--silent"])
         .arg(&source).assert().failure().get_output().clone();
@@ -437,7 +440,7 @@ fn root_proxy_refuses_a_new_shell_after_approval_closes_even_with_yolo() {
 
 #[test]
 fn container_outcome_collection_cannot_be_used_as_one_shell_argument() {
-    let (stdout, stderr, code) = run("---\nsequence:\n  - name: checks\n    group:\n      tasks: [{ name: a, shell: echo ok }]\n      finalize: [{ shell: 'echo passed-{{ group.succeeded }}' }]\nsuccess: [{ stdout: forbidden-publication }]\n---\n", false);
+    let (stdout, stderr, code) = run("sequence.yaml", "kind: sequence\nsequence:\n  - name: checks\n    group:\n      tasks: [{ name: a, shell: echo ok }]\n      finalize: [{ shell: 'echo passed-{{ group.succeeded }}' }]\nsuccess: [{ stdout: forbidden-publication }]\n");
     assert_eq!(code, 1, "{stderr}\n{stdout}");
     assert!(!stdout.contains("passed-") && !stdout.contains("forbidden-publication"), "{stdout}");
 }
@@ -445,17 +448,16 @@ fn container_outcome_collection_cannot_be_used_as_one_shell_argument() {
 #[test]
 fn root_retry_keeps_approval_closed_when_a_referenced_task_changes() {
     let fixture = CliProcessFixture::named("container-retry-approval");
-    let source = fixture.cwd().join("source.md");
+    let source = fixture.cwd().join("source.yaml");
     let task = fixture.cwd().join("task.md");
     fs::write(&task, "---\nkind: task\nshell: echo approved\n---\n").unwrap();
-    fs::write(&source, r#"---
+    fs::write(&source, r#"kind: sequence
 failure: [{ retry: { max_attempts: 1 } }]
 sequence:
   - name: rewrite
     side_effect: { set_frontmatter: [task.md, shell, 'echo forbidden > shell-ran'] }
   - { name: task, task: task.md }
   - { name: fail, shell: exit 9 }
----
 "#).unwrap();
     let output = fixture.command().args(["sequence", "--goose", "--yolo", "--silent"])
         .arg(&source).assert().failure().get_output().clone();
@@ -468,15 +470,14 @@ sequence:
     assert!(!fixture.audio_spool().exists());
 }
 
-/// A leg's `set_frontmatter` on the sequence document reaches disk, and the
+/// A leg's file write adds a value to the sequence on disk, and the
 /// next root step rereads the file and sees it; the sibling that runs after
 /// the write, inside the same group, still reads the group-start value.
 #[test]
 fn a_leg_write_reaches_disk_for_the_next_step_but_not_its_sibling() {
     let fixture = CliProcessFixture::named("container-leg-disk-write");
-    let source = fixture.cwd().join("sequence.md");
-    fs::write(&source, r#"---
-value: initial
+    let source = fixture.cwd().join("sequence.yaml");
+    fs::write(&source, r#"kind: sequence
 success: [{ stdout: "sibling={{ sibling_saw }};next={{ next_saw }}" }]
 sequence:
   - name: legs
@@ -485,12 +486,11 @@ sequence:
       max_parallel: 1
       tasks:
         - name: writer
-          side_effect: { set_frontmatter: [sequence.md, value, written] }
+          side_effect: { append_line: [sequence.yaml, "value: written"] }
         - name: reader
-          side_effect: { set: { sibling_saw: "{{ value }}" } }
+          side_effect: { set: { sibling_saw: "{{ value || 'initial' }}" } }
   - name: after
     side_effect: { set: { next_saw: "{{ value }}" } }
----
 "#).unwrap();
     let output = fixture.command().args(["sequence", "--goose", "--yolo", "--silent"])
         .arg(&source).assert().get_output().clone();

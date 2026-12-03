@@ -81,6 +81,22 @@ platform = { host = "cfg(target_os = \"macos\")" }
 filter = 'package(darkmatter) & test(/mer(maid|man)/) & !test(/(^|::)(level2_|level3_|browser_|real_)/)'
 setup = 'coretext-small-bundle'
 
+# macOS checks a new executable's code signature at its first exec, and every
+# Cargo run (and every archive extraction) makes `claudine` a new file. For the
+# 430 MB debug binary that check took 4.4 s, before `main`, so whichever
+# `claudine-cli` tests spawned it first took 5.2-5.9 s, even run alone, against
+# about 1 s once it had run (2026-11-30, bolt). Running it once here pays the
+# check before any test starts. The binary sits in the build's output
+# directory, the first entry of the library path nextest publishes (remapped to
+# the extracted archive in CI); a build without it warms nothing.
+[scripts.setup.claudine-first-exec]
+command = '''sh -c 'IFS=:; for dir in $NEXTEST_DYLD_FALLBACK_LIBRARY_PATH; do if [ -f "$dir/claudine" ] && [ -x "$dir/claudine" ]; then exec "$dir/claudine" --version; fi; done' '''
+
+[[profile.default.scripts]]
+platform = { host = "cfg(target_os = \"macos\")" }
+filter = 'package(claudine-cli)'
+setup = 'claudine-first-exec'
+
 [test-groups]
 # Claudine's L1 library tests repeatedly perform repository discovery, so CI
 # keeps their concurrency bounded on contended runners. Local runs use the

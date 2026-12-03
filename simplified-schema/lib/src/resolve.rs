@@ -83,9 +83,10 @@ pub type DefaultFiles = std::collections::BTreeMap<Vec<String>, PathBuf>;
 pub struct ResolvedSchema {
     pub simplified: Option<SchemaRoot>,
     /// The stored named types `simplified` reaches through
-    /// [`TypeExpr::Ref`] (cyclic ones, and acyclic structured ones referenced
-    /// from two or more sites), lowered once under `json_schema`'s root
-    /// `$defs`. Empty when nothing recurses or is shared.
+    /// [`TypeExpr::Ref`] (cyclic ones, and acyclic structured ones a value
+    /// reaches, however often they are used), lowered once under
+    /// `json_schema`'s root `$defs`. Empty when nothing recurses or is
+    /// stored.
     pub definitions: Arc<DefinitionTable>,
     pub json_schema: Value,
     /// Where the schema came from — an inline `$schema` mapping/sequence
@@ -538,6 +539,12 @@ pub fn resolve_authored_schema_with_roots(
     resolve_authored_yaml_schema(&yaml, InlineOwner::Document, authored, base_dir, schema_roots, request_context, shipped)
 }
 
+/// Whether `result` is a failure [`presentation::in_authored_order`] reports
+/// in authored order: any but a template's, which is resolved, not reported.
+fn is_preparation_failure<T>(result: &Result<T, SchemaError>) -> bool {
+    result.as_ref().is_err_and(|error| !matches!(error, SchemaError::UnresolvedSlots(_)))
+}
+
 thread_local! {
     /// How many [`resolving_entry`] calls are running on this thread.
     static ENTRY_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -546,10 +553,12 @@ thread_local! {
 /// Runs the public resolution `resolve`. When it meets a template, the
 /// error gains the [`crate::slots::PendingSchema`] that resolves it: the
 /// texts `resolve` read and the `replay` (built only then) of the same call.
+/// Any other failure is reported in authored order
+/// ([`presentation::in_authored_order`]), which may run `resolve` again.
 /// A call nested in another entry point, or running inside a slot-value
 /// scope (a replay), is left to the outer one.
 fn resolving_entry(
-    resolve: impl FnOnce() -> Result<ResolvedSchema, SchemaError>,
+    resolve: impl Fn() -> Result<ResolvedSchema, SchemaError>,
     authored: Option<crate::slots::pending::AuthoredText>,
     replay: impl FnOnce() -> crate::slots::Replay,
 ) -> Result<ResolvedSchema, SchemaError> {
@@ -564,8 +573,10 @@ fn resolving_entry(
     }
     ENTRY_DEPTH.set(ENTRY_DEPTH.get() + 1);
     let _leave = Leave;
-    let open = buffers::current();
-    let (result, sources) = buffers::recording(resolve);
+    let mut open = buffers::current();
+    let (result, sources, selections) =
+        buffers::recording_with_selections(|| presentation::in_authored_order(&resolve, is_preparation_failure));
+    open.insert_selections(&selections);
     match result {
         Err(SchemaError::UnresolvedSlots(mut unresolved)) => {
             unresolved.pending = Some(crate::slots::PendingSchema::new(&unresolved, open, sources, authored, replay()));
@@ -1505,6 +1516,21 @@ pub mod observed {
         (result, observed)
     }
 
+    /// Runs `resolve` with no collection running, restoring them after, even
+    /// when it panics: for a replay of work whose observations were already
+    /// recorded.
+    pub(super) fn isolated<T>(resolve: impl FnOnce() -> T) -> T {
+        struct Restore(Vec<Observed>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let outer = std::mem::take(&mut self.0);
+                FRAMES.with_borrow_mut(|frames| *frames = outer);
+            }
+        }
+        let _restore = Restore(FRAMES.with_borrow_mut(std::mem::take));
+        resolve()
+    }
+
     /// Records locations a schema-file selection probed.
     pub(super) fn record_probes(probed: &[PathBuf]) {
         FRAMES.with_borrow_mut(|frames| {
@@ -2236,9 +2262,31 @@ pub fn prepare_embedded_catalog_declaration_with_mode(
 }
 
 /// Expands a single-object embedded schema authored at `path` and lowers it,
-/// alongside the virtual paths of `path` and every document it imported.
+/// alongside the virtual paths of `path` and every document it imported. A
+/// failure is reported in authored order ([`presentation::in_authored_order`]).
 #[allow(clippy::too_many_arguments)]
 fn lower_embedded_schema(
+    schema: SchemaRoot,
+    local_types: Option<&SchemaShape>,
+    path: &str,
+    documents: &[EmbeddedDocument<'_>],
+    bundle: &str,
+    sharing: Sharing,
+    shipped: ShippedSources,
+    mode: PreparationMode<'_>,
+) -> Result<(ResolvedSchema, Vec<PathBuf>), SchemaError> {
+    let lower = |schema| lower_embedded_schema_once(schema, local_types, path, documents, bundle, sharing, shipped, mode);
+    // Without an import nothing is stored, so there is nothing to replay
+    // and the schema is not copied for one.
+    if !schema_has_imports(&schema) {
+        return lower(schema);
+    }
+    presentation::in_authored_order(|| lower(schema.clone()), is_preparation_failure)
+}
+
+/// [`lower_embedded_schema`] without the authored-order replay.
+#[allow(clippy::too_many_arguments)]
+fn lower_embedded_schema_once(
     schema: SchemaRoot,
     local_types: Option<&SchemaShape>,
     path: &str,
@@ -2626,7 +2674,7 @@ pub(crate) fn parse_raw_json_schema(path: &Path, bytes: &[u8]) -> Result<Resolve
 // `Name[]@file` becomes an array of the inlined type, and
 // `Name(constraints)@file` merges the use-site constraints into the inherited
 // ones (`apply_import_postfix`). Members of a descending cycle, and acyclic
-// structured definitions referenced from two or more authored sites, become
+// structured definitions a value reaches (even through a single use), become
 // references to definitions stored once; every other definition expands
 // inline, as does any use of a shared one whose postfix a reference cannot
 // represent. `to_json_schema` rejects any unresolved import that survives.
@@ -3160,7 +3208,8 @@ pub(crate) fn rehome_returned_examples(
     })
 }
 
-/// Whether an expansion stores repeated acyclic structured definitions once.
+/// Whether an expansion stores the acyclic structured definitions a value
+/// reaches, or inlines them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sharing {
     /// Store each definition discovery selects (see `graph`). Every
@@ -3250,6 +3299,9 @@ fn expand_imports(
     engine.cyclic = discovery.cyclic;
     if sharing == Sharing::Automatic {
         engine.shared = discovery.shared;
+    }
+    if !engine.shared.is_empty() {
+        presentation::note_acyclic_selection();
     }
     let expanded = if engine.cyclic.is_empty() && engine.shared.is_empty() {
         engine.expand_schema(schema, &current, root)?
@@ -3355,7 +3407,7 @@ impl ImportEngine<'_> {
         for (key, member) in assembled.patterns {
             pattern_keys.push(PatternKeyDef { key, def: self.expand_member(member, current)? });
         }
-        Ok(SchemaShape { properties, pattern_keys, constraints, composition: None, composed_sites, key_declarations: KeyDeclarations::boxed(removed, advise_unknown_keys) })
+        Ok(SchemaShape { properties, pattern_keys, constraints, composition: None, composed_sites, key_declarations: KeyDeclarations::with_scope(removed, advise_unknown_keys, assembled.advice_scope) })
     }
 
     fn expand_member(&mut self, member: composition::Member, current: &Namespace) -> Result<PropertyDef, SchemaError> {
@@ -4578,7 +4630,7 @@ fn apply_import_postfix(
             property: site.path.to_string(),
             message: format!(
                 "constraint `{}` before `[]` is not valid on the named type `{name}@{reference}`; \
-                 only a named union accepts `required`, `generated`, or `eager` there, and \
+                 only a named union accepts `required`, `generated`, `isolated`, or `eager` there, and \
                  constraints after `[]` apply to the list",
                 first.keyword()
             ),
@@ -4778,8 +4830,8 @@ impl UnionTarget {
 /// Applies a use-site postfix to a union target, producing one atom whose
 /// type is the ordered, flattened [`TypeExpr::Union`].
 ///
-/// - Without `[]` only `required`, `generated`, and `eager` apply; they and
-///   the description belong to the property as a whole.
+/// - Without `[]` only `required`, `generated`, `isolated`, and `eager`
+///   apply; they and the description belong to the property as a whole.
 /// - Markers and a description inherited from a postfixed alias are kept;
 ///   with `[]` its markers move to the container, which is the property.
 /// - With `[]` the list after `[]` was parsed at the array level and belongs
@@ -4936,7 +4988,7 @@ fn apply_union_postfix(
 fn is_union_marker(constraint: &Constraint) -> bool {
     matches!(
         constraint,
-        Constraint::Required | Constraint::Generated | Constraint::Eager
+        Constraint::Required | Constraint::Generated | Constraint::Isolated | Constraint::Eager
     )
 }
 
@@ -5090,6 +5142,7 @@ fn is_flag(constraint: &Constraint) -> bool {
             | Constraint::Eager
             | Constraint::Required
             | Constraint::Generated
+            | Constraint::Isolated
     )
 }
 
@@ -5734,6 +5787,11 @@ pub(super) fn merge_layer(baseline: &Value, document: Value) -> Result<Value, Sc
         }
     }
 
+    let scope_key = crate::validation::KEY_ADVICE_SCOPE_ANNOTATION;
+    if let Some(scope) = baseline_obj.get(scope_key) {
+        document_obj.entry(scope_key).or_insert_with(|| scope.clone());
+    }
+
     document_obj.insert("properties".into(), Value::Object(doc_props));
     if !doc_required.is_empty() {
         // Stable order: keep the existing document order, then append any
@@ -5824,6 +5882,7 @@ pub(super) fn validate_simple_object_root(schema: &Map<String, Value>) -> Result
         "$defs",
         crate::validation::REMOVED_KEYS_ANNOTATION,
         crate::validation::ADVISE_UNKNOWN_KEYS_ANNOTATION,
+        crate::validation::KEY_ADVICE_SCOPE_ANNOTATION,
     ];
 
     if let Some(ty) = schema.get("type") {
@@ -8040,9 +8099,11 @@ mod shared_type_tables {
             );
             let properties = &resolved.json_schema["properties"];
             assert_eq!(properties["local"], json!({"type": "number"}), "tagged={tagged}");
+            // A structured type is stored even when it is used once.
+            assert_eq!(properties["w"], json!({"anyOf": [{"type": "null"}, {"$ref": "#/$defs/wrapper"}]}), "tagged={tagged}");
             assert_eq!(
-                properties["w"],
-                json!({"anyOf": [{"type": "null"}, {
+                resolved.json_schema["$defs"]["wrapper"],
+                json!({
                     "type": "object",
                     "additionalProperties": false,
                     "properties": {
@@ -8050,7 +8111,7 @@ mod shared_type_tables {
                         "second": {"type": "string"},
                     },
                     "required": ["first", "second"],
-                }]}),
+                }),
                 "tagged={tagged}: `@this` inside types.yaml must select its string `name`"
             );
             assert_eq!(resolved.json_schema["required"], json!(["local"]), "tagged={tagged}");
@@ -8140,8 +8201,14 @@ mod reserved_namespace {
         let context = FileResolutionContext::new(dir.path());
         let resolved = resolve_yaml_schema(&yaml("x: greeting@host:talk\ny: pair@host:talk\n"), dir.path(), &context, HOST)
             .expect("the supplied partial resolves");
-        // Optional properties lower to `anyOf: [null, object]`.
-        let object = |json: &Value| json["anyOf"][1]["properties"].clone();
+        // Optional properties lower to `anyOf: [null, object]`, and each
+        // structured type is stored and referenced.
+        let defs = &resolved.json_schema["$defs"];
+        let object = |json: &Value| {
+            let arm = &json["anyOf"][1];
+            let name = arm["$ref"].as_str().and_then(|r| r.strip_prefix("#/$defs/")).expect("a stored reference");
+            defs[name]["properties"].clone()
+        };
         let properties = &resolved.json_schema["properties"];
         assert!(object(&properties["x"])["say"].is_object(), "{properties}");
         assert!(object(&object(&properties["y"])["left"])["wave"].is_object(), "{properties}");
@@ -8172,11 +8239,13 @@ mod composition;
 mod example_sites;
 mod graph;
 mod inspect;
+pub mod presentation;
 mod select;
 mod recursive;
 
 pub use inspect::{SchemaTargetFormat, SchemaTargetInspection, inspect_schema_target};
 pub use select::{SchemaFileSelection, SelectionFailure, SelectionOutcome, is_bare_name, select_schema_file};
+pub use recursive::{same_resolved_value, substitute_acyclic_definitions};
 
 #[cfg(test)]
 mod embedded_recursion {

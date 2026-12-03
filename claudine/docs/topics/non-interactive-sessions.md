@@ -384,6 +384,13 @@ Gemini replays the operator's own prompt back into the stream as a `message` eve
 
 ## Composition Workflows
 
+Use `--silent` for a composition run that must never open provider
+review, even when a terminal is attached. For example,
+`claudine sequence jobs.yaml --silent` fails preflight if a reachable
+prompt needs a provider and its inputs leave the choice unresolved.
+[Choose providers in the sequence](claudine/docs/cli/sequence.md#choosing-providers)
+to run unattended.
+
 `claudine compose` and `claudine inline-compose` are non-interactive entry points that add Markdown composition before provider execution:
 
 **Compose** (`claudine compose <file-ref>`) — resolves a Markdown file through Darkmatter's composition engine (frontmatter variable substitution, `::shell` directives, `@` file references), then sends the composed content as a non-interactive prompt. No file mutations.

@@ -39,10 +39,13 @@ Broken references in root.md
 
 docs/root.md
   file not found in hyperlink  `./gone.md`    root.md:3:1
+  hint: create gone.md, or correct the hyperlink reference
   file not found in image      `./image.png`  root.md:7:1
+  hint: create image.png, or correct the image reference
 
 docs/child.md (transcluded at root.md:5)
   file not found in hyperlink  `./child-gone.md`  child.md:3:1
+  hint: create child-gone.md, or correct the hyperlink reference
 
 Checked 4 references across 2 documents: 1 ok, 3 broken
 "

@@ -1020,3 +1020,52 @@ fn a_target_refused_for_its_role_is_located_at_the_declaration_that_names_it_in_
         assert!(stderr.contains(&located), "{name}: led by `{located}`: {stderr}");
     }
 }
+
+// ── a registered extension of `current` ─────────────────────────────────────
+
+/// The registered host's addition to `current`.
+const CURRENT_EXTENSION: &str = "\
+kind: namespace-schema
+namespace: current
+extend: true
+$schema:
+    acme_pid: \"number(integer; min(1); required) -> The acme process.\"
+";
+
+/// [`acme`] with `current` extended by [`CURRENT_EXTENSION`], its artifact
+/// bound to the catalog both namespace files form.
+fn acme_extending_current() -> Bundle {
+    use crate::host_fixtures::{RUN_NAMESPACE, catalog_hash_of, lifecycle_artifact_declaring};
+    let hash = catalog_hash_of(&[("schemas/current.yaml", CURRENT_EXTENSION), ("schemas/run.yaml", RUN_NAMESPACE)]);
+    acme()
+        .with_file("schemas/current.yaml", CURRENT_EXTENSION)
+        .with_member("schemas/globals.lifecycle.json", &lifecycle_artifact_declaring("acme", &["run"], &hash))
+}
+
+/// `md compose` of a document the host identifies admits the member the
+/// host's extension adds: the check accepts a numeric use and refuses a
+/// misuse before any read, and the read itself has no runtime evidence in
+/// `md`, so it is `null` with the partial-capture warning. A document no
+/// host identifies has no such member.
+#[test]
+fn compose_admits_a_registered_current_member_only_for_an_identified_document() {
+    let _ = include_str!("../../../lib/tests/host_fixtures/mod.rs");
+    let fixture = registered_bundle("host-current-extension", &acme_extending_current(), false);
+    fixture.write_file("cwd/pid.md", "---\nwidget:\n  size: 3\n---\npid=[{{ current.acme_pid }}] min={{ min(current.acme_pid || 7, 5) }}\n");
+    fixture.write_file("cwd/misuse.md", "---\nwidget:\n  size: 3\n---\n{{ keys(current.acme_pid) }}\n");
+    fixture.write_file("cwd/unselected.md", "---\ntitle: Notes\n---\npid=[{{ current.acme_pid }}]\n");
+
+    let read = run(&fixture, &["compose", "pid.md"]);
+    let stdout = String::from_utf8_lossy(&read.stdout);
+    assert!(read.status.success(), "{}", stderr_of(&read));
+    assert!(stdout.contains("pid=[]") && stdout.contains("min=5"), "{stdout}");
+    assert!(stderr_of(&read).contains("current.acme_pid"), "the unsupplied member is reported: {}", stderr_of(&read));
+
+    let misuse = run(&fixture, &["compose", "misuse.md"]);
+    assert_eq!(misuse.status.code(), Some(1), "{}", stderr_of(&misuse));
+    assert!(stderr_of(&misuse).contains("keys") && !stderr_of(&misuse).contains("Partial runtime capture"), "refused before any read: {}", stderr_of(&misuse));
+
+    let unselected = run(&fixture, &["compose", "unselected.md"]);
+    assert_eq!(unselected.status.code(), Some(1), "{}", stderr_of(&unselected));
+    assert!(stderr_of(&unselected).contains("current.acme_pid"), "{}", stderr_of(&unselected));
+}

@@ -1,6 +1,6 @@
 # scenario: sequence-nested-group
-# doc: sequence-nested-group.md
-# given: invoked as `claudine sequence --claude --yolo sequence-nested-group.md` from the directory holding the fixture documents
+# doc: sequence-nested-group.yaml
+# given: invoked as `claudine sequence --claude --yolo sequence-nested-group.yaml` from the directory holding the fixture documents
 # given: every provider launch exits 0 with a result
 # given: the group runs its legs with max_parallel 1, so legs run in declaration order
 # given: every shell task exits 0

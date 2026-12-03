@@ -16,6 +16,14 @@ pub(super) struct MissingRow {
     pub(super) hint: String,
 }
 
+/// The object whose `with:` the prompt actually reads.
+pub(super) fn prompt_inputs_location(referenced: Option<&Path>, launch_dir: Option<&Path>) -> String {
+    match referenced {
+        Some(path) => format!("`with:` beside `prompt:` in `{}`", shown(path, launch_dir)),
+        None => "the task's `with:`".to_string(),
+    }
+}
+
 impl Check {
     /// The missing inputs of a prompt task's document, prepared passively
     /// under the caller's setters and the task's `with:`.
@@ -32,7 +40,11 @@ impl Check {
         // A value that comes from a command stays as written; an input it
         // would supply still counts as given. A value the run writes before
         // the task is read as it will be then: known only at launch.
-        let session = self.session();
+        if self.rewrites_unknown_keys(task) {
+            self.not_checked(task.subject, "inputs", super::preview::REWRITTEN_UNKNOWN, None);
+            return;
+        }
+        let session = self.turn_session(task);
         for name in &task.written {
             session.defer_written(name, DeferralReason::WrittenAtLaunch { name: name.clone() });
         }
@@ -43,22 +55,23 @@ impl Check {
             self.not_checked(task.subject, "schema", &reason.describe(), None);
             return;
         }
-        let Some(options) = self.passive_prepare_options(task, session) else { return };
+        // The input check is part of the stage's own composition, under its
+        // target.
+        let Some(options) = self.passive_prepare_options(task, session.clone(), true) else { return };
+        let (source, _) = self.prompt_at_read(task, &session, true);
         // Judged by the mode the task composes in, so an inline prompt's
         // completion-only required value may stay absent, as at its launch.
-        let mode = if self.composes_inline(task) {
-            composition::CompositionMode::InlineFrontmatterPrompt
-        } else {
-            composition::CompositionMode::ChainedDocument
-        };
-        match composition::sequence::document::prepare_sequence_document_values(task.prompt, options, mode) {
+        match composition::sequence::document::prepare_sequence_document_values(&source, options, task.mode) {
             Ok(_) => {}
             Err(CompositionError::MissingProperties { source_path, missing, .. }) => {
                 // A value the task already waits for (its sequence's own
                 // missing input) is reported once, by its owner.
                 let waits = |name: &str| task.absent.iter().any(|(absent, _)| absent == name) || task.with_late.iter().any(|key| key == name);
-                for property in missing.into_iter().filter(|property| !waits(&property.name)) {
-                    if task.written.contains(&property.name) {
+                let prompt_refused = self.prompt_declaration_for(task).is_some();
+                for property in missing.into_iter().filter(|property| {
+                    !(waits(&property.name) || (prompt_refused && property.name == "prompt"))
+                }) {
+                    if session.written_value(&property.name).is_some() {
                         self.not_checked(
                             task.subject,
                             &format!("input `{}`", property.name),
@@ -68,7 +81,8 @@ impl Check {
                         continue;
                     }
                     let hint = if self.mode == Mode::Sequence {
-                        format!("add `{}` to the task's `with:`, or pass `{}=<value>` after the file", property.name, property.name)
+                        let location = prompt_inputs_location(task.referenced_prompt, self.launch_dir.as_deref());
+                        format!("add `{}` to {location}, or pass `{}=<value>` after the file", property.name, property.name)
                     } else {
                         format!("pass `{}=<value>` after the file, or give it a default", property.name)
                     };
@@ -81,10 +95,26 @@ impl Check {
                     });
                 }
             }
-            // The schema's aggregate verdict is the preview's to report: it
-            // runs next over the same document and gives each problem its
-            // own typed, located row, where this copy would be a second,
-            // unlocated one.
+            // A refused declaration prevents the preview from reporting
+            // independent findings from this frontmatter-only check.
+            Err(CompositionError::SchemaValidation { source_path, violations, .. })
+                if self.prompt_declaration_for(task).is_some() => {
+                for problem in violations.iter().filter(|problem| !prompt_shape_problem(problem)) {
+                    let supplied = problem.instance_path.segments().first()
+                        .and_then(|key| self.supplied_value_source(&source_path, key, Some(task)));
+                    let source = if problem.default.is_some() || problem.instance_path.is_empty() {
+                        DiagnosticSource::file_only(Some(source_path.clone()))
+                    } else if let Some(supplied) = supplied {
+                        supplied
+                    } else {
+                        self.locate_in(&source_path, &super::launch::pointer_property(&problem.path), None, true)
+                    };
+                    let row = Diagnostic::projected(problem.code.diagnostic_code(), Severity::Error, problem.message.clone(), problem.hint.clone())
+                        .with_source(source).with_trail(task.trail.clone());
+                    self.push_row(task.subject, row);
+                }
+            }
+            // The preview normally owns the schema's typed, located rows.
             Err(CompositionError::SchemaValidation { .. }) => {}
             // A `$schema` that cannot be prepared is this check's to report,
             // by the class the real launch check gives it (a slot by each
@@ -97,18 +127,24 @@ impl Check {
                 self.schema_reported.insert((task.subject, task.prompt.resolved_path.clone()));
                 self.push_error(task.subject, &error, task.trail.clone());
             }
+            Err(error @ (CompositionError::PromptPropertyWrongType(_) | CompositionError::PromptPropertyMissing)) => {
+                let supplied = self.supplied_value_source(&task.prompt.resolved_path, "prompt", Some(task));
+                self.push_prompt_property_error(task.subject, &error, &task.prompt.resolved_path, supplied, task.trail.clone());
+            }
+            // A failure with a supplied value names no file of its own; the
+            // prompt's matches the preview's row for it.
             Err(error) => {
-                self.push_error(task.subject, &error, task.trail.clone());
+                self.push_error_in(task.subject, &error, task.trail.clone(), Some(&task.prompt.resolved_path));
             }
         }
     }
 
     /// Why `task`'s `$schema` is not checked, when a file reference it names
     /// (the value, or an entry of a list of them) is a file the root's
-    /// `initialize` writes before this task: one that resolves to no file
-    /// and whose candidate the run creates
-    /// ([`PassiveSession::created_among`]), or an existing one it appends
-    /// to ([`PassiveSession::initializer_changes`]).
+    /// `initialize`, or an earlier task, writes before this task: one that
+    /// resolves to no file and whose candidate the run creates
+    /// ([`PassiveSession::created_among`]), or an existing one whose
+    /// contents it changes ([`PassiveSession::initializer_changes`]).
     pub(super) fn schema_created_later(&self, task: &PromptTask<'_>) -> Option<DeferralReason> {
         let invocation = self.invocation.as_ref()?;
         let context = invocation.derive_composition_source(task.prompt).ok()?;
@@ -118,12 +154,14 @@ impl Check {
             Value::Array(entries) => entries.iter().filter_map(Value::as_str).collect(),
             _ => return None,
         };
+        // At the task's turn, an earlier task's writes count too.
+        let observed = self.turn_session(task);
         references.into_iter().find_map(|raw| {
             let reference = FileReference::new(raw).ok()?;
             let detailed = reference.resolve_detailed(&context);
             match detailed.matched_path() {
-                Some(path) => self.observations.initializer_changes(path),
-                None => self.observations.created_among(detailed.probed_paths()),
+                Some(path) => observed.initializer_changes(path),
+                None => observed.created_among(detailed.probed_paths()),
             }
         })
     }
@@ -140,10 +178,15 @@ impl Check {
             return;
         }
         let Ok(inventory) = &check.inventory else { return };
-        let mut initialized = std::collections::HashSet::new();
-        if let Some(initialize) = self.root_ref().markdown.frontmatter().as_map().get("initialize") {
-            claudine::composition::collect_written_keys(initialize, &mut initialized);
-        }
+        let root_list_missing = check.root_failures.iter()
+            .any(|failure| match &failure.error {
+                CompositionError::SequenceUndefined { .. } => true,
+                // The retired `list:` rows key: the refusal names `sequence:` too.
+                CompositionError::SequenceList { error, .. } => {
+                    error.reason() == Some(darkmatter::markdown::lists::ListReason::WrongRowsKey)
+                }
+                _ => false,
+            });
         for owner in &inventory.owners {
             let Some(entry) = &owner.missing else { continue };
             let (subject, trail) = match owner.role {
@@ -163,7 +206,14 @@ impl Check {
                 }
             };
             for property in &entry.missing {
-                if initialized.contains(&property.name) {
+                // The sequence grammar's own refusal already owns this absent
+                // value. Other inputs the schema discovers are independent.
+                if root_list_missing && owner.role == claudine::composition::InputOwnerRole::Root
+                    && property.name == "sequence"
+                {
+                    continue;
+                }
+                if self.root_initialize.assigns(&property.name) {
                     self.not_checked(subject, &format!("input `{}`", property.name), "the root's `initialize` writes it when it runs", None);
                     continue;
                 }

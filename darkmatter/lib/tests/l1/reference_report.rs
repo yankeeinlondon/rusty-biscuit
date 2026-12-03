@@ -100,6 +100,7 @@ fn issue(code: ReferenceIssueCode, severity: ReferenceSeverity, source: ComposeS
         included_via: Vec::new(),
         detail: None,
         failure: None,
+        supplier: None,
         resolution: None,
     }
 }
@@ -132,7 +133,9 @@ Broken references in types.md
 
 docs/types.md
   file not found in hyperlink       `./one.md`   types.md:3:1
+  hint: create one.md, or correct the hyperlink reference
   file not found in image           `./two.png`  types.md:7:1
+  hint: create two.png, or correct the image reference
   no matching heading in hyperlink  `#nope`      types.md:7:19
 
 Checked 3 references across 1 document: 0 ok, 3 broken
@@ -241,6 +244,8 @@ fn clean_documents_still_count() {
                 included_via: vec![darkmatter::markdown::reference::ReferenceTrailStep {
                     file: ComposeSource::File(path.clone()),
                     line: Some(1),
+                    authored_offset: None,
+                    section: None,
                 }],
                 tolerates_invalid_references: false,
             },
@@ -250,8 +255,8 @@ fn clean_documents_still_count() {
 }
 
 /// Each copy records whether composition tolerates an invalid inclusion it
-/// writes, decided on the copy as prepared: its own `ignore_invalid`, else
-/// the one its parent passes down.
+/// writes, decided on the copy as prepared: its own `ignore_invalid`. The
+/// baseline isolates the key, so a parent's never reaches a child.
 #[test]
 fn each_document_copy_records_whether_it_tolerates_invalid_inclusions() {
     let fixture = Fixture::new();
@@ -275,7 +280,7 @@ fn each_document_copy_records_whether_it_tolerates_invalid_inclusions() {
     let root = fixture.write("tolerant.md", "---\nignore_invalid: true\n---\n::file plain.md\n::file refuses.md\n");
     assert_eq!(
         tolerance(&root),
-        [("tolerant.md".into(), true), ("plain.md".into(), true), ("refuses.md".into(), false)]
+        [("tolerant.md".into(), true), ("plain.md".into(), false), ("refuses.md".into(), false)]
     );
 }
 
@@ -491,7 +496,7 @@ Broken references in doc.md
 
 doc.md
   file not found in hyperlink  `./a*.md`       doc.md:1:1
-  `*`, `?`, and `[` are literal in a file reference; to match a set of files, use a form that accepts a glob reference (for example `::file-links`)
+  hint: `*`, `?`, and `[` are literal in a file reference; to match a set of files, use a form that accepts a glob reference (for example `::file-links`)
   malformed URL in hyperlink   `https://[bad`  doc.md:1:17
   invalid IPv6 address
 
@@ -701,7 +706,9 @@ fn a_glob_hint_wraps_between_words_at_every_width() {
     for columns in 30..=120 {
         let options = OutputOptions::new(Width::Columns(columns), TerminalProfile::plain());
         let text = render_output(&fixture.view(&path), OutputTarget::Plain, &options).unwrap().text;
-        assert!(text.contains("`::file-links`"), "{columns}: {text}");
+        // A break after a hyphen is between words; any other is inside one.
+        let joined = text.lines().map(str::trim).collect::<Vec<_>>().join("\n").replace("-\n", "-");
+        assert!(joined.contains("`::file-links`"), "{columns}: {text}");
     }
 }
 

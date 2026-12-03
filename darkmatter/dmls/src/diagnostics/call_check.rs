@@ -22,19 +22,29 @@
 //! findings only, and frontmatter `$( … )` ternary pieces
 //! ([`member_diagnostics`]) member findings only, as in composition.
 //!
+//! Every site, lifecycle stacks and ternary pieces included, also gets the
+//! unknown-`current`-member errors of [`current_member_diagnostics`]: a
+//! dotted `current` read the selected catalog has no member for fails
+//! wherever composition evaluates it.
+//!
 //! Every site's [`TypeScope`] is built over the declaration-only layer
 //! ([`DeclaredTypes::for_schema`]) of the document's effective schema, or of
 //! its document template while the schema's slots are unresolved and no
 //! snapshot is served ([`DeclaredTypes::for_template`]): a
 //! frontmatter value is a runtime value (setters, caller inputs, and
 //! interpolation can replace it), so it never narrows a design-time type.
+//! The one fact the slot worker's current observation adds is a list's
+//! declaration ([`PropertyView::list_facts`](crate::slot_jobs::PropertyView::list_facts)):
+//! it types an uncontracted literal read of a list by what its declaration
+//! guarantees, never by observed data, so a closed row proves a misspelled
+//! member. A missing, refused, pending, or stale observation adds nothing.
 //! Guards narrow it through the library alone: body `::block when`
 //! conditions through `BodyGuards`, and lifecycle `when` items through
 //! [`darkmatter::lifecycle::lifecycle_call_checks`].
 
 use darkmatter::markdown::compose::expression::{
     CallCheck, DeclaredTypes, ExpressionDiagnostic, Severity, SpannedExpr, TypeScope, expression_call_diagnostics,
-    expression_member_diagnostics, incomplete_host_calls,
+    expression_member_diagnostics, incomplete_host_calls, unknown_current_member_diagnostics,
 };
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Range};
 
@@ -72,15 +82,37 @@ pub(crate) fn lsp_diagnostic(range: Range, source: &str, found: CallDiagnostic) 
 /// the bundle's effective schema (fresh or last-good,
 /// [`DeclaredTypes::for_schema`]), else the document template of a schema
 /// whose slots are unresolved ([`DeclaredTypes::for_template`]); without
-/// either every variable is `unknown`.
+/// either every variable is `unknown`. A current observation's list
+/// declaration facts type the list reads it saw.
 pub(crate) fn declared_types<'a>(ctx: &DocumentContext<'a>) -> DeclaredTypes<'a> {
     let Some(overlay) = ctx.overlay else {
         return DeclaredTypes::for_schema(None);
     };
-    match overlay.bundle() {
+    let declared = match overlay.bundle() {
         Some(bundle) => DeclaredTypes::for_schema(Some(&bundle.effective)),
         None => DeclaredTypes::for_template(overlay.slots.as_ref().and_then(|slots| slots.template.as_deref())),
+    };
+    let declared = match overlay.properties.as_deref() {
+        Some(view) => declared.with_list_facts(&view.list_facts),
+        None => declared,
+    };
+    with_host_catalog(declared, ctx)
+}
+
+/// `declared` typing the globals and the `current` members of the host the
+/// document's overlay selected; unchanged for `md` and an ambiguous
+/// selection, whose `current` has only Darkmatter's built-in members.
+pub(crate) fn with_host_catalog<'a>(declared: DeclaredTypes<'a>, ctx: &DocumentContext<'a>) -> DeclaredTypes<'a> {
+    match host_catalog(ctx) {
+        Some(catalog) => declared.with_global_catalog(catalog),
+        None => declared,
     }
+}
+
+/// The selected registered host's catalog, borrowed from the overlay's host
+/// view for as long as the document context lives.
+pub(crate) fn host_catalog<'a>(ctx: &DocumentContext<'a>) -> Option<&'a darkmatter::markdown::schemas::catalog::GlobalCatalog> {
+    ctx.overlay.and_then(|overlay| overlay.host.as_deref()).and_then(|view| view.catalogs().first())
 }
 
 /// Every shown finding of every call in `expr`, in every branch, with each
@@ -91,19 +123,34 @@ pub(crate) fn declared_types<'a>(ctx: &DocumentContext<'a>) -> DeclaredTypes<'a>
 pub(crate) fn call_diagnostics(expr: &SpannedExpr, text: &str, site: &TypeScope<'_>, strict: bool) -> Vec<CallDiagnostic> {
     let mut found = expression_call_diagnostics(expr, site, strict);
     found.extend(expression_member_diagnostics(expr, text, site));
+    found.extend(current_member_diagnostics(expr, text, site));
     found
 }
 
-/// The undeclared-member warnings alone, for a frontmatter `$( … )`
-/// ternary piece, which composition member-checks but does not call-check.
+/// The undeclared-member warnings, for a frontmatter `$( … )` ternary piece,
+/// which composition member-checks but does not call-check, then the
+/// unknown-`current`-member errors.
 pub(crate) fn member_diagnostics(expr: &SpannedExpr, text: &str, site: &TypeScope<'_>) -> Vec<CallDiagnostic> {
-    expression_member_diagnostics(expr, text, site)
+    let mut found = expression_member_diagnostics(expr, text, site);
+    found.extend(current_member_diagnostics(expr, text, site));
+    found
 }
 
-/// The call findings alone, for a lifecycle stack's expression, whose
-/// member reads are not checked.
-pub(crate) fn stack_call_diagnostics(expr: &SpannedExpr, site: &TypeScope<'_>, strict: bool) -> Vec<CallDiagnostic> {
-    expression_call_diagnostics(expr, site, strict)
+/// The call findings, for a lifecycle stack's expression, whose undeclared
+/// member reads are not checked, then the unknown-`current`-member errors.
+pub(crate) fn stack_call_diagnostics(expr: &SpannedExpr, text: &str, site: &TypeScope<'_>, strict: bool) -> Vec<CallDiagnostic> {
+    let mut found = expression_call_diagnostics(expr, site, strict);
+    found.extend(current_member_diagnostics(expr, text, site));
+    found
+}
+
+/// The one editor check of dotted `current` reads, shared by every
+/// expression site: Darkmatter's [`unknown_current_member_diagnostics`],
+/// judged under the catalog `site`'s declared types carry (the selected
+/// host's, [`with_host_catalog`]), so a read the lazy root would refuse
+/// is an error wherever its expression is checked.
+pub(crate) fn current_member_diagnostics(expr: &SpannedExpr, text: &str, site: &TypeScope<'_>) -> Vec<CallDiagnostic> {
+    unknown_current_member_diagnostics(expr, text, site)
 }
 
 /// One warning, under both strictness settings, per call in `expr` to a host

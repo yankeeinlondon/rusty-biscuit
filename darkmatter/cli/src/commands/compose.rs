@@ -11,12 +11,16 @@ use color_eyre::eyre::{Context, Result, eyre};
 use darkmatter::markdown::Markdown;
 use darkmatter::markdown::cleanup::rules::{Indentation, ListItemPadding};
 use darkmatter::markdown::compose::setters::{RawSetter, SetterPlan, TokenClass, classify_token};
-use darkmatter::markdown::compose::{ComposeOptions, ComposeRequest};
+use darkmatter::markdown::compose::{ComposeFailure, ComposeOptions, ComposeRequest};
+use darkmatter::markdown::reference::validate::ReferenceValidationReport;
 use std::path::{Path, PathBuf};
 use tracing::{info, instrument};
 
 mod combined;
+mod initialized;
 mod lifecycle;
+
+use initialized::Initialized;
 
 use crate::output::report::{ClassifiedFailure, ReportSink, ReportedExit};
 use crate::output::{ResolvedOutput, stderr_report, stderr_terminal};
@@ -426,13 +430,16 @@ pub fn run_compose(
     // the files the body includes.
     // The request of the reference check, kept for the passive checks a
     // later reference stop (the pre-flight walk's) runs.
-    let check_request =
-        if resolved_input.is_some() && lifecycle.is_none() { Some(prepare_request(options.clone())?) } else { None };
+    let check_request = if resolved_input.is_some() && lifecycle.is_none() {
+        Some(Initialized::without_initialize(prepare_request(options.clone())?))
+    } else {
+        None
+    };
     let deferred_report = if let Some(check_request) = &check_request {
         let check = match check_references(&md, check_request, policy) {
             Ok(check) => check,
             Err(error) => {
-                deliver_check_failure_warnings(&error, check_request, &mut pending_triggers, sink, &term_cell);
+                deliver_check_failure_warnings(&error, check_request.request(), &mut pending_triggers, sink, &term_cell);
                 return Err(match combined::after_check_failure(&md, check_request, policy, &error, &launch_dir) {
                     Some(combined) => {
                         combined.deliver(sink, &launch_dir);
@@ -449,10 +456,12 @@ pub fn run_compose(
                 }
                 None
             }
-            ReferenceCheck::Report(report) => {
+            ReferenceCheck::Report(mut report) => {
                 pending_triggers.hold(&report.trigger_warnings);
                 if let Some(sink) = sink {
                     sink.references(&report);
+                } else {
+                    add_recovered_reference_hints(&mut report);
                 }
                 Some(report)
             }
@@ -534,7 +543,11 @@ pub fn run_compose(
     if let Some(indentation) = indent.and_then(Indentation::from_spaces) {
         options = options.with_indentation(indentation);
     }
-    let mut compose_request = prepare_request(options)?;
+    let mut compose_request = prepare_request(options).inspect_err(|_| {
+        if sink.is_none() {
+            report_deferred_references(deferred_report.as_ref(), &launch_dir, &term_cell);
+        }
+    })?;
     let build_options_dur = opts_start.map(|s| s.elapsed()).unwrap_or_default();
     perf_stage("build options", build_options_dur);
     let lifecycle_warnings = match &lifecycle {
@@ -626,10 +639,19 @@ pub fn run_compose(
             .and_then(|check_request| combined::after_inclusion_stop(&md, check_request, policy, &error, &launch_dir, sink.is_some()))
         {
             Some(combined) => {
+                if sink.is_none() && let Some(report) = &deferred_report {
+                    // The combined stop already lists the reference warnings.
+                    eprint!("{}", render_reference_report(report, &launch_dir));
+                }
                 combined.deliver(sink, &launch_dir);
                 ReportedExit(1).into()
             }
-            None => error,
+            None => {
+                if sink.is_none() {
+                    report_deferred_references(deferred_report.as_ref(), &launch_dir, &term_cell);
+                }
+                error
+            }
         }
     };
     let slot_grants = if options.is_enabled(ComposeOperation::ShellExpansion)
@@ -671,20 +693,18 @@ pub fn run_compose(
     };
     compose_request = with_command_slot_session(compose_request, slot_grants, preflight_handler.clone());
 
-    let (composed, mut report) = md.compose_with_warnings(&compose_request).map_err(|mut failure| {
-        pending_triggers.merge_into(&mut failure.warnings);
-        match sink {
-            Some(sink) => sink.warnings(&failure.warnings),
-            None => report_failure_trigger_warnings(&failure.warnings, failure.error.blocked_diagnostics(), &term_cell),
+    let (composed, mut report) = md.compose_with_warnings(&compose_request).map_err(|failure| {
+        if sink.is_none() {
+            report_deferred_references(deferred_report.as_ref(), &launch_dir, &term_cell);
         }
-        compose_error(failure.error)
+        report_compose_failure(*failure, deferred_report.as_ref(), &mut pending_triggers, sink, &term_cell)
     })?;
     pending_triggers.merge_into(&mut report.warnings);
     if let Some(warning) = combined::empty_body_warning(&md, composed.content(), &report) {
         report.add_warning(warning);
     }
     if let Some(checked) = &deferred_report {
-        report.warnings.retain(|warning| !reference_check_reported(warning, checked));
+        drop_held_by_references(&mut report.warnings, checked);
     }
     if let Some(sink) = sink {
         sink.warnings(&report.warnings);
@@ -698,7 +718,11 @@ pub fn run_compose(
     // later stage or command; one reported by the last stages (an
     // undeclared read reconciled at the end, link normalization) stops the
     // command here, before the document is written. Effects are not undone.
-    blocked_diagnostics(&blocking, &report.warnings, &[])?;
+    blocked_diagnostics(&blocking, &report.warnings, &[]).inspect_err(|_| {
+        if sink.is_none() {
+            report_deferred_references(deferred_report.as_ref(), &launch_dir, &term_cell);
+        }
+    })?;
     let compose_pipeline_dur = compose_start.map(|s| s.elapsed()).unwrap_or_default();
     perf_stage("compose pipeline", compose_pipeline_dur);
 
@@ -739,6 +763,7 @@ pub fn run_compose(
     document.emit(&composed).inspect_err(|_| {
         if sink.is_none() {
             report_failure_trigger_warnings(&report.warnings, None, &term_cell);
+            report_deferred_references(deferred_report.as_ref(), &launch_dir, &term_cell);
         }
     })?;
     if sink.is_none() {
@@ -851,7 +876,8 @@ pub(crate) enum ReferenceCheck {
 }
 
 /// Validates references with the same request composition will use, so
-/// interpolation inside transclusion targets resolves as it will compose.
+/// interpolation inside transclusion targets resolves as it will compose:
+/// on a lifecycle run, the state `initialize` left ([`Initialized`]).
 ///
 /// An error `policy` does not recover refuses the document (an allowance
 /// recovers a missing target only, never an invalid or unreadable one), and
@@ -867,12 +893,12 @@ pub(crate) enum ReferenceCheck {
 ///
 /// The check could not run: a document it had to prepare failed, or a file
 /// reference is invalid. That is a composition failure, never a clean result.
-pub(crate) fn check_references(md: &Markdown, request: &ComposeRequest, policy: &ResolvedPolicy) -> Result<ReferenceCheck> {
+pub(crate) fn check_references(md: &Markdown, state: &Initialized, policy: &ResolvedPolicy) -> Result<ReferenceCheck> {
     use darkmatter::markdown::compose::expression::Severity;
     use darkmatter::markdown::compose::policy::missing_reference_code;
     use darkmatter::markdown::reference::validate::{ReferenceIssueCode, ReferenceSeverity};
 
-    let report = reference_report(md, request)?;
+    let report = reference_report(md, state.request())?;
     let has_errors = report.issues.iter().any(|i| i.severity == ReferenceSeverity::Error);
     if report
         .issues
@@ -1010,6 +1036,23 @@ pub(crate) fn render_reference_report(
     let mut rendered = stderr_report(&ValidationReportView::new(report.clone()).with_launch_dir(launch_dir));
     rendered.push('\n');
     rendered
+}
+
+/// Gives each recovered inclusion its existing diagnostic remedy in the
+/// plain reference report. A refusal and the standalone reference views
+/// retain their existing detail rows.
+pub(crate) fn add_recovered_reference_hints(report: &mut ReferenceValidationReport) {
+    use darkmatter::markdown::compose::report_diagnostics::reference_issue_diagnostic;
+    use darkmatter::markdown::reference::types::ReferenceKind;
+    use darkmatter::markdown::reference::validate::ReferenceSeverity;
+
+    for issue in &mut report.issues {
+        if issue.kind == ReferenceKind::Transclusion && issue.severity == ReferenceSeverity::Error
+            && issue.is_missing_target() && issue.detail.is_none()
+        {
+            issue.detail = reference_issue_diagnostic(issue).hint;
+        }
+    }
 }
 
 /// Maps a composition failure to the report `md` prints.
@@ -1196,48 +1239,95 @@ pub(crate) fn preflight_blocked(
     }
 }
 
-/// Whether `warning`, a transclusion composition removed because its target
-/// is missing, repeats an issue the reference check `checked` already
-/// reported, which carries the authored position and construct.
-pub(crate) fn reference_check_reported(
-    warning: &darkmatter::markdown::compose::ComposeWarning,
-    checked: &darkmatter::markdown::reference::validate::ReferenceValidationReport,
-) -> bool {
-    use darkmatter::markdown::compose::policy::MISSING_TRANSCLUSION_CODE;
-    use darkmatter::markdown::reference::types::ReferenceKind;
-    warning.code.as_deref() == Some(MISSING_TRANSCLUSION_CODE)
-        && checked.issues.iter().any(|issue| {
-            issue.kind == ReferenceKind::Transclusion
-                && issue.is_reported_warning()
-                && warning.message.contains(issue.reference_display.as_str())
-        })
+/// Delivers the warnings found before composition stopped. A policy error
+/// carries its earlier warnings too, so reconcile that batch before it is
+/// projected into diagnostics.
+pub(crate) fn report_compose_failure(
+    mut failure: ComposeFailure,
+    checked: Option<&ReferenceValidationReport>,
+    pending: &mut PendingTriggerWarnings,
+    sink: Option<&ReportSink>,
+    term_cell: &std::cell::OnceCell<biscuit_terminal::terminal::Terminal>,
+) -> color_eyre::eyre::Report {
+    pending.merge_into(&mut failure.warnings);
+    if let Some(checked) = checked {
+        drop_held_by_references(&mut failure.warnings, checked);
+    }
+    if let Some(sink) = sink {
+        // The sink already holds the reference check's rows, so the policy
+        // error's own copies of the warnings it carries add nothing.
+        sink.warnings(&failure.warnings);
+        return compose_error(failure.error);
+    }
+    report_failure_trigger_warnings(&failure.warnings, failure.error.blocked_diagnostics(), term_cell);
+    compose_error(failure.error)
+}
+
+/// Removes from `warnings` (one composition's report) each warning the
+/// reference check's reported rows in `checked` already hold: composition's
+/// warning about an inclusion it removed, which the check reported at the
+/// same occurrence. A [`FindingSink`](darkmatter::findings::FindingSink)
+/// decides, by the records' identities, so repeated occurrences stay apart;
+/// a formatted run then prints the reference report and the warnings left,
+/// and a data run's sink would merge them the same way.
+pub(crate) fn drop_held_by_references(
+    warnings: &mut Vec<darkmatter::markdown::compose::ComposeWarning>,
+    checked: &ReferenceValidationReport,
+) {
+    use darkmatter::findings::{FindingSink, Subject, number_rendered};
+    use darkmatter::markdown::compose::report_diagnostics::{reference_issue_diagnostics, warning_diagnostics};
+    use darkmatter::markdown::reference::validate::ReferenceSeverity;
+    let reported = checked
+        .issues
+        .iter()
+        .filter(|issue| issue.severity == ReferenceSeverity::Error || issue.is_reported_warning());
+    let mut sink = FindingSink::new();
+    let subject = sink.register_subject(Subject::document(String::new(), None));
+    let held = sink.push_all(subject, reference_issue_diagnostics(reported));
+    if held.is_empty() {
+        return;
+    }
+    let mut records = warning_diagnostics(warnings.iter());
+    // A warning no producer identified keeps its own row, as printed.
+    number_rendered(records.iter_mut());
+    let mut new = sink.push_all(subject, records).into_iter().map(|id| !held.contains(&id));
+    warnings.retain(|_| new.next().unwrap_or(true));
 }
 
 /// The compose warnings and deferred validation issues, on stderr after the
 /// content.
 pub(crate) fn report_compose_diagnostics(
     report: &darkmatter::markdown::compose::ComposeReport,
-    deferred_report: Option<&darkmatter::markdown::reference::validate::ReferenceValidationReport>,
+    deferred_report: Option<&ReferenceValidationReport>,
     launch_dir: &Path,
     term_cell: &std::cell::OnceCell<biscuit_terminal::terminal::Terminal>,
 ) {
     if !report.warnings.is_empty() {
         let term = term_cell.get_or_init(stderr_terminal);
         for warning in &report.warnings {
+            let prose = warning.terminal_markup(Some(launch_dir), false);
             // A tolerated file-reference failure keeps its stable class row.
             let prose = match warning.resolution_failure {
                 Some(failure) => format!(
-                    "{}\n<dim>failure:</dim> {}",
-                    warning.message,
+                    "{prose}\n<dim>failure:</dim> {}",
                     darkmatter::markdown::errors::resolution_failure_name(failure)
                 ),
-                None => warning.message.clone(),
+                None => prose,
             };
             eprintln!("{}", warning_rows(&prose, term));
         }
     }
 
-    // Emit deferred validation issues to stderr (allowed but still reported)
+    report_deferred_references(deferred_report, launch_dir, term_cell);
+}
+
+/// An accepted reference check still has authored findings to report, even
+/// if composition stops later.
+pub(crate) fn report_deferred_references(
+    deferred_report: Option<&ReferenceValidationReport>,
+    launch_dir: &Path,
+    term_cell: &std::cell::OnceCell<biscuit_terminal::terminal::Terminal>,
+) {
     if let Some(report) = deferred_report {
         let term = term_cell.get_or_init(stderr_terminal);
         let formatted = render_reference_report(report, launch_dir);
@@ -1285,7 +1375,7 @@ pub(crate) fn render_reference_warnings(
 
 /// A warning status for `markup`, whose further lines (a `hint:` or
 /// `failure:` row) each start a row of their own.
-fn warning_rows(markup: &str, term: &biscuit_terminal::terminal::Terminal) -> String {
+pub(super) fn warning_rows(markup: &str, term: &biscuit_terminal::terminal::Terminal) -> String {
     use biscuit_terminal::components::prose::LineBreaks;
     use biscuit_terminal::components::renderable::TerminalRenderable;
     use biscuit_terminal::prelude::{Status, StatusState};

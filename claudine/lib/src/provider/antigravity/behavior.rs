@@ -15,6 +15,10 @@ pub(super) struct AntigravityProvider;
 pub(super) static ANTIGRAVITY_PROVIDER: AntigravityProvider = AntigravityProvider;
 
 impl ProviderBehavior for AntigravityProvider {
+    fn default_model_spec(&self) -> &'static crate::provider::DefaultModelSpec {
+        &crate::provider::default_model::specs::ANTIGRAVITY
+    }
+
     fn detect_from_payload(&self, raw: &serde_json::Value) -> bool {
         let _ = raw;
         // agy delivers no raw hook payload for shape-based detection; the

@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::*;
+use super::runtime_fixture::{load_sequence_fixture, write_sequence_fixture};
 use crate::composition::error::CompositionError;
 use crate::composition::sequence::resolve_sequence_plan;
 
@@ -27,6 +28,21 @@ fn write_legacy_source(dir: &Path, name: &str, frontmatter: &[(&str, Value)], bo
         let mut value = value.clone(); name_fixture_legs(&mut value); (*key, value)
     }).collect();
     write_source(dir, name, &frontmatter, body)
+}
+
+fn write_legacy_sequence(dir: &Path, name: &str, frontmatter: &[(&str, Value)]) -> String {
+    let frontmatter: Vec<_> = frontmatter.iter().map(|(key, value)| {
+        let mut value = value.clone(); name_fixture_legs(&mut value); (*key, value)
+    }).collect();
+    write_parser_sequence(dir, name, &frontmatter)
+}
+
+/// An unkinded YAML program reaches the graph's task parser even where a
+/// formal sequence's schema would report a shape error first.
+fn write_parser_sequence(dir: &Path, name: &str, values: &[(&str, Value)]) -> String {
+    let body = values.iter().map(|(key, value)| (key.to_string(), value.clone())).collect();
+    write_yaml(dir, name, &Value::Object(body));
+    dir.join(name).display().to_string()
 }
 
 fn write_source(dir: &Path, name: &str, frontmatter: &[(&str, Value)], body: &str) -> String {
@@ -71,9 +87,9 @@ fn write_yaml(dir: &Path, name: &str, value: &Value) {
     .unwrap();
 }
 
-/// Resolve a written Markdown source and build its preflight graph.
+/// Resolve an executable sequence and build its preflight graph.
 fn legacy_graph_for(path: &str) -> Result<PreflightGraph, CompositionError> {
-    let source = crate::composition::resolve_fixture_source(path)?;
+    let source = load_sequence_fixture(path)?;
     let fixture = super::runtime_fixture::RuntimeFixture::new(&source, source.resolved_path.parent().unwrap());
     let resolution = crate::test_support::context_for(&source.resolved_path);
     let plan = resolve_sequence_plan(&fixture.source, &resolution)?.expect("fixture declares a sequence");
@@ -82,7 +98,7 @@ fn legacy_graph_for(path: &str) -> Result<PreflightGraph, CompositionError> {
 }
 
 fn graph_for(path: &str) -> Result<PreflightGraph, CompositionError> {
-    let source = crate::composition::resolve_fixture_source(path)?;
+    let source = load_sequence_fixture(path)?;
     let resolution = crate::test_support::context_for(&source.resolved_path);
     let plan = resolve_sequence_plan(&source, &resolution)?.expect("fixture declares a sequence");
     build_preflight_graph(&plan, &source, &resolution)
@@ -128,13 +144,12 @@ mod loading {
             &json!({ "kind": "task", "prompt": "repo-prompt.md" }),
         );
         let task_ref = nested.join("task.yaml").display().to_string();
-        let source_path = write_legacy_source(
+        let source_path = write_legacy_sequence(
             &launch_repo,
-            "sequence.md",
+            "sequence.yaml",
             &[("sequence", json!([{ "name": "external", "task": task_ref }]))],
-            "Sequence body.\n",
         );
-        let source = crate::composition::resolve_fixture_source(&source_path).unwrap();
+        let source = load_sequence_fixture(&source_path).unwrap();
         let plan = resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path))
             .unwrap()
             .expect("fixture declares a sequence");
@@ -225,9 +240,9 @@ mod loading {
             }),
         );
 
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             &source_dir,
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([
@@ -236,9 +251,8 @@ mod loading {
                     { "name": "magic-and-package", "group": "@group.yaml" },
                 ]),
             )],
-            "Body.\n",
         );
-        let resolved = crate::composition::resolve_fixture_source(&source).unwrap();
+        let resolved = load_sequence_fixture(&source).unwrap();
         let plan = resolve_sequence_plan(&resolved, &crate::test_support::context_for(&resolved.resolved_path))
             .unwrap()
             .expect("fixture declares a sequence");
@@ -312,11 +326,10 @@ mod loading {
                 "tasks": [ { "task": "outer.yaml" }, { "prompt": "review.md" } ],
             }),
         );
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[("sequence", json!([{ "name": "one", "group": "group.yaml" }]))],
-            "Body.\n",
         );
 
         let graph = legacy_graph_for(&source).unwrap();
@@ -362,14 +375,13 @@ mod loading {
             "task.yaml",
             &json!({ "kind": "task", "prompt": "target.md" }),
         );
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([{ "name": "one", "task": "nested/task.yaml" }]),
             )],
-            "Body.\n",
         );
 
         let graph = legacy_graph_for(&source).unwrap();
@@ -388,9 +400,9 @@ mod loading {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
         write_legacy_source(root, "shared.md", &[("title", json!("Shared"))], "x\n");
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([
@@ -398,7 +410,6 @@ mod loading {
                     { "name": "two", "prompt": "shared.md" },
                 ]),
             )],
-            "Body.\n",
         );
 
         let graph = legacy_graph_for(&source).unwrap();
@@ -420,9 +431,9 @@ mod loading {
             write_legacy_source(root, &format!("{name}.md"), &[("title", json!(name))], "x\n");
         }
         write_legacy_source(root, "unreached.md", &[("title", json!("unreached"))], "x\n");
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([
@@ -432,7 +443,6 @@ mod loading {
                     { "name": "four", "prompt": "b.md" },
                 ]),
             )],
-            "Body.\n",
         );
 
         let graph = legacy_graph_for(&source).unwrap();
@@ -521,11 +531,10 @@ mod catalogs {
                 ],
             }),
         );
-        write_legacy_source(
+        write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[("sequence", json!([{ "name": "one", "group": reference }]))],
-            "Body.\n",
         )
     }
 
@@ -597,14 +606,13 @@ mod catalogs {
                 ],
             }),
         );
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([{ "name": "one", "group": "dup@catalog.yaml" }]),
             )],
-            "Body.\n",
         );
         let error = legacy_err_for(&source);
         assert!(
@@ -631,11 +639,10 @@ mod cycles {
         let root = dir.path();
         write_legacy_yaml(root, "a.yaml", &json!({ "kind": "task", "task": "b.yaml" }));
         write_legacy_yaml(root, "b.yaml", &json!({ "kind": "task", "task": "a.yaml" }));
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[("sequence", json!([{ "name": "one", "task": "a.yaml" }]))],
-            "Body.\n",
         );
 
         let error = legacy_err_for(&source);
@@ -649,7 +656,7 @@ mod cycles {
         assert_eq!(
             names,
             vec![
-                "seq.md".to_string(),
+                "seq.yaml".to_string(),
                 "a.yaml".to_string(),
                 "b.yaml".to_string(),
                 "a.yaml".to_string(),
@@ -664,10 +671,15 @@ mod cycles {
     fn prompt_back_to_the_sequence_source_is_a_cycle() {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
-        let source = write_legacy_source(
+        write_sequence_fixture(
+            root,
+            "steps.yaml",
+            &[("sequence", json!([{ "name": "one", "prompt": "seq.md" }]))],
+        );
+        let source = write_source(
             root,
             "seq.md",
-            &[("sequence", json!([{ "name": "one", "prompt": "seq.md" }]))],
+            &[("sequence", json!("steps.yaml"))],
             "Body.\n",
         );
         assert!(
@@ -686,7 +698,7 @@ mod blocked {
     use super::*;
 
     #[test]
-    fn nested_sequence_prompt_document_is_rejected() {
+    fn explicit_prompt_operations_require_a_single_document() {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
         write_legacy_source(
@@ -695,26 +707,36 @@ mod blocked {
             &[("sequence", json!(["a", "b"]))],
             "Inner body.\n",
         );
-        let source = write_legacy_source(
+        let source = write_sequence_fixture(
             root,
-            "seq.md",
+            "seq.yaml",
             &[("sequence", json!([{ "name": "one", "prompt": "inner.md" }]))],
-            "Body.\n",
         );
-        let error = legacy_err_for(&source);
-        let CompositionError::SequenceNestedSequence { path, .. } = &error else {
-            panic!("expected a nested-sequence rejection, got: {error}");
-        };
-        assert!(path.ends_with("inner.md"));
+        let graph = graph_for(&source).unwrap();
+        assert!(matches!(graph.steps[0].task.as_ref().unwrap().action, PreflightAction::Sequence(_)));
+
+        for field in [ExecutableField::Compose, ExecutableField::InlineCompose] {
+            let source = write_sequence_fixture(
+                root,
+                "seq.yaml",
+                &[("sequence", json!([{ "name": "one", (field.key()): "inner.md" }]))],
+            );
+            let error = err_for(&source);
+            let CompositionError::SequenceOperationMismatch { executable, target, .. } = &error else {
+                panic!("expected a single-document operation refusal, got: {error}");
+            };
+            assert_eq!(*executable, field);
+            assert!(target.ends_with("inner.md"));
+        }
     }
 
     #[test]
     fn nested_group_task_is_accepted() {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([{
@@ -725,7 +747,6 @@ mod blocked {
                     },
                 }]),
             )],
-            "Body.\n",
         );
         let graph = graph_for(&source).unwrap();
         let PreflightAction::Group(outer) = &graph.steps[0].task.as_ref().unwrap().action else { panic!("expected outer group") };
@@ -738,9 +759,9 @@ mod blocked {
     fn group_loop_is_carried_on_the_preflight_group() {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([{
@@ -752,7 +773,6 @@ mod blocked {
                     },
                 }]),
             )],
-            "Body.\n",
         );
         let graph = graph_for(&source).unwrap();
         let PreflightAction::Group(group) = &graph.steps[0].task.as_ref().unwrap().action else { panic!("expected a group") };
@@ -798,7 +818,7 @@ mod blocked {
             &[("kind", json!("sequence")), ("sequence", json!(["a"]))],
             "Body.\n",
         );
-        let resolved = crate::composition::resolve_fixture_source(&source).unwrap();
+        let resolved = load_sequence_fixture(&source).unwrap();
         assert!(reject_non_sequence_kind(&resolved).is_ok());
     }
 }
@@ -810,11 +830,10 @@ mod group_schema {
 
     fn group_error(group: Value) -> CompositionError {
         let dir = TempDir::new().unwrap();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[("sequence", json!([{ "name": "one", "group": group }]))],
-            "Body.\n",
         );
         err_for(&source)
     }
@@ -867,9 +886,9 @@ mod group_schema {
     #[test]
     fn single_task_parallel_group_with_cap_one_is_accepted() {
         let dir = TempDir::new().unwrap();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([{
@@ -882,7 +901,6 @@ mod group_schema {
                     },
                 }]),
             )],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         let PreflightAction::Group(group) = &graph.steps[0].task.as_ref().unwrap().action else {
@@ -917,9 +935,9 @@ mod group_schema {
         let root = dir.path();
         write_legacy_source(root, "a.md", &[("title", json!("A"))], "a\n");
         write_legacy_source(root, "b.md", &[("title", json!("B"))], "b\n");
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([{
@@ -936,7 +954,6 @@ mod group_schema {
                     },
                 }]),
             )],
-            "Body.\n",
         );
 
         let graph = legacy_graph_for(&source).unwrap();
@@ -956,6 +973,28 @@ mod group_schema {
         );
     }
 
+    #[test]
+    fn closed_task_parser_uses_only_an_available_spelling() {
+        for (task, expected) in [
+            (json!({"sequence": [], "looop": {"until": "true"}}), Some("loop")),
+            (json!({"sequence": "./child.yaml", "looop": {"until": "true"}}), None),
+            (json!({"shell": "echo ok", "wth": {}}), None),
+            (json!({"prompt": "./prompt.md", "with": {}, "wth": {}}), None),
+            (json!({"prompt": "./prompt.md", "wth": {}}), Some("with")),
+        ] {
+            let error = group_error(json!({"name": "test", "tasks": [task]}));
+            let CompositionError::SequenceUnknownTaskField { key, site, suggestion, allowed, .. } = error else {
+                panic!("{error}");
+            };
+            assert!(site.property.as_deref().unwrap().ends_with(&format!(".{key}")));
+            assert_eq!(suggestion.as_deref(), expected, "{task}");
+            assert!(!allowed.iter().any(|key| task.get(key).is_some()), "{task}: {allowed:?}");
+            if task["sequence"].is_string() {
+                assert!(!allowed.iter().any(|key| key == "loop"), "{allowed:?}");
+            }
+        }
+    }
+
     /// A field that cannot affect the chosen task type is a typed error rather
     /// than a silently ignored key.
     #[test]
@@ -967,8 +1006,8 @@ mod group_schema {
         assert!(
             matches!(
                 &error,
-                CompositionError::SequenceReferenceInvalid { problem, .. }
-                    if problem.contains("meaningless for a `shell` task")
+                CompositionError::SequenceTaskOptionInvalid { option, executable: Some(ExecutableField::Shell), .. }
+                    if option == "with"
             ),
             "got: {error}",
         );
@@ -989,9 +1028,9 @@ mod write_back {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
         inline_prompt(root, "target.md");
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([{
@@ -1006,7 +1045,6 @@ mod write_back {
                     },
                 }]),
             )],
-            "Body.\n",
         );
 
         let error = legacy_err_for(&source);
@@ -1032,28 +1070,30 @@ mod write_back {
     fn collision_with_the_sequence_source_is_caught() {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
-        let source = write_legacy_source(
+        write_sequence_fixture(
+            root,
+            "steps.yaml",
+            &[("sequence", json!([{
+                "name": "one",
+                "group": {
+                    "name": "racers",
+                    "max_parallel": 2,
+                    "tasks": [{ "prompt": "seq.md", "name": "racer" }],
+                },
+            }]))],
+        );
+        let source = write_source(
             root,
             "seq.md",
             &[
                 ("prompt", json!("Compose the body.")),
-                (
-                    "sequence",
-                    json!([{
-                        "name": "one",
-                        "group": {
-                            "name": "racers",
-                            "execution": "parallel",
-                            "tasks": [ { "prompt": "seq.md", "name": "racer" } ],
-                        },
-                    }]),
-                ),
+                ("sequence", json!("steps.yaml")),
             ],
             "Body.\n",
         );
         // The self-reference closes an ancestry cycle before the collision map
         // is consulted; either rejection is abort-all and names the document.
-        let error = legacy_err_for(&source);
+        let error = err_for(&source);
         assert!(
             matches!(
                 &error,
@@ -1071,9 +1111,9 @@ mod write_back {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
         write_legacy_source(root, "plain.md", &[("title", json!("Plain"))], "x\n");
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([{
@@ -1088,7 +1128,6 @@ mod write_back {
                     },
                 }]),
             )],
-            "Body.\n",
         );
         assert!(
             legacy_graph_for(&source).is_ok(),
@@ -1102,9 +1141,9 @@ mod write_back {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
         inline_prompt(root, "target.md");
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([{
@@ -1118,9 +1157,108 @@ mod write_back {
                     },
                 }]),
             )],
-            "Body.\n",
         );
         assert!(matches!(err_for(&source), CompositionError::SequenceWriteBackCollision {..}));
+    }
+
+    #[test]
+    fn direct_graph_builders_require_an_admitted_group_registration() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_source(root, "child.md", &[("rows", json!([{"name":"body"}])),
+            ("prompt", json!("write back"))], "Body");
+        inline_prompt(root, "second.md");
+        let first = json!({"name":"first","group":{"tasks":[
+            {"name":"left","sequence":"./child.md -> rows"},
+            {"name":"right","sequence":"child.md -> rows"}
+        ]}});
+        let compose = ComposeContext::capture_for_content(root, "");
+        for (cap, target, expected) in [
+            (None, "./child.md", true),
+            (Some(Value::Null), "./child.md", true),
+            (Some(json!(1)), "./child.md", true),
+            (Some(json!(0)), "./child.md", false),
+            (Some(json!(0)), "./second.md", false),
+            (Some(json!(-1)), "./child.md", false),
+            (Some(json!(1.5)), "./child.md", false),
+            (Some(json!("1")), "./child.md", false),
+            (Some(json!(true)), "./child.md", false),
+            (Some(json!("")), "./child.md", false),
+            (Some(json!([])), "./child.md", false),
+            (Some(json!({})), "./child.md", false),
+        ] {
+            let mut registering = json!({"tasks":[{"name":"writer","prompt":target}]});
+            if let Some(cap) = cap {
+                registering["max_parallel"] = cap;
+            }
+            let source = write_parser_sequence(root, "seq.yaml", &[("sequence", json!([
+                first, {"name":"registering","group":registering}
+            ]))]);
+            let source = load_sequence_fixture(&source).unwrap();
+            let resolution = crate::test_support::context_for(&source.resolved_path);
+            let plan = resolve_sequence_plan(&source, &resolution).unwrap().unwrap();
+            for result in [
+                build_preflight_graph(&plan, &source, &resolution),
+                build_preflight_graph_with_context(&plan, &source, compose.clone(), &resolution),
+            ] {
+                match (expected, result.unwrap_err()) {
+                    (true, CompositionError::SequenceWriteBackCollision { group, target, .. }) => {
+                        assert_eq!(group, "<inline>");
+                        assert_eq!(target.file_name().unwrap(), "child.md");
+                    }
+                    (false, CompositionError::SequenceGroupInvalid { site, .. }) => {
+                        assert!(site.property.as_deref().unwrap().ends_with("group.max_parallel"), "{site:?}");
+                    }
+                    (_, error) => panic!("unexpected error for {registering}: {error}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn direct_graph_settles_late_registration_before_a_later_graph_refusal() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_source(root, "child.md", &[("rows", json!([{"name":"body"}])),
+            ("prompt", json!("write back"))], "Body");
+        let first = json!({"name":"first","group":{"tasks":[
+            {"name":"left","sequence":"./child.md -> rows"},
+            {"name":"right","sequence":"child.md -> rows"}
+        ]}});
+        let broken = json!({"name":"broken","group":{"tasks":[]}});
+        let register = json!({"name":"register","prompt":"./child.md"});
+        let source = write_parser_sequence(root, "seq.yaml", &[("sequence", json!([first, broken, register]))]);
+        let CompositionError::SequenceWriteBackCollision { target, first, second, site, .. } = err_for(&source)
+            else { panic!("earlier collision should take precedence") };
+        assert_eq!(target.file_name().unwrap(), "child.md");
+        assert_eq!((first.as_str(), second.as_str()), ("left", "right"));
+        assert_eq!(site.task.as_deref(), Some("step 1 (`first`)"));
+    }
+
+    #[test]
+    fn direct_graph_looks_up_a_late_registration_in_its_referenced_owner() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_source(root, "child.md", &[("rows", json!([{"name":"body"}])),
+            ("prompt", json!("write back"))], "Body");
+        write_sequence_fixture(root, "steps.yaml", &[
+            ("picked", json!("./child.md")),
+            ("sequence", json!([
+                {"name":"first","group":{"tasks":[
+                    {"name":"left","sequence":"./child.md -> rows"},
+                    {"name":"right","sequence":"child.md -> rows"}
+                ]}},
+                {"name":"broken","group":{"tasks":[]}},
+                {"name":"later","template":{"prompt":"{{ picked }}"},"sequence":[{"name":"register"}]}
+            ])),
+        ]);
+        let source = write_source(root, "seq.md", &[
+            ("picked", json!("./absent.md")), ("sequence", json!("./steps.yaml")),
+        ], "");
+        let CompositionError::SequenceWriteBackCollision { target, site, .. } = err_for(&source)
+            else { panic!("the referenced owner's template registers the earlier collision") };
+        assert_eq!(target.file_name().unwrap(), "child.md");
+        assert_eq!(site.file.as_deref().and_then(Path::file_name).unwrap(), "steps.yaml");
     }
 }
 
@@ -1134,14 +1272,13 @@ mod shell {
     #[test]
     fn shell_bytes_are_resolved_once_and_stored() {
         let dir = TempDir::new().unwrap();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[("label", json!("alpha")), (
                 "sequence",
                 json!([{ "name": "alpha", "shell": "echo {{ label }}" }]),
             )],
-            "Body.\n",
         );
 
         let graph = legacy_graph_for(&source).unwrap();
@@ -1163,15 +1300,14 @@ mod shell {
     fn a_stored_token_resolves_to_its_text_in_approved_bytes() {
         let dir = TempDir::new().unwrap();
         let token = darkmatter::markdown::literal_token::encode("see {{ title }}");
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[
                 ("title", json!("t")),
                 ("note", json!(token)),
                 ("sequence", json!([{ "name": "alpha", "shell": "echo '{{ note }}'" }])),
             ],
-            "Body.\n",
         );
 
         let graph = legacy_graph_for(&source).unwrap();
@@ -1184,9 +1320,9 @@ mod shell {
     #[test]
     fn per_step_state_produces_per_step_bytes() {
         let dir = TempDir::new().unwrap();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([
@@ -1194,7 +1330,6 @@ mod shell {
                     { "name": "beta", "shell": "echo {{ seq.name }}" },
                 ]),
             )],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         let commands: Vec<&str> = graph
@@ -1232,9 +1367,9 @@ mod shell {
                        {{ seq.run_id }}={{ seq.run_id }} \
                        {{ seq.previous.name || 'none' }}={{ seq.previous.name || 'none' }} \
                        {{ seq.next.name || 'none' }}={{ seq.next.name || 'none' }}";
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([
@@ -1242,7 +1377,6 @@ mod shell {
                     { "name": "beta", "shell": command },
                 ]),
             )],
-            "Body.\n",
         );
 
         let graph = legacy_graph_for(&source).unwrap();
@@ -1260,14 +1394,13 @@ mod shell {
     #[test]
     fn command_lists_keep_declaration_order() {
         let dir = TempDir::new().unwrap();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([{ "name": "one", "shell": ["echo a", "echo b", "echo c"] }]),
             )],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         let PreflightAction::Shell { commands } = &graph.steps[0].task.as_ref().unwrap().action
@@ -1283,14 +1416,13 @@ mod shell {
     #[test]
     fn outputs_in_a_shell_command_is_a_late_template() {
         let dir = TempDir::new().unwrap();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([{ "name": "one", "shell": "echo {{ last(seq.outputs) }}" }]),
             )],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         assert!(graph.shell_commands.is_empty(), "{:?}", graph.shell_commands);
@@ -1312,14 +1444,13 @@ mod shell {
         for root_name in ["err", "timing", "current"] {
             let dir = TempDir::new().unwrap();
             let command = format!("echo {{{{ {root_name}.message }}}}");
-            let source = write_legacy_source(
+            let source = write_legacy_sequence(
                 dir.path(),
-                "seq.md",
+                "seq.yaml",
                 &[(
                     "sequence",
                     json!([{ "name": "one", "shell": command }]),
                 )],
-                "Body.\n",
             );
             let error = legacy_err_for(&source);
             assert!(
@@ -1346,14 +1477,13 @@ mod shell {
         for root in ["ctx.agent", "ctx.model", "env.AGENT", "env.MODEL"] {
             let dir = TempDir::new().unwrap();
             let command = format!("echo {{{{ {root} }}}}");
-            let source = write_legacy_source(
+            let source = write_legacy_sequence(
                 dir.path(),
-                "seq.md",
+                "seq.yaml",
                 &[(
                     "sequence",
                     json!([{ "name": "one", "shell": command }]),
                 )],
-                "Body.\n",
             );
             let error = legacy_err_for(&source);
             assert!(
@@ -1402,11 +1532,10 @@ mod shell {
                     _ => unreachable!(),
                 };
                 let dir = TempDir::new().unwrap();
-                let source = write_legacy_source(
+                let source = write_legacy_sequence(
                     dir.path(),
-                    "seq.md",
+                    "seq.yaml",
                     &[("sequence", json!([task]))],
-                    "Body.\n",
                 );
 
                 let error = legacy_err_for(&source);
@@ -1428,14 +1557,13 @@ mod shell {
         for access in [r#"ctx[identity_key]"#, r#"env[lower("MODEL")]"#] {
             let dir = TempDir::new().unwrap();
             let command = format!("echo {{{{ {access} }}}}");
-            let source = write_legacy_source(
+            let source = write_legacy_sequence(
                 dir.path(),
-                "seq.md",
+                "seq.yaml",
                 &[(
                     "sequence",
                     json!([{ "name": "one", "shell": command }]),
                 )],
-                "Body.\n",
             );
 
             let error = legacy_err_for(&source);
@@ -1522,9 +1650,9 @@ mod shell {
     #[test]
     fn target_identity_in_a_teardown_shell_command_is_rejected() {
         let dir = TempDir::new().unwrap();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([
@@ -1535,7 +1663,6 @@ mod shell {
                     },
                 ]),
             )],
-            "Body.\n",
         );
         let error = legacy_err_for(&source);
         assert!(
@@ -1552,9 +1679,9 @@ mod shell {
     #[test]
     fn non_identity_ctx_and_env_references_stay_legal_in_shell_commands() {
         let dir = TempDir::new().unwrap();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([{
@@ -1569,7 +1696,6 @@ mod shell {
                     ],
                 }]),
             )],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         assert!(
@@ -1583,9 +1709,9 @@ mod shell {
     #[test]
     fn guarded_setup_and_teardown_commands_are_collected() {
         let dir = TempDir::new().unwrap();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([
@@ -1597,7 +1723,6 @@ mod shell {
                     },
                 ]),
             )],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         let commands: Vec<&str> = graph
@@ -1617,9 +1742,9 @@ mod shell {
     #[test]
     fn key_value_shell_actions_and_on_error_are_collected() {
         let dir = TempDir::new().unwrap();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([
@@ -1630,7 +1755,6 @@ mod shell {
                     },
                 ]),
             )],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         let commands: Vec<&str> = graph
@@ -1652,7 +1776,7 @@ mod steps {
     #[test]
     fn bodyless_step_has_no_task() {
         let dir = TempDir::new().unwrap();
-        let source = write_legacy_source(
+        let source = write_source(
             dir.path(),
             "seq.md",
             &[("sequence", json!(["alpha", "beta"]))],
@@ -1671,19 +1795,19 @@ mod steps {
     fn mixed_steps_retain_identity_and_order() {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
+        write_source(root, "body.md", &[], "Work on {{ seq.topic }}.\n");
         write_legacy_source(root, "review.md", &[("title", json!("Review"))], "r\n");
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([
-                    { "name": "alpha", "topic": "parsing" },
+                    { "name": "alpha", "topic": "parsing", "prompt": "body.md" },
                     { "name": "run tests", "shell": "just test" },
                     { "name": "review", "prompt": "review.md", "with": { "topic": "x" } },
                 ]),
             )],
-            "Work on {{ seq.topic }}.\n",
         );
 
         let graph = legacy_graph_for(&source).unwrap();
@@ -1691,7 +1815,8 @@ mod steps {
             graph.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
             vec!["alpha", "run-tests", "review"],
         );
-        assert!(graph.steps[0].task.is_none());
+        assert!(matches!(graph.steps[0].task.as_ref().unwrap().action, PreflightAction::Prompt { .. }));
+        assert!(graph.prompt_documents[0].path.ends_with("body.md"));
         assert!(matches!(
             graph.steps[1].task.as_ref().unwrap().action,
             PreflightAction::Shell { .. }
@@ -1716,11 +1841,10 @@ mod steps {
             "task.yaml",
             &json!({ "kind": "task", "shell": "echo external", "name": "outside" }),
         );
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[("sequence", json!([{ "name": "one", "task": "task.yaml" }]))],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         let task = graph.steps[0].task.as_ref().unwrap();
@@ -1743,11 +1867,10 @@ mod steps {
             "tasks/task.yaml",
             &json!({ "kind": "task", "prompt": "review.md", "with": { "notes": "./notes.md" } }),
         );
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[("sequence", json!([{ "name": "one", "task": "tasks/task.yaml" }]))],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         let task = graph.steps[0].task.as_ref().unwrap();
@@ -1762,18 +1885,17 @@ mod steps {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
         write_legacy_yaml(root, "task.yaml", &json!({ "kind": "task", "prompt": "review.md" }));
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[("sequence", json!([{ "name": "one", "task": "task.yaml", "with": { "x": 1 } }]))],
-            "Body.\n",
         );
         let error = legacy_err_for(&source);
         assert!(
             matches!(
                 &error,
-                CompositionError::SequenceInvalidTaskField { field, executable, .. }
-                    if field == "with" && executable == "task"
+                CompositionError::SequenceTaskOptionInvalid { option, executable: Some(ExecutableField::Task), .. }
+                    if option == "with"
             ),
             "got: {error:?}",
         );
@@ -1787,11 +1909,10 @@ mod steps {
         let root = dir.path();
         fs::write(root.join("review.md"), "---\ntitle: t\n---\n\nBody.\n").unwrap();
         write_legacy_yaml(root, "task.yaml", &json!({ "kind": "task", "prompt": "review.md", "with": 42 }));
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[("sequence", json!([{ "name": "one", "task": "task.yaml" }]))],
-            "Body.\n",
         );
         let error = legacy_err_for(&source);
         let CompositionError::LifecycleWithNotMapping { source_path, property, path, actual } = &error else {
@@ -1808,11 +1929,10 @@ mod steps {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
         write_legacy_yaml(root, "task.yaml", &json!({ "shell": "echo x" }));
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[("sequence", json!([{ "name": "one", "task": "task.yaml" }]))],
-            "Body.\n",
         );
         let error = legacy_err_for(&source);
         assert!(
@@ -1876,9 +1996,9 @@ mod lifecycle_literals {
 
         for (reference, dir, file) in cases {
             write_legacy_source(dir, file, &[("success", success.clone())], "Prompt.\n");
-            let source = write_legacy_source(
+            let source = write_legacy_sequence(
                 &sequences,
-                "seq.md",
+                "seq.yaml",
                 &[(
                     "sequence",
                     json!([
@@ -1886,9 +2006,8 @@ mod lifecycle_literals {
                         { "name": "defect", "prompt": reference },
                     ]),
                 )],
-                "Body.\n",
             );
-            let resolved = crate::composition::resolve_fixture_source(&source).unwrap();
+            let resolved = load_sequence_fixture(&source).unwrap();
             let plan = resolve_sequence_plan(&resolved, &crate::test_support::context_for(&resolved.resolved_path)).unwrap().unwrap();
             let graph = build_preflight_graph_with_context(
                 &plan,
@@ -1937,9 +2056,9 @@ mod lifecycle_literals {
             &[("success", json!({ "speak": "typo", "say": DEFECT_SAY }))],
             "Prompt.\n",
         );
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             root,
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([
@@ -1947,7 +2066,6 @@ mod lifecycle_literals {
                     { "name": "broken", "prompt": "broken.md" },
                 ]),
             )],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         assert_eq!(graph.prompt_documents.len(), 2);
@@ -1976,9 +2094,9 @@ mod template_position {
 
     /// The spec's `build`/`clean` sequence, with `out: dist`.
     fn build_clean(dir: &Path) -> String {
-        write_legacy_source(
+        write_legacy_sequence(
             dir,
-            "seq.md",
+            "seq.yaml",
             &[
                 ("$schema", json!({ "out": "string -> the build directory" })),
                 ("out", json!("dist")),
@@ -1990,7 +2108,6 @@ mod template_position {
                     ]),
                 ),
             ],
-            "Body.\n",
         )
     }
 
@@ -2037,7 +2154,7 @@ mod template_position {
             &[("prompt", json!("Update the body.\n\n::shell echo from-the-prompt\n"))],
             "# Body\n\n::shell echo from-the-body\n",
         );
-        let path = write_legacy_source(dir.path(), "seq.md", &[("sequence", json!([{ "name": "one", "prompt": step }]))], "Body.\n");
+        let path = write_legacy_sequence(dir.path(), "seq.yaml", &[("sequence", json!([{ "name": "one", "prompt": step }]))]);
         let graph = legacy_graph_for(&path).unwrap();
         crate::harness::shell::test_support::write_shell_rules(policy.path(), "exact echo from-the-prompt\n");
 
@@ -2059,7 +2176,7 @@ mod template_position {
             "---\nagent: goose\nprompt: |\n  Update the body.\n\n  ::shell echo unpermitted\n---\n# Body\n",
         )
         .unwrap();
-        let path = write_legacy_source(dir.path(), "seq.md", &[("sequence", json!([{ "name": "one", "prompt": "step.md" }]))], "Body.\n");
+        let path = write_legacy_sequence(dir.path(), "seq.yaml", &[("sequence", json!([{ "name": "one", "prompt": "step.md" }]))]);
         let graph = legacy_graph_for(&path).unwrap();
 
         let error = approve(&graph, &policy).expect_err("no rule permits the prompt's command");
@@ -2135,7 +2252,7 @@ mod template_position {
             let dir = TempDir::new().unwrap();
             let mut steps = vec![json!({ "name": "one", "shell": "echo one" })];
             steps.insert(step, json!({ "name": "reader", "shell": "echo {{ absent }}" }));
-            let source = write_legacy_source(dir.path(), "seq.md", &[("sequence", json!(steps))], "Body.\n");
+            let source = write_legacy_sequence(dir.path(), "seq.yaml", &[("sequence", json!(steps))]);
             let error = legacy_err_for(&source);
             let CompositionError::SequenceShellResolution { source: Some(cause), .. } = &error else {
                 panic!("step {step}: expected a typed resolution failure, got {error:?}");
@@ -2163,17 +2280,59 @@ mod template_position {
             ("echo {{ loop.count + current.branch }}", "current"),
         ] {
             let dir = TempDir::new().unwrap();
-            let source = write_legacy_source(
+            let source = write_legacy_sequence(
                 dir.path(),
-                "seq.md",
+                "seq.yaml",
                 &[("sequence", json!([{ "name": "one", "shell": "echo hi" }, { "name": "two", "shell": command }]))],
-                "Body.\n",
             );
             let error = legacy_err_for(&source);
             assert!(
                 matches!(&error, CompositionError::SequenceShellLateBinding { root: found, .. } if found == root),
                 "`{command}` must be refused naming `{root}`; got {error:?}"
             );
+        }
+    }
+
+    /// Claudine's process IDs are `current` members: a shell reading either
+    /// is refused at preflight naming `current`, in the first task, a later
+    /// task, beside an allowed late root, and in the sequence's own terminal
+    /// event, so no command bytes ever come from them.
+    #[test]
+    fn process_id_reads_are_refused_like_every_current_read() {
+        for member in ["claudine_pid", "agent_pid"] {
+            let read = format!("{{{{ current.{member} }}}}");
+            let layouts = [
+                ("first task", json!({ "sequence": [{ "name": "one", "shell": format!("echo {read}") }] })),
+                (
+                    "later task",
+                    json!({ "sequence": [{ "name": "one", "shell": "echo hi" }, { "name": "two", "shell": format!("echo {read}") }] }),
+                ),
+                (
+                    "beside a late root",
+                    json!({ "sequence": [
+                        { "name": "one", "shell": "echo hi" },
+                        { "name": "two", "shell": format!("echo {{{{ last(seq.outputs) }}}} {read}") },
+                    ] }),
+                ),
+                (
+                    "terminal event",
+                    json!({
+                        "success": [{ "shell": format!("echo {read}") }],
+                        "sequence": [{ "name": "one", "shell": "echo hi" }],
+                    }),
+                ),
+            ];
+            for (layout, frontmatter) in layouts {
+                let dir = TempDir::new().unwrap();
+                let entries: Vec<(&str, Value)> =
+                    frontmatter.as_object().unwrap().iter().map(|(key, value)| (key.as_str(), value.clone())).collect();
+                let source = write_legacy_sequence(dir.path(), "seq.yaml", &entries);
+                let error = legacy_err_for(&source);
+                assert!(
+                    matches!(&error, CompositionError::SequenceShellLateBinding { root, .. } if root == "current"),
+                    "{member} in the {layout} must be refused naming `current`; got {error:?}"
+                );
+            }
         }
     }
 
@@ -2194,11 +2353,10 @@ mod template_position {
                 ],
             }})
         };
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[("word", json!("w")), ("sequence", json!([group("first"), group("second")]))],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         let legs = |step: usize| match &task(&graph, step).action {
@@ -2228,9 +2386,9 @@ mod template_position {
     #[test]
     fn a_task_is_later_whatever_runs_before_it() {
         let dir = TempDir::new().unwrap();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[
                 ("word", json!("w")),
                 (
@@ -2241,7 +2399,6 @@ mod template_position {
                     ]),
                 ),
             ],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         assert_eq!(task(&graph, 0).position, TaskPosition::First);
@@ -2256,15 +2413,14 @@ mod template_position {
     #[test]
     fn a_value_derived_from_a_late_root_is_late_not_missing() {
         let dir = TempDir::new().unwrap();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[
                 ("latest", json!("{{ last(seq.outputs) }}")),
                 ("again", json!("{{ fm.latest }}")),
                 ("sequence", json!([{ "name": "one", "shell": "echo {{ again }}" }])),
             ],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         let site = &task(&graph, 0).shell_sites[0];
@@ -2278,15 +2434,14 @@ mod template_position {
     #[test]
     fn an_fm_read_of_a_late_root_name_is_a_document_value() {
         let dir = TempDir::new().unwrap();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[
                 ("outputs_dir", json!("o")),
                 ("group", json!({ "max": 1 })),
                 ("sequence", json!([{ "name": "one", "shell": "echo {{ fm.group.max }}" }])),
             ],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         assert_eq!(
@@ -2302,9 +2457,9 @@ mod template_position {
     fn a_late_task_parameter_is_late_in_its_document() {
         let dir = TempDir::new().unwrap();
         write_legacy_source(dir.path(), "doc.md", &[], "::shell echo {{ pkg }} {{ topic }}\n");
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[
                 ("title", json!("t")),
                 (
@@ -2316,7 +2471,6 @@ mod template_position {
                     }]),
                 ),
             ],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         let [reference] = graph.prompt_references.as_slice() else {
@@ -2341,9 +2495,9 @@ mod template_position {
     fn a_later_tasks_document_is_approved_only_by_shape() {
         let dir = TempDir::new().unwrap();
         write_legacy_source(dir.path(), "doc.md", &[], "::shell echo {{ topic }}\n");
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([
@@ -2351,7 +2505,6 @@ mod template_position {
                     { "name": "two", "prompt": "doc.md", "with": { "topic": "t" } },
                 ]),
             )],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         let positions: Vec<TaskPosition> = graph.prompt_references.iter().map(|r| r.position).collect();
@@ -2368,9 +2521,9 @@ mod template_position {
     #[test]
     fn stack_set_shell_values_are_collected_and_approved() {
         let dir = TempDir::new().unwrap();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[
                 ("word", json!("w")),
                 (
@@ -2389,7 +2542,6 @@ mod template_position {
                     ]),
                 ),
             ],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         let one = task(&graph, 0);
@@ -2425,14 +2577,15 @@ fn first_task_shell_template_scripted_choices_persist_and_settle() {
             Ok(self.0.clone())
         }
     }
+    let source = TempDir::new().unwrap();
+    let path = write_legacy_sequence(source.path(), "seq.yaml", &[("word", json!("hello")), ("sequence", json!([{ "name": "probe", "shell": "git --version {{ word }}" }]))]);
+    let graph = legacy_graph_for(&path).unwrap();
     for (decision, row, template_mode) in [
         (ShellApprovalDecision::AllowExactPersist, "exact git --version hello\n", false),
         (ShellApprovalDecision::AllowTemplatePersist, "template git --version {{ string }}\n", true),
         (ShellApprovalDecision::AllowCommandPersist, "prefix git\n", false),
     ] {
         let dir = TempDir::new().unwrap();
-        let path = write_legacy_source(dir.path(), "seq.md", &[("word", json!("hello")), ("sequence", json!([{ "name": "probe", "shell": "git --version {{ word }}" }]))], "Body.\n");
-        let graph = legacy_graph_for(&path).unwrap();
         let options = ShellApprovalOptions { permissions: crate::harness::shell::test_support::user_permissions(dir.path(), &[]), approval_handler: Some(Arc::new(Handler(decision))), ..Default::default() };
         crate::composition::preflight::resolve_graph_shell_approvals(&graph, &options, &|_| unreachable!()).unwrap();
         assert_eq!(crate::harness::shell::test_support::saved_rules(dir.path()), [row.trim_end()]);
@@ -2444,10 +2597,11 @@ fn first_task_shell_template_scripted_choices_persist_and_settle() {
 
 mod shell_template_program_approval {
     use super::*;
-    use crate::composition::preflight::{resolve_graph_shell_approvals, resolve_shell_approvals, resolve_lifecycle_shell_commands};
+    use crate::composition::preflight::{PreFlightResult, resolve_graph_shell_approvals, resolve_shell_approvals, resolve_lifecycle_shell_commands};
     use crate::harness::shell::ShellApprovalOptions;
     use darkmatter::markdown::compose::{ComposeOptions, ComposeRequest};
     use darkmatter::markdown::compose::shell_expansion::{ShellApprovalDecision, ShellApprovalHandler, ShellApprovalRequest};
+    use darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals;
     use std::sync::Mutex;
 
     struct Handler(ShellApprovalDecision, Mutex<Vec<ShellApprovalRequest>>);
@@ -2461,65 +2615,98 @@ mod shell_template_program_approval {
     }
 
     fn check(adapter: &str, event: &str, long: bool, chain: bool) {
+        let source = TempDir::new().unwrap();
+        let command = if chain { "git --version && {{ tool }} probe" } else { "{{ tool }} probe" };
+        let resolved = command.replace("{{ tool }}", "argv-recorder");
+        let action = if long { json!({"shell": {"command": command}}) } else { json!({"shell": command}) };
+        let event_value = if event == "loop" { json!({"gate": [action]}) } else { json!([action]) };
+        let mut fm = vec![("tool", json!("argv-recorder"))];
+        if adapter == "standalone" {
+            fm.push((event, event_value));
+            let path = write_source(source.path(), "prompt.md", &fm, "Body.");
+            let source = crate::composition::resolve_fixture_source(&path).unwrap();
+            let frontmatter = crate::composition::prepare::frontmatter_to_value(source.markdown.frontmatter());
+            let mut lifecycle = crate::composition::lifecycle::parse_lifecycle_config(&frontmatter, &source.resolved_path).unwrap();
+            let request = ComposeRequest::with_context(ComposeOptions::new(), crate::test_support::context_for(&source.resolved_path)).unwrap();
+            // A restamp of the resolved command must retain its authored program hole.
+            for _ in 0..2 {
+                resolve_lifecycle_shell_commands(&mut lifecycle, &frontmatter, request.context(), &source.resolved_path,
+                    request.resolution_context(), None, crate::composition::lifecycle::bindings::EnclosingLoop::Outside, None).unwrap();
+            }
+            check_decisions(&resolved, &[], |options| {
+                crate::composition::preflight::settle_lifecycle_shell_modes(
+                    &lifecycle, &crate::composition::LifecycleSignal::ALL, &ShellPreApprovals::new(),
+                );
+                resolve_shell_approvals(None, None, options, Some(&lifecycle), Some(&source.resolved_path))
+            });
+        } else {
+            let task = if adapter.contains("prompt") {
+                let prompt = write_legacy_source(source.path(), "prompt.md", &[("tool", json!("argv-recorder")), (event, event_value)], "Prompt.");
+                json!({"name": "probe", "prompt": prompt})
+            } else {
+                match event {
+                    "primary" => json!({"name": "probe", "shell": command}),
+                    stage => json!({"name": "probe", "shell": "echo baseline", stage: [action]}),
+                }
+            };
+            let step = if adapter.starts_with("group") {
+                json!({"name": "bundle", "group": {"name": "group", "tasks": [task]}})
+            } else {
+                task
+            };
+            fm.push(("sequence", json!([step])));
+            let path = write_legacy_sequence(source.path(), "seq.yaml", &fm);
+            let graph = legacy_graph_for(&path).unwrap();
+            assert_eq!(graph.prompt_references.len(), usize::from(adapter.contains("prompt")));
+            let prompt_request = graph.prompt_references.first().map(|reference| {
+                ComposeRequest::with_context(
+                    ComposeOptions::new().with_source_file(&reference.path)
+                        .with_deferred_schema_verdict(true).with_deferred_shell_roots(reference.deferred_shell_roots())
+                        .with_data_overrides(Value::Object(reference.with.clone())),
+                    crate::test_support::context_for(&reference.path),
+                ).unwrap()
+            });
+            check_decisions(&resolved, &["exact echo baseline"], |options| {
+                let result = resolve_graph_shell_approvals(&graph, options, &|_| {
+                    Ok(prompt_request.clone().expect("prepared the fixture's only prompt"))
+                });
+                let approvals = graph.approved_shell_commands().unwrap();
+                assert_eq!(approvals.contains_exact(&resolved), result.is_ok());
+                result
+            });
+        }
+    }
+
+    fn check_decisions(
+        resolved: &str,
+        rules: &[&str],
+        approve: impl Fn(&ShellApprovalOptions) -> Result<PreFlightResult, CompositionError>,
+    ) {
         for decision in [ShellApprovalDecision::AllowCommandPersist, ShellApprovalDecision::AllowTemplatePersist,
             ShellApprovalDecision::AllowExactPersist, ShellApprovalDecision::AllowOnce, ShellApprovalDecision::Deny] {
+            // The prepared source is shared. Each decision gets its own policy and cache.
             let dir = TempDir::new().unwrap();
-            let command = if chain { "git --version && {{ tool }} probe" } else { "{{ tool }} probe" };
-            let action = if long { json!({"shell": {"command": command}}) } else { json!({"shell": command}) };
-            let event_value = if event == "loop" { json!({"gate": [action]}) } else { json!([action]) };
-            let mut fm = vec![("tool", json!("argv-recorder"))];
-            if adapter == "standalone" {
-                fm.push((event, event_value));
-            } else {
-                let task = if adapter.contains("prompt") {
-                    let prompt = write_legacy_source(dir.path(), "prompt.md", &[("tool", json!("argv-recorder")), (event, event_value)], "Prompt.");
-                    json!({"name": "probe", "prompt": prompt})
-                } else {
-                    match event {
-                        "primary" => json!({"name": "probe", "shell": command}),
-                        stage => json!({"name": "probe", "shell": "echo baseline", stage: [action]}),
-                    }
-                };
-                let step = if adapter.starts_with("group") { json!({"name": "bundle", "group": {"name": "group", "tasks": [task]}}) } else { task };
-                fm.push(("sequence", json!([step])));
-                crate::harness::shell::test_support::write_shell_rules(dir.path(), "exact echo baseline\n");
-            }
-            let path = write_legacy_source(dir.path(), "seq.md", &fm, "Body.");
             let handler = Arc::new(Handler(decision.clone(), Mutex::new(Vec::new())));
-            let options = ShellApprovalOptions { permissions: crate::harness::shell::test_support::user_permissions(dir.path(), &[]), approval_handler: Some(handler.clone()), ..Default::default() };
-            let result = if adapter == "standalone" {
-                let source = crate::composition::resolve_fixture_source(&path).unwrap();
-                let frontmatter = crate::composition::prepare::frontmatter_to_value(source.markdown.frontmatter());
-                let mut lifecycle = crate::composition::lifecycle::parse_lifecycle_config(&frontmatter, &source.resolved_path).unwrap();
-                let request = ComposeRequest::with_context(ComposeOptions::new(), crate::test_support::context_for(&source.resolved_path)).unwrap();
-                resolve_lifecycle_shell_commands(&mut lifecycle, &frontmatter, request.context(), &source.resolved_path,
-                    request.resolution_context(), None, crate::composition::lifecycle::bindings::EnclosingLoop::Outside, None).unwrap();
-                resolve_lifecycle_shell_commands(&mut lifecycle, &frontmatter, request.context(), &source.resolved_path,
-                    request.resolution_context(), None, crate::composition::lifecycle::bindings::EnclosingLoop::Outside, None).unwrap();
-                resolve_shell_approvals(None, None, &options, Some(&lifecycle), Some(&source.resolved_path))
-            } else {
-                let graph = legacy_graph_for(&path).unwrap();
-                resolve_graph_shell_approvals(&graph, &options, &|reference| {
-                    Ok(ComposeRequest::with_context(ComposeOptions::new().with_source_file(&reference.path)
-                        .with_deferred_schema_verdict(true).with_deferred_shell_roots(reference.deferred_shell_roots())
-                        .with_data_overrides(Value::Object(reference.with.clone())), crate::test_support::context_for(&reference.path)).unwrap())
-                })
+            let options = ShellApprovalOptions {
+                permissions: crate::harness::shell::test_support::user_permissions(dir.path(), rules),
+                approval_handler: Some(handler.clone()),
+                ..Default::default()
             };
+            let result = approve(&options);
             let requests = handler.1.lock().unwrap();
-            assert_eq!(requests.len(), 1, "{adapter}/{event}/{long}/{chain}/{decision:?}: {result:?}");
-            let resolved = command.replace("{{ tool }}", "argv-recorder");
+            assert_eq!(requests.len(), 1, "{decision:?}: {result:?}");
             assert_eq!(requests[0].normalized_exact, resolved);
+            let allowed = matches!(decision, ShellApprovalDecision::AllowExactPersist | ShellApprovalDecision::AllowOnce);
+            assert_eq!(result.is_ok(), allowed, "{decision:?}: {result:?}");
             if let Ok(approved) = &result {
-                assert!(approved.approved_commands.contains_exact(&resolved));
+                assert!(approved.approved_commands.contains_exact(resolved));
                 assert_eq!(approved.approved_commands.templates().count(), 0);
             }
-            let saved = crate::harness::shell::test_support::saved_rules(dir.path()).join("\n");
-            assert!(!saved.lines().any(|line| line.starts_with("prefix ")));
-            match decision {
-                ShellApprovalDecision::AllowExactPersist => { assert!(result.is_ok(), "{result:?}"); assert!(saved.contains("argv-recorder")); }
-                ShellApprovalDecision::AllowOnce => { assert!(result.is_ok(), "{result:?}"); assert!(!saved.contains("argv-recorder")); }
-                _ => { assert!(result.is_err()); assert!(!saved.contains("argv-recorder")); }
+            let mut expected_rules = rules.iter().map(|rule| (*rule).to_string()).collect::<Vec<_>>();
+            if decision == ShellApprovalDecision::AllowExactPersist {
+                expected_rules.push(format!("exact {resolved}"));
             }
+            assert_eq!(crate::harness::shell::test_support::saved_rules(dir.path()), expected_rules, "{decision:?}");
         }
     }
 
@@ -2553,21 +2740,34 @@ mod shell_template_program_approval {
         assert!(crate::harness::shell::test_support::saved_rules(dir.path()).is_empty(), "no grant persisted");
     }
 
-    #[test]
-    fn leading_curated_redirects_withdraw_program_choice() {
-        for command in ["> /dev/null {{ tool }} probe", "2> /dev/null {{ tool }} probe", ">&2 {{ tool }} probe", "2>&1 {{ tool }} probe"] {
-            boundary_choice(command, false);
-        }
+    macro_rules! boundary_cases {
+        ($group:ident, $shape:literal, $($name:ident => $command:literal),+ $(,)?) => {
+            mod $group {
+                use super::*;
+                $(
+                    #[test]
+                    fn $name() {
+                        boundary_choice($command, $shape);
+                    }
+                )+
+            }
+        };
     }
 
-    #[test]
-    fn native_shell_line_boundaries_withdraw_program_choice() {
-        for command in ["git --version\n{{ tool }} probe", "git --version\r\n{{ tool }} probe",
-            "git --version\n> /dev/null {{ tool }} probe", "git --version\r\n2> /dev/null {{ tool }} probe",
-            "git --version\n>&2 {{ tool }} probe", "git --version\r\n2>&1 {{ tool }} probe"] {
-            boundary_choice(command, true);
-        }
-    }
+    boundary_cases!(leading_curated_redirects_withdraw_program_choice, false,
+        stdout_file => "> /dev/null {{ tool }} probe",
+        stderr_file => "2> /dev/null {{ tool }} probe",
+        stdout_to_stderr => ">&2 {{ tool }} probe",
+        stderr_to_stdout => "2>&1 {{ tool }} probe",
+    );
+    boundary_cases!(native_shell_line_boundaries_withdraw_program_choice, true,
+        lf => "git --version\n{{ tool }} probe",
+        crlf => "git --version\r\n{{ tool }} probe",
+        lf_stdout_file => "git --version\n> /dev/null {{ tool }} probe",
+        crlf_stderr_file => "git --version\r\n2> /dev/null {{ tool }} probe",
+        lf_stdout_to_stderr => "git --version\n>&2 {{ tool }} probe",
+        crlf_stderr_to_stdout => "git --version\r\n2>&1 {{ tool }} probe",
+    );
 
     macro_rules! cases {
         ($name:ident, $adapter:literal, $event:literal) => {
@@ -2624,12 +2824,12 @@ mod container_grammar {
         ];
         for (key, value, valid) in cases {
             let mut group = control.clone(); group[key] = value.clone();
-            let path = write_source(dir.path(), "seq.md", &[("sequence", json!([{"name":"work", "group": group}]))], "");
+            let path = write_parser_sequence(dir.path(), "seq.yaml", &[("sequence", json!([{"name":"work", "group": group}]))]);
             assert_eq!(graph_for(&path).is_ok(), valid, "{key}={value}");
         }
         for key in ["legs", "succeeded", "failed", "cancelled"] {
             let mut group = control.clone(); group["variables"] = json!({key: "reserved"});
-            let path = write_source(dir.path(), "seq.md", &[("sequence", json!([{"name":"work", "group": group}]))], "");
+            let path = write_parser_sequence(dir.path(), "seq.yaml", &[("sequence", json!([{"name":"work", "group": group}]))]);
             assert!(err_for(&path).to_string().contains(key));
         }
     }
@@ -2638,11 +2838,11 @@ mod container_grammar {
     fn group_legs_require_unique_nonempty_names_and_execution_is_removed() {
         let dir = TempDir::new().unwrap();
         for tasks in [json!([{"shell":"untouched"}]), json!([{"name":"", "shell":"untouched"}]), json!([{"name":null, "shell":"untouched"}]), json!([{"name":123, "shell":"untouched"}]), json!([{"name":"same", "shell":"untouched"}, {"name":"same", "shell":"untouched"}])] {
-            let path = write_source(dir.path(), "seq.md", &[("sequence", json!([{"name":"work", "group":{"name":"bundle", "tasks":tasks}}]))], "");
+            let path = write_parser_sequence(dir.path(), "seq.yaml", &[("sequence", json!([{"name":"work", "group":{"name":"bundle", "tasks":tasks}}]))]);
             assert!(err_for(&path).to_string().contains("bundle"));
         }
         for execution in [Value::Null, json!("parallel"), json!("serial"), json!(123)] {
-            let path = write_source(dir.path(), "seq.md", &[("sequence", json!([{"name":"work", "group":{"name":"bundle", "execution":execution, "tasks":[{"name":"leg", "shell":"untouched"}]}}]))], "");
+            let path = write_parser_sequence(dir.path(), "seq.yaml", &[("sequence", json!([{"name":"work", "group":{"name":"bundle", "execution":execution, "tasks":[{"name":"leg", "shell":"untouched"}]}}]))]);
             assert!(matches!(err_for(&path), CompositionError::RemovedGrammar {..}));
         }
     }
@@ -2714,7 +2914,7 @@ mod container_yaml_matrix {
                 } else { format!("kind: group\nname: bundle\n{yaml}") };
                 fs::write(root.join("group.yaml"), document).unwrap();
                 let reference = if catalog {"bundle@group.yaml"} else {"group.yaml"};
-                let path = write_source(root, "seq.md", &[("sequence", json!([{"name":"work", "group":reference}]))], "");
+                let path = write_sequence_fixture(root, "seq.yaml", &[("sequence", json!([{"name":"work", "group":reference}]))]);
                 let result = graph_for(&path);
                 assert_eq!(result.is_ok(), *valid, "catalog={catalog}: {label}: {yaml}: {result:?}");
                 if let Ok(graph) = result {
@@ -2741,12 +2941,12 @@ mod nesting {
     #[test]
     fn inline_sequence_preflight_preserves_nested_positions_and_duplicates() {
         let dir = TempDir::new().unwrap();
-        let path = write_source(dir.path(), "root.md", &[("sequence", json!([
+        let path = write_sequence_fixture(dir.path(), "root.yaml", &[("sequence", json!([
             {"name":"outer","sequence":[
                 {"name":"same","shell":"echo first"},
                 {"name":"same","shell":"echo second"}
             ]}
-        ]))], "body");
+        ]))]);
         let graph = graph_for(&path).unwrap();
         let PreflightAction::Sequence(inner) = &graph.steps[0].task.as_ref().unwrap().action else { panic!("nested sequence") };
         assert_eq!(inner.steps.iter().map(|step| step.id.as_str()).collect::<Vec<_>>(), ["same", "same-2"]);
@@ -2760,9 +2960,9 @@ mod nesting {
         let dir = TempDir::new().unwrap();
         fs::create_dir(dir.path().join("nested")).unwrap();
         write_yaml(&dir.path().join("nested"), "steps.json", &json!({"rows":[{"title":"child","shell":"echo child"}]}));
-        let path = write_source(dir.path(), "root.md", &[("sequence", json!([
+        let path = write_sequence_fixture(dir.path(), "root.yaml", &[("sequence", json!([
             {"name":"outer","sequence":"nested/steps.json -> rows ::name(title)"}
-        ]))], "body");
+        ]))]);
         let graph = graph_for(&path).unwrap();
         let PreflightAction::Sequence(inner) = &graph.steps[0].task.as_ref().unwrap().action else { panic!("nested sequence") };
         assert_eq!(inner.steps[0].name, "child");
@@ -2774,9 +2974,9 @@ mod nesting {
         let dir = TempDir::new().unwrap();
         write_yaml(dir.path(), "a.json", &json!({"sequence":[{"name":"b","sequence":"b.json"}]}));
         write_yaml(dir.path(), "b.json", &json!({"sequence":[{"name":"a","sequence":"a.json"}]}));
-        let path = write_source(dir.path(), "root.md", &[("sequence", json!([{"name":"a","sequence":"a.json"}]))], "body");
+        let path = write_sequence_fixture(dir.path(), "root.yaml", &[("sequence", json!([{"name":"a","sequence":"a.json"}]))]);
         let CompositionError::SequenceReferenceCycle { chain, .. } = err_for(&path) else { panic!("cycle diagnostic") };
-        assert_eq!(chain.iter().map(|path| path.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(), ["root.md", "a.json", "b.json", "a.json"]);
+        assert_eq!(chain.iter().map(|path| path.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(), ["root.yaml", "a.json", "b.json", "a.json"]);
     }
 }
 
@@ -2790,7 +2990,7 @@ mod phase7 {
             {"name":"outer","tasks":[{"name":"inner","group":"inner@catalog.json"}]},
             {"name":"inner","tasks":[{"name":"leaf","shell":"echo safe"}]}
         ]}));
-        let path = write_source(dir.path(), "root.md", &[("sequence", json!([{ "name":"root", "group":"outer@catalog.json" }]))], "");
+        let path = write_sequence_fixture(dir.path(), "root.yaml", &[("sequence", json!([{ "name":"root", "group":"outer@catalog.json" }]))]);
         let graph = graph_for(&path).unwrap();
         assert_eq!(graph.shell_commands[0].command, "echo safe");
     }
@@ -2803,10 +3003,10 @@ mod phase7 {
         write_yaml(dir.path(), "catalog.json", &json!({"kind":"group-catalog","groups":[
             {"name":"checks","tasks":[{"name":"back","sequence":"inner.json"}]}
         ]}));
-        let path = write_source(dir.path(), "root.md", &[("sequence", json!([{ "name":"inner", "sequence":"inner.json" }]))], "");
+        let path = write_sequence_fixture(dir.path(), "root.yaml", &[("sequence", json!([{ "name":"inner", "sequence":"inner.json" }]))]);
         let CompositionError::SequenceReferenceCycle { chain, .. } = err_for(&path) else { panic!("cycle diagnostic") };
         assert_eq!(chain.iter().map(|path| path.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(),
-            ["root.md", "inner.json", "task.json", "catalog.json#checks", "inner.json"]);
+            ["root.yaml", "inner.json", "task.json", "catalog.json#checks", "inner.json"]);
     }
 
     #[test]
@@ -2817,9 +3017,9 @@ mod phase7 {
             {"name":"first","sequence":[{"name":"leaf","shell":"echo {{ value }}"}]},
             {"name":"second","shell":"echo {{ value }}"}
         ]}));
-        let path = write_source(dir.path(), "root.md", &[("sequence", json!([
+        let path = write_sequence_fixture(dir.path(), "root.yaml", &[("sequence", json!([
             {"name":"one","sequence":"inner.json"}, {"name":"two","sequence":"inner.json"}
-        ]))], "");
+        ]))]);
         let graph = graph_for(&path).unwrap();
         assert_eq!(graph.template_candidates.iter().map(|candidate| candidate.resolved.is_some()).collect::<Vec<_>>(),
             [true, false, false, false]);
@@ -2827,16 +3027,16 @@ mod phase7 {
     }
 
     #[test]
-    fn referenced_sequence_shells_resolve_against_the_referenced_document() {
+    fn referenced_sequence_shells_use_defined_caller_values() {
         let dir = TempDir::new().unwrap();
         write_yaml(dir.path(), "child.json", &json!({"value":"child","start":[{"shell":"echo {{ value }}"}],
             "sequence":[{"name":"leaf","shell":"echo {{ value }}-leaf"}]}));
-        let path = write_source(dir.path(), "root.md", &[("value", json!("caller")), ("sequence", json!([
+        let path = write_sequence_fixture(dir.path(), "root.yaml", &[("value", json!("caller")), ("sequence", json!([
             {"name":"child","sequence":"child.json"}, {"name":"after","shell":"echo {{ value }}-after"}
-        ]))], "");
+        ]))]);
         let graph = graph_for(&path).unwrap();
         let commands = graph.shell_commands.iter().map(|command| command.command.as_str()).collect::<Vec<_>>();
-        assert_eq!(commands, ["echo child", "echo child-leaf"], "the root's later step offers only a template");
+        assert_eq!(commands, ["echo caller", "echo caller-leaf"], "the root's later step offers only a template");
         assert_eq!(graph.steps[0].task.as_ref().map(|task| matches!(&task.action,
             PreflightAction::Sequence(sequence) if sequence.frontmatter.as_ref().and_then(|fm| fm.get("value")) == Some(&json!("child")))),
             Some(true));
@@ -2846,12 +3046,12 @@ mod phase7 {
     fn nested_inline_write_back_collision_is_rejected() {
         let dir = TempDir::new().unwrap();
         write_source(dir.path(), "write.md", &[("prompt", json!("write"))], "body");
-        let path = write_source(dir.path(), "root.md", &[("sequence", json!([
+        let path = write_sequence_fixture(dir.path(), "root.yaml", &[("sequence", json!([
             {"name":"parallel","group":{"tasks":[
                 {"name":"a","sequence":[{"name":"write","prompt":"write.md"}]},
                 {"name":"b","sequence":[{"name":"nested","sequence":[{"name":"write","prompt":"write.md"}]}]}
             ]}}
-        ]))], "");
+        ]))]);
         let CompositionError::SequenceWriteBackCollision { first, second, target, .. } = err_for(&path) else { panic!("collision diagnostic") };
         assert_eq!((first.as_str(), second.as_str()), ("a", "b"));
         assert_eq!(target.file_name().unwrap(), "write.md");
@@ -2860,12 +3060,12 @@ mod phase7 {
     #[test]
     fn container_shell_discovery_walks_both_branches_and_shell_values() {
         let dir = TempDir::new().unwrap();
-        let path = write_source(dir.path(), "root.md", &[("sequence", json!([
+        let path = write_sequence_fixture(dir.path(), "root.yaml", &[("sequence", json!([
             {"name":"nested","sequence":[], "success":[
                 {"when":"false","then":[{"shell":{"command":"echo then","on_error":"warning"}}],"else":[{"shell":"echo else"}]},
                 {"set":{"captured":"$(echo captured)"}}
             ]}
-        ]))], "");
+        ]))]);
         let graph = graph_for(&path).unwrap();
         let commands: Vec<_> = graph.shell_commands.iter().map(|command| command.command.as_str()).collect();
         assert_eq!(commands, ["echo then", "echo else", "echo captured"]);
@@ -2875,9 +3075,9 @@ mod phase7 {
     fn container_shells_refuse_unavailable_roots_even_beside_late_values() {
         let dir = TempDir::new().unwrap();
         for root in ["err.msg", "timing.total", "current.model"] {
-            let path = write_source(dir.path(), "root.md", &[("sequence", json!([
+            let path = write_sequence_fixture(dir.path(), "root.yaml", &[("sequence", json!([
                 {"name":"nested","sequence":[],"finalize":[{"shell":format!("echo {{{{ {root} }}}} {{{{ seq.outputs }}}}")}]}
-            ]))], "");
+            ]))]);
             assert!(matches!(err_for(&path), CompositionError::SequenceShellLateBinding {..}), "{root}");
         }
     }
@@ -2885,11 +3085,11 @@ mod phase7 {
     #[test]
     fn container_events_are_discovered_and_terminal_commands_require_templates() {
         let dir = TempDir::new().unwrap();
-        let path = write_source(dir.path(), "root.md", &[("value", json!("early")), ("sequence", json!([
+        let path = write_sequence_fixture(dir.path(), "root.yaml", &[("value", json!("early")), ("sequence", json!([
             {"name":"group","group":{"name":"checks", "finalize":[{"shell":"echo {{ value }}"}],
                 "tasks":[{"name":"a","shell":"echo {{ value }}"},{"name":"b","shell":"echo {{ group.label }}"}],
                 "variables":{"label":"label"}}}
-        ]))], "");
+        ]))]);
         let graph = graph_for(&path).unwrap();
         let candidates = &graph.template_candidates;
         assert_eq!(candidates.len(), 3);
@@ -2929,7 +3129,7 @@ mod task_guards {
     }
 
     pub(super) fn sequence(dir: &Path, steps: Value) -> String {
-        write_source(dir, "seq.md", &[("sequence", steps)], "Body.\n")
+        write_sequence_fixture(dir, "seq.yaml", &[("sequence", steps)])
     }
 
     pub(super) fn missing_value(error: CompositionError) -> String {
@@ -3326,9 +3526,9 @@ mod static_analysis_characterization {
 
     /// Frontmatter every case shares: present values, including the falsy ones.
     fn fixture(dir: &Path, steps: Value) -> String {
-        write_legacy_source(
+        write_legacy_sequence(
             dir,
-            "seq.md",
+            "seq.yaml",
             &[
                 ("prog", json!("echo")),
                 ("word", json!("w")),
@@ -3338,7 +3538,6 @@ mod static_analysis_characterization {
                 ("no", json!(false)),
                 ("sequence", steps),
             ],
-            "Body.\n",
         )
     }
 
@@ -3621,9 +3820,9 @@ mod prepared_site_behavior {
     #[test]
     fn placeholder_commands_in_setup_teardown_on_error_and_set_resolve_once_each() {
         let dir = TempDir::new().unwrap();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[
                 ("word", json!("w")),
                 (
@@ -3639,7 +3838,6 @@ mod prepared_site_behavior {
                     }]),
                 ),
             ],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         assert_eq!(
@@ -3674,9 +3872,9 @@ mod prepared_site_behavior {
         let dir = TempDir::new().unwrap();
         let fixture = dir.path().join("fixture.md");
         fs::write(&fixture, "---\nstatus: draft\n---\nBody\n").unwrap();
-        let source = write_legacy_source(
+        let source = write_legacy_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[(
                 "sequence",
                 json!([
@@ -3684,7 +3882,6 @@ mod prepared_site_behavior {
                     { "name": "one", "shell": "tool {{ frontmatter('fixture.md', 'status') }}" },
                 ]),
             )],
-            "Body.\n",
         );
         let graph = legacy_graph_for(&source).unwrap();
         let site = &graph.steps[1].task.as_ref().unwrap().shell_sites[0];
@@ -3728,9 +3925,9 @@ mod schema_typed_holes {
         if let Some(when) = when {
             typed["when"] = json!(when);
         }
-        let source = write_source(
+        let source = write_parser_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &[
                 ("$schema", json!({ "count": "number(min(1))", "mode": "enum(release, debug)" })),
                 ("count", json!(2)),
@@ -3738,7 +3935,6 @@ mod schema_typed_holes {
                 ("finalize", json!([{ "set": { "stamp": "$(stamp {{ count }})" } }])),
                 ("sequence", json!([{ "name": "first", "shell": "echo first" }, typed])),
             ],
-            "Body.\n",
         );
         graph_for(&source).unwrap()
     }

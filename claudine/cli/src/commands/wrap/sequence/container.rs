@@ -24,6 +24,8 @@ pub(super) struct RootRun<'a> {
     /// The caller's setters plus the values the first attempt collected,
     /// which every retry composes under without asking again.
     pub(super) collected_overrides: Option<Option<serde_json::Value>>,
+    /// The caller values the first attempt approved prompt documents under.
+    pub(super) approval_values: Option<super::ApprovalValues>,
     pub(super) pending: Option<ContainerEventDecision>,
     pub(super) child_error: Option<LifecycleErrorInfo>,
     pub(super) proxy_location: Option<claudine::composition::ActionLocation>,
@@ -45,7 +47,7 @@ impl<'a> RootRun<'a> {
         prewarm: claudine::composition::lifecycle::prewarm::PrewarmHandle,
     ) -> Self {
         Self { runner: ContainerRunner::new(LifecycleRunGuard::new(config, context, stack.emitter)).with_subject(SubjectKind::RootSequence),
-            stack, runtime, started: false, approved: None, graph: None, plan: None, collected_overrides: None, pending: None, child_error: None, proxy_location: None,
+            stack, runtime, started: false, approved: None, graph: None, plan: None, collected_overrides: None, approval_values: None, pending: None, child_error: None, proxy_location: None,
             frame, checkpoint: None, prewarm }
     }
 
@@ -225,7 +227,7 @@ impl<'a> RootRun<'a> {
             }
             _ => self.runtime.clear_outputs(),
         }
-        if let Err(error) = self.runtime.set_batch(self.stack.effect_engine, overlay, self.stack.frontmatter) {
+        if let Err(error) = self.runtime.set_batch_from(self.stack.effect_engine, overlay, self.stack.frontmatter, self.stack.source_path) {
             let info = LifecycleErrorInfo::from_error_or_action("retry", &error);
             self.event(LifecycleSignal::Blocked, Some(info))?;
             return Err(error.into());
@@ -279,7 +281,7 @@ pub(super) fn run_proxy(
         location, vec![source.resolved_path.clone()]);
     let mut handoff = SurfacedHandoff::Request(composition::EvaluatedProxyRequest::new(target, overlay, provenance));
     let overrides = composition::layered_set_overrides(composition::LayeredOverrides::authored(setters), Some(&runtime.snapshot()), None);
-    let scope = StepScope { shell_approvals: approved.cloned(), caller_overrides: overrides.clone(), lifecycle_group: None, runtime_state: Arc::clone(runtime), suppress_output_commit: false,
+    let mut scope = StepScope { shell_approvals: approved.cloned(), caller_overrides: overrides.clone(), data_defaults: Default::default(), lifecycle_group: None, runtime_state: Arc::clone(runtime), suppress_output_commit: false,
         task_frame_writer: None, env_overrides: Default::default(), operation: shared.operation.clone(),
         // The root's own handoff reports no step status line.
         launch_log: None };
@@ -293,6 +295,7 @@ pub(super) fn run_proxy(
         };
         let target_ref = committed.resolved_target().to_string_lossy().into_owned();
         let mut target_source = resolve_composition_source(&target_ref, CompositionKind::Direct, shared, resolution)?;
+        scope.data_defaults = composition::sequence::document::handoff_data_defaults(source, &target_source, resolution);
         super::super::overlay::merge_frontmatter_overlay(target_source.markdown.frontmatter_mut().as_map_mut(), committed.overlay());
         // Anchored at the source, whose `with` authored the values.
         let overlay = composition::AnchoredOverlay::new(committed.overlay().clone(), &active_resolution);

@@ -147,6 +147,7 @@ fn composition_representatives() -> Vec<CompositionError> {
             source_path: PathBuf::from("p.md"),
             message: "validation failed".to_string(),
             problems: vec!["/spec".to_string()],
+            violations: Vec::new(),
             failures: Vec::new(),
         },
         // composition.missing_properties
@@ -205,6 +206,41 @@ fn composition_representatives() -> Vec<CompositionError> {
         CompositionError::LifecycleActionOrder {
             source_path: PathBuf::from("p.md"),
             property: "start".to_string(),
+        },
+        // composition.task_option_invalid
+        CompositionError::SequenceTaskOptionInvalid {
+            option: "with".to_string(),
+            executable: Some(claudine::composition::ExecutableField::Task),
+            inline: false,
+            hint: "write it inside the task file".to_string(),
+            site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("s.yaml"), "sequence[0].with")),
+        },
+        // composition.operation_mismatch
+        CompositionError::SequenceOperationMismatch {
+            executable: claudine::composition::ExecutableField::Compose,
+            reference: "./i.md".to_string(),
+            target: PathBuf::from("i.md"),
+            class: Some(claudine::composition::DocumentClass::InlineCompose),
+            site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("s.yaml"), "sequence[0].compose")),
+        },
+        // composition.default_values_invalid
+        CompositionError::SequenceDefaultValuesInvalid {
+            problem: "`default-values` must be a mapping, got number".to_string(),
+            key: None,
+            site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("s.yaml"), "sequence[0].default-values")),
+        },
+        // composition.task_with_reserved
+        CompositionError::SequenceTaskWithReserved {
+            task: "review".to_string(),
+            key: "seq".to_string(),
+            site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("s.yaml"), "sequence[0].with.seq")),
+        },
+        // composition.task_target_invalid
+        CompositionError::SequenceTaskTargetInvalid {
+            executable: claudine::composition::ExecutableField::Prompt,
+            authored: "./a.md -> rows".to_string(),
+            problem: "takes no suffix".to_string(),
+            site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("s.yaml"), "sequence[0].prompt")),
         },
         // composition.failed (catch-all)
         CompositionError::NoRunnableProviders,

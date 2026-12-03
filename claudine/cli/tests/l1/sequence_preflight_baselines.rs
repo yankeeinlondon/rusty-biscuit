@@ -39,7 +39,7 @@ const FINALIZE: &str = "finalize:\n  - append_line: [\"events.log\", \"{{ err.co
 /// The heading of the report a real run prints when preflight stops it.
 const REPORT_HEADING: &str = "Sequence preflight found";
 
-/// Runs `claudine sequence seq.md` over `files` with a recording `goose`
+/// Runs the sequence entry in `files` with a recording `goose`
 /// provider on `PATH`.
 fn run(files: &[(&str, &str)]) -> Outcome {
     let fixture = CliProcessFixture::named("sequence-preflight-baseline");
@@ -49,6 +49,8 @@ fn run(files: &[(&str, &str)]) -> Outcome {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
+    let entry = files.iter().find_map(|(name, _)| matches!(*name, "seq.md" | "seq.yaml").then_some(*name))
+        .expect("sequence entry");
     let marker = fixture.cwd().join("launched.log");
     let goose = fixture.bin_dir().join(format!("goose{}", std::env::consts::EXE_SUFFIX));
     fs::copy(biscuit_test_harness::bin_exe!("claudine-fake-goose"), &goose).unwrap();
@@ -56,7 +58,7 @@ fn run(files: &[(&str, &str)]) -> Outcome {
         .command()
         .env("NO_COLOR", "1")
         .env("PROVIDER_MARKER", &marker)
-        .args(["sequence", "seq.md"])
+        .args(["sequence", entry])
         .output()
         .unwrap();
     let facets = fs::read_to_string(fixture.cwd().join("events.log"))
@@ -127,8 +129,8 @@ mod boundaries {
     boundary_cases! {
         /// The task graph refuses a group whose `tasks` list is empty.
         graph: files = &[(
-            "seq.md",
-            &format!("---\nagent: goose\nsequence:\n  - name: fan\n    group:\n      tasks: []\n{FINALIZE}---\n"),
+            "seq.yaml",
+            &format!("agent: goose\nsequence:\n  - name: fan\n    group:\n      tasks: []\n{FINALIZE}"),
         )],
         facets = "composition.failed composition correctable author",
         cause = "is invalid: `tasks` must declare at least one task",
@@ -136,26 +138,26 @@ mod boundaries {
 
         /// A `prompt:` names a file that does not exist.
         prompt_load: files = &[(
-            "seq.md",
-            &format!("---\nagent: goose\nsequence:\n  - name: find\n    prompt: ./missing.md\n{FINALIZE}---\n"),
+            "seq.yaml",
+            &format!("kind: sequence\nagent: goose\nsequence:\n  - name: find\n    prompt: ./missing.md\n{FINALIZE}"),
         )],
         facets = "composition.failed composition correctable author",
         cause = "prompt file `./missing.md` could not be resolved: file not found",
-        rows = &["task find (sequence[0])", "the prompt file does not exist", "at seq.md:5:13", "hint: create missing.md before a real run"];
+        rows = &["task find (sequence[0])", "the prompt file does not exist", "at seq.yaml:5:13", "hint: create missing.md before a real run"];
 
         /// A `sequence:` task names a sequence document that does not exist.
         sequence_resolution: files = &[(
-            "seq.md",
-            &format!("---\nagent: goose\nsequence:\n  - name: nested\n    sequence: ./child.md\n{FINALIZE}---\n"),
+            "seq.yaml",
+            &format!("kind: sequence\nagent: goose\nsequence:\n  - name: nested\n    sequence: ./child.md\n{FINALIZE}"),
         )],
         facets = "composition.failed composition correctable author",
         cause = "sequence `./child.md` could not be resolved: file not found",
-        rows = &["task nested (sequence[0])", "the sequence file does not exist", "at seq.md:5:15"];
+        rows = &["task nested (sequence[0])", "the sequence file does not exist", "at seq.yaml:5:15"];
 
         /// A prompt document includes a file that does not exist.
         transclusion: files = &[
             ("ask.md", "Context:\n\n::file ./absent.md\n"),
-            ("seq.md", &format!("---\nagent: goose\nsequence:\n  - name: ask\n    prompt: ./ask.md\n{FINALIZE}---\n")),
+            ("seq.yaml", &format!("kind: sequence\nagent: goose\nsequence:\n  - name: ask\n    prompt: ./ask.md\n{FINALIZE}")),
         ],
         facets = "composition.failed composition correctable author",
         cause = "pre-flight discovery failed: Transclusion error:",
@@ -164,11 +166,11 @@ mod boundaries {
         /// A task's `with.agent` names no provider.
         provider: files = &[
             ("ask.md", "ask\n"),
-            ("seq.md", &format!("---\nsequence:\n  - name: ask\n    prompt: ./ask.md\n    with:\n      agent: nosuch\n{FINALIZE}---\n")),
+            ("seq.yaml", &format!("kind: sequence\nsequence:\n  - name: ask\n    prompt: ./ask.md\n    with:\n      agent: nosuch\n{FINALIZE}")),
         ],
         facets = "composition.failed composition correctable author",
         cause = "cannot select a provider from `tasks[0].with.agent`",
-        rows = &["task ask (sequence[0])", "`nosuch` (with.agent) is not a known provider", "3. with.agent `nosuch`: not a known provider"];
+        rows = &["task ask (sequence[0])", "`nosuch` (with.agent) is not a known provider", "2. with.agent `nosuch`: not a known provider"];
 
         /// The root's required input, missing in a non-interactive run.
         inputs: files = &[(
@@ -221,9 +223,9 @@ fn a_later_graph_refusal_wins_over_an_earlier_missing_input() {
     let outcome = run(&[
         ("needs.md", "---\n$schema:\n  topic: string(required)\n---\nWrite about {{ topic }}.\n"),
         (
-            "seq.md",
+            "seq.yaml",
             &format!(
-                "---\nagent: goose\nsequence:\n  - name: one\n    prompt: ./needs.md\n  - name: two\n    prompt: ./missing.md\n{FINALIZE}---\n"
+                "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./needs.md\n  - name: two\n    prompt: ./missing.md\n{FINALIZE}"
             ),
         ),
     ]);
@@ -244,9 +246,9 @@ fn a_retry_that_stops_at_preflight_reports_once() {
     let outcome = run(&[
         ("child.yaml", "kind: sequence\nsequence:\n  - { name: original, side_effect: { append_line: [events.log, child] } }\n"),
         (
-            "seq.md",
+            "seq.yaml",
             &format!(
-                "---\nagent: goose\nready: false\nfailure: [{{ retry: {{ max_attempts: 1, with: {{ ready: true }} }} }}]\nblocked: [{{ append_line: [events.log, blocked] }}]\nsequence:\n  - {{ name: nested, sequence: child.yaml }}\n  - name: rewrite\n    side_effect: {{ append_line: [child.yaml, '  - {{ name: broken'] }}\n  - name: gate\n    sequence: []\n    start: [{{ when: \"!ready\", then: [{{ error: not-ready }}] }}]\n{FINALIZE}---\n"
+                "kind: sequence\nagent: goose\nready: false\nfailure: [{{ retry: {{ max_attempts: 1, with: {{ ready: true }} }} }}]\nblocked: [{{ append_line: [events.log, blocked] }}]\nsequence:\n  - {{ name: nested, sequence: child.yaml }}\n  - name: rewrite\n    side_effect: {{ append_line: [child.yaml, '  - {{ name: broken'] }}\n  - name: gate\n    sequence: []\n    start: [{{ when: \"!ready\", then: [{{ error: not-ready }}] }}]\n{FINALIZE}"
             ),
         ),
     ]);
@@ -268,9 +270,9 @@ fn a_retry_that_stops_at_preflight_reports_once() {
 #[test]
 fn an_input_initialize_writes_is_not_reported_missing() {
     let outcome = run(&[(
-        "seq.md",
+        "seq.yaml",
         &format!(
-            "---\nagent: goose\n$schema:\n  topic: string(required)\ninitialize:\n  - set: {{ topic: tides }}\nsequence:\n  - name: find\n    prompt: ./missing.md\n{FINALIZE}---\nWrite about {{{{ topic }}}}.\n"
+            "kind: sequence\nagent: goose\n$schema:\n  topic: string(required)\ninitialize:\n  - set: {{ topic: tides }}\nsequence:\n  - name: find\n    prompt: ./missing.md\n{FINALIZE}"
         ),
     )]);
     assert_baseline(&outcome, 1, "composition.failed composition correctable author",
@@ -286,8 +288,8 @@ fn a_file_an_earlier_task_writes_is_not_a_preflight_problem() {
     let outcome = run(&[
         ("later.md", "::block when=\"file_exists('./made.txt')\"\nWrite the summary.\n::end-block\n"),
         (
-            "seq.md",
-            "---\nagent: goose\nsequence:\n  - name: make\n    side_effect: { append_line: [made.txt, ready] }\n  - name: later\n    prompt: ./later.md\n---\n",
+            "seq.yaml",
+            "kind: sequence\nagent: goose\nsequence:\n  - name: make\n    side_effect: { append_line: [made.txt, ready] }\n  - name: later\n    prompt: ./later.md\n",
         ),
     ]);
     assert_eq!(outcome.code, Some(0), "stderr:\n{}", outcome.stderr);
@@ -303,8 +305,8 @@ fn an_advisory_warning_is_printed_once_before_the_first_task() {
     let outcome = run(&[
         ("ask.md", "ask\n"),
         (
-            "seq.md",
-            "---\nagent: goose\nsequence:\n  - name: ask\n    agent: claude\n    prompt: ./ask.md\n  - name: again\n    prompt: ./ask.md\n---\n",
+            "seq.yaml",
+            "kind: sequence\nagent: goose\nsequence:\n  - name: ask\n    agent: claude\n    prompt: ./ask.md\n  - name: again\n    prompt: ./ask.md\n",
         ),
     ]);
     assert_eq!(outcome.code, Some(0), "stderr:\n{}", outcome.stderr);
@@ -324,17 +326,29 @@ fn an_advisory_warning_is_printed_once_before_the_first_task() {
 #[test]
 fn a_bad_row_in_a_root_reference_keeps_its_typed_failure() {
     let rows = "  - name: one\n    prompt: ./ask.md\n  - name: two\n    shell: echo hi\n    prompt: ./ask.md\n  - name: three\n    prompt: ./ask.md\n";
-    for (child, text) in [
-        ("child.yaml", format!("kind: sequence\nsequence:\n{rows}")),
-        ("rows.yaml", rows.lines().map(|line| format!("{}\n", &line[2..])).collect()),
+    for (child, text, heading) in [
+        ("child.yaml", format!("kind: sequence\nsequence:\n{rows}"), "task two (sequence[1])"),
+        ("rows.yaml", rows.lines().map(|line| format!("{}\n", &line[2..])).collect(), "task two ([1])"),
     ] {
         let outcome = run(&[
             ("ask.md", "ask\n"),
             (child, &text),
-            ("seq.md", &format!("---\nagent: goose\nsequence: ./{child}\n{FINALIZE}---\n")),
+            ("seq.yaml", &format!("agent: goose\nsequence: ./{child}\n{FINALIZE}")),
         ]);
         assert_baseline(&outcome, 1, "composition.failed composition correctable author",
             "step 2 declares more than one executable field (shell, prompt)",
-            &["task two (sequence[1])", "this task names more than one executable"]);
+            &[heading, "this task names more than one executable"]);
     }
+}
+
+#[test]
+fn an_all_invalid_list_keeps_its_primary_failure_and_each_authored_item() {
+    let source = format!("kind: sequence\nagent: goose\nmode: true\nsequence:\n  - null\n  - null\n{FINALIZE}");
+    let outcome = run(&[("seq.yaml", &source)]);
+    assert_baseline(&outcome, 1, "composition.failed composition correctable author",
+        "sequence item 1 is null",
+        &["/mode:", "at seq.yaml:3:7", "sequence item 1 is null", "at seq.yaml:5:5", "sequence item 2 is null", "at seq.yaml:6:5"]);
+    let stderr = flat(&outcome.stderr);
+    assert!(stderr.contains("Sequence preflight found 3 errors and 0 warnings; no task ran"), "{stderr}");
+    assert!(!stderr.contains("/sequence/"), "{stderr}");
 }

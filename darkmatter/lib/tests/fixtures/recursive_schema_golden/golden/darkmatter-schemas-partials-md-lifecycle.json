@@ -22,26 +22,7 @@
                   "description": "write the text to standard output"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "text"
-                  ]
+                  "$ref": "#/$defs/stdout-long"
                 }
               ]
             },
@@ -55,26 +36,7 @@
                   "description": "write the text to standard error"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "text"
-                  ]
+                  "$ref": "#/$defs/stderr-long"
                 }
               ]
             },
@@ -88,26 +50,7 @@
                   "description": "print the text as an informational status line"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "text"
-                  ]
+                  "$ref": "#/$defs/info-long"
                 }
               ]
             },
@@ -121,26 +64,7 @@
                   "description": "print the text as a warning status line"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "text"
-                  ]
+                  "$ref": "#/$defs/warn-long"
                 }
               ]
             },
@@ -154,26 +78,7 @@
                   "description": "print the text as a success status line"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "text"
-                  ]
+                  "$ref": "#/$defs/success-long"
                 }
               ]
             },
@@ -187,26 +92,7 @@
                   "description": "send the text to the configured messaging routes"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "text"
-                  ]
+                  "$ref": "#/$defs/message-long"
                 }
               ]
             }
@@ -237,20 +123,7 @@
                   "description": "stop the remaining actions of this stack"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  }
+                  "$ref": "#/$defs/stop-long"
                 }
               ]
             },
@@ -266,20 +139,7 @@
                   "description": "skip the provider run (the parser allows skip only in initialize)"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  }
+                  "$ref": "#/$defs/skip-long"
                 }
               ]
             },
@@ -298,30 +158,7 @@
                   "description": "fail the run with this reason"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "reason": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "string"
-                        }
-                      ]
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  }
+                  "$ref": "#/$defs/error-long"
                 }
               ]
             }
@@ -778,155 +615,7 @@
                 "$ref": "#/$defs/md-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  }
-                },
-                "patternProperties": {
-                  "^(?!(?:when)$)(?:then|else)$": {
-                    "anyOf": [
-                      {
-                        "type": "array",
-                        "items": {
-                          "anyOf": [
-                            {
-                              "$ref": "#/$defs/md-communicate"
-                            },
-                            {
-                              "$ref": "#/$defs/md-flow"
-                            },
-                            {
-                              "$ref": "#/$defs/shell"
-                            },
-                            {
-                              "$ref": "#/$defs/md-expression"
-                            },
-                            {
-                              "$ref": "#/$defs/md-bundle"
-                            },
-                            {
-                              "type": "object",
-                              "additionalProperties": false,
-                              "properties": {
-                                "when": {
-                                  "type": "string",
-                                  "format": "darkmatter-expression",
-                                  "description": "the condition choosing then or else"
-                                }
-                              },
-                              "patternProperties": {
-                                "^(?!(?:when)$)(?:then|else)$": {
-                                  "anyOf": [
-                                    {
-                                      "type": "array",
-                                      "items": {
-                                        "anyOf": [
-                                          {
-                                            "$ref": "#/$defs/md-communicate"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/md-flow"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/shell"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/md-expression"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/md-bundle"
-                                          },
-                                          {
-                                            "type": "object",
-                                            "additionalProperties": false,
-                                            "properties": {
-                                              "when": {
-                                                "type": "string",
-                                                "format": "darkmatter-expression",
-                                                "description": "the condition choosing then or else"
-                                              }
-                                            },
-                                            "patternProperties": {
-                                              "^(?!(?:when)$)(?:then|else)$": {
-                                                "$ref": "#/$defs/md-loose-body",
-                                                "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                                              }
-                                            },
-                                            "required": [
-                                              "when"
-                                            ],
-                                            "minProperties": 2
-                                          },
-                                          {
-                                            "type": "string",
-                                            "x-darkmatter-suggest": [
-                                              "stop",
-                                              "skip",
-                                              "error",
-                                              "and",
-                                              "or",
-                                              "branch_exists_on_remote",
-                                              "ipv4",
-                                              "ipv6",
-                                              "remote_vendor"
-                                            ],
-                                            "description": "a zero-argument verb written as a bare list item"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/md-unknown-action"
-                                          }
-                                        ]
-                                      }
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-bundle"
-                                    }
-                                  ],
-                                  "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                                }
-                              },
-                              "required": [
-                                "when"
-                              ],
-                              "minProperties": 2
-                            },
-                            {
-                              "type": "string",
-                              "x-darkmatter-suggest": [
-                                "stop",
-                                "skip",
-                                "error",
-                                "and",
-                                "or",
-                                "branch_exists_on_remote",
-                                "ipv4",
-                                "ipv6",
-                                "remote_vendor"
-                              ],
-                              "description": "a zero-argument verb written as a bare list item"
-                            },
-                            {
-                              "$ref": "#/$defs/md-unknown-action"
-                            }
-                          ]
-                        }
-                      },
-                      {
-                        "$ref": "#/$defs/md-bundle"
-                      }
-                    ],
-                    "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                  }
-                },
-                "required": [
-                  "when"
-                ],
-                "minProperties": 2
+                "$ref": "#/$defs/md-conditional-1"
               },
               {
                 "type": "string",
@@ -975,155 +664,7 @@
           "$ref": "#/$defs/md-bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression",
-              "description": "the condition choosing then or else"
-            }
-          },
-          "patternProperties": {
-            "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/md-communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/md-flow"
-                      },
-                      {
-                        "$ref": "#/$defs/shell"
-                      },
-                      {
-                        "$ref": "#/$defs/md-expression"
-                      },
-                      {
-                        "$ref": "#/$defs/md-bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression",
-                            "description": "the condition choosing then or else"
-                          }
-                        },
-                        "patternProperties": {
-                          "^(?!(?:when)$)(?:then|else)$": {
-                            "anyOf": [
-                              {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "$ref": "#/$defs/md-communicate"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-flow"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/shell"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-expression"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-bundle"
-                                    },
-                                    {
-                                      "type": "object",
-                                      "additionalProperties": false,
-                                      "properties": {
-                                        "when": {
-                                          "type": "string",
-                                          "format": "darkmatter-expression",
-                                          "description": "the condition choosing then or else"
-                                        }
-                                      },
-                                      "patternProperties": {
-                                        "^(?!(?:when)$)(?:then|else)$": {
-                                          "$ref": "#/$defs/md-loose-body",
-                                          "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                                        }
-                                      },
-                                      "required": [
-                                        "when"
-                                      ],
-                                      "minProperties": 2
-                                    },
-                                    {
-                                      "type": "string",
-                                      "x-darkmatter-suggest": [
-                                        "stop",
-                                        "skip",
-                                        "error",
-                                        "and",
-                                        "or",
-                                        "branch_exists_on_remote",
-                                        "ipv4",
-                                        "ipv6",
-                                        "remote_vendor"
-                                      ],
-                                      "description": "a zero-argument verb written as a bare list item"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-unknown-action"
-                                    }
-                                  ]
-                                }
-                              },
-                              {
-                                "$ref": "#/$defs/md-bundle"
-                              }
-                            ],
-                            "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                          }
-                        },
-                        "required": [
-                          "when"
-                        ],
-                        "minProperties": 2
-                      },
-                      {
-                        "type": "string",
-                        "x-darkmatter-suggest": [
-                          "stop",
-                          "skip",
-                          "error",
-                          "and",
-                          "or",
-                          "branch_exists_on_remote",
-                          "ipv4",
-                          "ipv6",
-                          "remote_vendor"
-                        ],
-                        "description": "a zero-argument verb written as a bare list item"
-                      },
-                      {
-                        "$ref": "#/$defs/md-unknown-action"
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/md-bundle"
-                }
-              ],
-              "description": "the actions to run when the condition holds (then) or when it does not (else)"
-            }
-          },
-          "required": [
-            "when"
-          ],
-          "minProperties": 2
+          "$ref": "#/$defs/md-conditional-1"
         },
         {
           "type": "string",
@@ -1162,137 +703,7 @@
           },
           "patternProperties": {
             "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/md-communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/md-flow"
-                      },
-                      {
-                        "$ref": "#/$defs/shell"
-                      },
-                      {
-                        "$ref": "#/$defs/md-expression"
-                      },
-                      {
-                        "$ref": "#/$defs/md-bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression",
-                            "description": "the condition choosing then or else"
-                          }
-                        },
-                        "patternProperties": {
-                          "^(?!(?:when)$)(?:then|else)$": {
-                            "anyOf": [
-                              {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "$ref": "#/$defs/md-communicate"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-flow"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/shell"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-expression"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-bundle"
-                                    },
-                                    {
-                                      "type": "object",
-                                      "additionalProperties": false,
-                                      "properties": {
-                                        "when": {
-                                          "type": "string",
-                                          "format": "darkmatter-expression",
-                                          "description": "the condition choosing then or else"
-                                        }
-                                      },
-                                      "patternProperties": {
-                                        "^(?!(?:when)$)(?:then|else)$": {
-                                          "$ref": "#/$defs/md-loose-body",
-                                          "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                                        }
-                                      },
-                                      "required": [
-                                        "when"
-                                      ],
-                                      "minProperties": 2
-                                    },
-                                    {
-                                      "type": "string",
-                                      "x-darkmatter-suggest": [
-                                        "stop",
-                                        "skip",
-                                        "error",
-                                        "and",
-                                        "or",
-                                        "branch_exists_on_remote",
-                                        "ipv4",
-                                        "ipv6",
-                                        "remote_vendor"
-                                      ],
-                                      "description": "a zero-argument verb written as a bare list item"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-unknown-action"
-                                    }
-                                  ]
-                                }
-                              },
-                              {
-                                "$ref": "#/$defs/md-bundle"
-                              }
-                            ],
-                            "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                          }
-                        },
-                        "required": [
-                          "when"
-                        ],
-                        "minProperties": 2
-                      },
-                      {
-                        "type": "string",
-                        "x-darkmatter-suggest": [
-                          "stop",
-                          "skip",
-                          "error",
-                          "and",
-                          "or",
-                          "branch_exists_on_remote",
-                          "ipv4",
-                          "ipv6",
-                          "remote_vendor"
-                        ],
-                        "description": "a zero-argument verb written as a bare list item"
-                      },
-                      {
-                        "$ref": "#/$defs/md-unknown-action"
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/md-bundle"
-                }
-              ],
+              "$ref": "#/$defs/md-stack-2",
               "description": "the actions to run when the condition holds (then) or when it does not (else)"
             }
           },
@@ -1328,90 +739,7 @@
                 "$ref": "#/$defs/md-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  }
-                },
-                "patternProperties": {
-                  "^(?!(?:when)$)(?:then|else)$": {
-                    "anyOf": [
-                      {
-                        "type": "array",
-                        "items": {
-                          "anyOf": [
-                            {
-                              "$ref": "#/$defs/md-communicate"
-                            },
-                            {
-                              "$ref": "#/$defs/md-flow"
-                            },
-                            {
-                              "$ref": "#/$defs/shell"
-                            },
-                            {
-                              "$ref": "#/$defs/md-expression"
-                            },
-                            {
-                              "$ref": "#/$defs/md-bundle"
-                            },
-                            {
-                              "type": "object",
-                              "additionalProperties": false,
-                              "properties": {
-                                "when": {
-                                  "type": "string",
-                                  "format": "darkmatter-expression",
-                                  "description": "the condition choosing then or else"
-                                }
-                              },
-                              "patternProperties": {
-                                "^(?!(?:when)$)(?:then|else)$": {
-                                  "$ref": "#/$defs/md-loose-body",
-                                  "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                                }
-                              },
-                              "required": [
-                                "when"
-                              ],
-                              "minProperties": 2
-                            },
-                            {
-                              "type": "string",
-                              "x-darkmatter-suggest": [
-                                "stop",
-                                "skip",
-                                "error",
-                                "and",
-                                "or",
-                                "branch_exists_on_remote",
-                                "ipv4",
-                                "ipv6",
-                                "remote_vendor"
-                              ],
-                              "description": "a zero-argument verb written as a bare list item"
-                            },
-                            {
-                              "$ref": "#/$defs/md-unknown-action"
-                            }
-                          ]
-                        }
-                      },
-                      {
-                        "$ref": "#/$defs/md-bundle"
-                      }
-                    ],
-                    "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                  }
-                },
-                "required": [
-                  "when"
-                ],
-                "minProperties": 2
+                "$ref": "#/$defs/md-conditional-2"
               },
               {
                 "type": "string",
@@ -1460,90 +788,7 @@
           "$ref": "#/$defs/md-bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression",
-              "description": "the condition choosing then or else"
-            }
-          },
-          "patternProperties": {
-            "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/md-communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/md-flow"
-                      },
-                      {
-                        "$ref": "#/$defs/shell"
-                      },
-                      {
-                        "$ref": "#/$defs/md-expression"
-                      },
-                      {
-                        "$ref": "#/$defs/md-bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression",
-                            "description": "the condition choosing then or else"
-                          }
-                        },
-                        "patternProperties": {
-                          "^(?!(?:when)$)(?:then|else)$": {
-                            "$ref": "#/$defs/md-loose-body",
-                            "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                          }
-                        },
-                        "required": [
-                          "when"
-                        ],
-                        "minProperties": 2
-                      },
-                      {
-                        "type": "string",
-                        "x-darkmatter-suggest": [
-                          "stop",
-                          "skip",
-                          "error",
-                          "and",
-                          "or",
-                          "branch_exists_on_remote",
-                          "ipv4",
-                          "ipv6",
-                          "remote_vendor"
-                        ],
-                        "description": "a zero-argument verb written as a bare list item"
-                      },
-                      {
-                        "$ref": "#/$defs/md-unknown-action"
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/md-bundle"
-                }
-              ],
-              "description": "the actions to run when the condition holds (then) or when it does not (else)"
-            }
-          },
-          "required": [
-            "when"
-          ],
-          "minProperties": 2
+          "$ref": "#/$defs/md-conditional-2"
         },
         {
           "type": "string",
@@ -1582,72 +827,7 @@
           },
           "patternProperties": {
             "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/md-communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/md-flow"
-                      },
-                      {
-                        "$ref": "#/$defs/shell"
-                      },
-                      {
-                        "$ref": "#/$defs/md-expression"
-                      },
-                      {
-                        "$ref": "#/$defs/md-bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression",
-                            "description": "the condition choosing then or else"
-                          }
-                        },
-                        "patternProperties": {
-                          "^(?!(?:when)$)(?:then|else)$": {
-                            "$ref": "#/$defs/md-loose-body",
-                            "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                          }
-                        },
-                        "required": [
-                          "when"
-                        ],
-                        "minProperties": 2
-                      },
-                      {
-                        "type": "string",
-                        "x-darkmatter-suggest": [
-                          "stop",
-                          "skip",
-                          "error",
-                          "and",
-                          "or",
-                          "branch_exists_on_remote",
-                          "ipv4",
-                          "ipv6",
-                          "remote_vendor"
-                        ],
-                        "description": "a zero-argument verb written as a bare list item"
-                      },
-                      {
-                        "$ref": "#/$defs/md-unknown-action"
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/md-bundle"
-                }
-              ],
+              "$ref": "#/$defs/md-stack-3",
               "description": "the actions to run when the condition holds (then) or when it does not (else)"
             }
           },
@@ -1683,25 +863,7 @@
                 "$ref": "#/$defs/md-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  }
-                },
-                "patternProperties": {
-                  "^(?!(?:when)$)(?:then|else)$": {
-                    "$ref": "#/$defs/md-loose-body",
-                    "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                  }
-                },
-                "required": [
-                  "when"
-                ],
-                "minProperties": 2
+                "$ref": "#/$defs/md-conditional-3"
               },
               {
                 "type": "string",
@@ -1750,25 +912,7 @@
           "$ref": "#/$defs/md-bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression",
-              "description": "the condition choosing then or else"
-            }
-          },
-          "patternProperties": {
-            "^(?!(?:when)$)(?:then|else)$": {
-              "$ref": "#/$defs/md-loose-body",
-              "description": "the actions to run when the condition holds (then) or when it does not (else)"
-            }
-          },
-          "required": [
-            "when"
-          ],
-          "minProperties": 2
+          "$ref": "#/$defs/md-conditional-3"
         },
         {
           "type": "string",
@@ -1840,149 +984,7 @@
                 "$ref": "#/$defs/md-initialize-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  }
-                },
-                "patternProperties": {
-                  "^(?!(?:when)$)(?:then|else)$": {
-                    "anyOf": [
-                      {
-                        "type": "array",
-                        "items": {
-                          "anyOf": [
-                            {
-                              "$ref": "#/$defs/md-communicate"
-                            },
-                            {
-                              "$ref": "#/$defs/md-flow"
-                            },
-                            {
-                              "$ref": "#/$defs/md-expression"
-                            },
-                            {
-                              "$ref": "#/$defs/md-initialize-bundle"
-                            },
-                            {
-                              "type": "object",
-                              "additionalProperties": false,
-                              "properties": {
-                                "when": {
-                                  "type": "string",
-                                  "format": "darkmatter-expression",
-                                  "description": "the condition choosing then or else"
-                                }
-                              },
-                              "patternProperties": {
-                                "^(?!(?:when)$)(?:then|else)$": {
-                                  "anyOf": [
-                                    {
-                                      "type": "array",
-                                      "items": {
-                                        "anyOf": [
-                                          {
-                                            "$ref": "#/$defs/md-communicate"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/md-flow"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/md-expression"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/md-initialize-bundle"
-                                          },
-                                          {
-                                            "type": "object",
-                                            "additionalProperties": false,
-                                            "properties": {
-                                              "when": {
-                                                "type": "string",
-                                                "format": "darkmatter-expression",
-                                                "description": "the condition choosing then or else"
-                                              }
-                                            },
-                                            "patternProperties": {
-                                              "^(?!(?:when)$)(?:then|else)$": {
-                                                "$ref": "#/$defs/md-loose-body",
-                                                "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                                              }
-                                            },
-                                            "required": [
-                                              "when"
-                                            ],
-                                            "minProperties": 2
-                                          },
-                                          {
-                                            "type": "string",
-                                            "x-darkmatter-suggest": [
-                                              "stop",
-                                              "skip",
-                                              "error",
-                                              "and",
-                                              "or",
-                                              "branch_exists_on_remote",
-                                              "ipv4",
-                                              "ipv6",
-                                              "remote_vendor"
-                                            ],
-                                            "description": "a zero-argument verb written as a bare list item"
-                                          },
-                                          {
-                                            "$ref": "#/$defs/md-unknown-action"
-                                          }
-                                        ]
-                                      }
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-initialize-bundle"
-                                    }
-                                  ],
-                                  "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                                }
-                              },
-                              "required": [
-                                "when"
-                              ],
-                              "minProperties": 2
-                            },
-                            {
-                              "type": "string",
-                              "x-darkmatter-suggest": [
-                                "stop",
-                                "skip",
-                                "error",
-                                "and",
-                                "or",
-                                "branch_exists_on_remote",
-                                "ipv4",
-                                "ipv6",
-                                "remote_vendor"
-                              ],
-                              "description": "a zero-argument verb written as a bare list item"
-                            },
-                            {
-                              "$ref": "#/$defs/md-unknown-action"
-                            }
-                          ]
-                        }
-                      },
-                      {
-                        "$ref": "#/$defs/md-initialize-bundle"
-                      }
-                    ],
-                    "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                  }
-                },
-                "required": [
-                  "when"
-                ],
-                "minProperties": 2
+                "$ref": "#/$defs/md-initialize-conditional-1"
               },
               {
                 "type": "string",
@@ -2028,149 +1030,7 @@
           "$ref": "#/$defs/md-initialize-bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression",
-              "description": "the condition choosing then or else"
-            }
-          },
-          "patternProperties": {
-            "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/md-communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/md-flow"
-                      },
-                      {
-                        "$ref": "#/$defs/md-expression"
-                      },
-                      {
-                        "$ref": "#/$defs/md-initialize-bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression",
-                            "description": "the condition choosing then or else"
-                          }
-                        },
-                        "patternProperties": {
-                          "^(?!(?:when)$)(?:then|else)$": {
-                            "anyOf": [
-                              {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "$ref": "#/$defs/md-communicate"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-flow"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-expression"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-initialize-bundle"
-                                    },
-                                    {
-                                      "type": "object",
-                                      "additionalProperties": false,
-                                      "properties": {
-                                        "when": {
-                                          "type": "string",
-                                          "format": "darkmatter-expression",
-                                          "description": "the condition choosing then or else"
-                                        }
-                                      },
-                                      "patternProperties": {
-                                        "^(?!(?:when)$)(?:then|else)$": {
-                                          "$ref": "#/$defs/md-loose-body",
-                                          "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                                        }
-                                      },
-                                      "required": [
-                                        "when"
-                                      ],
-                                      "minProperties": 2
-                                    },
-                                    {
-                                      "type": "string",
-                                      "x-darkmatter-suggest": [
-                                        "stop",
-                                        "skip",
-                                        "error",
-                                        "and",
-                                        "or",
-                                        "branch_exists_on_remote",
-                                        "ipv4",
-                                        "ipv6",
-                                        "remote_vendor"
-                                      ],
-                                      "description": "a zero-argument verb written as a bare list item"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-unknown-action"
-                                    }
-                                  ]
-                                }
-                              },
-                              {
-                                "$ref": "#/$defs/md-initialize-bundle"
-                              }
-                            ],
-                            "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                          }
-                        },
-                        "required": [
-                          "when"
-                        ],
-                        "minProperties": 2
-                      },
-                      {
-                        "type": "string",
-                        "x-darkmatter-suggest": [
-                          "stop",
-                          "skip",
-                          "error",
-                          "and",
-                          "or",
-                          "branch_exists_on_remote",
-                          "ipv4",
-                          "ipv6",
-                          "remote_vendor"
-                        ],
-                        "description": "a zero-argument verb written as a bare list item"
-                      },
-                      {
-                        "$ref": "#/$defs/md-unknown-action"
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/md-initialize-bundle"
-                }
-              ],
-              "description": "the actions to run when the condition holds (then) or when it does not (else)"
-            }
-          },
-          "required": [
-            "when"
-          ],
-          "minProperties": 2
+          "$ref": "#/$defs/md-initialize-conditional-1"
         },
         {
           "type": "string",
@@ -2209,131 +1069,7 @@
           },
           "patternProperties": {
             "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/md-communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/md-flow"
-                      },
-                      {
-                        "$ref": "#/$defs/md-expression"
-                      },
-                      {
-                        "$ref": "#/$defs/md-initialize-bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression",
-                            "description": "the condition choosing then or else"
-                          }
-                        },
-                        "patternProperties": {
-                          "^(?!(?:when)$)(?:then|else)$": {
-                            "anyOf": [
-                              {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "$ref": "#/$defs/md-communicate"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-flow"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-expression"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-initialize-bundle"
-                                    },
-                                    {
-                                      "type": "object",
-                                      "additionalProperties": false,
-                                      "properties": {
-                                        "when": {
-                                          "type": "string",
-                                          "format": "darkmatter-expression",
-                                          "description": "the condition choosing then or else"
-                                        }
-                                      },
-                                      "patternProperties": {
-                                        "^(?!(?:when)$)(?:then|else)$": {
-                                          "$ref": "#/$defs/md-loose-body",
-                                          "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                                        }
-                                      },
-                                      "required": [
-                                        "when"
-                                      ],
-                                      "minProperties": 2
-                                    },
-                                    {
-                                      "type": "string",
-                                      "x-darkmatter-suggest": [
-                                        "stop",
-                                        "skip",
-                                        "error",
-                                        "and",
-                                        "or",
-                                        "branch_exists_on_remote",
-                                        "ipv4",
-                                        "ipv6",
-                                        "remote_vendor"
-                                      ],
-                                      "description": "a zero-argument verb written as a bare list item"
-                                    },
-                                    {
-                                      "$ref": "#/$defs/md-unknown-action"
-                                    }
-                                  ]
-                                }
-                              },
-                              {
-                                "$ref": "#/$defs/md-initialize-bundle"
-                              }
-                            ],
-                            "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                          }
-                        },
-                        "required": [
-                          "when"
-                        ],
-                        "minProperties": 2
-                      },
-                      {
-                        "type": "string",
-                        "x-darkmatter-suggest": [
-                          "stop",
-                          "skip",
-                          "error",
-                          "and",
-                          "or",
-                          "branch_exists_on_remote",
-                          "ipv4",
-                          "ipv6",
-                          "remote_vendor"
-                        ],
-                        "description": "a zero-argument verb written as a bare list item"
-                      },
-                      {
-                        "$ref": "#/$defs/md-unknown-action"
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/md-initialize-bundle"
-                }
-              ],
+              "$ref": "#/$defs/md-initialize-stack-2",
               "description": "the actions to run when the condition holds (then) or when it does not (else)"
             }
           },
@@ -2366,87 +1102,7 @@
                 "$ref": "#/$defs/md-initialize-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  }
-                },
-                "patternProperties": {
-                  "^(?!(?:when)$)(?:then|else)$": {
-                    "anyOf": [
-                      {
-                        "type": "array",
-                        "items": {
-                          "anyOf": [
-                            {
-                              "$ref": "#/$defs/md-communicate"
-                            },
-                            {
-                              "$ref": "#/$defs/md-flow"
-                            },
-                            {
-                              "$ref": "#/$defs/md-expression"
-                            },
-                            {
-                              "$ref": "#/$defs/md-initialize-bundle"
-                            },
-                            {
-                              "type": "object",
-                              "additionalProperties": false,
-                              "properties": {
-                                "when": {
-                                  "type": "string",
-                                  "format": "darkmatter-expression",
-                                  "description": "the condition choosing then or else"
-                                }
-                              },
-                              "patternProperties": {
-                                "^(?!(?:when)$)(?:then|else)$": {
-                                  "$ref": "#/$defs/md-loose-body",
-                                  "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                                }
-                              },
-                              "required": [
-                                "when"
-                              ],
-                              "minProperties": 2
-                            },
-                            {
-                              "type": "string",
-                              "x-darkmatter-suggest": [
-                                "stop",
-                                "skip",
-                                "error",
-                                "and",
-                                "or",
-                                "branch_exists_on_remote",
-                                "ipv4",
-                                "ipv6",
-                                "remote_vendor"
-                              ],
-                              "description": "a zero-argument verb written as a bare list item"
-                            },
-                            {
-                              "$ref": "#/$defs/md-unknown-action"
-                            }
-                          ]
-                        }
-                      },
-                      {
-                        "$ref": "#/$defs/md-initialize-bundle"
-                      }
-                    ],
-                    "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                  }
-                },
-                "required": [
-                  "when"
-                ],
-                "minProperties": 2
+                "$ref": "#/$defs/md-initialize-conditional-2"
               },
               {
                 "type": "string",
@@ -2492,87 +1148,7 @@
           "$ref": "#/$defs/md-initialize-bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression",
-              "description": "the condition choosing then or else"
-            }
-          },
-          "patternProperties": {
-            "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/md-communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/md-flow"
-                      },
-                      {
-                        "$ref": "#/$defs/md-expression"
-                      },
-                      {
-                        "$ref": "#/$defs/md-initialize-bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression",
-                            "description": "the condition choosing then or else"
-                          }
-                        },
-                        "patternProperties": {
-                          "^(?!(?:when)$)(?:then|else)$": {
-                            "$ref": "#/$defs/md-loose-body",
-                            "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                          }
-                        },
-                        "required": [
-                          "when"
-                        ],
-                        "minProperties": 2
-                      },
-                      {
-                        "type": "string",
-                        "x-darkmatter-suggest": [
-                          "stop",
-                          "skip",
-                          "error",
-                          "and",
-                          "or",
-                          "branch_exists_on_remote",
-                          "ipv4",
-                          "ipv6",
-                          "remote_vendor"
-                        ],
-                        "description": "a zero-argument verb written as a bare list item"
-                      },
-                      {
-                        "$ref": "#/$defs/md-unknown-action"
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/md-initialize-bundle"
-                }
-              ],
-              "description": "the actions to run when the condition holds (then) or when it does not (else)"
-            }
-          },
-          "required": [
-            "when"
-          ],
-          "minProperties": 2
+          "$ref": "#/$defs/md-initialize-conditional-2"
         },
         {
           "type": "string",
@@ -2611,69 +1187,7 @@
           },
           "patternProperties": {
             "^(?!(?:when)$)(?:then|else)$": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/md-communicate"
-                      },
-                      {
-                        "$ref": "#/$defs/md-flow"
-                      },
-                      {
-                        "$ref": "#/$defs/md-expression"
-                      },
-                      {
-                        "$ref": "#/$defs/md-initialize-bundle"
-                      },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "when": {
-                            "type": "string",
-                            "format": "darkmatter-expression",
-                            "description": "the condition choosing then or else"
-                          }
-                        },
-                        "patternProperties": {
-                          "^(?!(?:when)$)(?:then|else)$": {
-                            "$ref": "#/$defs/md-loose-body",
-                            "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                          }
-                        },
-                        "required": [
-                          "when"
-                        ],
-                        "minProperties": 2
-                      },
-                      {
-                        "type": "string",
-                        "x-darkmatter-suggest": [
-                          "stop",
-                          "skip",
-                          "error",
-                          "and",
-                          "or",
-                          "branch_exists_on_remote",
-                          "ipv4",
-                          "ipv6",
-                          "remote_vendor"
-                        ],
-                        "description": "a zero-argument verb written as a bare list item"
-                      },
-                      {
-                        "$ref": "#/$defs/md-unknown-action"
-                      }
-                    ]
-                  }
-                },
-                {
-                  "$ref": "#/$defs/md-initialize-bundle"
-                }
-              ],
+              "$ref": "#/$defs/md-initialize-stack-3",
               "description": "the actions to run when the condition holds (then) or when it does not (else)"
             }
           },
@@ -2706,25 +1220,7 @@
                 "$ref": "#/$defs/md-initialize-bundle"
               },
               {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "when": {
-                    "type": "string",
-                    "format": "darkmatter-expression",
-                    "description": "the condition choosing then or else"
-                  }
-                },
-                "patternProperties": {
-                  "^(?!(?:when)$)(?:then|else)$": {
-                    "$ref": "#/$defs/md-loose-body",
-                    "description": "the actions to run when the condition holds (then) or when it does not (else)"
-                  }
-                },
-                "required": [
-                  "when"
-                ],
-                "minProperties": 2
+                "$ref": "#/$defs/md-initialize-conditional-3"
               },
               {
                 "type": "string",
@@ -2770,25 +1266,7 @@
           "$ref": "#/$defs/md-initialize-bundle"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "when": {
-              "type": "string",
-              "format": "darkmatter-expression",
-              "description": "the condition choosing then or else"
-            }
-          },
-          "patternProperties": {
-            "^(?!(?:when)$)(?:then|else)$": {
-              "$ref": "#/$defs/md-loose-body",
-              "description": "the actions to run when the condition holds (then) or when it does not (else)"
-            }
-          },
-          "required": [
-            "when"
-          ],
-          "minProperties": 2
+          "$ref": "#/$defs/md-initialize-conditional-3"
         },
         {
           "type": "string",
@@ -2840,6 +1318,196 @@
     }
   },
   "$defs": {
+    "stdout-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "stderr-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "info-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "warn-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "success-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "message-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "stop-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      }
+    },
+    "skip-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      }
+    },
+    "error-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      }
+    },
     "md-communicate": {
       "type": "object",
       "additionalProperties": false,
@@ -2854,26 +1522,7 @@
               "description": "write the text to standard output"
             },
             {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "text": {
-                  "type": "string"
-                },
-                "no_error": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "boolean"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "text"
-              ]
+              "$ref": "#/$defs/stdout-long"
             }
           ]
         },
@@ -2887,26 +1536,7 @@
               "description": "write the text to standard error"
             },
             {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "text": {
-                  "type": "string"
-                },
-                "no_error": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "boolean"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "text"
-              ]
+              "$ref": "#/$defs/stderr-long"
             }
           ]
         },
@@ -2920,26 +1550,7 @@
               "description": "print the text as an informational status line"
             },
             {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "text": {
-                  "type": "string"
-                },
-                "no_error": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "boolean"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "text"
-              ]
+              "$ref": "#/$defs/info-long"
             }
           ]
         },
@@ -2953,26 +1564,7 @@
               "description": "print the text as a warning status line"
             },
             {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "text": {
-                  "type": "string"
-                },
-                "no_error": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "boolean"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "text"
-              ]
+              "$ref": "#/$defs/warn-long"
             }
           ]
         },
@@ -2986,26 +1578,7 @@
               "description": "print the text as a success status line"
             },
             {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "text": {
-                  "type": "string"
-                },
-                "no_error": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "boolean"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "text"
-              ]
+              "$ref": "#/$defs/success-long"
             }
           ]
         },
@@ -3019,26 +1592,7 @@
               "description": "send the text to the configured messaging routes"
             },
             {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "text": {
-                  "type": "string"
-                },
-                "no_error": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "boolean"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "text"
-              ]
+              "$ref": "#/$defs/message-long"
             }
           ]
         }
@@ -3062,20 +1616,7 @@
               "description": "stop the remaining actions of this stack"
             },
             {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "no_error": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "boolean"
-                    }
-                  ]
-                }
-              }
+              "$ref": "#/$defs/stop-long"
             }
           ]
         },
@@ -3091,20 +1632,7 @@
               "description": "skip the provider run (the parser allows skip only in initialize)"
             },
             {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "no_error": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "boolean"
-                    }
-                  ]
-                }
-              }
+              "$ref": "#/$defs/skip-long"
             }
           ]
         },
@@ -3123,36 +1651,46 @@
               "description": "fail the run with this reason"
             },
             {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "reason": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "string"
-                    }
-                  ]
-                },
-                "no_error": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "boolean"
-                    }
-                  ]
-                }
-              }
+              "$ref": "#/$defs/error-long"
             }
           ]
         }
       },
       "minProperties": 1,
       "maxProperties": 1
+    },
+    "shell-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string",
+          "format": "darkmatter-shell"
+        },
+        "on_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ]
     },
     "shell": {
       "type": "object",
@@ -3169,37 +1707,7 @@
               "description": "run a shell command (never in initialize)"
             },
             {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "command": {
-                  "type": "string",
-                  "format": "darkmatter-shell"
-                },
-                "on_error": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "string"
-                    }
-                  ]
-                },
-                "no_error": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "boolean"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "command"
-              ]
+              "$ref": "#/$defs/shell-long"
             }
           ]
         }
@@ -3411,6 +1919,27 @@
         }
       ]
     },
+    "md-conditional-3": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression",
+          "description": "the condition choosing then or else"
+        }
+      },
+      "patternProperties": {
+        "^(?!(?:when)$)(?:then|else)$": {
+          "$ref": "#/$defs/md-loose-body",
+          "description": "the actions to run when the condition holds (then) or when it does not (else)"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "minProperties": 2
+    },
     "md-unknown-action": {
       "type": "object",
       "additionalProperties": false,
@@ -3422,6 +1951,148 @@
       },
       "minProperties": 1,
       "maxProperties": 1
+    },
+    "md-stack-3": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/md-communicate"
+              },
+              {
+                "$ref": "#/$defs/md-flow"
+              },
+              {
+                "$ref": "#/$defs/shell"
+              },
+              {
+                "$ref": "#/$defs/md-expression"
+              },
+              {
+                "$ref": "#/$defs/md-bundle"
+              },
+              {
+                "$ref": "#/$defs/md-conditional-3"
+              },
+              {
+                "type": "string",
+                "x-darkmatter-suggest": [
+                  "stop",
+                  "skip",
+                  "error",
+                  "and",
+                  "or",
+                  "branch_exists_on_remote",
+                  "ipv4",
+                  "ipv6",
+                  "remote_vendor"
+                ],
+                "description": "a zero-argument verb written as a bare list item"
+              },
+              {
+                "$ref": "#/$defs/md-unknown-action"
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/md-bundle"
+        }
+      ]
+    },
+    "md-conditional-2": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression",
+          "description": "the condition choosing then or else"
+        }
+      },
+      "patternProperties": {
+        "^(?!(?:when)$)(?:then|else)$": {
+          "$ref": "#/$defs/md-stack-3",
+          "description": "the actions to run when the condition holds (then) or when it does not (else)"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "minProperties": 2
+    },
+    "md-stack-2": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/md-communicate"
+              },
+              {
+                "$ref": "#/$defs/md-flow"
+              },
+              {
+                "$ref": "#/$defs/shell"
+              },
+              {
+                "$ref": "#/$defs/md-expression"
+              },
+              {
+                "$ref": "#/$defs/md-bundle"
+              },
+              {
+                "$ref": "#/$defs/md-conditional-2"
+              },
+              {
+                "type": "string",
+                "x-darkmatter-suggest": [
+                  "stop",
+                  "skip",
+                  "error",
+                  "and",
+                  "or",
+                  "branch_exists_on_remote",
+                  "ipv4",
+                  "ipv6",
+                  "remote_vendor"
+                ],
+                "description": "a zero-argument verb written as a bare list item"
+              },
+              {
+                "$ref": "#/$defs/md-unknown-action"
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/md-bundle"
+        }
+      ]
+    },
+    "md-conditional-1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression",
+          "description": "the condition choosing then or else"
+        }
+      },
+      "patternProperties": {
+        "^(?!(?:when)$)(?:then|else)$": {
+          "$ref": "#/$defs/md-stack-2",
+          "description": "the actions to run when the condition holds (then) or when it does not (else)"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "minProperties": 2
     },
     "md-initialize-bundle": {
       "type": "object",
@@ -3575,6 +2246,163 @@
           "description": "a side effect, an expression function, or an action md does not provide"
         }
       }
+    },
+    "md-initialize-conditional-3": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression",
+          "description": "the condition choosing then or else"
+        }
+      },
+      "patternProperties": {
+        "^(?!(?:when)$)(?:then|else)$": {
+          "$ref": "#/$defs/md-loose-body",
+          "description": "the actions to run when the condition holds (then) or when it does not (else)"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "minProperties": 2
+    },
+    "md-initialize-stack-3": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/md-communicate"
+              },
+              {
+                "$ref": "#/$defs/md-flow"
+              },
+              {
+                "$ref": "#/$defs/md-expression"
+              },
+              {
+                "$ref": "#/$defs/md-initialize-bundle"
+              },
+              {
+                "$ref": "#/$defs/md-initialize-conditional-3"
+              },
+              {
+                "type": "string",
+                "x-darkmatter-suggest": [
+                  "stop",
+                  "skip",
+                  "error",
+                  "and",
+                  "or",
+                  "branch_exists_on_remote",
+                  "ipv4",
+                  "ipv6",
+                  "remote_vendor"
+                ],
+                "description": "a zero-argument verb written as a bare list item"
+              },
+              {
+                "$ref": "#/$defs/md-unknown-action"
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/md-initialize-bundle"
+        }
+      ]
+    },
+    "md-initialize-conditional-2": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression",
+          "description": "the condition choosing then or else"
+        }
+      },
+      "patternProperties": {
+        "^(?!(?:when)$)(?:then|else)$": {
+          "$ref": "#/$defs/md-initialize-stack-3",
+          "description": "the actions to run when the condition holds (then) or when it does not (else)"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "minProperties": 2
+    },
+    "md-initialize-stack-2": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/md-communicate"
+              },
+              {
+                "$ref": "#/$defs/md-flow"
+              },
+              {
+                "$ref": "#/$defs/md-expression"
+              },
+              {
+                "$ref": "#/$defs/md-initialize-bundle"
+              },
+              {
+                "$ref": "#/$defs/md-initialize-conditional-2"
+              },
+              {
+                "type": "string",
+                "x-darkmatter-suggest": [
+                  "stop",
+                  "skip",
+                  "error",
+                  "and",
+                  "or",
+                  "branch_exists_on_remote",
+                  "ipv4",
+                  "ipv6",
+                  "remote_vendor"
+                ],
+                "description": "a zero-argument verb written as a bare list item"
+              },
+              {
+                "$ref": "#/$defs/md-unknown-action"
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "#/$defs/md-initialize-bundle"
+        }
+      ]
+    },
+    "md-initialize-conditional-1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "string",
+          "format": "darkmatter-expression",
+          "description": "the condition choosing then or else"
+        }
+      },
+      "patternProperties": {
+        "^(?!(?:when)$)(?:then|else)$": {
+          "$ref": "#/$defs/md-initialize-stack-2",
+          "description": "the actions to run when the condition holds (then) or when it does not (else)"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "minProperties": 2
     }
   }
 }

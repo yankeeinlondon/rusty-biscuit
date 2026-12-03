@@ -693,6 +693,26 @@ fn callback_expression_protocol_scopes_hover_completion_and_tokens() {
     session.shutdown();
 }
 
+/// A callback in a folded frontmatter block is read through the block's
+/// cursor map: hover and completion see the parameter, and its tokens land
+/// on the authored line the fold joined.
+#[test]
+fn callback_in_a_folded_block_keeps_hover_completion_and_tokens() {
+    let workspace = LspWorkspace::new();
+    let text = "---\ntitle: >-\n  {{ map([1],\n  p -> p + 1) }}\n---\n\nBody\n";
+    let mut session = Session::open(&workspace, text);
+    let read = text.find("p + 1").unwrap();
+    assert!(session.hover(read).contains("Local `p`: `literal(1.0)`"), "{}", session.hover(read));
+    let items = session.completion(read + 1);
+    assert_eq!(items.iter().filter(|item| item["label"] == "p").count(), 1, "{items:?}");
+    let tokens = session.tokens();
+    for (needle, length, kind) in [("p ->", 1, 2), ("-> p", 2, 6)] {
+        let (line, character) = position(text, text.find(needle).unwrap());
+        assert!(tokens.iter().any(|token| token.0 == line && token.1 == character && token.2 == length && token.3 == kind), "missing {needle}: {tokens:?}");
+    }
+    session.shutdown();
+}
+
 macro_rules! callback_projected_diagnostic {
     ($name:ident, $text:expr) => {
         #[test]
@@ -727,4 +747,398 @@ fn a_quoted_opener_does_not_move_the_completion_scope_into_a_string() {
     let first = items.first().unwrap_or_else(|| panic!("no completions: {:?}", labels(&items)));
     assert!(first["detail"].as_str().is_some_and(|detail| detail.starts_with("local: ")), "{:?}", labels(&items));
     session.shutdown();
+}
+
+// ── stored named types ────────────────────────────────────────────────────
+
+/// `Choice` is an enum/object union; `Contact` aliases the object `Profile`.
+/// Each is stored once in the definition table and read by reference.
+const STORED_TYPES: &str = concat!(
+    "kind: schema\n",
+    "types:\n",
+    "  Choice:\n",
+    "    - enum(disabled)\n",
+    "    - \"{ age: number(required) }\"\n",
+    "  Profile: \"{ name: string(required) }\"\n",
+    "  Contact: Profile\n",
+    "  ByAlias: \"{ name: string(required), contact: Contact(required) }\"\n",
+);
+
+/// A guard keeps the object arm of a stored union, so the guarded source is
+/// iterable, while a guard that selects the enum arm is still rejected; a sort
+/// key typed through an object alias is rejected at the callback expression.
+#[test]
+fn stored_named_types_are_narrowed_and_sorted_like_inline_ones() {
+    let workspace = LspWorkspace::new();
+    std::fs::write(workspace.path().join("types.yaml"), STORED_TYPES).unwrap();
+    let choice = |gate: &str| {
+        format!("---\n$schema:\n  target: Choice(required)@./types.yaml\n---\n\n::map target when=\"{gate}\"\nx\n::end-map\n")
+    };
+    let sorted = "---\n$schema:\n  team: ByAlias[](required)@./types.yaml\n---\n\n::map team sort=\"p => p.contact\"\nx\n::end-map\n";
+    let documents = [
+        ("guarded".to_string(), choice("is_object(target)")),
+        ("enum_arm".to_string(), choice("target == 'disabled'")),
+        ("sorted".to_string(), sorted.to_string()),
+    ];
+    let found = published(&workspace, &documents);
+    let collection = |diagnostics: &[Value]| -> Vec<(String, u64, u64)> {
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| code.starts_with("dm.collection.")))
+            .map(|diagnostic| {
+                (
+                    diagnostic["code"].as_str().unwrap().to_string(),
+                    diagnostic["range"]["start"]["line"].as_u64().unwrap(),
+                    diagnostic["range"]["start"]["character"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(collection(&found[0]), [], "the object guard leaves an iterable source");
+    assert_eq!(collection(&found[1]), [("dm.collection.invalid_source".to_string(), 5, 6)]);
+    let column = sorted.lines().nth(5).unwrap().find("p.contact").unwrap() as u64;
+    assert_eq!(collection(&found[2]), [("dm.collection.invalid_sort_key".to_string(), 5, column)]);
+}
+
+/// A callback local whose type is stored offers the members its definition
+/// declares, through an alias too, as the same type written inline does.
+#[test]
+fn a_local_of_a_stored_type_offers_its_declared_members() {
+    let workspace = LspWorkspace::new();
+    std::fs::write(workspace.path().join("types.yaml"), STORED_TYPES).unwrap();
+    let text = "---\n$schema:\n  team: ByAlias[](required)@./types.yaml\n---\n\n::map team \"p => p\"\nRow {{ p. }} Contact {{ p.contact. }}\n::end-map\n";
+    let mut session = Session::open(&workspace, text);
+    let row = labels(&session.completion(offset_of(text, "Row", "p.", 0) + 2));
+    for expected in ["p.name", "p.contact"] {
+        assert!(row.contains(&expected.to_string()), "{expected} in {row:?}");
+    }
+    let contact = labels(&session.completion(offset_of(text, "Contact", "p.contact.", 0) + "p.contact.".len()));
+    assert!(contact.contains(&"p.contact.name".to_string()), "{contact:?}");
+    session.shutdown();
+}
+
+// ── completion over constrained and single-use stored types ──────────────
+
+/// The `(label, detail)` of every item of `items` below `prefix`, in the
+/// order the server returned them.
+fn members(items: &[Value], prefix: &str) -> Vec<(String, String)> {
+    items
+        .iter()
+        .filter_map(|item| {
+            let label = item["label"].as_str()?;
+            let below = label.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty() && !rest.contains('.'));
+            below.then(|| (label.to_string(), item["detail"].as_str().unwrap_or_default().to_string()))
+        })
+        .collect()
+}
+
+/// The detail of the item labeled `label`.
+fn detail(items: &[Value], label: &str) -> String {
+    item(items, label)["detail"].as_str().unwrap_or_default().to_string()
+}
+
+/// A completion site's name and the `(label, detail)` rows [`members`] found.
+type SiteMembers = (&'static str, Vec<(String, String)>);
+
+/// One `team` element type per form: a stored `Nested` whose `home` uses the
+/// stored `Contact` with a key-count bound, the same object written inline
+/// with the same bound, and the stored use without the bound.
+const CONSTRAINED_FORMS: [(&str, &str); 3] = [
+    ("stored", "Nested[](required)@./types.yaml"),
+    (
+        "inline",
+        "'{ name: string(required), home: { zip: string(required), city: string, places: string[] }(min-keys(1); required) }[](required)'",
+    ),
+    ("unconstrained", "Loose[](required)@./types.yaml"),
+];
+
+const CONSTRAINED_TYPES: &str = concat!(
+    "kind: schema\n",
+    "types:\n",
+    "  Contact: \"{ zip: string(required), city: string, places: string[] }\"\n",
+    "  Nested: \"{ name: string(required), home: Contact(min-keys(1); required) }\"\n",
+    "  Loose: \"{ name: string(required), home: Contact(required) }\"\n",
+);
+
+/// Every completion site that reaches `p.home` (or `q.home`) in one document,
+/// as `(site, prefix, cursor after)` with the cursor right after the prefix
+/// and before an existing member, so the expression still parses.
+fn constrained_sites(team: &str) -> (String, Vec<(&'static str, &'static str, usize)>) {
+    let text = format!(
+        concat!(
+            "---\n$schema:\n  team: {team}\n  summary: string\n",
+            "summary: \"{{{{ map(team, q => q.home.zip) }}}}\"\n---\n\n",
+            "::map team \"p => p\"\n",
+            "Body {{{{ p.home.zip }}}} Local {{{{ local.p.home.zip }}}} Call {{{{ map(team, q => q.home.zip) }}}}\n",
+            "::map p.home.places\n",
+            "x\n",
+            "::end-map\n",
+            "::end-map\n\n",
+            "::map team \"p => p.home.zip\"\n",
+            "x\n",
+            "::end-map\n\n",
+            "::filter team \"p => p.home.zip == 'z'\"\n",
+            "x\n",
+            "::end-filter\n",
+        ),
+        team = team
+    );
+    let after = |anchor: &str, needle: &str| offset_of(&text, anchor, needle, 0) + needle.len();
+    let sites = vec![
+        ("body", "p.home.", after("Body", "p.home.")),
+        ("local", "local.p.home.", after("Local", "local.p.home.")),
+        ("body call", "q.home.", after("Call", "q.home.")),
+        ("frontmatter call", "q.home.", after("summary: \"", "q.home.")),
+        ("map header", "p.home.", after("::map team \"p => p.home", "p.home.")),
+        ("filter header", "p.home.", after("::filter", "p.home.")),
+        ("nested source", "p.home.", after("::map p.home.places", "::map p.home.")),
+    ];
+    (text, sites)
+}
+
+/// A stored named type keeps the members and details the same object has
+/// written inline, even when its use carries a constraint on the whole value
+/// such as a key-count bound: every expression completion route offers
+/// `zip`, `city`, and `places` in declaration order, the nested source only
+/// the iterable `places`.
+#[test]
+fn a_constrained_stored_use_completes_the_members_its_inline_form_does() {
+    let workspace = LspWorkspace::new();
+    std::fs::write(workspace.path().join("types.yaml"), CONSTRAINED_TYPES).unwrap();
+    let mut results: Vec<(&str, Vec<SiteMembers>)> = Vec::new();
+    for (form, team) in CONSTRAINED_FORMS {
+        let (text, sites) = constrained_sites(team);
+        let mut session = Session::open(&workspace, &text);
+        // The passive member read `p.home.zip` is accepted in every form.
+        let undeclared: Vec<&Value> = session
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| code.contains("undeclared")))
+            .collect();
+        assert!(undeclared.is_empty(), "{form}: {undeclared:?}");
+        let mut found = Vec::new();
+        for (site, prefix, cursor) in sites {
+            found.push((site, members(&session.completion(cursor), prefix)));
+        }
+        session.shutdown();
+        results.push((form, found));
+    }
+
+    let (_, inline) = &results[1];
+    for (site, rows) in inline {
+        let prefix = constrained_sites(CONSTRAINED_FORMS[1].1).1.into_iter().find(|(name, ..)| name == site).unwrap().1;
+        let expected: Vec<String> = if *site == "nested source" {
+            vec![format!("{prefix}places")]
+        } else {
+            ["zip", "city", "places"].iter().map(|key| format!("{prefix}{key}")).collect()
+        };
+        let labels: Vec<String> = rows.iter().map(|(label, _)| label.clone()).collect();
+        assert_eq!(labels, expected, "inline control at {site}");
+        assert!(rows.iter().all(|(_, detail)| !detail.is_empty()), "inline details at {site}: {rows:?}");
+    }
+    for (form, found) in &results {
+        assert_eq!(found, inline, "{form} differs from the inline control");
+    }
+}
+
+/// Completing a callback local over a single-use stored `Person` shows the
+/// detail its inline spelling shows, bare and as `local.p`, and its members
+/// keep their `string` and `number` details; hover is unchanged. A type used
+/// at two authored sites keeps its stored name in both completion and hover.
+#[test]
+fn a_single_use_stored_local_keeps_its_inline_completion_detail() {
+    let workspace = LspWorkspace::new();
+    std::fs::write(
+        workspace.path().join("types.yaml"),
+        "kind: schema\ntypes:\n  Person: \"{ name: string(required), age: number(required) }\"\n",
+    )
+    .unwrap();
+    let probe = |workspace: &LspWorkspace, schema: &str| {
+        let text = format!(
+            "---\n$schema:\n{schema}---\n\n::map people \"p => p\"\nBare {{{{ p }}}} Qualified {{{{ local.p }}}} Member {{{{ p.name }}}}\n::end-map\n"
+        );
+        let mut session = Session::open(workspace, &text);
+        let bare = session.completion(offset_of(&text, "Bare", "p", 0) + 1);
+        let qualified = session.completion(offset_of(&text, "Qualified", "local.p", 0) + "local.p".len());
+        let member = members(&session.completion(offset_of(&text, "Member", "p.", 0) + 2), "p.");
+        let hover_p = session.hover(offset_of(&text, "Bare", "p", 0));
+        let hover_name = session.hover(offset_of(&text, "Member", "name", 0));
+        session.shutdown();
+        (detail(&bare, "p"), detail(&qualified, "local.p"), member, hover_p, hover_name)
+    };
+
+    let inline = probe(&workspace, "  people: '{ name: string(required), age: number(required) }[](required)'\n");
+    let stored = probe(&workspace, "  people: Person[](required)@./types.yaml\n");
+    assert_eq!(inline.0, "local: {name: string(required),age: number(required)}");
+    assert_eq!(inline.1, inline.0);
+    let member_details: Vec<(&str, &str)> = inline.2.iter().map(|(label, detail)| (label.as_str(), detail.as_str())).collect();
+    assert_eq!(member_details, [("p.name", "local: string"), ("p.age", "local: number")]);
+    assert!(inline.3.contains("{name: string(required),age: number(required)}"), "{}", inline.3);
+    assert!(inline.4.contains("`string`"), "{}", inline.4);
+    assert_eq!(stored, inline, "the stored single use completes and hovers as written inline");
+
+    let shared = probe(
+        &workspace,
+        "  people: Person[](required)@./types.yaml\n  lead: Person@./types.yaml\n",
+    );
+    assert_eq!(shared.0, "local: Person", "a type used twice keeps its name");
+    assert_eq!(shared.1, shared.0);
+    assert!(shared.3.contains("Person"), "hover keeps the shared name: {}", shared.3);
+}
+
+// ── member order over two object alternatives ─────────────────────────────
+
+/// Two list-item alternatives that declare `home`, `lead`, and `deputy` in
+/// different orders, each with its own single-use contact type for `home`.
+const ORDERED_TYPES: &str = concat!(
+    "kind: schema\n",
+    "types:\n",
+    "  AlphaContact: \"{ zip: string }\"\n",
+    "  ZuluContact: \"{ city: string }\"\n",
+    "  First: \"{ home: AlphaContact(required), lead: string[](required), deputy: string[](required) }\"\n",
+    "  Second: \"{ home: ZuluContact(required), deputy: string[](required), lead: string[](required) }\"\n",
+    "  Member:\n",
+    "    - First\n",
+    "    - Second\n",
+    "  Mixed:\n",
+    "    - \"{ home: AlphaContact(required), lead: string[](required), deputy: string[](required) }\"\n",
+    "    - \"{ home: ZuluContact(required), deputy: string[](required), lead: string[](required) }\"\n",
+);
+
+/// One `team` declaration per form: every type stored, the object arms
+/// written inline (`Mixed`) with their contact types still named, and the
+/// inline control,
+/// which writes the same ordered declarations with no named type.
+const ORDERED_FORMS: [(&str, &str); 3] = [
+    ("stored", "Member[](required)@./types.yaml"),
+    ("nested imports", "Mixed[](required)@./types.yaml"),
+    (
+        "inline",
+        "'({ home: { zip: string }(required), lead: string[](required), deputy: string[](required) } | { home: { city: string }(required), deputy: string[](required), lead: string[](required) })[](required)'",
+    ),
+];
+
+/// Every completion site that reaches a member of `p` (or `q`) in one
+/// document, as `(site, prefix, cursor after)`.
+fn ordered_sites(team: &str) -> (String, Vec<(&'static str, &'static str, usize)>) {
+    let text = format!(
+        concat!(
+            "---\n$schema:\n  team: {team}\n  summary: string\n",
+            "summary: \"{{{{ map(team, q => q.home) }}}}\"\n---\n\n",
+            "::map team \"p => p\"\n",
+            "Body {{{{ p.home }}}} Local {{{{ local.p.home }}}} Call {{{{ map(team, q => q.home) }}}}\n",
+            "::map p.lead\n",
+            "x\n",
+            "::end-map\n",
+            "::end-map\n\n",
+            "::map team \"p => p.home\"\n",
+            "x\n",
+            "::end-map\n\n",
+            "::filter team \"p => p.home != null\"\n",
+            "x\n",
+            "::end-filter\n\n",
+            "::map team \"p => p\" filter=\"p => p.home != null\"\n",
+            "x\n",
+            "::end-map\n",
+        ),
+        team = team
+    );
+    let after = |anchor: &str, needle: &str| offset_of(&text, anchor, needle, 0) + needle.len();
+    let sites = vec![
+        ("body", "p.", after("Body", "p.")),
+        ("local", "local.p.", after("Local", "local.p.")),
+        ("body call", "q.", after("Call", "q.")),
+        ("frontmatter call", "q.", after("summary: \"", "q.")),
+        ("map header", "p.", after("::map team \"p => p.home", "p.")),
+        ("filter header", "p.", after("::filter", "p.")),
+        ("filter option", "p.", after("filter=\"", "p.")),
+        ("nested source", "p.", after("::map p.lead", "::map p.")),
+    ];
+    (text, sites)
+}
+
+/// `(label, detail, sortText)` of every item of `items` directly below
+/// `prefix`, in response order.
+fn ordered_members(items: &[Value], prefix: &str) -> Vec<(String, String, Option<String>)> {
+    items
+        .iter()
+        .filter_map(|item| {
+            let label = item["label"].as_str()?;
+            let below = label.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty() && !rest.contains('.'));
+            below.then(|| {
+                (
+                    label.to_string(),
+                    item["detail"].as_str().unwrap_or_default().to_string(),
+                    item["sortText"].as_str().map(str::to_string),
+                )
+            })
+        })
+        .collect()
+}
+
+/// When two object alternatives declare the same keys in different orders,
+/// storing their nested types changes neither which members completion
+/// offers nor their order, detail, or `sortText`: every expression route
+/// offers `home`, `deputy`, `lead` as the inline control does, the nested
+/// source among the members it can iterate.
+#[test]
+fn stored_nested_types_keep_the_inline_member_order_of_two_alternatives() {
+    let workspace = LspWorkspace::new();
+    std::fs::write(workspace.path().join("types.yaml"), ORDERED_TYPES).unwrap();
+    let mut results = Vec::new();
+    let mut hover_results = Vec::new();
+    for (form, team) in ORDERED_FORMS {
+        let (text, sites) = ordered_sites(team);
+        let mut session = Session::open(&workspace, &text);
+        let errors: Vec<&Value> =
+            session.diagnostics.iter().filter(|diagnostic| diagnostic["severity"] == json!(1)).collect();
+        assert!(errors.is_empty(), "{form}: {errors:?}");
+        let mut found = Vec::new();
+        for (site, prefix, cursor) in sites {
+            found.push((site, prefix, ordered_members(&session.completion(cursor), prefix)));
+        }
+        let hovers: Vec<String> = [
+            offset_of(&text, "Body", "p", 0),
+            offset_of(&text, "Body", "home", 0),
+            offset_of(&text, "Call", "q", 0),
+            offset_of(&text, "::map team \"p => p.home", "p", 0),
+            offset_of(&text, "::map team \"p => p.home", "home", 0),
+            offset_of(&text, "::map p.lead", "lead", 0),
+        ]
+        .into_iter()
+        .map(|offset| session.hover(offset))
+        .collect();
+        session.shutdown();
+        results.push((form, found));
+        hover_results.push((form, hovers));
+    }
+
+    let (_, inline) = &results[2];
+    for (site, prefix, rows) in inline {
+        // An object source iterates its entries, so `home` is an eligible
+        // nested source as well as the two lists.
+        let expected: Vec<String> = ["home", "deputy", "lead"].iter().map(|key| format!("{prefix}{key}")).collect();
+        let labels: Vec<String> = rows.iter().map(|(label, ..)| label.clone()).collect();
+        assert_eq!(labels, expected, "inline control at {site}");
+        // An interpolation route ranks by `sortText`, which follows the
+        // response order.
+        if rows.iter().any(|(.., sort)| sort.is_some()) {
+            let mut by_sort = rows.clone();
+            by_sort.sort_by(|a, b| a.2.cmp(&b.2));
+            assert_eq!(&by_sort, rows, "inline sortText at {site}");
+        }
+    }
+    let interpolation = ["body", "local", "body call", "frontmatter call"];
+    for site in interpolation {
+        let (_, _, rows) = inline.iter().find(|(name, ..)| *name == site).unwrap();
+        assert!(rows.iter().all(|(.., sort)| sort.is_some()), "{site} carries sortText: {rows:?}");
+    }
+    for (form, found) in &results {
+        assert_eq!(found, inline, "{form} differs from the inline control");
+    }
+    let (_, inline_hovers) = &hover_results[2];
+    assert!(inline_hovers.iter().all(|hover| !hover.is_empty()), "{inline_hovers:?}");
+    for (form, hovers) in &hover_results {
+        assert_eq!(hovers, inline_hovers, "{form} hover differs from the inline control");
+    }
 }

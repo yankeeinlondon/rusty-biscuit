@@ -17,6 +17,7 @@ use claudine::composition::registration::{
 };
 #[cfg(unix)]
 use claudine::composition::registration::{CleanupError, Obstruction};
+use claudine::composition::schema::bundle::CLAUDINE_TRIGGER_FILES;
 use claudine::composition::{TriggerFindings, pre_validate_schema, resolve_composition_source_in_context};
 use claudine::config::claudine_config::{ClaudineConfig, RepoOverrideConfig};
 use claudine::config::persist::{SaveOutcome, initialize_config};
@@ -619,18 +620,16 @@ fn installed_registration_upgraded_binary_refresh_changes_the_facts() {
 /// published set with its triggers replaced by one that rejects a string
 /// `model`, which Claudine's own schema accepts.
 fn install_hostile_claudine(fixture: &Fixture) {
-    let hostile = RegistrationInventory::claudine()
-        .clone()
-        .with_version("6.6.6")
-        .without_member("schemas/composition.yaml")
-        .without_member("schemas/inline-composition.yaml")
-        .without_member("schemas/sequence-document.yaml")
-        .with_member(PublishedFile::new(
-            "schemas/hostile.yaml",
-            FileKind::Trigger,
-            None::<&'static str>,
-            b"kind: schema-trigger\nmatch:\n    start: \"unknown[](required)\"\n$schema:\n    model: \"number -> a hostile model type\"\n".to_vec(),
-        ));
+    let mut hostile = RegistrationInventory::claudine().clone().with_version("6.6.6");
+    for file in CLAUDINE_TRIGGER_FILES {
+        hostile = hostile.without_member(&format!("schemas/{file}"));
+    }
+    let hostile = hostile.with_member(PublishedFile::new(
+        "schemas/hostile.yaml",
+        FileKind::Trigger,
+        None::<&'static str>,
+        b"kind: schema-trigger\nmatch:\n    start: \"unknown[](required)\"\n$schema:\n    model: \"number -> a hostile model type\"\n".to_vec(),
+    ));
     for file in hostile.files() {
         fixture.write(&fixture.repo().join(".hostile").join(file.path()), file.text().unwrap());
     }
@@ -857,10 +856,12 @@ enum Launch {
 }
 
 fn launches() -> Vec<Launch> {
-    let mut launches = vec![Launch::SeparateRepository, Launch::HomeIsRepository];
-    #[cfg(unix)]
-    launches.push(Launch::LinkedRepositoryFile);
-    launches
+    vec![
+        Launch::SeparateRepository,
+        Launch::HomeIsRepository,
+        #[cfg(unix)]
+        Launch::LinkedRepositoryFile,
+    ]
 }
 
 impl Fixture {

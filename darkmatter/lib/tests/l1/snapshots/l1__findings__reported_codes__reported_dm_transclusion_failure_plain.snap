@@ -3,6 +3,6 @@ source: darkmatter/lib/tests/l1/findings.rs
 expression: "portable(&plain, &root)"
 ---
 doc.md
-  ✗ Transclusion error: [ROOT]/work/doc.md:3:1: Unsupported file type for
-    transclusion: [ROOT]/work/data.bin
+  ✗ Transclusion error: [ROOT]/work/doc.md:3:1: Unsupported file type for transclusion: [ROOT]/work/data.bin
       at doc.md:3:1
+      hint: include a Markdown file (`.md` or `.markdown`) with `::file`, or include [ROOT]/work/data.bin as text with `::code`

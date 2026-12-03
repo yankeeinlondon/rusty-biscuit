@@ -389,7 +389,11 @@ and Darkmatter's [host registration](../../../darkmatter/docs/topics/host-regist
 Doctor compares the manifest and every published file — including schema
 members, `globals.lifecycle.json`, and any derived `expression-facts`
 companion in the inventory — byte for byte, with what this `claudine`
-binary would publish:
+binary would publish in the installed format: format 4 when a format 4
+manifest is installed (`claudine registrations publish` installed it), and
+format 3 otherwise. The repair publishes that same format, so it never
+switches an installation between formats
+([which format is installed](./registrations.md#which-format-it-installs)):
 
 | Finding | Severity |
 | --- | --- |
@@ -397,6 +401,7 @@ binary would publish:
 | A published file (including a derived `expression-facts` companion) differs from what this binary publishes | `warn` |
 | The manifest differs, but Darkmatter still loads the bundle it lists as Claudine's registration | `warn` |
 | The installed manifest uses an unsupported format version (such as format 2) that Darkmatter refuses | `error`, with an update-and-republish remedy (`claudine doctor --fix` upgrades it in place to format 3) |
+| The installed manifest uses a format newer than this `claudine` publishes (a newer Claudine installed it) | `error`, repaired by hand: `--fix` changes nothing in the row; update `claudine`, or run `claudine registrations publish` to replace it ([which format is installed](./registrations.md#which-format-it-installs)) |
 | The manifest differs and Darkmatter refuses the bundle it lists as Claudine's registration | `error` |
 | An extra file in the registration folder | `warn` |
 | No `register` entry in `~/.darkmatter.yaml` names Claudine's manifest | `error` |
@@ -748,7 +753,10 @@ flowchart LR
     F --> G[Remove the format 1 files]
 ```
 
-- Publishing uses the same publisher as `claudine setup`. It may overwrite
+- Publishing uses the same publisher as `claudine setup`, and keeps the
+  installed format (format 3 when none is accepted). A manifest of a
+  format newer than this `claudine` publishes stops the repair before
+  anything is written. It may overwrite
   changed files and delete extra files inside
   `~/.claudine/registrations/darkmatter/`, and nowhere else.
 - An entry is extra only when no published path reaches it. On a volume

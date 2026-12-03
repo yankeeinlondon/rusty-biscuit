@@ -30,6 +30,11 @@
 //! - an executed, unrecovered read of a provably missing local file is
 //!   [`PropertyOutcome::Missing`]; a refused or unavailable read is pending,
 //!   which `try` cannot turn into its fallback;
+//! - a `load_data` read of a recognized list document reads and parses the
+//!   declaration through the same guarded path but never renders a row: the
+//!   call stays pending ([`PendingReason::ListRows`]), and when it names a
+//!   literal file with no contract its declaration types it
+//!   ([`ObservedCall::list_rows`]);
 //! - a `load_data` call that ran with no contract and bound a CSV or TSV
 //!   read with `header: false` is marked headerless and uncontracted
 //!   ([`ObservedCall::headerless_uncontracted`]), judged from the arguments
@@ -52,7 +57,7 @@ use super::grants::gate::SlotGrants;
 use crate::markdown::compose::conditions::ShortcutLookup;
 use crate::markdown::compose::expression::data::Observation;
 use crate::markdown::compose::expression::editor_reads::{self, EditorReads};
-use crate::markdown::compose::expression::iteration::IterationBudget;
+use crate::markdown::compose::expression::iteration::{IterationBudget, IterationPath};
 use crate::markdown::compose::expression::read_gate::{GateRefusal, ReadGate, ReadTarget};
 use crate::markdown::compose::expression::trace::{self, LoadOrigin};
 use crate::markdown::compose::expression::binding::ResolvedBinding;
@@ -157,6 +162,12 @@ pub struct ObservedCall {
     /// value that converts to it, through a variable, or by a spread): that
     /// execution's type is `unknown[][]`, never its observed cells.
     pub headerless_uncontracted: bool,
+    /// The declaration-only type of the rows of the list it read, when it
+    /// read one and names a literal file with no contract
+    /// ([`crate::markdown::lists::rows_shape`]). A list read stops pending
+    /// ([`PendingReason::ListRows`]), so it has no [`Self::values`]; this is
+    /// its only type.
+    pub list_rows: Option<crate::markdown::compose::expression::scope::Shape>,
 }
 
 /// What evaluating one property produced.
@@ -243,7 +254,62 @@ impl ReadGate for EditorGate {
     }
 }
 
+/// The retained text of a local document admitted by an editor observation.
+#[derive(Debug, Clone)]
+pub struct ObservedLocalDocument {
+    /// Resolved file.
+    pub path: PathBuf,
+    /// The open buffer's text, or the observed disk revision.
+    pub text: Arc<str>,
+}
+
 impl SlotSession {
+    /// Reads literal local references under the same permissions and byte
+    /// budget as property observations. Refused and missing targets stay
+    /// unavailable. The session records dependencies for revision checks.
+    pub fn observe_local_documents(
+        &self,
+        context: &FileResolutionContext,
+        references: &[&str],
+        now: SystemTime,
+        unavailable: impl Fn(&std::path::Path) -> bool,
+    ) -> (Vec<Option<ObservedLocalDocument>>, Vec<Observation>) {
+        use crate::markdown::compose::expression::data::DataSourceIdentity;
+        use crate::markdown::compose::expression::functions::ReadKind;
+        use crate::markdown::compose::expression::read_gate::ReadLocation;
+
+        let (grants, cancel, limits, data) = self.observation_parts();
+        let remote = RemoteFetchRuntime::cache_only_under(grants.fetch_policy(), grants.book().network().clone(), context.base_dir());
+        let editor = EditorReads::new(remote, now, cancel);
+        let mut base = ResolutionContext::new(context.clone());
+        base.data = data;
+        base.slot_gate = Some(Arc::new(EditorGate { grants, reading: context.clone() }));
+        base.iteration = IterationBudget::new(limits);
+        let construct = "document reference";
+        let mark = base.data.read_mark();
+        let source_visit = IterationPath::empty();
+        let sources = references.iter().map(|raw| {
+            base.iteration.reserve_visit(&source_visit).ok()?;
+            let reference = biscuit_file::FileReference::new(raw).ok()?;
+            if reference.class().kind == biscuit_file::FileReferenceKind::Url {
+                return None;
+            }
+            let path = editor_reads::resolve_local(construct, raw, &reference, &base, &editor).ok()??;
+            if unavailable(&path) {
+                return None;
+            }
+            base.authorize_slot_read(construct, ReadKind::Content, || Some(ReadLocation::Local(path.clone()))).ok()?;
+            let identity = DataSourceIdentity::local(&path);
+            base.data.record(&identity);
+            let read = editor_reads::read_local(construct, &path, &base, &editor);
+            base.data.observe_read(&identity, read.as_ref().ok().map(|bytes| biscuit_hash::blake3_hash_bytes(bytes)));
+            let bytes = read.ok()?;
+            let text = Arc::from(std::str::from_utf8(&bytes).ok()?);
+            Some(ObservedLocalDocument { path, text })
+        }).collect();
+        (sources, base.data.observations_since(mark))
+    }
+
     /// Observes `request`'s eligible properties (and the properties they
     /// read); see the [module documentation](self). Never prompts, fetches,
     /// or writes anything.
@@ -258,6 +324,7 @@ impl SlotSession {
         base.slot_gate = Some(Arc::new(EditorGate { grants, reading: request.context.clone() }));
         base.editor = Some(Arc::clone(&editor));
         base.iteration = IterationBudget::new(limits);
+        base.lists = self.list_authority();
         let mark = data.read_mark();
         let pass = Pass {
             request,
@@ -520,6 +587,7 @@ fn observed_calls(
                     values: values.values,
                     overflow: values.overflow,
                     headerless_uncontracted: values.headerless_uncontracted,
+                    list_rows: values.list_rows,
                 },
             ))
         })

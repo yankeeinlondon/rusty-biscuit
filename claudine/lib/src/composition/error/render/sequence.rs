@@ -19,6 +19,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
     let mut body = vec![rows(super::escape_prose_path(&err.to_string()))];
     body.extend(evidence(err));
     body.extend(site_rows(err.sequence_site()));
+    body.extend(site_rows(err.sequence_related_site()));
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("CompositionError", &headline))
         .body(body)
@@ -72,6 +73,43 @@ fn evidence(err: &CompositionError) -> Option<Prose> {
     Some(rows(tried))
 }
 
+/// The headline and the one next step for a list failure, by its shared
+/// `dm.list.*` code.
+/// How to migrate a file that keeps its steps under the retired `list:` key.
+const RETIRED_LIST_HINT: &str =
+    "Rename `list:` to `sequence:` to run the steps, or set `kind: list` to read the file as a data list.";
+
+fn list_parts(error: &darkmatter::markdown::lists::ListError) -> (String, String) {
+    use darkmatter::markdown::lists::ListErrorCode as C;
+    let key = error.key().map_or_else(String::new, |key| format!(" `{key}`"));
+    let (headline, hint) = match error.code() {
+        // The retired `kind: sequence` + `list:` shape; the same advice as a
+        // referenced file of that shape (`SequenceExternalWrongType`).
+        C::InvalidRoot if error.reason() == Some(darkmatter::markdown::lists::ListReason::WrongRowsKey) => (
+            "wrong sequence file structure",
+            RETIRED_LIST_HINT.to_string(),
+        ),
+        C::InvalidRoot => (
+            "invalid list document",
+            format!("Correct the list's root{key}: a `kind: list` file holds its rows in `list:` beside `template`, `$state`, `$schema`, and descriptive keys only."),
+        ),
+        C::InvalidDeclaration => ("invalid list declaration", format!("Correct the list declaration{key} named above.")),
+        C::InvalidRow => ("invalid list row", "Write the row as a name or a mapping.".to_string()),
+        C::InvalidName => ("invalid list row name", "Give the row a non-blank string `name`, or a template default for it.".to_string()),
+        C::ReservedField => ("reserved list field", format!("Remove{key}: the list generates or reserves it.")),
+        C::Requirement => (
+            "list requirement not met",
+            format!("Supply{key} from the calling document, as the list's `$schema` requires."),
+        ),
+        C::State => ("list row does not satisfy `$state`", "Correct the row, or the template that fills it, to satisfy `$state`.".to_string()),
+        C::TemplateShell => ("shell expansion in a list template", format!("Remove the `$( … )` from the template default{key}.")),
+        C::TemplateExpression => ("list template failed", format!("Correct the template default{key} named above.")),
+        C::Cycle => ("list reads itself", "Break the cycle of lists named above.".to_string()),
+        C::Depth => ("lists nested too deep", "Read fewer lists inside one another.".to_string()),
+    };
+    (headline.to_string(), hint)
+}
+
 /// The first candidate an unresolved reference tried, which is the file the
 /// author most likely meant.
 fn first_candidate(resolution: Option<&ResolutionDetail>) -> Option<String> {
@@ -89,6 +127,14 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
         E::SequenceInvalid { .. } => (
             "invalid sequence definition".into(),
             "Correct the value named above: a sequence is a list of steps, a file reference, an expression, or a shell expansion.".into(),
+        ),
+        E::SequenceSourceShape { list_only, .. } => (
+            "invalid sequence definition".into(),
+            if *list_only {
+                "Write the referenced document's `sequence:` as a list of tasks."
+            } else {
+                "Write `sequence:` as a list of tasks, or give it a reference, expression, or shell expansion that produces a list."
+            }.into(),
         ),
         E::SequenceEmpty { .. } => ("empty sequence".into(), "Add at least one step to the list.".into()),
         E::SequenceReferenceResolution { field, reference, resolution, source, .. } => match source {
@@ -139,11 +185,12 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
         E::SequenceExternalWrongType { site, .. } => (
             "wrong sequence file structure".into(),
             if site.property.as_deref() == Some("list") {
-                "Rename `list:` to `sequence:`.".into()
+                RETIRED_LIST_HINT.into()
             } else {
                 "Give the file a root `sequence:` list, make its root a list, or select a list with `-> offset`.".into()
             },
         ),
+        E::SequenceList { error, .. } => list_parts(error),
         E::SequenceStepNameMissing { .. } => ("step without a name".into(), "Add a `name:` to the step.".into()),
         E::SequenceStepNameWrongType { .. } => {
             ("step name is not a string".into(), "Write the step's `name` as a string.".into())
@@ -160,15 +207,48 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
             "reserved state key".into(),
             format!("Rename `{key}`; Claudine generates it for every step."),
         ),
-        E::SequenceInvalidTaskField { field, executable, .. } => (
-            "task field not valid here".into(),
-            format!("Remove `{field}`, or use an executable that accepts it instead of `{executable}`."),
+        E::SequenceTaskOptionInvalid { option, executable, inline, .. } => (
+            "task option not valid here".into(),
+            match executable {
+                None => format!("Remove `{option}`, or give the step an executable that takes it."),
+                Some(field) => {
+                    let allowed = crate::composition::sequence::reserved::allowed_task_options_for(*field, *inline);
+                    format!(
+                        "Remove `{option}`; {} takes {}.",
+                        if *inline { "an inline `sequence:` task".to_string() } else { format!("a `{}:` task", field.key()) },
+                        allowed.iter().map(|option| format!("`{option}`")).collect::<Vec<_>>().join(", "),
+                    )
+                }
+            },
         ),
-        E::SequenceUnknownTaskField { key, suggestion, allowed, .. } => (
+        E::SequenceOperationMismatch { executable, class, .. } => (
+            "operation does not match its target".into(),
+            match class {
+                Some(crate::composition::DocumentClass::Compose) => "Run it with `compose:`, or `prompt:` to dispatch by class.".into(),
+                Some(crate::composition::DocumentClass::InlineCompose) => "Run it with `inline-compose:`, or `prompt:` to dispatch by class.".into(),
+                Some(_) => "Run a sequence document or data file with `sequence:`.".into(),
+                None => format!("Point `{}:` at a Markdown document.", executable.key()),
+            },
+        ),
+        E::SequenceDefaultValuesInvalid { key, .. } => (
+            "invalid default values".into(),
+            match key {
+                Some(key) => format!("Remove `{key}` from `default-values`; Claudine generates or reserves it."),
+                None => "Write `default-values` as a mapping of property names to values.".into(),
+            },
+        ),
+        E::SequenceTaskTargetInvalid { executable, .. } => (
+            "invalid task target".into(),
+            format!(
+                "Write `{}:` as a plain file reference; select rows with `sequence:` and its `-> offset` or `::operator`.",
+                executable.key()
+            ),
+        ),
+        E::SequenceUnknownTaskField { key, suggestion, .. } => (
             "unknown task field".into(),
             match suggestion {
                 Some(suggestion) => format!("Did you mean `{suggestion}`? Rename `{key}`."),
-                None => format!("Remove `{key}`, or use one of {}.", allowed.join(", ")),
+                None => format!("Remove `{key}`."),
             },
         ),
         E::SequenceSourceSyntax { .. } => (
@@ -214,7 +294,18 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
         E::SequenceShellFailed { source, .. } => (
             "sequence shell source failed".into(),
             match source {
-                SequenceShellCause::Approval(_) => "Approve the command, or add it to the shell whitelist.".into(),
+                SequenceShellCause::Refused { refusal, .. }
+                    if matches!(
+                        refusal.as_ref(),
+                        E::ShellApprovalUnavailable { failure: ShellApprovalFailure::Blacklisted(_), .. }
+                    ) =>
+                {
+                    // No approval or whitelist entry can admit a blacklisted command.
+                    "Replace the blacklisted command with one that prints the list.".into()
+                }
+                SequenceShellCause::Approval(_) | SequenceShellCause::Refused { .. } => {
+                    "Approve the command, or add it to the shell whitelist.".into()
+                }
                 SequenceShellCause::Spawn(_) => "Check that the command's executable exists and is runnable.".into(),
                 SequenceShellCause::Exited { .. } => "Fix the command; it must exit 0 and print the list.".into(),
                 SequenceShellCause::Unavailable => {
@@ -225,10 +316,6 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
         E::SequenceNullItem { .. } => (
             "null sequence item".into(),
             "Replace the `null` item with a name or an object, or remove it.".into(),
-        ),
-        E::SequenceStateSchemaViolation { property, container, .. } => (
-            "step state fails its `$state` schema".into(),
-            format!("Correct `{property}`, or relax the `$state` schema of `{container}`."),
         ),
         E::SequenceDeclarationMisplaced { hint, .. } => ("misplaced sequence declaration".into(), hint.clone()),
         E::SequenceDeclarationShape { property, .. } => (
@@ -254,6 +341,18 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
         E::SequenceNestedSequence { path, .. } => (
             "prompt document declares a sequence".into(),
             format!("Reference it with `sequence: {}` instead of `prompt:`.", forward(path)),
+        ),
+        E::MarkdownRowAction { .. } => (
+            "action in a Markdown state row".into(),
+            "Move the action to a YAML sequence task and use a prompt task to call this Markdown document.".into(),
+        ),
+        E::MarkdownSequenceWithoutAction { .. } => (
+            "Markdown sequence without an action".into(),
+            "Add a body, prologue, epilogue, or an inline prompt to run for each row.".into(),
+        ),
+        E::ListNotRunnable { .. } => (
+            "data list cannot run".into(),
+            "Read the list as states with `sequence: ./list.yaml` in a Markdown document with a prompt source.".into(),
         ),
         E::SequenceUndefined { .. } => (
             "not a sequence document".into(),
@@ -281,7 +380,7 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
         E::SequenceGroupInvalid { .. } => ("invalid group".into(), "Correct the group as the message says.".into()),
         E::SequenceWriteBackCollision { .. } => (
             "parallel write-back collision".into(),
-            "Give each task of the parallel group its own inline-compose target, or run the group sequentially.".into(),
+            "Give the parallel legs distinct inline-compose targets. To write to the same file, put the writers in one nested `sequence:`.".into(),
         ),
         E::SequenceShellLateBinding { root, .. } => (
             "shell command reads a value it cannot have".into(),

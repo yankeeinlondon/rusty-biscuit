@@ -382,6 +382,7 @@ const RECORD_MCP: &str = r#"#!/bin/sh
   printf 'GEMINI_CLI_HOME=%s\n' "${GEMINI_CLI_HOME-<unset>}"
   printf 'OPENCODE_CONFIG_DIR=%s\n' "${OPENCODE_CONFIG_DIR-<unset>}"
   printf 'ARGS=%s\n' "$*"
+  printf 'MODEL=%s\n' "${MODEL-<unset>}"
   if [ -n "$CODEX_HOME" ]; then
     for state in "$CODEX_HOME"/*.sqlite*; do
       if [ -e "$state" ]; then printf 'OVERLAY_STATE=%s\n' "$(basename "$state")"; fi
@@ -453,6 +454,7 @@ fn codex_mcp_injects_servers_into_the_config_codex_home_names() {
             child.contains("model = \"fixture\""),
             "attempt {attempt}: injection must keep the user's Codex settings:\n{child}"
         );
+        assert!(child.contains("--model fixture") && child.contains("MODEL=fixture\n"), "{child}");
         assert_eq!(
             fs::read_to_string(&user_config).unwrap(),
             "model = \"fixture\"\n",
@@ -618,13 +620,32 @@ fn kilo_mcp_injects_inline_without_an_overlay() {
     assert!(!overlays.exists(), "Kilo MCP built overlay storage at {}", overlays.display());
 }
 
+#[test]
+fn compose_codex_mcp_forwards_the_configured_model_without_repo_mode() {
+    let fixture = CliProcessFixture::named("overlay-home-compose-codex-mcp");
+    fixture.seed_user_config();
+    write(&fixture.home().join(".codex/config.toml"), "model = \"configured-codex\"\n");
+    seed_mcp_catalog(&fixture, &["linear"]);
+    write_executable(&fixture.bin_dir().join("codex"), RECORD_MCP);
+    write(&fixture.cwd().join("task.md"), "---\nagent: codex\n---\nUse #linear for this task.\n");
+
+    let (output, recorded) = launch(&fixture, &["compose", "task.md", "--mcp"]);
+    success(&output);
+    let recorded = recorded.expect("Codex was not spawned");
+    assert_home_preserved(&fixture, &recorded);
+    let child = &recorded.child;
+    launch_root(&fixture, child, "CODEX_HOME", "codex");
+    assert!(child.contains("[mcp_servers.linear]"), "{child}");
+    assert!(child.contains("--model configured-codex") && child.contains("MODEL=configured-codex\n"), "{child}");
+}
+
 /// The composition route hands the injector the same provider-visible root:
 /// `compose --gemini --mcp` lands its settings where `GEMINI_CLI_HOME` points.
 #[test]
 fn compose_gemini_mcp_injects_servers_under_the_gemini_cli_home_root() {
     let fixture = CliProcessFixture::named("overlay-home-compose-gemini-mcp");
     fixture.seed_user_config();
-    write(&fixture.home().join(".gemini").join("settings.json"), "{}");
+    write(&fixture.home().join(".gemini").join("settings.json"), r#"{"model":{"name":"configured-gemini"}}"#);
     seed_mcp_catalog(&fixture, &["linear"]);
     write_executable(&fixture.bin_dir().join("gemini"), RECORD_MCP);
     let document = fixture.cwd().join("task.md");
@@ -639,10 +660,32 @@ fn compose_gemini_mcp_injects_servers_under_the_gemini_cli_home_root() {
     assert_home_preserved(&fixture, &recorded);
     let child = &recorded.child;
     launch_root(&fixture, child, "GEMINI_CLI_HOME", "gemini");
+    assert!(child.contains("MODEL=configured-gemini\n"), "{child}");
+    assert!(child.contains("--model configured-gemini"), "{child}");
     assert!(
         child.contains("GEMINI_SETTINGS<<") && child.contains("\"linear\""),
         "Gemini must read the injected server from $GEMINI_CLI_HOME/.gemini:\n{child}"
     );
+}
+
+#[test]
+fn opencode_requires_a_configured_model_for_a_noninteractive_composition() {
+    let fixture = CliProcessFixture::named("compose-opencode-configured");
+    fixture.seed_user_config();
+    seed_mcp_catalog(&fixture, &["linear"]);
+    write_executable(&fixture.bin_dir().join("opencode"), RECORD_MCP);
+    write(&fixture.cwd().join("doc.md"), "---\nagent: opencode\n---\nUse #linear with {{ ctx.model }}.\n");
+    let args = ["compose", "doc.md", "--mcp", "--silent"];
+    let (refused, recorded) = launch(&fixture, &args);
+    assert!(!refused.status.success());
+    assert!(recorded.is_none(), "a missing model reached a child");
+    write(&fixture.cwd().join("opencode.jsonc"), r#"{"model":"example/configured"}"#);
+    let (output, recorded) = launch(&fixture, &args);
+    success(&output);
+    let child = recorded.expect("OpenCode launched").child;
+    assert!(child.contains("--model example/configured"), "{child}");
+    assert!(child.contains("MODEL=example/configured\n"), "{child}");
+    assert!(child.contains("OPENCODE_CONFIG_CONTENT="), "{child}");
 }
 
 // -- provider transitions (Invariant 7) ----------------------------------------------

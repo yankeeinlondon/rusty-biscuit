@@ -460,15 +460,17 @@ pub enum ExpressionError {
         detail: String,
     },
 
-    /// A path under a lazy reserved root that names no member of it. The root
-    /// cannot be shadowed and has no authored fallback, so the reference can
-    /// never resolve; it is surfaced instead of rendering empty. This is how the
-    /// removed `current.ctx.*` / `current.env.*` nesting fails after the clean
-    /// break (**R33**).
+    /// A path under a lazy reserved root that names no member of it: neither
+    /// a `ctx` variable nor a member the selected host adds. The root cannot
+    /// be shadowed and has no authored fallback, so the reference can never
+    /// resolve; it is surfaced instead of rendering empty, under the code
+    /// [`UNKNOWN_CURRENT_MEMBER_CODE`](super::UNKNOWN_CURRENT_MEMBER_CODE).
+    /// This is also how the removed `current.ctx.*` / `current.env.*`
+    /// nesting fails after the clean break (**R33**).
     #[error(
-        "`{path}` is not a member of the reserved `{root}` root: `current` mirrors \
-         the `ctx` variables by name, so there is no `current.ctx.*` or \
-         `current.env.*` nesting"
+        "`{path}` is not a member of the reserved `{root}` root: `current` holds \
+         the `ctx` variables by name, plus any members the selected host adds, \
+         so there is no `current.ctx.*` or `current.env.*` nesting"
     )]
     ReservedRootPathUnknown {
         /// The lazy root, `current`.
@@ -517,6 +519,14 @@ pub enum ExpressionError {
     #[error("{0}")]
     NestedData(Arc<super::data::DataError>),
 
+    /// A recognized list a `load_data` call read did not render: a typed
+    /// `dm.list.*` failure, with the text of the file it names when that
+    /// file is the list the call read (so its records can be positioned).
+    /// Authoring-fatal on every surface; `try` recovers only a row failure
+    /// ([`ListError::is_recoverable`](crate::markdown::lists::ListError::is_recoverable)).
+    #[error("load_data(): {}", .0.error)]
+    List(Box<ListLoadError>),
+
     /// A read-side function's fetch from an allowed host failed: the request
     /// failed (a network error, an HTTP error status) or the response was not
     /// UTF-8 text. Worded and graded like [`Other`](Self::Other), so it is not
@@ -559,6 +569,18 @@ pub enum ExpressionError {
         /// The builtin's raw error message.
         message: String,
     },
+}
+
+/// A `dm.list.*` failure reached through `load_data`.
+#[derive(Debug, Clone)]
+pub struct ListLoadError {
+    /// The typed failure.
+    pub error: crate::markdown::lists::ListError,
+    /// The BOM-stripped text of the list the call read, when the error is
+    /// in that file or in a schema file it names (whose reference it then
+    /// locates); `None` for a list nested deeper, whose text the call never
+    /// held.
+    pub text: Option<Arc<str>>,
 }
 
 fn display_file_reference(diagnostic: &FileReferenceDiagnostic) -> String {
@@ -766,6 +788,7 @@ impl ExpressionError {
                 super::data::DataError::ContractImport(diagnostic) => file_reference_is_fatal(diagnostic),
                 _ => true,
             },
+            ExpressionError::List(_) => true,
             // A broken return contract is a Darkmatter defect; a call that
             // does not bind keeps the old arity/arg-type severity.
             ExpressionError::Call(error) => {
@@ -853,6 +876,7 @@ impl ExpressionError {
                 | DataError::ContractSchema { .. } => false,
             },
             Self::RemoteRead { kind, .. } => *kind == RemoteReadKind::Transport,
+            Self::List(list) => list.error.is_recoverable(),
             Self::NestedData(_)
             | Self::GlobReference { .. }
             | Self::UnknownFunction { .. }
@@ -887,6 +911,14 @@ impl ExpressionError {
     pub fn data_failure(&self) -> Option<&Arc<super::data::DataError>> {
         match self.without_callbacks() {
             Self::Data(data) | Self::NestedData(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The typed list failure this error carries, after callback wrappers.
+    pub fn list_failure(&self) -> Option<&ListLoadError> {
+        match self.without_callbacks() {
+            Self::List(list) => Some(list),
             _ => None,
         }
     }
@@ -1242,6 +1274,10 @@ mod tests {
             ExpressionError::Data(Arc::new(error))
         }
 
+        fn list(error: crate::markdown::lists::ListError) -> ExpressionError {
+            ExpressionError::List(Box::new(ListLoadError { error, text: None }))
+        }
+
         fn callback(error: ExpressionError) -> ExpressionError {
             ExpressionError::Callback {
                 function: "map".to_string(),
@@ -1450,8 +1486,34 @@ mod tests {
                         text: Arc::from("[1]"),
                         table: None,
                         wrapped: false,
+                        list: None,
                     }),
                     true,
+                ),
+                (
+                    "List(InvalidRow)",
+                    list(crate::markdown::lists::ListError::new(crate::markdown::lists::ListErrorCode::InvalidRow, "x").with_row(1)),
+                    true,
+                ),
+                (
+                    "List(State)",
+                    list(crate::markdown::lists::ListError::new(crate::markdown::lists::ListErrorCode::State, "x").with_row(1)),
+                    true,
+                ),
+                (
+                    "List(ReservedField) in the template",
+                    list(crate::markdown::lists::ListError::new(crate::markdown::lists::ListErrorCode::ReservedField, "x")),
+                    false,
+                ),
+                (
+                    "List(Requirement)",
+                    list(crate::markdown::lists::ListError::new(crate::markdown::lists::ListErrorCode::Requirement, "x")),
+                    false,
+                ),
+                (
+                    "List(Cycle)",
+                    list(crate::markdown::lists::ListError::new(crate::markdown::lists::ListErrorCode::Cycle, "x")),
+                    false,
                 ),
                 ("Data(InvalidOptions)", data(DataError::InvalidOptions { key: "delimiter", reason: "x".into() }), false),
                 (

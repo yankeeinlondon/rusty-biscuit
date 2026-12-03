@@ -203,10 +203,10 @@ fn a_body_shell_expansion_reads_the_filesystem_at_its_turn() {
 fn a_set_from_an_earlier_step_is_composed_into_a_later_step() {
     let fixture = CliProcessFixture::named("sequence-jit");
     counting_goose(&fixture);
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        "---\nphase: initial\nsequence:\n  - name: alpha\n    prompt: child.md\n  - name: beta\n    prompt: child.md\n---\n",
+        "kind: sequence\nphase: initial\nsequence:\n  - name: alpha\n    prompt: child.md\n  - name: beta\n    prompt: child.md\n",
     )
     .unwrap();
 
@@ -244,10 +244,10 @@ fn a_set_from_an_earlier_step_is_composed_into_a_later_step() {
 fn an_authored_state_mutation_does_not_override_the_sequence_binding() {
     let fixture = CliProcessFixture::named("sequence-jit");
     counting_goose(&fixture);
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        "---\nsequence:\n  - name: alpha\n    prompt: child.md\n  - name: beta\n    prompt: child.md\n---\n",
+        "kind: sequence\nsequence:\n  - name: alpha\n    prompt: child.md\n  - name: beta\n    prompt: child.md\n",
     )
     .unwrap();
 
@@ -391,7 +391,7 @@ exit 3"#,
 /// no provider is launched for it — and its stdout becomes the step's `outputs`
 /// entry, visible to the next step.
 #[test]
-fn a_shell_task_step_replaces_the_body_and_contributes_its_stdout() {
+fn a_shell_task_contributes_its_stdout_to_a_later_prompt() {
     let fixture = CliProcessFixture::named("sequence-jit");
     fake_goose(
         &fixture,
@@ -399,10 +399,11 @@ fn a_shell_task_step_replaces_the_body_and_contributes_its_stdout() {
 printf 'ok\n'
 exit 0"#,
     );
-    let md = fixture.cwd().join("seq.md");
+    fs::write(fixture.cwd().join("report.md"), "Body {{seq}} prior=[{{ last(seq.outputs) }}].\n").unwrap();
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        "---\nsequence:\n  - name: work\n    shell: \"echo from-shell\"\n  - name: report\n---\nBody {{seq}} prior=[{{ last(seq.outputs) }}].\n",
+        "kind: sequence\nsequence:\n  - name: work\n    shell: \"echo from-shell\"\n  - name: report\n    prompt: report.md\n",
     )
     .unwrap();
     common::write_shell_permissions(fixture.home(), "prefix echo\n");
@@ -433,10 +434,10 @@ exit 0"#,
 fn a_failing_shell_task_fails_its_step() {
     let fixture = CliProcessFixture::named("sequence-jit");
     fake_goose(&fixture, "printf 'ok\\n'\nexit 0");
-    let md = fixture.cwd().join("seq.md");
+    let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        "---\nsequence:\n  - name: work\n    shell: \"false\"\n---\nBody {{seq}}.\n",
+        "kind: sequence\nsequence:\n  - name: work\n    shell: \"false\"\n",
     )
     .unwrap();
     common::write_shell_permissions(fixture.home(), "prefix false\n");

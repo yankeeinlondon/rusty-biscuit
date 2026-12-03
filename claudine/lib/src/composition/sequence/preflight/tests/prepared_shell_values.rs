@@ -155,19 +155,18 @@ fn a_shell_row_reads_an_authored_value_on_every_route() {
     assert_every_case_approves(child, "", "echo ada");
 }
 
-/// The invoking document's value for a key never binds a referenced
-/// document's row, whichever reaches it: the row reads its own document's.
+/// An isolated property stays with its author when the target is reached
+/// through any sequence call.
 #[test]
-fn a_referenced_row_reads_its_own_documents_value_over_the_invoking_documents() {
-    let child = "kind: sequence\nrank: 1\nsequence:\n  - name: show\n    shell: \"echo {{ rank }}\"\n";
+fn an_isolated_value_binds_in_its_own_document_on_every_route() {
+    let child = "kind: sequence\n$schema: {rank: \"number(isolated)\"}\nrank: 1\nsequence:\n  - name: show\n    shell: \"echo {{ rank }}\"\n";
     assert_every_case_approves(child, "rank: 9\n", "echo 1");
 }
 
-/// A key only the invoking document defines is missing for a referenced
-/// row, as it is when the referenced document runs directly.
+/// The target schema keeps a caller-only isolated key out of the target.
 #[test]
-fn a_value_only_the_invoking_document_defines_is_missing_for_a_referenced_row() {
-    let child = "kind: sequence\nsequence:\n  - name: show\n    shell: \"echo {{ only }}\"\n";
+fn an_isolated_value_only_the_invoking_document_defines_stays_missing() {
+    let child = "kind: sequence\n$schema: {only: \"string(isolated)\"}\nsequence:\n  - name: show\n    shell: \"echo {{ only }}\"\n";
     let failures: Vec<String> = every_case(child, "only: leaked\n").into_iter()
         .filter(|(_, result)| !result.as_ref().is_err_and(|message| message.contains("`only`") && message.contains("missing")))
         .map(|(case, result)| format!("{case}: {result:?}"))

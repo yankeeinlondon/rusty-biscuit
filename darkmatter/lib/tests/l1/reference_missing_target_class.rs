@@ -9,7 +9,7 @@ use darkmatter::markdown::Markdown;
 use darkmatter::markdown::compose::{ComposeContext, ComposeOptions, ComposeRequest};
 use darkmatter::markdown::reference::types::{ReferenceGraphOptions, ReferenceKind};
 use darkmatter::markdown::reference::validate::{
-    ReferenceIssue, ReferenceIssueCode, ReferenceSeverity, ReferenceValidationOptions,
+    ReferenceIssue, ReferenceIssueCode, ReferenceValidationOptions,
 };
 use std::path::Path;
 use tempfile::TempDir;
@@ -72,6 +72,7 @@ class_cases! {
 #[cfg(unix)]
 #[test]
 fn an_unreadable_link_target_is_not_missing() {
+    use darkmatter::markdown::reference::validate::ReferenceSeverity;
     use std::os::unix::fs::PermissionsExt;
     let repo = repository();
     let locked = repo.path().join("locked");

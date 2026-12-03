@@ -218,8 +218,8 @@ const ROWS: &[Row] = &[
         name: "sequence prompt task in a subdirectory, document-relative read",
         files: &[
             (
-                "seq-task.md",
-                "---\nsequence:\n    - name: first\n      prompt: \"./docs/task.md\"\n---\n",
+                "seq-task.yaml",
+                "kind: sequence\nsequence:\n    - name: first\n      prompt: \"./docs/task.md\"\n",
             ),
             ("docs/task.md", "::file ./task-part.md\n"),
             (
@@ -228,7 +228,7 @@ const ROWS: &[Row] = &[
             ),
             ("docs/note.md", "note\n"),
         ],
-        args: &["sequence", "--claude", "seq-task.md"],
+        args: &["sequence", "--claude", "seq-task.yaml"],
         value: "true",
         executes: true,
     },

@@ -744,10 +744,11 @@ enum UserAlias {
 }
 
 fn user_aliases() -> Vec<UserAlias> {
-    let mut aliases = vec![UserAlias::HomeIsRepository];
-    #[cfg(unix)]
-    aliases.push(UserAlias::LinkedRepositoryFile);
-    aliases
+    vec![
+        UserAlias::HomeIsRepository,
+        #[cfg(unix)]
+        UserAlias::LinkedRepositoryFile,
+    ]
 }
 
 /// A user-only grant (a home reference a repository file may not write)

@@ -624,6 +624,17 @@ type converts `<prop>=<value>` like its static equivalent. `Diagnostic::grants_n
 User-facing: `darkmatter/docs/topics/schemas/schema-slots.md`;
 language rules: `simplified-schema/docs/topics/language/slots.md`.
 
+## Isolated property metadata
+
+Keep the key set on each schema layer before property replacement or
+trigger pruning. `EffectiveSchema::isolated_keys()` reports the union
+of the configured layers. `PreparedSchemas::isolated_keys_for` also
+unions the shipped baseline keys, including for baseline-free or
+best-effort preparation. `ComposeReport.isolated_keys` carries the
+prepared set from inline prepasses to inclusion preflight and reference
+graph walks. Transclusion and `as_markdown()` filter state at the same
+boundary before building the child request.
+
 ## Runtime baseline
 
 The runtime baseline is the resolved `fm` declaration of the global catalog
@@ -708,8 +719,8 @@ judged as text. A template is recognized only by
 every caller setting template problems aside for later rendering judges as
 written: `EffectiveSchema::validate_with_options` (DMLS, `PendingPolicy::Defer`)
 keeps that problem, as `md schema validate` and Claudine's launch
-pre-validation do. The resolver stores cycle members, and any structured
-acyclic type with two or more authored uses, in `$defs`; it inlines
+pre-validation do. The resolver stores cycle members, and every structured
+acyclic type a value reaches (even one used once), in `$defs`; it inlines
 everything else at each reference. A host should still write its stack
 families recursively (Claudine's are), never unrolled: Claudine's typed
 three-level unroll resolved to 11 MB before sharing.
@@ -865,17 +876,30 @@ Baseline, Selecting the Baseline; both stay Darkmatter's); Content Policy's typi
   the `DefinitionTable` (`ResolvedSchema.definitions`,
   `EffectiveSchema::definitions()`, `NamedTypeExpansion.definitions`).
   Discovery also selects **shared** acyclic targets (`Discovery { cyclic,
-  shared }`): a structured type (object, dictionary, tuple, list of
-  structured items, union with a structured arm; aliases followed) with two
-  or more distinct authored value sites, keyed `(namespace, full path,
-  DefKey)`. Root and body revisits count once, callable-only reach does not
-  count, and layers never pool counts. A shared body expands at its first
+  shared }`, `resolve/graph.rs::Graph::shared`): every structured type
+  (object, dictionary, tuple, list of structured items, union with a
+  structured arm; aliases followed) that a value reaches, with no use count.
+  Callable-only reach and unused declarations select nothing, and each
+  resolution (baseline, trigger payload, document) keeps its own table.
+  Only DMLS hover's presentation view
+  (`resolve::presentation::with_legacy_sharing`, see `dmls.md`) still
+  counts authored sites, so a single-use type hovers as before; never use it
+  for validation or artifacts. A shared body expands at its first
   use under that use's import stack, so the 32-level limit is unchanged. Each
   use keeps a `Ref` only if `recursive.rs::use_is_representable` and the
   union-arm and alias checks prove that inlining would give the same result.
-  Otherwise that one use inlines; errors are never retried as inlining. Only
+  Otherwise that one use inlines; errors are never retried as inlining. A
+  size constraint at a use (or inherited through an alias) over a body that
+  carries one of the same family (`UseSummary::sized`: key counts and
+  `uncounted-keys`, item counts and `unique`, `not-empty`) always inlines, so
+  the two merge into one assertion instead of being judged apart
+  (`simplified-schema/lib/tests/l1/shared_merged_constraints.rs`). Only
   definitions that a surviving reference reaches are published. Catalog
-  declarations share too (`GlobalDeclaration::definitions`); only the
+  declarations share too (`GlobalDeclaration::definitions`; `ctx`,
+  `current`, `err`, `timing`, and `fm` all store their top-level type, so
+  compare two declarations with `resolve::same_resolved_value`, never
+  `PartialEq`, whose `DefKey`s name the file read: `File` from disk,
+  `Embedded` from the artifact); only the
   definition-free projection `darkmatter_base_schema()` (`Sharing::Off`,
   `catalog::darkmatter_inline_baseline`) inlines every acyclic use.
   A `file(match(...))` in a body does not affect selection: the root-union
@@ -895,7 +919,7 @@ Baseline, Selecting the Baseline; both stay Darkmatter's); Content Policy's typi
   `simplified-schema/docs/topics/language/objects-and-named-types.md`
   "Recursive Named Types" (child-value rule,
   definition vs use site, errors, reach) and "Shared Named Types"
-  (eligibility, counting, per-use fallback, output) are the one description;
+  (eligibility, reachability, per-use fallback, output) are the one description;
   other pages link there. A stored union hovers in DMLS as its alternatives
   (see `dmls.md`).
 - **Root-union `match()` through references** (`simplified/convert.rs`).
@@ -1567,7 +1591,9 @@ library-owned one fails `lib/tests/l1/schema_language_ownership_guard.rs`.
   kind definitions, and function/effect catalogs load from
   `lib/generated/shipped.json` (`schemas/shipped.rs`, owner `darkmatter`,
   built over Simplified Schema's; one lazily decoded section per payload
-  member; a refused artifact or section falls back per item to text). A
+  member; a refused artifact or section falls back per item to text; wire
+  version 2 omits default `PropertyAtom` fields, see the shared
+  `simplified-schema/docs/topics/shipped-artifacts.md`). A
   host bundle attaches its prepared form with
   `EmbeddedSchemaBundle::with_prepared` (`triggers/prepared.rs`): consulted
   only after filename selection, only when bundle name and every file's
@@ -1625,7 +1651,9 @@ shape: `kind: schema`, `description`, and a `$schema` mapping of `fm`, `ctx`,
 `current`, `env`, `err`, `timing`, mostly named imports from the types-only
 `partials/`. `schemas/catalog.rs` loads it strictly (`GlobalCatalog`,
 `CatalogError { field, reason }`; `DARKMATTER_GLOBALS`): every global
-required, null/empty/wrong kinds rejected, `current` must equal `ctx`,
+required, null/empty/wrong kinds rejected, the base `current` must equal
+`ctx` (a host's additions live only in its extension, below, so `current`
+is `ctx` plus those members and `ctx` is never extended),
 duplicate keys and trailing YAML are errors. The `ctx.*` descriptors project
 its `ctx`; `err` and `timing` members equal the runtime
 `LifecycleErrorInfo`/`LifecycleTiming` values. Only explicit registration
@@ -1635,7 +1663,18 @@ become optional document properties (no catalog-specific refusal).
 Hosts declare their own globals in a catalog of the same format
 (Claudine: one `kind: namespace-schema` file per global in
 `claudine/registration/`, prepared with `namespaces::prepare_catalog` over the
-embedded inventory and checked against the host's requirements). DMLS hovers and completes host globals from the
+embedded inventory and checked against the host's requirements). A namespace
+file with `extend: true` is not a global: `prepare_catalog` routes it to
+`prepare_extension` (exact `current` only; plain `current` refused with an
+`extend: true` hint; root composition, pattern keys, built-in collisions, and
+a second extension refused as `NamespaceRefusal`s by `duplicate_extensions`)
+and stores it as `GlobalCatalog::current_extension()`, never in `globals`, so
+the `catalog_hash` digest map is unchanged in form. `current_members()`/
+`current_member()` iterate built-in then extension (`CurrentMemberOrigin`);
+`check_current_extension` is the shared invariant. The shipped record's
+`current_extension` field is always written (`null` without one):
+`GlobalCatalog::from_record` (built-in catalogs) refuses a non-null one,
+`from_host_record` (Claudine's `shipped.rs::accept_globals`) accepts it. DMLS hovers and completes host globals from the
 selected registered host's namespace catalog (`RegisteredHostProfile::globals`),
 treating each as `ExecutionDependent` (DMLS cannot know loop/group
 membership); schema roots are never searched for a host catalog. Inside an

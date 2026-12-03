@@ -117,23 +117,23 @@ failure_sources! {
     // R1-F2.4
     a_block_condition_evaluation_keeps_its_authored_position:
         "---\ntitle: x\n---\n# T\n\n::block when=\"current.nosuch\"\nhi\n::end-block\n",
-        "dm.expression.evaluation_failure", |file| at(file, 6, 1);
+        "dm.expression.unknown_current_member", |file| at(file, 6, 1);
     a_block_condition_parse_keeps_its_authored_position:
         "---\ntitle: x\n---\n# T\n\n::block when=\"1 +\"\nhi\n::end-block\n",
         "dm.expression.parse_failure", |file| at(file, 6, 1);
     a_block_condition_past_a_rewrite_names_the_authored_line:
         format!("{REWRITES_BODY}::block when=\"current.nosuch\"\nhi\n::end-block\n"),
-        "dm.expression.evaluation_failure", |file| at(file, 6, 1);
+        "dm.expression.unknown_current_member", |file| at(file, 6, 1);
     a_nested_block_condition_names_its_own_opener:
         "::block when=\"true\"\n::block when=\"current.nosuch\"\nx\n::end-block\n::end-block\n",
-        "dm.expression.evaluation_failure", |file| at(file, 2, 1);
+        "dm.expression.unknown_current_member", |file| at(file, 2, 1);
     a_block_condition_beside_a_collection_keeps_its_position:
         "---\n$schema:\n  items: string[]\nitems: [a]\n---\n::block when=\"current.nosuch\"\nx\n::end-block\n\n::map items \"i => i\"\nb\n::end-map\n",
-        "dm.expression.evaluation_failure", |file| at(file, 6, 1);
+        "dm.expression.unknown_current_member", |file| at(file, 6, 1);
     // R1-F2.5
     a_transclusion_condition_evaluation_keeps_its_position:
         format!("{REWRITES_BODY}::file ./x.md when=\"current.nosuch\"\n"),
-        "dm.expression.evaluation_failure", |file| at(file, 6, 1);
+        "dm.expression.unknown_current_member", |file| at(file, 6, 1);
     // R1-F2.6
     a_transclusion_condition_parse_keeps_its_position:
         format!("{REWRITES_BODY}::file ./x.md when=\"1 +\"\n"),
@@ -740,7 +740,7 @@ fn toc_linking_and_file_links_failures_take_their_own_codes() {
             TOC_LINKING_INVALID_FILTER_CODE,
         ),
         (
-            TocLinkingError::Unresolved { path: "a.md".into(), line: 3, failure: None, glob_hint: None, document: doc(), authored: None }
+            TocLinkingError::Unresolved { targets: vec!["a.md".into()], line: 3, failure: None, glob_hint: None, document: doc(), authored: None }
                 .into(),
             REFERENCE_FAILURE_CODE,
         ),

@@ -20,6 +20,13 @@
 //! local reference first and nothing else is probed: no schema root, buffer,
 //! or disk location is consulted.
 //!
+//! A reference the snapshot in force already selected (inside one
+//! [`buffers::with_reads_retained`] scope, or a replay under a snapshot that
+//! carries a [`buffers::Selections`]) selects that file again without any
+//! probe: its recorded locations are admitted and reported as probed, and
+//! the file's text comes from the texts kept with it. A bundle still decides
+//! first.
+//!
 //! Besides the selected file, the selection reports every location it
 //! probed, in order, and the path a missing reference would be created at,
 //! so an editor can link to it without a second lookup rule.
@@ -29,7 +36,6 @@ use std::path::{Component, Path, PathBuf};
 
 use biscuit_file::{FileReference, FileReferenceError, FileReferenceKind, FileResolutionContext};
 
-#[cfg(feature = "file")]
 use super::buffers;
 use super::observed;
 use crate::errors::SchemaError;
@@ -192,7 +198,45 @@ pub(crate) struct Refused {
 /// everything.
 type Admit<'a> = Option<&'a dyn Fn(&Path) -> Result<(), SchemaError>>;
 
+/// [`select_admitted`] with every running [`buffers::guarded`] scope's
+/// guard asked about each location after `admit`, before it is probed: a
+/// host that judges schema reads judges the probes that find them too. A
+/// location a guard refuses is neither probed nor recorded, nothing after it
+/// is probed, and the selection fails as that location being unreadable
+/// (the guard's host reports its own refusal in its place).
 fn select(
+    trimmed: &str,
+    base_dir: &Path,
+    schema_roots: &[PathBuf],
+    request_context: &FileResolutionContext,
+    admit: Admit<'_>,
+    probes: &mut Probes,
+) -> Result<SelectionOutcome, SchemaError> {
+    if !buffers::has_guards() {
+        return select_admitted(trimmed, base_dir, schema_roots, request_context, admit, probes);
+    }
+    let refused: std::cell::RefCell<Option<PathBuf>> = std::cell::RefCell::new(None);
+    let guarded = |path: &Path| -> Result<(), SchemaError> {
+        if let Some(admit) = admit {
+            admit(path)?;
+        }
+        if buffers::permitted(path) {
+            return Ok(());
+        }
+        *refused.borrow_mut() = Some(path.to_path_buf());
+        Err(SchemaError::Convert { property: String::new(), message: "the host refused the probe".to_string() })
+    };
+    let selected = select_admitted(trimmed, base_dir, schema_roots, request_context, Some(&guarded), probes);
+    match (selected, refused.into_inner()) {
+        (Err(_), Some(path)) => Ok(SelectionOutcome::Failed(SelectionFailure::Resolution(FileReferenceError::Io {
+            path,
+            source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the host refused the probe"),
+        }))),
+        (selected, _) => selected,
+    }
+}
+
+fn select_admitted(
     trimmed: &str,
     base_dir: &Path,
     schema_roots: &[PathBuf],
@@ -238,19 +282,79 @@ fn select(
     }
     #[cfg(feature = "file")]
     {
-        if !schema_roots.is_empty() && is_bare_name(&file_ref) {
-            return select_in_roots(&file_ref, trimmed, base_dir, schema_roots, request_context, admit, probes);
+        if !buffers::keeps_selections() && !buffers::holds_selections() {
+            return select_on_disk(&file_ref, trimmed, base_dir, schema_roots, request_context, admit, probes);
         }
-        let detailed = resolve_admitted(&file_ref, &request_context.for_cwd(base_dir), admit, probes)?;
-        Ok(match detailed.into_convenience() {
-            Ok(Some(path)) => SelectionOutcome::Found(path),
-            Ok(None) => SelectionOutcome::Missing {
-                bare_name: false,
-                creation: first_planned_candidate(&file_ref, base_dir, request_context),
-            },
-            Err(error) => SelectionOutcome::Failed(SelectionFailure::Resolution(error)),
-        })
+        let key = buffers::SelectionKey {
+            reference: trimmed.to_string(),
+            base_dir: base_dir.to_path_buf(),
+            schema_roots: schema_roots.to_vec(),
+            context: request_context.clone(),
+        };
+        if let Some(recorded) = buffers::recorded_selection(&key) {
+            if let Some(admit) = admit {
+                for path in recorded.admitted.iter() {
+                    admit(path)?;
+                }
+            }
+            probes.extend(recorded.attempted.iter().cloned());
+            let path = recorded.path.clone();
+            // WHY: a recording that starts after this reference was selected
+            // keeps the served selection with the served text, or its
+            // replay probes the disk afresh.
+            buffers::record_served_selection(recorded);
+            return Ok(SelectionOutcome::Found(path));
+        }
+        let admitted = std::cell::RefCell::new(Vec::new());
+        let noting = |path: &Path| -> Result<(), SchemaError> {
+            if let Some(admit) = admit {
+                admit(path)?;
+            }
+            admitted.borrow_mut().push(path.to_path_buf());
+            Ok(())
+        };
+        let mut own = Probes::default();
+        let outcome = select_on_disk(&file_ref, trimmed, base_dir, schema_roots, request_context, Some(&noting), &mut own);
+        probes.extend(own.attempted.iter().cloned());
+        let outcome = outcome?;
+        if let SelectionOutcome::Found(path) = &outcome
+            && buffers::keeps_selections()
+        {
+            buffers::record_selection(buffers::RecordedSelection {
+                key,
+                path: path.clone(),
+                admitted: admitted.into_inner().into(),
+                attempted: own.attempted.into(),
+            });
+        }
+        Ok(outcome)
     }
+}
+
+/// The selection of a reference no bundle decided, from the schema roots,
+/// open buffers, and the disk.
+#[cfg(feature = "file")]
+fn select_on_disk(
+    file_ref: &FileReference,
+    trimmed: &str,
+    base_dir: &Path,
+    schema_roots: &[PathBuf],
+    request_context: &FileResolutionContext,
+    admit: Admit<'_>,
+    probes: &mut Probes,
+) -> Result<SelectionOutcome, SchemaError> {
+    if !schema_roots.is_empty() && is_bare_name(file_ref) {
+        return select_in_roots(file_ref, trimmed, base_dir, schema_roots, request_context, admit, probes);
+    }
+    let detailed = resolve_admitted(file_ref, &request_context.for_cwd(base_dir), admit, probes)?;
+    Ok(match detailed.into_convenience() {
+        Ok(Some(path)) => SelectionOutcome::Found(path),
+        Ok(None) => SelectionOutcome::Missing {
+            bare_name: false,
+            creation: first_planned_candidate(file_ref, base_dir, request_context),
+        },
+        Err(error) => SelectionOutcome::Failed(SelectionFailure::Resolution(error)),
+    })
 }
 
 /// Resolves `file_ref` in `context`, asking `admit` before each probe, and

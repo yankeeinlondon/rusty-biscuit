@@ -4,7 +4,7 @@ expression: plain(&err)
 ---
 ⤫ CompositionError: unknown task field
 ┃ 
-┃ whem is not a field of a shell task; expected one of name, shell, when
+┃ whem is not a field of a shell task
 ┃ 
 ┃ at: prompts/seq.md
 ┃ property: sequence[1].prompt

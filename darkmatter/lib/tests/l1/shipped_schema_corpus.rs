@@ -70,6 +70,10 @@ enum Class {
     EnvelopeRejected,
     /// A definition does not parse; `error` is part of the expected message.
     Draft { error: &'static str },
+    /// The standalone loader rejects the header and every definition parses,
+    /// but the inline `$schema` names a type the document does not declare;
+    /// `error` is part of the expected resolution message.
+    Unresolved { error: &'static str },
     /// A `kind: schema-trigger` envelope: never a standalone schema, and its
     /// `$schema` payload parses and resolves inline from its own directory.
     Trigger,
@@ -130,6 +134,14 @@ const EXCEPTIONS: &[Exception] = &[
         "darkmatter.yaml",
         Class::GlobalCatalog,
         "Darkmatter's global catalog, registered explicitly",
+    ),
+    // darkmatter/schemas: Darkmatter's own shipped `kind: yaml-schema`
+    // definition, shipped after the library's.
+    exception(
+        "darkmatter/schemas",
+        "list.yaml",
+        Class::YamlSchemaDefinition,
+        "the definition of a `kind: list` YAML file, applied by `kind`",
     ),
     // simplified-schema/schemas: the shipped `kind: yaml-schema` definitions
     // (the five envelope definitions and the trigger definition). The
@@ -228,6 +240,30 @@ const EXCEPTIONS: &[Exception] = &[
     ),
     exception(
         "claudine/registration",
+        "task-document.yaml",
+        Class::Trigger,
+        "selects the task contract for Markdown frontmatter",
+    ),
+    exception(
+        "claudine/registration",
+        "group-document.yaml",
+        Class::Trigger,
+        "selects the group contract for Markdown frontmatter",
+    ),
+    exception(
+        "claudine/registration",
+        "group-catalog-document.yaml",
+        Class::Trigger,
+        "selects the group catalog contract for Markdown frontmatter",
+    ),
+    exception(
+        "claudine/registration",
+        "current.yaml",
+        Class::GlobalCatalog,
+        "Claudine's extension of `current`, read only by its registered catalog",
+    ),
+    exception(
+        "claudine/registration",
         "group.yaml",
         Class::GlobalCatalog,
         "Claudine's `group` host namespace, read only by its registered catalog",
@@ -302,10 +338,10 @@ const EXCEPTIONS: &[Exception] = &[
     exception(
         "claudine/docs/schemas",
         "action.yaml",
-        Class::Draft {
-            error: "found `Ident(\"action\")`",
+        Class::Unresolved {
+            error: "unknown named type `shell_command`",
         },
-        "prose inside a `$description` expression",
+        "draft listing its types under `library:`, not `types:`",
     ),
     exception(
         "claudine/docs/schemas",
@@ -344,6 +380,8 @@ const CORE_TYPE_USERS: &[(&str, &[&str])] = &[
     ("darkmatter/schemas/partials/lifecycle.yaml", &["null", "shell", "unknown"]),
     // The md profile's open keys and loose bodies.
     ("darkmatter/schemas/partials/md-lifecycle.yaml", &["unknown"]),
+    // A list's rows are open here; the list checker judges each one.
+    ("darkmatter/schemas/list.yaml", &["unknown"]),
     // `cancelled-stop`'s short forms; the rest is referenced from Darkmatter.
     ("claudine/registration/action.yaml", &["null", "unknown"]),
     // Loose bodies and loop-action values.
@@ -354,10 +392,14 @@ const CORE_TYPE_USERS: &[(&str, &[&str])] = &[
     ("claudine/registration/inline-composition.yaml", &["null"]),
     // The hash payload, which both metadata triggers import.
     ("claudine/registration/document.yaml", &["unknown"]),
+    // The agent PID is `null` before a successful spawn.
+    ("claudine/registration/current.yaml", &["null"]),
     // Step outputs, loop results, and leg payloads are any value.
     ("claudine/registration/group.yaml", &["unknown"]),
     ("claudine/registration/loop.yaml", &["unknown"]),
     ("claudine/registration/seq.yaml", &["unknown"]),
+    // Markdown rows carry arbitrary authored state.
+    ("claudine/registration/markdown-sequence-state.yaml", &["unknown"]),
     // The parser-checked task and step fields.
     ("claudine/registration/sequence.yaml", &["unknown"]),
     // `set_frontmatter.value` has a native null arm; the undefined actions are
@@ -854,10 +896,10 @@ fn shipped_schema_artifacts_parse_passively() {
                 definitions += parsed.len();
                 record_core_types(&mut core_type_users, &label, &parsed);
             }
-            Class::EnvelopeRejected => {
+            Class::EnvelopeRejected | Class::Unresolved { .. } => {
                 let message =
                     outcome.expect_err(&format!("{label} now loads; remove its exception"));
-                assert!(message.contains("was unexpected"), "{label}: {message}");
+                assert!(message.contains(" unexpected)"), "{label}: {message}");
                 let parsed = bodies.unwrap_or_else(|failures| panic!("{label}: {failures:#?}"));
                 definitions += parsed.len();
                 record_core_types(&mut core_type_users, &label, &parsed);
@@ -1011,6 +1053,16 @@ fn loadable_shipped_schemas_resolve_and_lower() {
                 inline_bodies += imports;
                 types_only_files += 1;
                 with_definitions += usize::from(stores_definitions);
+            }
+            Class::Unresolved { error } => {
+                let rejected = resolve_schema_with_roots(&reference, dir, &[], &context)
+                    .expect_err(&format!("{label} now loads; remove its exception"));
+                assert!(matches!(rejected, SchemaError::SchemaDocument { .. }), "{label}: {rejected}");
+                let body = yaml_key(&document, "$schema").unwrap_or_else(|| panic!("{label} declares `$schema`"));
+                let failure = resolve_yaml_schema(body, dir, &context)
+                    .expect_err(&format!("{label} `$schema` now resolves; reclassify it"));
+                assert!(failure.to_string().contains(error), "{label}: expected `{error}`, got {failure}");
+                inline_bodies += 1;
             }
             Class::EnvelopeRejected | Class::NotASchema | Class::Trigger | Class::GlobalCatalog => {
                 if artifact.class == Class::EnvelopeRejected {
@@ -2103,7 +2155,11 @@ fn every_shipped_yaml_schema_definition_is_in_the_shipped_table() {
         }
     }
     on_disk.sort();
-    let mut shipped = simplified_schema::yaml_documents::shipped_kind_definition_paths();
+    let mut shipped: Vec<PathBuf> = darkmatter::markdown::schemas::kind_host()
+        .shipped
+        .iter()
+        .map(|definition| PathBuf::from(definition.path()))
+        .collect();
     shipped.sort();
     assert_eq!(on_disk, shipped);
 }
@@ -2141,7 +2197,10 @@ fn every_kinded_schema_artifact_passes_its_definition_through_the_registry() {
         EXCEPTIONS.iter().any(|exception| {
             exception.dir == dir
                 && exception.file == file
-                && matches!(exception.class, Class::Draft { .. } | Class::EnvelopeRejected | Class::Placeholder)
+                && matches!(
+                    exception.class,
+                    Class::Draft { .. } | Class::EnvelopeRejected | Class::Unresolved { .. } | Class::Placeholder
+                )
         })
     };
     // Every folder is in this one checkout, so one repository discovery serves

@@ -134,14 +134,14 @@ fn inline_compose_rejects_a_malformed_mixed_span_before_launch() {
 #[test]
 fn sequence_rejects_a_malformed_mixed_span_in_its_own_stack_before_any_step() {
     let sequence = format!(
-        "---\npick: other\nstart:\n{}sequence:\n  - name: only\n    prompt: \"./step.md\"\n---\n",
+        "kind: sequence\npick: other\nstart:\n{}sequence:\n  - name: only\n    prompt: \"./step.md\"\n",
         conditional("  ", "else", BAD)
     );
     let run = run(
         "mixed-span-sequence",
-        &[("sequence.md", &sequence), ("step.md", "---\ntitle: step\n---\nstep body\n")],
+        &[("sequence.yaml", &sequence), ("step.md", "---\ntitle: step\n---\nstep body\n")],
         "sequence",
-        "sequence.md",
+        "sequence.yaml",
     );
     assert_rejected(&run, "start[0].else[0].info.text");
 }
@@ -156,12 +156,12 @@ macro_rules! task_stack_rejects {
             let run = run(
                 stringify!($test),
                 &[
-                    ("sequence.md", "---\nsequence:\n  - name: only\n    task: ./task.yaml\n---\n"),
+                    ("sequence.yaml", "kind: sequence\nsequence:\n  - name: only\n    task: ./task.yaml\n"),
                     ("task.yaml", task),
                     ("step.md", &prompt),
                 ],
                 "sequence",
-                "sequence.md",
+                "sequence.yaml",
             );
             // A failed step reports one truncated line, so it names the action;
             // the library table asserts the operand path for task stacks.

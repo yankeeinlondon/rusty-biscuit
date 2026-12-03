@@ -1,5 +1,6 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/page_block.rs
+source: darkmatter/lib/tests/l1/error_snapshots/page_block.rs
+assertion_line: 76
 expression: out
 ---
 ⤫ PageBlockError: The file sample.md has an unterminated ::block / ::end-block
@@ -23,4 +24,4 @@ expression: out
 ┃   10 │ body line two
 ┃ ```
 ┃ 
-┃ Add a matching ::end-block directive to close the region.
+┃ Add a matching ::end-block directive to close the block.

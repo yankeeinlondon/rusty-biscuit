@@ -20,7 +20,7 @@ expression: envelope
       "actual_type": null,
       "span": null,
       "iteration_path": [],
-      "hint": "to choose the provider, move it into the task's inputs: `with: { agent: opencode }`",
+      "hint": "to choose the provider, set `agent:` in the task's `with:` or provide a fallback in `default-values:`",
       "trail": [
         {
           "kind": "host",
@@ -44,7 +44,7 @@ expression: envelope
       "actual_type": null,
       "span": null,
       "iteration_path": [],
-      "hint": "to choose the model, move it into the task's inputs: `with: { model: gemini/neon }`",
+      "hint": "to choose the model, set `model:` in the task's `with:` or provide a fallback in `default-values:`",
       "trail": [
         {
           "kind": "host",
@@ -63,13 +63,13 @@ expression: envelope
       "actual_type": null,
       "span": null,
       "iteration_path": [],
-      "hint": "add `with: { agent: opencode }`, or run with `--provider opencode`",
+      "hint": "set `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`",
       "notes": [
-        "1. --provider flag             not given",
-        "2. agent= setter               not given",
-        "3. with.agent                  not set (see `agent:` above)",
-        "4. _find.md frontmatter agent  not set",
-        "5. _fleet.yaml agent           not set"
+        "1. agent= setter                not given",
+        "2. with.agent                   not set (see `agent:` above)",
+        "3. _find.md frontmatter agent   not set",
+        "4. enclosing frontmatter agent  not set",
+        "5. _fleet.yaml agent            not set"
       ],
       "trail": [
         {
@@ -119,7 +119,7 @@ expression: envelope
       "included_via": [],
       "base": "/work/renderers/_fleet.yaml",
       "resolved": "/work/renderers/_frontmatter.md",
-      "hint": "create renderers/_frontmatter.md before a real run, or correct the reference",
+      "hint": "create renderers/_frontmatter.md before a real run, or correct the `prompt:` reference",
       "trail": [
         {
           "kind": "host",
@@ -192,5 +192,6 @@ expression: envelope
     "errors": 2,
     "warnings": 2,
     "info": 3
-  }
+  },
+  "models": []
 }

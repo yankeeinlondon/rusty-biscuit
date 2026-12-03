@@ -283,13 +283,36 @@ fn passthrough_launch_intent_mcp_tracks_wrapper_switches() {
             &args,
             &[],
             None,
-            None,
+            &env::EnvPlan::default(),
             claudine::invocation_context::DocumentEnvironment::default(),
         );
         assert_eq!(
             intent.mcp_enabled, expected,
             "mcp_enabled for {switches:?} should be {expected}"
         );
+    }
+}
+
+/// The recorded-only path retains the model the final child environment carries.
+#[test]
+fn passthrough_launch_intent_records_the_child_model() {
+    for model in [None, Some("ambient-model"), Some("configured-model")] {
+        let args = wrapper_args_from(&[]);
+        let mut env_plan = env::EnvPlan::default();
+        if let Some(model) = model {
+            env_plan.env.insert("MODEL".into(), model.into());
+        }
+        let intent = passthrough_launch_intent(
+            Provider::Goose,
+            Path::new("/usr/local/bin/goose"),
+            true,
+            &args,
+            &[],
+            None,
+            &env_plan,
+            claudine::invocation_context::DocumentEnvironment::default(),
+        );
+        assert_eq!(intent.launch_plan_inputs.invocation.facets.model.as_deref(), model);
     }
 }
 

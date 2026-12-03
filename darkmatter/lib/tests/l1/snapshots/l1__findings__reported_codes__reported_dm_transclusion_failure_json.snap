@@ -1,5 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
+assertion_line: 752
 expression: "portable(&json, &root)"
 ---
 {
@@ -20,7 +21,8 @@ expression: "portable(&json, &root)"
         "start": 9,
         "end": 10
       },
-      "iteration_path": []
+      "iteration_path": [],
+      "hint": "include a Markdown file (`.md` or `.markdown`) with `::file`, or include [ROOT]/work/data.bin as text with `::code`"
     }
   ],
   "counts": {

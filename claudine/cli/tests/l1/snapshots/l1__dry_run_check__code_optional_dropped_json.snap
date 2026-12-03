@@ -27,5 +27,13 @@ expression: envelope
     "errors": 0,
     "warnings": 1,
     "info": 0
-  }
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "claude",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
 }

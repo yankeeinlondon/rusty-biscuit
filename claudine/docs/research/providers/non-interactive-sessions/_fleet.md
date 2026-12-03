@@ -3,8 +3,9 @@ sequence: "@claudine/docs/research/_provider-tasks.yaml"
 initialize:
     - set:
           research_prompt: "@claudine/docs/research/providers/non-interactive-sessions/_research.md"
-agent: codex
-model: gpt-5.6-sol
+default-values:
+    agent: codex
+    model: gpt-5.6-sol
 ---
 
 # Non Interactive Sessions Research Fleet

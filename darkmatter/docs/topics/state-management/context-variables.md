@@ -6,7 +6,7 @@ kind: canonical-documentation
 
 Context variables are variables which Darkmatter provides to the **Interpolation** process as a key/value dictionary under the name of `ctx`.
 
-Every variable on this page has a lazy twin at `current.<key>`: the same key and value type, observed when the reference is evaluated rather than captured once at the start of the request. Use `ctx.*` for a stable value across the whole composition and `current.*` when a fact may have changed since launch. See [Namespaces](../darkmatter-expressions.md#namespaces) for the lazy roots' freshness, memo scope, and cost.
+Every variable on this page has a lazy twin at `current.<key>`: the same key and value type, observed when the reference is evaluated rather than captured once at the start of the request. Use `ctx.*` for a stable value across the whole composition and `current.*` when a fact may have changed since launch. See [Namespaces](../darkmatter-expressions.md#namespaces) for the lazy roots' freshness, memo scope, and cost. A registered host can add members of its own to `current`; see [Host members of `current`](#host-members-of-current).
 
 ## Overcoming `ctx` Conflicts
 
@@ -92,6 +92,20 @@ Variables are organized into capture groups. The expensive I/O for each group ru
 | **Document** | Projects the retained root document; observes the hostname and Git repository name and draws one execution nonce | `self`, `last_updated`, `hash`, `id`, `sid` |
 | **Network** | Interface enumeration plus default-gateway detection | `tailnet`, `gateway`, `gateway_v6` |
 
+## Host members of `current`
+
+Some facts exist only while a host program runs, so Darkmatter cannot observe them itself. A host that has them can add them to `current` in its registration (see [Extending `current`](../host-registration.md#extending-current)), and the documents it runs read them like any other `current` key. Under that host `current` is a superset of `ctx`: every `ctx` key plus the host's members. `ctx` itself is never extended, so `ctx.claudine_pid` names nothing. Claudine adds its own process ID and the ID of the agent process it launched:
+
+```md
+Claudine {{ current.claudine_pid }} started agent {{ current.agent_pid }}.
+```
+
+- **Only under that host.** A host member exists only for a document [selected](../host-registration.md#selecting-a-documents-host) for the host that declared it, and for the documents it transcludes. In an `md` document, or one another host owns, `current.claudine_pid` is an unknown `current` member and the expression fails, as `current.oss` would.
+- **Only the host answers.** The value comes from the host's running program. When nothing answers it, for example under `md compose` of a Claudine document, the read is `null` and composition reports a `PartialRuntimeCapture` warning. Darkmatter never guesses a value or reads it from anywhere else.
+- **Bare `current` lists them.** `{{ current }}` names every member admitted for the document, the built-in keys first and then the host's, each with a `null` placeholder; it observes nothing.
+- **Typed as declared.** A member declared `required` without `| null` is always present, so `current.claudine_pid > 0` needs no null check. One declared `| null`, like `agent_pid`, can be `null`. A test such as `current.agent_pid != null` does not narrow a later read, because every expression observes the member again.
+
+What Claudine's two members hold, and where in a workflow each one has a value, is described in [Claudine's context variables](claudine/docs/topics/state-management/context-variables.md).
 
 ## Information Provided
 
@@ -275,7 +289,7 @@ failure message prints the up-to-date block to paste back.
 **Agent**
 
 - **ctx.agent** — `string` — The agentic CLI provider being used in the current session.
-- **ctx.model** — `string` — Active model identifier, trimmed from the MODEL env var; defaults to "default".
+- **ctx.model** — `string` — Active model identifier. A composing host can set its resolved model on `ComposeContext`. Otherwise the value comes from the trimmed `MODEL` environment variable, with `default` as the fallback.
 <!-- END GENERATED: ctx catalog -->
 
 ## Notes on Specific Groups

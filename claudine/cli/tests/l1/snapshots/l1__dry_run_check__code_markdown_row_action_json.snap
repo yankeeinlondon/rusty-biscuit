@@ -1,0 +1,101 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/review.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of review.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "draft",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "composition.markdown_row_action",
+      "severity": "error",
+      "message": "Markdown sequence declares a `shell` action on row 2 (test)",
+      "source": {
+        "file": "/work/review.md",
+        "line": 6,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "detail": {
+        "document": "/work/review.md",
+        "source": "/work/review.md",
+        "property": "shell",
+        "row": 2,
+        "name": "test"
+      },
+      "hint": "Move the action to a YAML sequence task and use a prompt task to call this Markdown document.",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "test",
+          "property": "sequence[1].shell"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: command (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "Markdown sequence declares a `shell` action on row 2 (test)",
+          "source": {
+            "file": "/work/review.md",
+            "line": 6,
+            "column": 5,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "test",
+          "property": "sequence[1]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 2
+  },
+  "models": [
+    {
+      "task": "draft",
+      "provider": "claude",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

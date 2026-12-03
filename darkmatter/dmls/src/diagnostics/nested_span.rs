@@ -112,6 +112,17 @@ pub(crate) mod lifecycle {
         stack(rest) == Some(Surface::Predicate)
     }
 
+    /// Whether `rest`, a path below the loop block's root key, is a loop
+    /// predicate: `while`, `until`, or a `gate` item's `when` at any nesting
+    /// depth.
+    pub(crate) fn is_loop_predicate(rest: &[FmPathSegment<'_>]) -> bool {
+        match rest {
+            [Key("while" | "until")] => true,
+            [Key("gate"), rest @ ..] => stack(rest) == Some(Surface::Predicate),
+            _ => false,
+        }
+    }
+
     /// Whether `path` is a lifecycle predicate: an item's `when` at any
     /// nesting depth, or the loop's `while` / `until`.
     pub(crate) fn is_predicate(path: &[FmPathSegment<'_>]) -> bool {

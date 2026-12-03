@@ -14,6 +14,19 @@ pub(crate) fn agent_host() -> &'static EventRegistry {
     REGISTRY.get_or_init(build_agent_host)
 }
 
+/// [`agent_host`] whose global catalog extends `current` with Claudine's
+/// two process members.
+pub(crate) fn agent_host_extending_current() -> &'static EventRegistry {
+    static REGISTRY: OnceLock<EventRegistry> = OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let mut registry = build_agent_host();
+        registry
+            .register_global_catalog(crate::markdown::compose::context::current::test_support::pid_catalog())
+            .unwrap();
+        registry
+    })
+}
+
 fn build_agent_host() -> EventRegistry {
     let mut registry = EventRegistry::new("agent");
     registry.rename(CoreEvent::Composed, "start").unwrap();

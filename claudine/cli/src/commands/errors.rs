@@ -2,12 +2,13 @@ use biscuit_terminal::components::prose::Prose;
 use biscuit_terminal::components::renderable::TerminalRenderable;
 use biscuit_terminal::components::table::table::{Table, TableCellContent};
 use biscuit_terminal::terminal::Terminal;
+use biscuit_terminal::utils::block_constraint::visible_width;
 use claudine::diagnostics::{CODES, Category, CodeSpec, Severity};
 use clap::Args;
 use color_eyre::eyre::Result;
 
 use crate::commands::context_render::{
-    configure_shared_table, function_first_column_width, inline_code_text, render_table_resilient,
+    configure_shared_table, inline_code_text, render_table_resilient,
     report_column, TableLayout,
 };
 use crate::log;
@@ -73,9 +74,12 @@ fn render_report() {
     // aligns, mirroring the context report's shared-width contract. Cells render
     // backticked (and the backticks stay visible under NO_COLOR), so the pin must
     // measure the backticked form or the longest code wraps out of the copyable
-    // surface.
-    let backticked: Vec<String> = CODES.iter().map(|spec| format!("`{}`", spec.code)).collect();
-    let code_width = function_first_column_width("Code", backticked.iter().map(String::as_str));
+    // surface. Unlike a function signature, a code is never capped at the
+    // shared 40ch first-column limit: a wrapped code cannot be pasted.
+    let code_width = CODES
+        .iter()
+        .map(|spec| visible_width(&format!("`{}`", spec.code)) as usize)
+        .fold(visible_width("Code") as usize, usize::max);
 
     for (category, specs) in &groups {
         let heading = Prose::new(format!("<blue><b>{}</b></blue>", category.as_str()));

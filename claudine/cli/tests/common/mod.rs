@@ -373,9 +373,32 @@ impl CliProcessFixture {
     /// `echo` is a `cmd` builtin and template commands never run in a shell.
     #[cfg(feature = "test-fixtures")]
     pub fn install_echo(&self) {
-        let target = self.bin_dir.join(format!("echo{}", std::env::consts::EXE_SUFFIX));
-        std::fs::copy(biscuit_test_harness::bin_exe!("claudine-fake-echo"), &target)
-            .unwrap_or_else(|error| panic!("install fake echo at {}: {error}", target.display()));
+        self.install_fixture_executable(&biscuit_test_harness::bin_exe!("claudine-fake-echo"), "echo");
+    }
+
+    /// Install the compiled `claudine-fake-goose` in the fixture `bin` as
+    /// `provider` (`goose`, `opencode`, …); it appends one line per launch to
+    /// `PROVIDER_MARKER`.
+    #[cfg(feature = "test-fixtures")]
+    pub fn install_fake_provider(&self, provider: &str) {
+        self.install_fixture_executable(&biscuit_test_harness::bin_exe!("claudine-fake-goose"), provider);
+    }
+
+    /// Install the compiled argument recorder under its fixture command name.
+    #[cfg(feature = "test-fixtures")]
+    pub fn install_argv_recorder(&self, name: &str) {
+        self.install_fixture_executable(&biscuit_test_harness::bin_exe!("claudine-argv-recorder"), name);
+    }
+
+    /// Linking an immutable fixture binary avoids repeated first-run scans by
+    /// Windows Defender. The temporary directory can live on another volume.
+    #[cfg(feature = "test-fixtures")]
+    fn install_fixture_executable(&self, source: &Path, name: &str) {
+        let target = self.bin_dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        if fs::hard_link(source, &target).is_err() {
+            fs::copy(source, &target)
+                .unwrap_or_else(|error| panic!("install fixture executable at {}: {error}", target.display()));
+        }
     }
 
     pub fn initialize_repository(&self) {

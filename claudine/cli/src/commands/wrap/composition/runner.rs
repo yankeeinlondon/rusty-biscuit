@@ -463,6 +463,13 @@ pub(super) fn run_composition_body(
         document_epoch: request.prepared.document_epoch.clone(),
         stabilized_source: None,
         pass_preparation: None,
+        // The first attempt is the one this request prepared for, whose
+        // `initialize` already read this cell; a hand-off or adoption runs
+        // another document, which starts empty.
+        attempt_pid: match hands_off || adopting {
+            true => claudine::invocation_context::AttemptPid::default(),
+            false => request.prepared.attempt_pid.clone().unwrap_or_default(),
+        },
     };
 
     let mut harness_base_args = args_before_prompt.clone();
@@ -483,13 +490,14 @@ pub(super) fn run_composition_body(
         request.timeout.clone(),
         request.step_timeout.clone(),
         request.stall_timeout.clone(),
-        request.model.clone(),
+        None,
         // R8 — the immutable half of every per-attempt launch rebuild. The
-        // caller's own decisions (explicit provider, `--yolo`, whether MCP is in
+        // caller's own decisions (`--yolo`, whether MCP is in
         // play) stay authoritative at every retry and resume; the document half
         // is what a canonical refresh is allowed to move.
         crate::commands::wrap::harness_orch::LaunchRebuildIntent {
-            explicit_provider: request.explicit_provider,
+            fixed_provider: None,
+            invocation: request.invocation_context.clone(),
             fallback_provider: provider,
             fallback_binary: binary_path.as_path().to_path_buf(),
             installed_snapshot: request.installed_snapshot.clone(),

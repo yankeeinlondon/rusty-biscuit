@@ -101,9 +101,9 @@ when a row already says it). See
 
 | Status | Meaning |
 |---|---|
-| 0 | the run succeeded |
-| 1 | the run failed, including a failure before the provider started, and a provider that exited 0 without completing its work |
-| 2 | a usage error: Claudine refused the command line and ran nothing; or a `--dry-run` that found an error or warning (see [A dry run's report](#a-dry-runs-report)) |
+| 0 | the run succeeded or `--dry-run` found only informational findings or none |
+| 1 | the run failed, or `--dry-run` found warnings only. Run failures include a refusal before the provider starts and a provider that exits 0 without completing its work |
+| 2 | Claudine refused invalid CLI usage or `--dry-run` found an error (see [A dry run's report](#a-dry-runs-report)) |
 | 130 | interrupted with Ctrl-C |
 
 Exit 0 from the provider alone is not success; see
@@ -127,9 +127,10 @@ split:
   # composition.provider_unresolved
   ```
 
-The exit status is `2` when the report holds any error or warning, and `0`
-when it holds none; a dry run never exits `1`. A script can therefore treat
-any non-zero status as "fix the document first".
+The exit status is `2` if the report contains an error and `1` if its most
+severe finding is a warning. A clean report or one with only informational
+findings exits `0`. The JSON `models` array records the selected provider,
+model, and selection source for each preview with a resolved provider.
 
 Every finding carries a specific `code` that a script can match. A problem
 the check cannot classify is reported as `internal.bug`: that is a defect in

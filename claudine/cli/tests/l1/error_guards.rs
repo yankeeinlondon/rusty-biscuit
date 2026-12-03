@@ -1091,7 +1091,9 @@ mod corpus {
                     source_path: PathBuf::from("run.md"),
                     property: "prompt".to_string(),
                     message: "`::shell-block` is never closed with `::end-block`".to_string(),
+                    remedy: "close the block with `::end-block`".to_string(),
                     command: None,
+                    cause: None,
                 }),
             ),
             (
@@ -1139,6 +1141,7 @@ mod corpus {
                     source_path: PathBuf::from("run.md"),
                     message: "agent must be a string".to_string(),
                     problems: Vec::new(),
+                    violations: Vec::new(),
                     failures: Vec::new(),
                 }),
             ),
@@ -1180,6 +1183,125 @@ mod corpus {
             (
                 "CompositionError::SequenceUndefined",
                 Box::new(CompositionError::sequence_undefined(std::path::Path::new("prompt.md"))),
+            ),
+            (
+                "CompositionError::MarkdownRowAction",
+                Box::new(CompositionError::MarkdownRowAction {
+                    document: PathBuf::from("run.md"),
+                    source_path: PathBuf::from("rows.yaml"),
+                    property: "shell".into(),
+                    row: Some(2),
+                    name: Some("test".into()),
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("rows.yaml"), "list[1].shell")),
+                    related: Some(Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("run.md"), "sequence"))),
+                }),
+            ),
+            (
+                "CompositionError::MarkdownSequenceWithoutAction",
+                Box::new(CompositionError::MarkdownSequenceWithoutAction {
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("run.md"), "sequence")),
+                }),
+            ),
+            (
+                "CompositionError::ListNotRunnable",
+                Box::new(CompositionError::ListNotRunnable {
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("rows.yaml"), "kind")),
+                    related: None,
+                }),
+            ),
+            (
+                "CompositionError::SequenceSourceShape",
+                Box::new(CompositionError::SequenceSourceShape {
+                    actual_type: "number",
+                    list_only: false,
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("prompt.md"), "sequence")),
+                }),
+            ),
+            // A task's grammar: an option its executable does not read, an
+            // executable whose target is the wrong class, a malformed
+            // `default-values`, and a target that is not a plain reference.
+            (
+                "CompositionError::SequenceTaskOptionInvalid",
+                Box::new(CompositionError::SequenceTaskOptionInvalid {
+                    option: "with".to_string(),
+                    executable: Some(claudine::composition::ExecutableField::Shell),
+                    inline: false,
+                    hint: "a shell command reads no values".to_string(),
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("seq.yaml"), "sequence[0].with")),
+                }),
+            ),
+            (
+                "CompositionError::SequenceOperationMismatch",
+                Box::new(CompositionError::SequenceOperationMismatch {
+                    executable: claudine::composition::ExecutableField::Compose,
+                    reference: "./ask.md".to_string(),
+                    target: PathBuf::from("ask.md"),
+                    class: Some(claudine::composition::DocumentClass::InlineCompose),
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("seq.yaml"), "sequence[0].compose")),
+                }),
+            ),
+            (
+                "CompositionError::SequenceDefaultValuesInvalid",
+                Box::new(CompositionError::SequenceDefaultValuesInvalid {
+                    problem: "`default-values` must be a mapping, got number".to_string(),
+                    key: None,
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("seq.yaml"), "sequence[0].default-values")),
+                }),
+            ),
+            (
+                "CompositionError::SequenceTaskWithReserved",
+                Box::new(CompositionError::SequenceTaskWithReserved {
+                    task: "review".into(),
+                    key: "seq.index".into(),
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("seq.yaml"), "sequence[0].with.seq.index")),
+                }),
+            ),
+            (
+                "CompositionError::SequenceTaskTargetInvalid",
+                Box::new(CompositionError::SequenceTaskTargetInvalid {
+                    executable: claudine::composition::ExecutableField::Prompt,
+                    authored: "./ask.md -> rows".to_string(),
+                    problem: "takes no suffix".to_string(),
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("seq.yaml"), "sequence[0].prompt")),
+                }),
+            ),
+            // The refusals of an interactive session.
+            (
+                "CompositionError::InlineInteractiveUnsupported",
+                Box::new(CompositionError::InlineInteractiveUnsupported {
+                    provider: "OpenCode".to_string(),
+                    source_kind: claudine::composition::SessionInteractivitySource::Frontmatter,
+                    origin: None,
+                }),
+            ),
+            (
+                "CompositionError::InteractiveTimeoutConflict",
+                Box::new(CompositionError::InteractiveTimeoutConflict {
+                    source_kind: claudine::composition::SessionInteractivitySource::InteractiveFlag,
+                    flag: "--step-timeout",
+                    interactive_origin: None,
+                    timeout_origin: None,
+                }),
+            ),
+            // A launch the resolved provider cannot make.
+            (
+                "CompositionError::ProviderTailMismatch",
+                Box::new(CompositionError::ProviderTailMismatch(claudine::composition::TailMismatch {
+                    provider: claudine::provider::Provider::Claude,
+                    command_path: Vec::new(),
+                    switch: "-c".to_string(),
+                    kind: claudine::composition::ownership::MismatchKind::ExtraValue,
+                    value: Some("x=y".to_string()),
+                    declared_setter: None,
+                })),
+            ),
+            (
+                "CompositionError::ModelRequired",
+                Box::new(CompositionError::ModelRequired {
+                    provider: "OpenCode".to_string(),
+                    env_vars: vec!["OPENCODE_MODEL".to_string()],
+                    provider_origin: None,
+                }),
             ),
             // The completion verdict's two halves.
             (

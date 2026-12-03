@@ -53,9 +53,12 @@ run:
 
 The fix is always the same: run `just shipped-schemas` from the repository
 root and commit the files it regenerated. Never edit an artifact by hand. A
-hand edit cannot match fresh generation, so the freshness test keeps
-failing, and at run time the edited artifact is refused and its items are
-prepared from text.
+hand edit cannot match fresh generation byte for byte, so the freshness test
+keeps failing until you regenerate. Do not rely on the run-time checks to
+catch it: they refuse an edit that breaks the layout, the header, or a
+record, but an edit that keeps every check passing (a space added before a
+JSON array, for example) is still loaded and served. The freshness test is
+the check that tells you to regenerate.
 
 Within this area, `just shipped-schemas` regenerates only Simplified Schema's
 artifact, and `just shipped-schemas --check` reports whether it is current
@@ -67,7 +70,8 @@ Three crates ship an artifact, each prepared over the ones below it:
 Simplified Schema's, Darkmatter's, and Claudine's. A change to a lower
 crate's sources therefore changes every artifact above it too. The root
 `just shipped-schemas` runs `scripts/shipped_schemas.py`, which regenerates
-all three as one step:
+all three as one step, together with Claudine's separate lifecycle artifact
+(`claudine/lib/generated/globals.lifecycle.json`):
 
 ```mermaid
 flowchart LR
@@ -75,14 +79,29 @@ flowchart LR
     G1 -->|its candidate| G3[claudine<br/>generator]
     G2 -->|its candidate| G3
     G3 --> V{every generator<br/>accepted its<br/>candidate?}
-    V -->|yes| W[replace all three files]
+    V -->|yes| W[replace the changed files<br/>three artifacts and<br/>the lifecycle file]
     V -->|no| K[change nothing, exit 1]
 ```
 
 1. It runs each crate's `shipped_schemas` example with no mode flag, in
-   dependency order. Each example prepares its whole chain from the current
-   text, without reading any checked-in artifact, so it works even when
-   those are stale or damaged.
+   dependency order. Each example prepares its schema chain from the current
+   text, and that schema preparation never reads the crate's own
+   checked-in artifact, so it works even when that artifact is stale or
+   damaged. Claudine still prepares its own
+   records from text, but all three of its preparation paths (trigger
+   payloads, the namespace catalog, and the YAML kinds) also read the
+   ordinary Simplified Schema and Darkmatter registries: trigger preparation
+   reads Darkmatter's catalog to learn which names that host owns, and its
+   bundle resolver uses Darkmatter's shipped sources. Each registry serves
+   its compiled-in lower artifact only when that artifact's recorded sources
+   match the compiled text, and otherwise prepares from that text.
+   Claudine's example also generates its lifecycle artifact
+   (`globals.lifecycle.json`), and that step does read Claudine's own
+   artifact as compiled into the build: the lifecycle event registry is
+   built with Claudine's host catalog, which comes from the compiled-in
+   artifact when that artifact is accepted, and is prepared from the
+   namespace text when it is refused. A stale or damaged artifact is
+   refused, so the lifecycle step still works.
 2. Before printing anything, each example accepts its candidate exactly as
    `--check` would accept a checked-in file (header, source digests, lower
    dependencies, preparation revision, and every payload section), but over
@@ -95,8 +114,11 @@ flowchart LR
 3. The script also checks every output in memory: JSON, one final line
    feed, the right owner, and the lower owners listed as dependencies.
 4. Only then does it write each output beside its file and rename it into
-   place. If any generator fails or refuses, or any output is wrong, none
-   of the three files changes and no temporary file is left behind.
+   place. If any generator fails or refuses, or any output is wrong, no
+   file changes and no temporary file is left behind. After validation the
+   files are replaced one at a time, so a filesystem failure partway through
+   (a directory occupying a destination, say) can leave earlier files
+   replaced; rerun the command once the cause is fixed.
 
 Nothing is checked after the files are replaced; each crate's
 `shipped_artifact_is_fresh` test is the standing proof that the checked-in
@@ -165,7 +187,7 @@ increment the revision of each owner whose payload the change alters;
 | --- | --- | --- |
 | only shipped YAML text | nothing; the source digests already differ | `just shipped-schemas` |
 | how shipped text is prepared (lowering, admission, resolution, a check) | the `PREPARATION_REVISION` of each owner whose payload changes | `just shipped-schemas` |
-| the shape of a record an owner stores | that owner's `PREPARATION_REVISION` (Claudine's records embed this library's trigger-payload record, `triggers::TriggerBundleRecord`, so a change to that record bumps Claudine's) | `just shipped-schemas` |
+| the shape of a record an owner stores, including a record type it borrows from a lower crate | that owner's `PREPARATION_REVISION` | `just shipped-schemas` |
 | what `merge_baseline` produces | `resolve::MERGE_ALGORITHM_REVISION` | update the pinned values in `lib/tests/l1/schema_identities.rs` |
 | what a phase projection produces | `phase::PROJECTION_REVISION` | update the pinned values in `lib/tests/l1/schema_identities.rs` |
 | the canonical JSON hashed for a validator key, or the `judges_files` rule | `validate::CANONICAL_IDENTITY_REVISION` | `just shipped-schemas` (stored digests of the old revision are refused) |
@@ -188,7 +210,7 @@ line; the file ends with one line feed:
 ```json
 {
 "header": {
-  "wire_version": 1,
+  "wire_version": 2,
   "owner": "simplified-schema",
   "preparation_revision": 1,
   "sources": [
@@ -211,12 +233,12 @@ The layout keeps two things cheap. A diff of a regenerated artifact shows
 which header field or which payload member changed, line by line, and a
 loader can find each payload member without scanning the JSON of the others
 (see [Deferred sections](#deferred-sections)). Payloads are large: Darkmatter's
-is about 1.8 MB, and indenting it would quadruple both its size and the time
+is about 1.2 MB, and indenting it would quadruple both its size and the time
 to scan it.
 
 | Header member | Meaning |
 | --- | --- |
-| `wire_version` | The artifact format; this library reads version `1` only. |
+| `wire_version` | The artifact format; this library reads version `2` only. It is the first header value compared, and an artifact of any other version is refused before its other header values or payload records are checked; its owner prepares from the compiled text. What is checked before it depends on the reader: Simplified Schema's own artifact is read whole, so the JSON of the entire document (payload included) is checked first, while Darkmatter's and Claudine's [deferred](#deferred-sections) readers check only the layout and the header JSON first and leave the payload's sections unread. |
 | `owner` | The crate the artifact belongs to. |
 | `preparation_revision` | The owner's revision when the artifact was generated (at least 1). |
 | `sources` | Every compiled-in text the preparation read: its repository-relative path and the xxHash-64 digest of its exact bytes, as sixteen lowercase hex digits. Sorted by path. |
@@ -233,13 +255,106 @@ records them: Darkmatter's artifact holds them as `kind_definitions`. Payloads k
 the header's lists are sorted. Artifacts hold no host path, timestamp, or
 machine-sized integer, so the same bytes are produced on every OS.
 
-The owners and their artifacts, in dependency order:
+A typed property definition in a payload writes only what differs from the
+default. A property `count: number` is stored as `{"ty":{"Primitive":"Number"}}`,
+and `tags: string(min(1))[] -> labels` as its type plus `"is_array":true`,
+its `constraints`, and `"description":"labels"`. A reader restores an omitted
+`is_array` as `false`, an omitted `constraints` or `array_constraints` as
+empty, and an omitted or `null` `description` as none. A description stored
+as an explicit empty string is written as `"description":""` and kept, so it
+stays distinct from no description. The type-string grammar cannot author
+one (`'number -> '` is refused because `->` must be followed by a
+description), but a definition built another way can carry it. `ty` is
+always written, and an unknown member is refused.
 
-| Owner | Artifact | Built over |
+These four omissions (`is_array`, `constraints`, `array_constraints`, and
+`description`) are what wire version 2 changed for every owner. A version 1
+artifact wrote all four on every property. A version 1 artifact is refused
+with `UnsupportedWireVersion` at `/header/wire_version`, the first header
+value compared, before any other header value or any payload record is
+checked, and its owner prepares from the compiled text. A version 1
+artifact that is also malformed may be refused as `MalformedArtifact`
+instead, depending on what its reader checks first. Suppose a version 1
+artifact also has a stray comma inside its first payload member:
+
+| Reader | What it checks before the version | Refusal |
 | --- | --- | --- |
-| `simplified-schema` | `simplified-schema/lib/generated/shipped.json` | nothing |
-| `darkmatter` | `darkmatter/lib/generated/shipped.json` | `simplified-schema` |
-| `claudine` | `claudine/lib/generated/shipped.json` | `simplified-schema`, `darkmatter` |
+| Simplified Schema's (eager) | the JSON of the whole document | `MalformedArtifact` at `/payload/definitions/0` |
+| Darkmatter's and Claudine's (deferred) | the layout and the header JSON; payload sections stay unread | `UnsupportedWireVersion` at `/header/wire_version` |
+
+The owners and their artifacts, in dependency order, with their sizes at
+wire version 2 (version 1 sizes for comparison):
+
+| Owner | Artifact | Built over | Version 2 | Version 1 |
+| --- | --- | --- | --- | --- |
+| `simplified-schema` | `simplified-schema/lib/generated/shipped.json` | nothing | 7,003 B | 7,003 B |
+| `darkmatter` | `darkmatter/lib/generated/shipped.json` | `simplified-schema` | 1,221,372 B | 1,657,540 B |
+| `claudine` | `claudine/lib/generated/shipped.json` | `simplified-schema`, `darkmatter` | 1,132,181 B | 12,201,717 B |
+
+The version 2 sizes are measured with every structured named type
+[stored once](./language/objects-and-named-types.md#shared-named-types),
+even when one place uses it. Before that rule, a type used at one place was
+copied into it, and the artifacts measured 7,003 B, 1,212,723 B, and
+2,418,904 B. Claudine's shrank by about 53%, mostly because its lifecycle
+`loop` and action `bundle` bodies are now pooled definitions rather than
+copies inside each record. Darkmatter's grew by 8,649 B because each global
+catalog declaration now carries a definition table for the types it
+reaches. Darkmatter's `inline_baseline` section is prepared with no stored
+types at all, and its compact JSON value is unchanged at 439,721 B.
+Claudine's artifact is held under 1,300,000 B by a test in its L1 suite.
+
+### Pooled definitions
+
+Claudine's six registered trigger payloads and four YAML kind definitions
+are prepared over largely the same shared types, so at wire version 1 each
+record carried its own copy of every named-type definition it used: a
+registered payload in both its typed table and its lowered `$defs`, a kind
+in its lowered `$defs` only (a kind has no typed table). At wire version 2
+Claudine keeps one copy of each distinct definition in two **pools** shared
+across records, and every record selects the entries it needs by listing
+their digests, in its own order:
+
+```json
+"registered":[{"path":"schemas/composition.yaml","payload":{"json_schema":{…,"$defs":["9c40a444079810b4",…]},"definitions":["2cd44edf0182840c",…],…}}, …]
+"globals":{"identity":"claudine/registration",…}
+"kind_definitions":[{"path":"schemas/formal-sequence-file.yaml","kinds":["sequence"],"json_schema":{…,"$defs":[…]}}, …]
+"typed_definitions":{"2cd44edf0182840c":[{"namespace":{"BundleFile":"<claudine>/schemas/lifecycle-events.yaml"},"name":"loop-action"},{"body":…}], …}
+"json_schema_definitions":{"9c40a444079810b4":["loop-action",{"type":"object",…}], …}
+```
+
+- `typed_definitions` maps a digest to a `[key, definition]` pair, the
+  parsed named type. A payload's `definitions` is the ordered list of its
+  digests.
+- `json_schema_definitions` maps a digest to a `[name, schema]` pair: the
+  `$defs` member name and its complete lowered body (a JSON object or
+  boolean). A root `json_schema`'s `$defs` is the ordered list of its
+  digests.
+- Each digest is the xxHash-64 of the pair's compact JSON bytes, so the
+  reader proves an entry against its key without reserializing it. Entries
+  are written in first-use order.
+
+A reader rebuilds each record exactly as it was prepared: same member order,
+same keys, same bodies. Absent and empty `$defs` stay distinct:
+
+| Written | Restored |
+| --- | --- |
+| no `$defs` member | no `$defs` member; no pool is read |
+| `"$defs":[]` | `"$defs":{}`; no pool is read |
+| `"$defs":["9c40…"]` | `"$defs":{"loop-action":{…}}` |
+
+An empty `definitions` list is likewise an empty table that needs no pool.
+Which sections each Claudine view reads:
+
+```mermaid
+flowchart LR
+    R[registered] --> T[typed_definitions]
+    R --> J[json_schema_definitions]
+    K[kind_definitions] --> J
+    G[globals]
+```
+
+Globals read no pool, a kind never reads the typed pool, and a pool reads
+no other section.
 
 ## How an artifact is loaded
 
@@ -274,13 +389,28 @@ included), decodes it, and validates its records, once per process.
 flowchart TD
     L[load: layout, header,<br/>member list] -->|refused| W[whole artifact refused:<br/>every item prepared from text]
     L -->|accepted| S[sections kept as text]
-    S --> G{first read of a section:<br/>JSON and records check?}
+    S --> G{first read of a section:<br/>its JSON, its records, and<br/>each section it reads check?}
     G -->|yes| U[section's entries used]
     G -->|no| F[that section refused:<br/>its item prepared from text]
 ```
 
-A section refused on first read refuses only itself; the owner prepares that
-one item from text, and the other sections still serve. This keeps a
+A section refused on first read stays refused, and the owner prepares its
+item from text. A section that reads the refused one is refused too, and its
+item is prepared from text when it is first read. A section that does not
+read it keeps serving. For example, a damaged pool in Claudine's artifact
+makes its registered payloads prepare from text, while its globals, which
+read no pool, still serve (the
+[pool walkthrough](#field-reference-and-pool-refusals) gives each case).
+
+A section whose records point into another section (for example, records
+that name shared entries kept once in a pool section) reads it with
+`Section::get_with_dependencies`. Its validator returns
+`SectionError::Record` for a record of its own, located under its own
+pointer, or `SectionError::Dependency` with the other section's refusal.
+That refusal becomes this section's refusal unchanged: same reason, pointer,
+line, column, and detail. Either way the refusal is cached with the section,
+so a later read neither decodes nor validates it again, and it is counted
+once. This keeps a
 process's cost proportional to what it reads: `md compose` on a plain
 document decodes Darkmatter's catalog and baseline sections, never its
 function catalog. The refusal names the section's JSON pointer
@@ -294,8 +424,8 @@ member when known, and the parser's line and column:
 | Reason | Example |
 | --- | --- |
 | `MissingArtifact` | no bytes were supplied |
-| `MalformedArtifact` | not UTF-8, not JSON, a repeated key, content after the document, a JSON5 comment, a member of the wrong type, a zero revision, a digest that is not sixteen lowercase hex digits |
-| `UnsupportedWireVersion` | `"wire_version": 2` |
+| `MalformedArtifact` | not UTF-8, not JSON, a repeated key, content after the document, a JSON5 comment, a member of the wrong type, a zero revision, a typed digest field (in the header, a pool key, or a payload's `definitions` list) that is not sixteen lowercase hex digits |
+| `UnsupportedWireVersion` | `"wire_version": 1` in an artifact whose reader found nothing malformed first (see [the version 1 example](#what-an-artifact-holds)) |
 | `PreparationRevisionMismatch` | the owner's revision changed since generation |
 | `SourceMismatch` | a compiled-in text changed, or a source was added or removed |
 | `DependencyMismatch` | a lower artifact changed, changed revision, or was itself refused |
@@ -312,6 +442,38 @@ A lower artifact that is refused refuses every artifact built over it, even
 when the higher artifact's header still matches the lower artifact's bytes:
 an artifact is only as trustworthy as what it was prepared from.
 
+### Field, reference, and pool refusals
+
+Each refusal names the place that failed, so a damaged record, a bad
+reference, and a bad pool entry can be told apart. Examples from Claudine's
+artifact:
+
+| What is wrong | Reason | Pointer |
+| --- | --- | --- |
+| an unknown field on a trigger record | `MalformedArtifact` (with line and column) | `/payload/registered/0/extra` |
+| a payload's `definitions` names a digest no pool entry has | `UnusableRecord` | `/payload/registered/0/payload/definitions/3` |
+| a root `$defs` is `null` instead of a list | `UnusableRecord` | `/payload/registered/0/payload/json_schema/$defs` |
+| a root `$defs` list holds a string that is not sixteen lowercase hex digits | `UnusableRecord` (the lowered JSON Schema is decoded as plain JSON, so the reference is checked as a record) | `/payload/registered/0/payload/json_schema/$defs/2` |
+| broken JSON inside a pool | `MalformedArtifact` (with line and column) | `/payload/typed_definitions` |
+| a pool entry whose bytes do not hash to its key | `UnusableRecord` | `/payload/typed_definitions/<digest>` |
+| a lowered pool body that is neither object nor boolean | `UnusableRecord` | `/payload/json_schema_definitions/<digest>/1` |
+
+A missing pool **section** and a refused pool **member** are different
+failures:
+
+- **The `typed_definitions` or `json_schema_definitions` member is absent.**
+  The payload's member list is wrong, so loading refuses the whole artifact
+  (`UnusableRecord` at `/payload/<missing-pool>`, for example
+  `/payload/json_schema_definitions`), and every Claudine item
+  is prepared from text.
+- **A pool is present but one of its entries is refused.** The artifact is
+  accepted, and only the views that read that pool fall back. A bad typed
+  pool refuses the registered payloads, while kinds and globals still serve.
+  A bad lowered pool refuses the registered payloads and the kinds, while
+  globals still serve. The registered or kind section reports the pool's
+  refusal unchanged, so the pointer names the pool entry, not the record
+  that referred to it.
+
 ### Across the three owners
 
 A `claudine` process uses all three artifacts. Each owner loads its own the
@@ -326,12 +488,20 @@ flowchart TD
     D -- yes --> C{"Claudine artifact: header matches<br/>its text, its revision, and<br/>both lower artifacts?"}
     C -- no --> R3["Claudine's refused"]
     C -- yes --> A["all three accepted"]
-    A --> L["each section decoded on its first read;<br/>a damaged section is refused alone"]
+    A --> L["each section decoded on its first read;<br/>its records' references then read<br/>the pools they name"]
+    L --> P{"section and the pools<br/>it reads decode and check?"}
+    P -- yes --> U["section served"]
+    P -- no --> F
     R1 --> F["each refused item is prepared<br/>from its compiled text when first read"]
     R2 --> F
     R3 --> F
-    L -. damaged section .-> F
 ```
+
+A section's own JSON is decoded first. Claudine then validates its records,
+and the first record that names a pool entry reads that pool, which is
+decoded and checked once for the process. A section whose records name no
+entry never reads a pool. A damaged section, or a damaged pool, refuses
+only the sections that read it; the others keep serving.
 
 `md` and DMLS stop at Darkmatter's artifact; they never read Claudine's.
 
@@ -340,9 +510,12 @@ flowchart TD
 A fallback never changes a result, only the time it takes to get it. The
 refused item is prepared exactly as it was before artifacts existed, with
 every check. How much that costs depends on the item. Measured on an Apple
-M4 Max in a debug build, reading Claudine's prepared trigger bundle from its
-section takes about 180 ms, and preparing the same bundle from text takes
-about 630 ms (25 ms and 100 ms in a release build). A stale artifact
+M4 Max in a debug build with a wire version 1 artifact, reading Claudine's
+prepared trigger bundle from its section takes about 180 ms, and preparing
+the same bundle from text takes about 630 ms (25 ms and 100 ms in a release
+build). On a 16-core Linux host in a release build, the first read of all
+six registered payloads took 67.5 ms from the version 1 artifact and 44.9 ms
+from the pooled version 2 artifact, both pools included. A stale artifact
 therefore shows up as a slower `claudine` start and slower tests, never as
 a different verdict. When a suite slows down after you edited shipped YAML,
 check that you ran `just shipped-schemas`.
@@ -384,6 +557,21 @@ definitions, and encodes the result. A host passes
 `admit_envelope_text_with_mode`, and the others) so its own preparation
 admits against those fresh definitions and parses every shipped partial
 instead of reading a memo or a prepared table.
+
+Claudine prepares its own records from text, but it resolves them inside its
+bundle scope, which has no uncached mode, so all three of its preparation
+paths read the Simplified Schema and Darkmatter registries. Trigger
+preparation reads Darkmatter's global catalog to learn which top-level names
+the `md` host owns, and resolves each payload with Darkmatter's shipped
+sources; namespace catalog and YAML kind preparation resolve through the
+same registries. Each registry serves its compiled-in artifact only when
+that artifact's recorded sources match the compiled text. Schema preparation
+never reads Claudine's own checked-in artifact, and its candidate is checked
+against the fingerprints of the freshly generated lower artifacts. Claudine's
+lifecycle artifact is generated in the same run but is not schema
+preparation: its event registry uses Claudine's host catalog from the
+compiled-in artifact when that artifact is accepted, and the catalog
+prepared from the namespace text when it is refused.
 
 The generator for this library's artifact is an example program:
 

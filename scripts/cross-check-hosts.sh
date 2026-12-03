@@ -77,7 +77,10 @@ if [[ ! "${ABANDONED_MAX_DAYS}" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 powershell_quote() {
-    printf "'%s'" "${1//\'/\'\'}"
+    # Quotes stay out of the substitution itself: Bash 3.2 (macOS) keeps the
+    # backslashes of a quoted replacement, Bash 5 does not.
+    local sq="'" q="''"
+    printf "'%s'" "${1//$sq/$q}"
 }
 
 local_os() {

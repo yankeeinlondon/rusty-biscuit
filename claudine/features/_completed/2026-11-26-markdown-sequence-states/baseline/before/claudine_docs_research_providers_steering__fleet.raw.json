@@ -1,0 +1,791 @@
+{
+  "file": "<repo>/claudine/docs/research/providers/steering/_fleet.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `claudine providers steering check '{{seq.slug}}'` failed: `seq.slug` reads the global `seq`, which is unavailable in scope `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/steering/_research.md",
+        "line": null,
+        "column": null,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Claude Code",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `initialize` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Claude Code",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `success` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Claude Code",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `failure` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Claude Code",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `claudine providers steering check '{{seq.slug}}'` failed: `seq.slug` reads the global `seq`, which is unavailable in scope `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/steering/_research.md",
+        "line": null,
+        "column": null,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Codex CLI",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `initialize` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Codex CLI",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `success` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Codex CLI",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `failure` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Codex CLI",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `claudine providers steering check '{{seq.slug}}'` failed: `seq.slug` reads the global `seq`, which is unavailable in scope `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/steering/_research.md",
+        "line": null,
+        "column": null,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Gemini CLI",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `initialize` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Gemini CLI",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `success` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Gemini CLI",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `failure` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Gemini CLI",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `claudine providers steering check '{{seq.slug}}'` failed: `seq.slug` reads the global `seq`, which is unavailable in scope `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/steering/_research.md",
+        "line": null,
+        "column": null,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Goose CLI",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `initialize` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Goose CLI",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `success` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Goose CLI",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `failure` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Goose CLI",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `claudine providers steering check '{{seq.slug}}'` failed: `seq.slug` reads the global `seq`, which is unavailable in scope `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/steering/_research.md",
+        "line": null,
+        "column": null,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kimi Code CLI",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `initialize` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kimi Code CLI",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `success` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kimi Code CLI",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `failure` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kimi Code CLI",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `claudine providers steering check '{{seq.slug}}'` failed: `seq.slug` reads the global `seq`, which is unavailable in scope `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/steering/_research.md",
+        "line": null,
+        "column": null,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "OpenCode CLI",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `initialize` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "OpenCode CLI",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `success` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "OpenCode CLI",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `failure` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "OpenCode CLI",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `claudine providers steering check '{{seq.slug}}'` failed: `seq.slug` reads the global `seq`, which is unavailable in scope `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/steering/_research.md",
+        "line": null,
+        "column": null,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Qwen CLI",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `initialize` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Qwen CLI",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `success` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Qwen CLI",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `failure` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Qwen CLI",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `claudine providers steering check '{{seq.slug}}'` failed: `seq.slug` reads the global `seq`, which is unavailable in scope `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/steering/_research.md",
+        "line": null,
+        "column": null,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Pi",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `initialize` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Pi",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `success` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Pi",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `failure` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Pi",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `claudine providers steering check '{{seq.slug}}'` failed: `seq.slug` reads the global `seq`, which is unavailable in scope `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/steering/_research.md",
+        "line": null,
+        "column": null,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kilo Code",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `initialize` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kilo Code",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `success` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kilo Code",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `failure` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Kilo Code",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "dm.expression.evaluation_failure",
+      "severity": "error",
+      "message": "interpolation of `claudine providers steering check '{{seq.slug}}'` failed: `seq.slug` reads the global `seq`, which is unavailable in scope `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)",
+      "source": {
+        "file": "<repo>/claudine/docs/research/providers/steering/_research.md",
+        "line": null,
+        "column": null,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "review the expression and the values it references",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Antigravity",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `initialize` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Antigravity",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `success` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Antigravity",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: launch control `failure` (known only when the prompt composes)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Antigravity",
+          "property": "sequence[9]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 10,
+    "warnings": 0,
+    "info": 30
+  }
+}

@@ -1,6 +1,7 @@
 use super::*;
 use super::expr::{SourceExpressionLookup, render_interpolated};
 use super::grammar::{SequenceSourceSpec, SourceOperator, classify_source};
+use super::preflight::runtime_fixture::{load_sequence_fixture, write_sequence_fixture};
 use super::source::resolve_sequence_reference as resolve_sequence_reference_in_context;
 
 /// [`resolve_sequence_reference_in_context`] through the launch context of a
@@ -46,6 +47,11 @@ fn make_source(
         original_text,
         markdown,
     }
+}
+
+fn make_task_source(dir: &TempDir, steps: Value) -> ResolvedCompositionSource {
+    let path = write_sequence_fixture(dir.path(), "test.yaml", &[("sequence", steps)]);
+    load_sequence_fixture(&path).unwrap()
 }
 
 fn init_git_repo(path: &Path) {
@@ -157,9 +163,10 @@ fn invalid_sequence_type_fails() {
     let source = make_source(&dir, &[("sequence", json!(42))], "Prompt");
     let err = resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path)).unwrap_err();
     assert!(
-        matches!(err, CompositionError::SequenceInvalid { .. }),
+        matches!(err, CompositionError::SequenceSourceShape { actual_type: "number", .. }),
         "got: {err}"
     );
+    assert_eq!(err.sequence_site().and_then(|site| site.property.as_deref()), Some("sequence"));
 }
 
 // -- resolve_sequence_plan: fail_fast frontmatter -------------------------
@@ -1083,13 +1090,9 @@ fn object_step_extracts_state_and_rejects_reserved_state_key() {
 #[test]
 fn object_step_rejects_two_executables() {
     let dir = TempDir::new().unwrap();
-    let source = make_source(
+    let source = make_task_source(
         &dir,
-        &[(
-            "sequence",
-            json!([{"name": "alpha", "shell": "just test", "prompt": "@p.md"}]),
-        )],
-        "Prompt",
+        json!([{"name": "alpha", "shell": "just test", "prompt": "@p.md"}]),
     );
     let err = resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path)).unwrap_err();
     assert!(
@@ -1098,27 +1101,27 @@ fn object_step_rejects_two_executables() {
     );
 }
 
-/// `with` is a prompt task's option alone: every other executable rejects it
-/// by name, including a `task:` reference (put `with` inside the task file).
+/// `with` belongs to the executables whose target reads it: every other
+/// executable rejects it by name, including a `task:` reference (put `with`
+/// inside the task file).
 #[test]
-fn with_is_rejected_on_every_executable_but_prompt() {
+fn with_is_rejected_on_every_executable_that_does_not_read_it() {
     for (executable, step) in [
-        ("shell", json!({"name": "alpha", "shell": "just test", "with": {"x": 1}})),
-        ("side_effect", json!({"name": "alpha", "side_effect": {"stderr": "note"}, "with": {"x": 1}})),
-        ("group", json!({"name": "alpha", "group": {"name": "g", "tasks": [{"name": "leg", "shell": "true"}]}, "with": {"x": 1}})),
-        ("task", json!({"name": "alpha", "task": "./task.yaml", "with": {"x": 1}})),
-        ("sequence", json!({"name": "alpha", "sequence": [{"name": "inner", "shell": "true"}], "with": {"x": 1}})),
+        (ExecutableField::Shell, json!({"name": "alpha", "shell": "just test", "with": {"x": 1}})),
+        (ExecutableField::SideEffect, json!({"name": "alpha", "side_effect": {"stderr": "note"}, "with": {"x": 1}})),
+        (ExecutableField::Group, json!({"name": "alpha", "group": {"name": "g", "tasks": [{"name": "leg", "shell": "true"}]}, "with": {"x": 1}})),
+        (ExecutableField::Task, json!({"name": "alpha", "task": "./task.yaml", "with": {"x": 1}})),
     ] {
         let dir = TempDir::new().unwrap();
-        let source = make_source(&dir, &[("sequence", json!([step]))], "Prompt");
+        let source = make_task_source(&dir, json!([step]));
         let err = resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path)).unwrap_err();
         assert!(
             matches!(
                 &err,
-                CompositionError::SequenceInvalidTaskField { index: 0, field, executable: got, .. }
-                    if field == "with" && got == executable
+                CompositionError::SequenceTaskOptionInvalid { option, executable: Some(got), site, .. }
+                    if option == "with" && *got == executable && site.property.as_deref() == Some("sequence[0].with")
             ),
-            "`with` on a {executable} task must be rejected, got: {err:?}"
+            "`with` on a {executable:?} task must be rejected, got: {err:?}"
         );
     }
 }
@@ -1126,13 +1129,9 @@ fn with_is_rejected_on_every_executable_but_prompt() {
 #[test]
 fn single_executable_step_extracts_executable_and_options() {
     let dir = TempDir::new().unwrap();
-    let source = make_source(
+    let source = make_task_source(
         &dir,
-        &[(
-            "sequence",
-            json!([{"name": "review", "prompt": "@p.md", "with": {"topic": "x"}, "color": "blue"}]),
-        )],
-        "Prompt",
+        json!([{"name": "review", "prompt": "@p.md", "with": {"topic": "x"}, "color": "blue"}]),
     );
     let plan = resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path)).unwrap().unwrap();
     let step = &plan.steps[0];
@@ -1155,7 +1154,11 @@ fn params_on_a_step_is_ordinary_step_data() {
         json!({"name": "body", "params": {"topic": "x"}}),
     ] {
         let dir = TempDir::new().unwrap();
-        let source = make_source(&dir, &[("sequence", json!([step.clone()]))], "Prompt");
+        let source = if step.get("prompt").is_some() || step.get("shell").is_some() {
+            make_task_source(&dir, json!([step]))
+        } else {
+            make_source(&dir, &[("sequence", json!([step]))], "Prompt")
+        };
         let plan = resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path))
             .unwrap_or_else(|err| panic!("{step}: {err:?}"))
             .unwrap();
@@ -1184,7 +1187,7 @@ fn task_with_shape_errors_are_the_with_family_at_the_task() {
         ("group leg", leg(json!(7)), "NotMapping", "sequence[0].group.tasks[0].with"),
     ] {
         let dir = TempDir::new().unwrap();
-        let source = make_source(&dir, &[("sequence", json!([step]))], "Prompt");
+        let source = make_task_source(&dir, json!([step]));
         let err = resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path)).unwrap_err();
         let (got, source_path) = match &err {
             CompositionError::LifecycleWithNotMapping { source_path, .. } => ("NotMapping", source_path),
@@ -1198,7 +1201,7 @@ fn task_with_shape_errors_are_the_with_family_at_the_task() {
     }
 
     let dir = TempDir::new().unwrap();
-    let source = make_source(&dir, &[("sequence", json!([top(json!({}))]))], "Prompt");
+    let source = make_task_source(&dir, json!([top(json!({}))]));
     resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path))
         .expect("`with: {}` is valid");
 }
@@ -1358,21 +1361,17 @@ mod clean_break {
     #[test]
     fn group_loop_is_accepted() {
         let dir = TempDir::new().unwrap();
-        let source = make_source(
+        let source = make_task_source(
             &dir,
-            &[(
-                "sequence",
-                json!([
-                    {
-                        "name": "one",
-                        "group": {
-                            "loop": {"while": "true"},
-                            "tasks": [{"prompt": "x"}]
-                        }
+            json!([
+                {
+                    "name": "one",
+                    "group": {
+                        "loop": {"while": "true"},
+                        "tasks": [{"name": "leg", "prompt": "x"}]
                     }
-                ]),
-            )],
-            "Prompt",
+                }
+            ]),
         );
         resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path))
             .expect("a group carrying a valid `loop` resolves");
@@ -1564,7 +1563,7 @@ mod grammar_tests {
     #[test]
     fn non_list_non_string_values_are_rejected() {
         let error = classify_source(&json!(42)).unwrap_err();
-        assert!(matches!(error, CompositionError::SequenceInvalid { .. }), "got: {error}");
+        assert!(matches!(error, CompositionError::SequenceSourceShape { actual_type: "number", .. }), "got: {error}");
     }
 
     // -- negative suffix syntax --------------------------------------------
@@ -2156,7 +2155,7 @@ mod dynamic_sources {
         let dir = TempDir::new().unwrap();
         let source = make_source(&dir, &[("sequence", json!("$(echo one two)"))], "Prompt");
 
-        let runner = |command: &str| {
+        let runner = |command: &str, _: &Path| {
             assert_eq!(command, "echo one two");
             Ok("one\ntwo\n".to_string())
         };
@@ -2169,6 +2168,22 @@ mod dynamic_sources {
 
         assert_eq!(names(&plan), vec!["one", "two"]);
         assert!(matches!(plan.source, SequenceSource::Shell));
+        assert!(plan.steps.iter().all(|step| step.executable.is_none()));
+    }
+
+    #[test]
+    fn an_empty_shell_result_is_a_valid_zero_row_plan() {
+        let dir = TempDir::new().unwrap();
+        let source = make_source(&dir, &[("sequence", json!("$(emit)"))], "Review.");
+        let runner = |command: &str, _: &Path| {
+            assert_eq!(command, "emit");
+            Ok(" \n".to_string())
+        };
+        let context = crate::test_support::context_for(&source.resolved_path);
+        let plan = resolve_sequence_plan_with(&source, SequenceSourceOptions::new(&context).with_shell_runner(&runner))
+            .unwrap().unwrap();
+        assert!(plan.steps.is_empty());
+        assert!(matches!(plan.source, SequenceSource::Shell));
     }
 
     /// A runner failure propagates as the typed shell error rather than being
@@ -2177,7 +2192,7 @@ mod dynamic_sources {
     fn a_failing_shell_runner_propagates() {
         let dir = TempDir::new().unwrap();
         let source = make_source(&dir, &[("sequence", json!("$(false)"))], "Prompt");
-        let runner = |command: &str| {
+        let runner = |command: &str, _: &Path| {
             Err(CompositionError::SequenceShellFailed {
                 command: command.to_string(),
                 source: crate::composition::error::SequenceShellCause::Exited {
@@ -2282,15 +2297,8 @@ $state:
         )
         .unwrap_err();
 
-        assert!(
-            matches!(
-                error,
-                CompositionError::SequenceStateSchemaViolation {
-                    index: 1, ref id, ref property, ..
-                } if id == "red" && property == "color"
-            ),
-            "got: {error}"
-        );
+        let state = crate::test_support::list_failure(&error, darkmatter::markdown::lists::ListErrorCode::State);
+        assert_eq!((state.row(), state.id(), state.key()), (Some(2), Some("red"), Some("color")), "got: {error}");
     }
 
     /// A field missing inside a state value is located by the value's
@@ -2308,13 +2316,9 @@ $state:
         )
         .unwrap_err();
 
-        match error {
-            CompositionError::SequenceStateSchemaViolation { index: 0, ref property, ref message, .. } => {
-                assert_eq!(property, "/config");
-                assert!(message.contains("shade"), "{message}");
-            }
-            other => panic!("expected SequenceStateSchemaViolation, got {other}"),
-        }
+        let state = crate::test_support::list_failure(&error, darkmatter::markdown::lists::ListErrorCode::State);
+        assert_eq!((state.row(), state.property()), (Some(1), "/sequence/0/config"));
+        assert!(state.message().contains("shade"), "{}", state.message());
     }
 
     /// `$state` judges the *state* portion only: executable and task keys
@@ -2503,10 +2507,9 @@ mod container_yaml_matrix {
     #[test]
     fn markdown_and_sequence_yaml_fields_matrix() {
         let dir = TempDir::new().unwrap();
-        let control = "sequence: [{name: nested, sequence: []}]\n";
-        // Each row edits one field of the same valid document. An absent task
-        // executable remains a headed step; absent lifecycle stacks do nothing.
-        let edits = [
+        // Each case edits one field of a valid document. Task and lifecycle
+        // options belong to YAML. Markdown shares the name and root checks.
+        let executable_edits = [
             ("control", "sequence: []", "sequence: []", true),
             ("sequence absent", ", sequence: []", "", true),
             ("sequence null", "sequence: []", "sequence: null", false),
@@ -2522,18 +2525,33 @@ mod container_yaml_matrix {
             ("cancelled all bad", "sequence: []", "sequence: [], cancelled: [123]", false),
             ("cancelled duplicate", "sequence: []", "sequence: [], cancelled: [], cancelled: []", false),
             ("cancelled invalid", "sequence: []", "sequence: [], cancelled: [", false),
-            ("name absent", "name: nested, ", "", false),
+            ("setup null regression", "sequence: []", "sequence: [], setup: null", false),
+        ];
+        let name_edits = [
+            ("name absent", "name: nested", "color: red", false),
             ("name empty", "name: nested", "name: ''", false),
             ("name null", "name: nested", "name: null", false),
             ("name wrong type", "name: nested", "name: 123", false),
             ("name duplicate", "name: nested", "name: nested, name: again", false),
             ("name invalid", "name: nested", "name: [", false),
-            ("setup null regression", "sequence: []", "sequence: [], setup: null", false),
         ];
         for markdown in [true, false] {
+            let control = if markdown {
+                "sequence: [{name: nested}]\n"
+            } else {
+                "sequence: [{name: nested, sequence: []}]\n"
+            };
             let path = dir.path().join(if markdown {"sequence.md"} else {"sequence.yaml"});
             let context = crate::test_support::context_for(&path);
-            let mut cases: Vec<_> = edits.iter().map(|(label, from, to, valid)| {
+            let route_edits: &[_] = if markdown {
+                &[
+                    ("control", "name: nested", "name: nested", true),
+                    ("executable null", "name: nested", "name: nested, sequence: null", false),
+                ]
+            } else {
+                &executable_edits
+            };
+            let mut cases: Vec<_> = route_edits.iter().chain(&name_edits).map(|(label, from, to, valid)| {
                 (*label, control.replacen(from, to, 1), *valid)
             }).collect();
             cases.extend([
@@ -2562,7 +2580,7 @@ mod container_yaml_matrix {
                     else {
                         assert_eq!(plan.steps.len(), 1);
                         assert_eq!(plan.steps[0].name, "nested");
-                        assert_eq!(plan.steps[0].executable.is_none(), label == "sequence absent");
+                        assert_eq!(plan.steps[0].executable.is_none(), markdown || label == "sequence absent");
                     }
                 }
             }
@@ -2629,8 +2647,8 @@ mod task_guards_and_container_loops {
             task["loop"] = json!({"until": "true"});
             let error = validate(task.clone()).unwrap_err();
             assert!(
-                matches!(&error, CompositionError::TaskLoopMisplaced { property, hint: said, .. }
-                    if property == "sequence[1].loop" && said.contains(hint)),
+                matches!(&error, CompositionError::SequenceTaskOptionInvalid { option, hint: said, site, .. }
+                    if option == "loop" && site.property.as_deref() == Some("sequence[1].loop") && said.contains(hint)),
                 "{task}: {error}"
             );
         }
@@ -2685,12 +2703,13 @@ mod task_guards_and_container_loops {
         // A step that runs the document body has no task to guard, so its
         // `when` is never read as step data.
         let error = normalize::normalize_plan(&[json!({"name": "a", "when": "true"})], SequenceSource::Inline, &origin(), true).unwrap_err();
-        assert!(matches!(&error, CompositionError::WhenMisplaced { property, .. } if property == "[0].when" || property.ends_with(".when")), "{error}");
-        for field in [ExecutableField::Prompt, ExecutableField::Shell, ExecutableField::SideEffect, ExecutableField::Group, ExecutableField::Task, ExecutableField::Sequence] {
+        assert!(matches!(&error, CompositionError::SequenceTaskOptionInvalid { option, executable: None, site, .. }
+            if option == "when" && site.property.as_deref().is_some_and(|property| property.ends_with(".when"))), "{error}");
+        for field in ExecutableField::ALL {
             assert!(reserved::allowed_task_options(field).contains(&"when"), "{field:?}");
         }
         assert_eq!(
-            [ExecutableField::Prompt, ExecutableField::Shell, ExecutableField::SideEffect, ExecutableField::Group, ExecutableField::Task, ExecutableField::Sequence]
+            ExecutableField::ALL
                 .into_iter().filter(|field| reserved::allowed_task_options(*field).contains(&"loop")).collect::<Vec<_>>(),
             vec![ExecutableField::Sequence],
         );
@@ -2701,7 +2720,7 @@ mod task_guards_and_container_loops {
         let data = std::path::PathBuf::from("/work/tasks.jsonl");
         let error = normalize::normalize_plan_at(
             &[json!({"name": "a", "shell": "x", "when": ""})],
-            SequenceSource::DataFile { path: data.clone(), list: String::new() }, &origin(), true, "",
+            SequenceSource::DataFile { path: data.clone(), list: String::new(), operator: None }, &origin(), true, "",
         ).unwrap_err();
         assert!(
             matches!(&error, CompositionError::TaskWhenInvalid { source_path, property, .. } if source_path == &data && property == "[0].when"),
@@ -2874,7 +2893,7 @@ mod robustness_matrix {
         assert!(resolve(&dir, json!([])).unwrap().unwrap().steps.is_empty());
         for value in [json!(null), json!(true), json!(4.5), json!({ "name": "a" })] {
             let error = resolve(&dir, value.clone()).unwrap_err();
-            assert!(matches!(error, CompositionError::SequenceInvalid { .. }), "{value}: {error:?}");
+            assert!(matches!(error, CompositionError::SequenceSourceShape { .. }), "{value}: {error:?}");
         }
     }
 
@@ -3084,5 +3103,63 @@ mod loader_matrix {
             let error = resolve(text).unwrap_err();
             assert!(format!("{error:?}").contains("duplicate entry with key"), "{text}: {error:?}");
         }
+    }
+}
+
+/// A checking walk reads a referenced `kind: list` with its bad rows set
+/// aside: each failure keeps its authored position and its shared
+/// `dm.list.*` code, and the readable rows still form the plan.
+mod list_rows_recovering {
+    use super::*;
+    use darkmatter::markdown::lists::{ListError, ListErrorCode};
+
+    #[test]
+    fn a_bad_list_row_is_set_aside_with_its_list_code() {
+        let dir = TempDir::new().unwrap();
+        let list = dir.path().join("roster.yaml");
+        fs::write(&list, "kind: list\nlist:\n    - one\n    - name: two\n      id: mine\n    - three\n").unwrap();
+        let invoking = dir.path().join("run.md");
+        fs::write(&invoking, "---\nsequence: ./roster.yaml\n---\nReview.\n").unwrap();
+        let owner = crate::composition::resolve_fixture_source(invoking.to_str().unwrap()).unwrap();
+        let document = data::load_document(&list).unwrap();
+        let reference = grammar::SequenceReference { reference: "./roster.yaml".into(), offset: None, operator: None };
+        let options = SequenceSourceOptions::new(crate::test_support::process_context()).for_owner(&owner);
+
+        let (recovered, items) = source::plan_referenced_sequence_recovering(
+            &reference, &list, &document.value, std::sync::Arc::new(document.orders),
+            &invoking, &serde_json::Map::new(), true, &options, &mut Vec::new(),
+        )
+        .unwrap();
+
+        let names: Vec<_> = recovered.plan.steps.iter().map(|step| step.name.as_str()).collect();
+        assert_eq!(names, ["one", "three"]);
+        assert_eq!(recovered.ordinals, [0, 2]);
+        assert_eq!(recovered.failures.len(), 1, "{:?}", recovered.failures);
+        assert_eq!(recovered.failures[0].index, 1);
+        let error = ListError::find_in(&recovered.failures[0].error).expect("a list error");
+        assert_eq!(error.code(), ListErrorCode::ReservedField);
+        assert_eq!(items.len(), 3, "the authored rows index the failures");
+    }
+}
+
+/// A list's exhausted iteration budget, met directly or beneath a template
+/// callback, speaks with Darkmatter's `dm.iteration.*` code, never the
+/// catch-all `composition.failed`.
+#[test]
+fn a_list_iteration_limit_keeps_its_iteration_code() {
+    use crate::diagnostics::Diagnostic;
+    use darkmatter::markdown::compose::expression::ExpressionError;
+    use darkmatter::markdown::compose::expression::iteration::{
+        IterationError, IterationLimitKind, IterationPath, IterationPosition,
+    };
+    use darkmatter::markdown::lists::ListFailure;
+
+    let exhausted = IterationError { kind: IterationLimitKind::Visits, limit: 1, used: 1, requested: 1, path: IterationPath::empty() };
+    let limit = ExpressionError::IterationLimit(Box::new(exhausted));
+    let wrapped =
+        ExpressionError::Callback { function: "map".to_string(), position: IterationPosition::Index(0), source: Box::new(limit.clone()) };
+    for error in [limit, wrapped] {
+        let failure = super::source::list_failure(ListFailure::Expression(Box::new(error)), Path::new("roster.yaml"));
+        assert_eq!(failure.code(), "dm.iteration.visit_limit", "{failure:?}");
     }
 }

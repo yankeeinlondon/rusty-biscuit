@@ -403,6 +403,41 @@ fn a_label_shared_by_a_trigger_and_a_library_is_refused_on_both() {
     assert!(loaded.diagnostics.iter().all(|diagnostic| diagnostic.message.contains("the name `parts` is also declared by")));
 }
 
+/// A trigger refused for a problem of its own (a payload or an unused
+/// declared type that does not resolve) still declares its `name`, so a
+/// library sharing it is refused on both files beside that problem.
+#[test]
+fn a_trigger_refused_on_its_own_still_shares_its_label() {
+    for trigger in [
+        "name: parts\nkind: schema-trigger\nmatch:\n    widget: object(required)\n$schema:\n    widget: missing@./nowhere.yaml\n".to_string(),
+        format!("name: parts\n{WIDGET_TRIGGER}types:\n    spare: missing@./nowhere.yaml\n"),
+    ] {
+        let fixture = Fixture::new();
+        fixture.write_member("host", "schemas/widget.yaml", &trigger);
+        fixture.write_member("host", "schemas/library.yaml", &format!("name: parts\n{LIBRARY}"));
+
+        let loaded = fixture.load();
+
+        let mut located: Vec<(PathBuf, Option<usize>)> = refusals(&loaded)
+            .iter()
+            .filter(|diagnostic| diagnostic.message.contains("the name `parts` is also declared by"))
+            .map(|diagnostic| (diagnostic.file.clone(), diagnostic.line))
+            .collect();
+        located.sort();
+        assert_eq!(
+            located,
+            [(fixture.path("host/schemas/library.yaml"), Some(1)), (fixture.path("host/schemas/widget.yaml"), Some(1))],
+            "{trigger}: {:#?}",
+            loaded.diagnostics
+        );
+        assert!(
+            loaded.diagnostics.iter().any(|diagnostic| diagnostic.message.contains("nowhere.yaml")),
+            "{trigger}: the local refusal stays: {:#?}",
+            loaded.diagnostics
+        );
+    }
+}
+
 #[test]
 fn a_label_outside_the_name_pattern_is_refused() {
     let fixture = with_extra("name: Parts_List\nkind: schema\ntypes:\n    bolt: string\n");
@@ -465,7 +500,7 @@ fn a_stale_lifecycle_artifact_refuses_the_registration() {
 fn a_format_1_lifecycle_artifact_is_refused() {
     let fixture = Fixture::new();
     let artifact = std::fs::read_to_string(fixture.path("host/schemas/globals.lifecycle.json")).unwrap();
-    fixture.write_member("host", "schemas/globals.lifecycle.json", &artifact.replace("\"format_version\": 2", "\"format_version\": 1"));
+    fixture.write_member("host", "schemas/globals.lifecycle.json", &artifact.replace("\"format_version\": 3", "\"format_version\": 1"));
     let diagnostic = refused_at(&fixture.load(), &fixture.path("host/schemas/globals.lifecycle.json"), "lifecycle");
     assert!(diagnostic.message.contains("unknown `format_version` 1"), "{}", diagnostic.message);
 }

@@ -63,7 +63,7 @@ program never has to parse the prose:
   "reference": "./_frontmatter.md",
   "failure": "no-match",
   "resolved": "/work/renderers/_frontmatter.md",
-  "hint": "create renderers/_frontmatter.md before a real run, or correct the reference",
+  "hint": "create renderers/_frontmatter.md before a real run, or correct the `prompt:` reference",
   "trail": [{ "kind": "host", "host": "task", "label": "metadata", "property": "sequence[1].prompt" }]
 }
 ```
@@ -131,8 +131,8 @@ Claudine dry run exits `2` on any error or warning without changing either.
 
 ### Advice is not a failure
 
-Some findings are **advisory**: a key one edit away from a declared field
-(`promt` beside `prompt`, `dm.schema.near_miss_key`), or a step's own
+Some findings are **advisory**: a typo for an available field
+(`wth` on a prompt step, `dm.schema.near_miss_key`), or a step's own
 `agent:` that a Claudine task reads as data rather than as its provider. An
 advisory is a warning beside a value that is still accepted. It is never
 among a strict validation failure's problems, it never makes a document

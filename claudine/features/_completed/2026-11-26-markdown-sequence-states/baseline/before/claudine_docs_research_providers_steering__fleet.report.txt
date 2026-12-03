@@ -1,0 +1,93 @@
+Dry run of claudine/docs/research/providers/steering/_fleet.md (no commands run)
+
+task Claude Code (sequence[0])
+  ✗ interpolation of `claudine providers steering check '{{seq.slug}}'` failed:
+    `seq.slug` reads the global `seq`, which is unavailable in scope
+    `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)
+      in claudine/docs/research/providers/steering/_research.md
+      hint: review the expression and the values it references
+  ℹ not checked: launch control `initialize`, launch control `success`, launch
+    control `failure` (known only when the prompt composes)
+
+task Codex CLI (sequence[1])
+  ✗ interpolation of `claudine providers steering check '{{seq.slug}}'` failed:
+    `seq.slug` reads the global `seq`, which is unavailable in scope
+    `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)
+      in claudine/docs/research/providers/steering/_research.md
+      hint: review the expression and the values it references
+  ℹ not checked: launch control `initialize`, launch control `success`, launch
+    control `failure` (known only when the prompt composes)
+
+task Gemini CLI (sequence[2])
+  ✗ interpolation of `claudine providers steering check '{{seq.slug}}'` failed:
+    `seq.slug` reads the global `seq`, which is unavailable in scope
+    `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)
+      in claudine/docs/research/providers/steering/_research.md
+      hint: review the expression and the values it references
+  ℹ not checked: launch control `initialize`, launch control `success`, launch
+    control `failure` (known only when the prompt composes)
+
+task Goose CLI (sequence[3])
+  ✗ interpolation of `claudine providers steering check '{{seq.slug}}'` failed:
+    `seq.slug` reads the global `seq`, which is unavailable in scope
+    `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)
+      in claudine/docs/research/providers/steering/_research.md
+      hint: review the expression and the values it references
+  ℹ not checked: launch control `initialize`, launch control `success`, launch
+    control `failure` (known only when the prompt composes)
+
+task Kimi Code CLI (sequence[4])
+  ✗ interpolation of `claudine providers steering check '{{seq.slug}}'` failed:
+    `seq.slug` reads the global `seq`, which is unavailable in scope
+    `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)
+      in claudine/docs/research/providers/steering/_research.md
+      hint: review the expression and the values it references
+  ℹ not checked: launch control `initialize`, launch control `success`, launch
+    control `failure` (known only when the prompt composes)
+
+task OpenCode CLI (sequence[5])
+  ✗ interpolation of `claudine providers steering check '{{seq.slug}}'` failed:
+    `seq.slug` reads the global `seq`, which is unavailable in scope
+    `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)
+      in claudine/docs/research/providers/steering/_research.md
+      hint: review the expression and the values it references
+  ℹ not checked: launch control `initialize`, launch control `success`, launch
+    control `failure` (known only when the prompt composes)
+
+task Qwen CLI (sequence[6])
+  ✗ interpolation of `claudine providers steering check '{{seq.slug}}'` failed:
+    `seq.slug` reads the global `seq`, which is unavailable in scope
+    `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)
+      in claudine/docs/research/providers/steering/_research.md
+      hint: review the expression and the values it references
+  ℹ not checked: launch control `initialize`, launch control `success`, launch
+    control `failure` (known only when the prompt composes)
+
+task Pi (sequence[7])
+  ✗ interpolation of `claudine providers steering check '{{seq.slug}}'` failed:
+    `seq.slug` reads the global `seq`, which is unavailable in scope
+    `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)
+      in claudine/docs/research/providers/steering/_research.md
+      hint: review the expression and the values it references
+  ℹ not checked: launch control `initialize`, launch control `success`, launch
+    control `failure` (known only when the prompt composes)
+
+task Kilo Code (sequence[8])
+  ✗ interpolation of `claudine providers steering check '{{seq.slug}}'` failed:
+    `seq.slug` reads the global `seq`, which is unavailable in scope
+    `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)
+      in claudine/docs/research/providers/steering/_research.md
+      hint: review the expression and the values it references
+  ℹ not checked: launch control `initialize`, launch control `success`, launch
+    control `failure` (known only when the prompt composes)
+
+task Antigravity (sequence[9])
+  ✗ interpolation of `claudine providers steering check '{{seq.slug}}'` failed:
+    `seq.slug` reads the global `seq`, which is unavailable in scope
+    `claudine.approval.lifecycle-shell` (claudine.preflight-unavailable)
+      in claudine/docs/research/providers/steering/_research.md
+      hint: review the expression and the values it references
+  ℹ not checked: launch control `initialize`, launch control `success`, launch
+    control `failure` (known only when the prompt composes)
+
+Dry run found 10 errors and 0 warnings; 30 checks not run. Previewed 0 of 10 tasks.

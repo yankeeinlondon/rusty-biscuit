@@ -97,7 +97,7 @@ pub(crate) fn run_child_capture(
     timeout: Option<u64>,
     interactive: bool,
     io: ChildIoOptions<'_>,
-    child_spawned: &mut bool,
+    observation: &mut super::SpawnObservation,
     volume_cap: Option<claudine::runaway::CaptureVolumeCap>,
     signal_hub: Option<Arc<SignalHub>>,
 ) -> Result<ProcessResult<CapturedChildOutput>> {
@@ -119,9 +119,8 @@ pub(crate) fn run_child_capture(
 
     let interrupts = ChildInterrupts::install(true)?;
     let spawned_at = Instant::now();
-    let mut child = command.spawn()?;
+    let mut child = super::spawn_observed(&mut command, observation)?;
     let captured_pid = child.id();
-    *child_spawned = true;
     Span::current().record("child_pid", tracing::field::display(captured_pid));
 
     // Shared first-response trackers (always piped in capture mode).

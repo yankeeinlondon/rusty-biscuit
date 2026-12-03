@@ -569,11 +569,11 @@ fn sequence_task_reopens_root_between_invocations() {
         "---\nloop:\n  until: \"loop.count >= 2\"\n  max: 3\n---\nFIRST-SOURCE pass={{ loop.count }}\n",
     );
     run.committed(
-        "seq.md",
-        "---\nsequence:\n  - name: one\n    prompt: loop.md\n  - name: two\n    prompt: loop.md\n---\nBody.\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: one\n    prompt: loop.md\n  - name: two\n    prompt: loop.md\n",
     );
 
-    let outcome = run.run("sequence", "ok,ok,ok,ok,ok", &["sequence", "--goose", "seq.md"]);
+    let outcome = run.run("sequence", "ok,ok,ok,ok,ok", &["sequence", "--goose", "seq.yaml"]);
 
     let prompts = run.prompts("sequence");
     assert_eq!(outcome.code, Some(0), "{}", outcome.output);
