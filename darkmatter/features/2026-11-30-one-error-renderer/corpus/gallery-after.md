@@ -20,7 +20,7 @@ broken-reference table, `launched` means a provider was started, and
 | [08-required-input-missing](#08-required-input-missing) | entry (exit 1) | json: dm.schema.missing_required (exit 1) | entry (exit 1) | entry (exit 2) | json: composition.missing_properties (exit 2) |  |  |  |
 | [09-schema-type-mismatch](#09-schema-type-mismatch) | entry (exit 1) | json: dm.schema.type_mismatch (exit 1) | entry (exit 0), launched, color | entry (exit 1) | json: composition.optional_dropped (exit 1) |  |  |  |
 | [10-sequence-missing-prompt](#10-sequence-missing-prompt) |  |  |  |  |  | entry (exit 1) | entry + rows (exit 2) | json: dm.check.not_checked, dm.reference.missing_document (exit 2) |
-| [11-sequence-with-key-typo](#11-sequence-with-key-typo) |  |  |  |  |  | entry + box (exit 1) | entry (exit 2) | json: composition.missing_properties (exit 2) |
+| [11-sequence-with-key-typo](#11-sequence-with-key-typo) |  |  |  |  |  | entry (exit 1) | entry (exit 2) | json: composition.missing_properties (exit 2) |
 | [12-sequence-step-missing-name](#12-sequence-step-missing-name) |  |  |  |  |  | entry (exit 1) | entry + rows (exit 2) | json: composition.failed, dm.check.not_checked (exit 2) |
 
 ## 01-undeclared-property
@@ -41,7 +41,8 @@ stderr:
 
 ```text
 ■ Warning (dm.expression.undeclared_property)
-┃ `nmae` at <case>/doc.md:5 is an undeclared document property (unknown type; `null` unless supplied at runtime)
+┃ `nmae` at <case>/doc.md:5 is an
+┃ undeclared document property (unknown type; `null` unless supplied at runtime)
 ┃
 ┃ doc.md:5
 ┃ 5 │ Hello {{ nmae }}.
@@ -110,14 +111,14 @@ Model default (provider default)
 ℹ Preflight: shell commands approved for this composition
 
 ■ System Prompt (appended)
-┃ The system prompt was appended to; the content was composed from the built-in 
+┃ The system prompt was appended to; the content was composed from the built-in
 ┃ non-interactive prompt. The composed system prompt is roughly 111 tokens.
-┃ 
+┃
 ┃ IMPORTANT: this is a non-interactive prompt; do not request permission or ask
 ┃ the caller questions!
-┃ 
+┃
 ┃ ## Shell restrictions
-┃ 
+┃
 ┃ Do not run commands that require an interactive terminal or follow-up stdin
 ┃ input. Avoid REPLs, editors, pagers, prompts, and any command that waits for
 ┃ user input. Prefer one-shot commands and explicit non-interactive flags. If a
@@ -218,7 +219,8 @@ stderr:
 
 ```text
 ■ Error (dm.expression.parse_failure)
-┃ interpolation of `upper(name` failed: parse error: Expected ')', found '<EOF>' at position 10
+┃ interpolation of `upper(name` failed: parse error: Expected ')', found
+┃ '<EOF>' at position 10
 ┃
 ┃ doc.md:5:7
 ┃ 5 │ Hello {{ upper(name }}.
@@ -762,7 +764,8 @@ stderr:
 
 ```text
 ■ Error (dm.frontmatter.yaml_parse)
-┃ Failed to parse frontmatter in <case>/doc.md: did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 8
+┃ Failed to parse frontmatter in <case>/doc.md: did not find expected ',' or ']' at line 3 column 1, while
+┃ parsing a flow sequence at line 2 column 8
 ┃
 ┃ doc.md:4:1
 ┃ 4 │ ---
@@ -1049,7 +1052,8 @@ stderr:
 
 ```text
 ■ Error (dm.expression.parse_failure)
-┃ Page block error: Failed to parse condition 'name == ' at line 5: Expected expression, found '<EOF>'
+┃ Page block error: Failed to parse condition 'name == ' at line 5: Expected
+┃ expression, found '<EOF>'
 ┃
 ┃ doc.md:5:1
 ┃ 5 │ ::block when="name == "
@@ -1210,7 +1214,8 @@ stderr:
 ┃ 2 │ agent: goose
 ┃   │ ^
 ┃
-┃ hint: correct the frontmatter so it satisfies the declared `$schema` (or baseline schema)
+┃ hint: correct the frontmatter so it satisfies the declared `$schema` (or
+┃ baseline schema)
 ```
 
 ### `md compose --output json` — exit 1
@@ -1360,7 +1365,8 @@ stderr:
 ┃ 5 │ count: abc
 ┃   │        ^
 ┃
-┃ hint: correct the frontmatter so it satisfies the declared `$schema` (or baseline schema)
+┃ hint: correct the frontmatter so it satisfies the declared `$schema` (or
+┃ baseline schema)
 ```
 
 ### `md compose --output json` — exit 1
@@ -1419,14 +1425,14 @@ Model default (provider default)
 ℹ Preflight: shell commands approved for this composition
 
 ■ System Prompt (appended)
-┃ The system prompt was appended to; the content was composed from the built-in 
+┃ The system prompt was appended to; the content was composed from the built-in
 ┃ non-interactive prompt. The composed system prompt is roughly 111 tokens.
-┃ 
+┃
 ┃ IMPORTANT: this is a non-interactive prompt; do not request permission or ask
 ┃ the caller questions!
-┃ 
+┃
 ┃ ## Shell restrictions
-┃ 
+┃
 ┃ Do not run commands that require an interactive terminal or follow-up stdin
 ┃ input. Avoid REPLs, editors, pagers, prompts, and any command that waits for
 ┃ user input. Prefer one-shot commands and explicit non-interactive flags. If a

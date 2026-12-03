@@ -58,7 +58,7 @@ def style(stdout: str, stderr: str, json_route: bool) -> str:
     labels = []
     if re.search(r"^\s*■ (Error|Warning|Info) \(", text, re.M):
         labels.append("entry")
-    if "⤫" in text:
+    if re.search(r"^\s*⤫ \w*Error:", text, re.M):
         labels.append("box")
     if re.search(r"^\s{2,}[✗⚠ℹ] ", text, re.M):
         labels.append("rows")
@@ -90,7 +90,7 @@ def scrub(text: str, case_dir: Path, home: Path) -> str:
             wrap = r"(?:\n *┃ ?)?"
             pattern = wrap.join(re.escape(char) for char in form)
             text = re.sub(pattern, lambda _: label, text)
-    return text.rstrip()
+    return "\n".join(line.rstrip() for line in text.split("\n")).rstrip()
 
 
 def run_case(case: Path, tools: dict) -> dict:
