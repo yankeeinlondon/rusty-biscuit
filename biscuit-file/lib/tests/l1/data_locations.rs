@@ -377,3 +377,23 @@ fn indexed_source_coordinates_keep_crlf_and_character_boundaries() {
         assert_eq!(source_position(text, offset), expected);
     }
 }
+
+#[test]
+fn indexed_source_lines_drop_only_their_terminator() {
+    use biscuit_file::SourcePositions;
+
+    // A CRLF's CR ends line 1; a lone CR is part of line 2; the final line
+    // has no terminator.
+    let text = "é: 1\r\nx\ry\n\tlast";
+    let positions = SourcePositions::new(text);
+    assert_eq!(positions.line(0), None);
+    assert_eq!(positions.line(1), Some("é: 1"));
+    assert_eq!(positions.line(2), Some("x\ry"));
+    assert_eq!(positions.line(3), Some("\tlast"));
+    assert_eq!(positions.line(4), None);
+    // Each line holds the position the index reports for its start.
+    assert_eq!(positions.position(text.find("x\r").unwrap()), Some((2, 1)));
+    // A text ending in a newline has an empty last line.
+    assert_eq!(SourcePositions::new("a\n").line(2), Some(""));
+    assert_eq!(SourcePositions::new("").line(1), Some(""));
+}
