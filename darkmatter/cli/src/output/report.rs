@@ -327,26 +327,93 @@ pub struct ClassifiedFailure {
     ///
     /// [`DocumentArgumentError`]: crate::io::DocumentArgumentError
     cause: Option<Report>,
+    /// The records are about a document an author can fix, so a terminal
+    /// shows them as log entries ([`document_failure_records`]); a wrapper
+    /// around a configuration failure is not.
+    document: bool,
 }
 
 impl ClassifiedFailure {
     /// `message`, classified by the replaced error's `diagnostics`.
     pub fn report(message: Report, diagnostics: Vec<Diagnostic>) -> Report {
-        Self { message: message.to_string(), diagnostics, located: false, cause: None }.into()
+        Self { message: message.to_string(), diagnostics, located: false, cause: None, document: false }.into()
     }
 
     /// [`Self::report`] for records about something other than the run's
     /// document, such as a `--style` file or a style setter: a record without
     /// a `source` keeps none.
     pub fn located(message: Report, diagnostics: Vec<Diagnostic>) -> Report {
-        Self { message: message.to_string(), diagnostics, located: true, cause: None }.into()
+        Self { message: message.to_string(), diagnostics, located: true, cause: None, document: false }.into()
     }
 
     /// `error`, whose records ([`failure_diagnostics`]) are made
     /// [`located`](Self::located); its chain stays reachable.
     pub fn located_from(error: Report) -> Report {
         let diagnostics = failure_diagnostics(&error);
-        Self { message: error.to_string(), diagnostics, located: true, cause: Some(error) }.into()
+        Self { message: error.to_string(), diagnostics, located: true, cause: Some(error), document: false }.into()
+    }
+}
+
+impl ClassifiedFailure {
+    /// `report` tagged as a document failure when it is a
+    /// [`ClassifiedFailure`]; any other error is returned unchanged.
+    pub fn about_document(report: Report) -> Report {
+        match report.downcast::<Self>() {
+            Ok(mut classified) => {
+                classified.document = true;
+                classified.into()
+            }
+            Err(report) => report,
+        }
+    }
+}
+
+/// A formatted run's failure and the document its route opened, so a
+/// terminal names that document on a record that names no file, as the data
+/// route does ([`ReportSink::composes`], `CommandRun::set_document`).
+///
+/// Transparent to every other reader: it displays as `error`, and the chain
+/// continues with `error` itself, so `error`'s typed causes and legacy
+/// rendering are unchanged.
+pub struct InDocument {
+    document: PathBuf,
+    error: Report,
+}
+
+impl InDocument {
+    /// `error` carrying `document`; unchanged without a document, and for a
+    /// usage error or an already reported result, which `md` matches on the
+    /// outermost error.
+    pub fn wrap(error: Report, document: Option<&std::path::Path>) -> Report {
+        match document {
+            Some(document) if error.downcast_ref::<clap::Error>().is_none() && error.downcast_ref::<ReportedExit>().is_none() => {
+                Self { document: document.to_path_buf(), error }.into()
+            }
+            _ => error,
+        }
+    }
+}
+
+/// The document a route attached to `error` ([`InDocument`]).
+pub fn failure_document(error: &Report) -> Option<&std::path::Path> {
+    error.chain().find_map(|cause| cause.downcast_ref::<InDocument>()).map(|carrier| carrier.document.as_path())
+}
+
+impl std::fmt::Debug for InDocument {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.error, f)
+    }
+}
+
+impl std::fmt::Display for InDocument {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.error, f)
+    }
+}
+
+impl std::error::Error for InDocument {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.error.as_ref())
     }
 }
 
@@ -386,6 +453,73 @@ pub(crate) fn failure_records(error: &Report) -> (Vec<Diagnostic>, bool) {
     (error_diagnostics(root), false)
 }
 
+/// The records a terminal shows as log entries for `error`, or `None` when
+/// `error` is not about a document: a usage error, an already reported
+/// result, a configuration failure, or an error no typed document failure
+/// explains keeps its own rendering.
+///
+/// Admits the failures [`failure_records`] classifies (a document
+/// [`ClassifiedFailure`], a [`CollectionFailure`], a [`DocumentArgumentError`])
+/// and the library's typed composition, reference, schema, and style errors.
+/// A classified failure with no records is report context (an already printed
+/// reference report's sentinel), so it is `None` too. A record that names no
+/// file takes `document`, unless its classification says its sources are
+/// final.
+///
+/// [`CollectionFailure`]: crate::collection_failure::CollectionFailure
+/// [`DocumentArgumentError`]: crate::io::DocumentArgumentError
+pub fn document_failure_records(error: &Report, document: Option<&std::path::Path>) -> Option<Vec<Diagnostic>> {
+    if error.downcast_ref::<clap::Error>().is_some() || error.downcast_ref::<ReportedExit>().is_some() {
+        return None;
+    }
+    let admitted = error.chain().find_map(|cause| {
+        if let Some(classified) = cause.downcast_ref::<ClassifiedFailure>() {
+            return Some(classified.document && !classified.diagnostics.is_empty());
+        }
+        if cause.downcast_ref::<crate::collection_failure::CollectionFailure>().is_some()
+            || cause.downcast_ref::<crate::io::DocumentArgumentError>().is_some()
+        {
+            return Some(true);
+        }
+        is_typed_document_error(cause).then_some(true)
+    });
+    if admitted != Some(true) {
+        return None;
+    }
+    let (mut records, located) = failure_records(error);
+    if records.is_empty() {
+        return None;
+    }
+    let argument = error.chain().find_map(|cause| cause.downcast_ref::<crate::io::DocumentArgumentError>());
+    // An unresolved argument's entry states what its record leaves to data fields.
+    if let ([record], Some(argument)) = (records.as_mut_slice(), argument)
+        && *record == argument.diagnostic()
+    {
+        *record = argument.entry();
+    }
+    if !located {
+        with_document_fallback(&mut records, document);
+    }
+    // The operating system's reason for a failed read, which the legacy
+    // report printed from the error chain and the record does not say.
+    if let ([record], Some(io)) = (records.as_mut_slice(), error.chain().find_map(|cause| cause.downcast_ref::<std::io::Error>())) {
+        let reason = io.to_string();
+        if !record.message.contains(&reason) {
+            *record = record.clone().with_display_note(format!("io error: {reason}"));
+        }
+    }
+    Some(records)
+}
+
+/// Whether `cause` is one of the library's typed document failures.
+fn is_typed_document_error(cause: &(dyn std::error::Error + 'static)) -> bool {
+    use darkmatter::markdown::MarkdownError;
+    cause.downcast_ref::<MarkdownError>().is_some()
+        || cause.downcast_ref::<Box<MarkdownError>>().is_some()
+        || cause.downcast_ref::<darkmatter::markdown::reference::ReferenceError>().is_some()
+        || cause.downcast_ref::<simplified_schema::SchemaError>().is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use color_eyre::eyre::eyre;
@@ -409,6 +543,65 @@ mod tests {
         fn open(&self, _: &std::path::Path) -> std::io::Result<()> {
             Err(std::io::Error::other("no default application"))
         }
+    }
+
+    fn fence_mismatch() -> Report {
+        let ctx = biscuit_terminal::errors::SourceContext::new(
+            "/work/doc.md".into(),
+            "doc.md".into(),
+            "----\nname: x\n---\nbody\n",
+        );
+        darkmatter::markdown::MarkdownError::FrontmatterFenceMismatch { ctx: Box::new(ctx), found: "----".into(), line: 1 }.into()
+    }
+
+    #[test]
+    fn a_typed_document_error_projects_its_located_record() {
+        let records = document_failure_records(&fence_mismatch(), Some(std::path::Path::new("/work/other.md")))
+            .expect("a typed composition error is about a document");
+        assert_eq!(records.len(), 1);
+        let source = records[0].source.as_ref().expect("the error names its file");
+        // Its own file as the error names it, never the run's fallback document.
+        assert_eq!(source.file.as_deref(), Some(std::path::Path::new("doc.md")));
+        assert_eq!(source.line, Some(1));
+        // The same records a data output reports.
+        assert_eq!(records, failure_diagnostics(&fence_mismatch()));
+    }
+
+    #[test]
+    fn a_classified_failure_is_a_document_failure_only_when_tagged() {
+        let record = output_diagnostic("dm.test.document", Severity::Error, "broken");
+        let untagged = ClassifiedFailure::report(eyre!("config broke"), vec![record.clone()]);
+        assert!(document_failure_records(&untagged, None).is_none(), "a configuration wrapper keeps its rendering");
+        let tagged = ClassifiedFailure::about_document(ClassifiedFailure::report(eyre!("doc broke"), vec![record]));
+        let records = document_failure_records(&tagged, Some(std::path::Path::new("/work/doc.md"))).unwrap();
+        // A record naming no file takes the run's document.
+        assert_eq!(records[0].source.as_ref().and_then(|source| source.file.as_deref()), Some(std::path::Path::new("/work/doc.md")));
+        // An empty classification is report context: its report is already printed.
+        let sentinel = ClassifiedFailure::about_document(ClassifiedFailure::report(eyre!("refused"), Vec::new()));
+        assert!(document_failure_records(&sentinel, None).is_none());
+    }
+
+    #[test]
+    fn non_document_and_reported_failures_keep_their_own_rendering() {
+        assert!(document_failure_records(&eyre!("provider broke"), None).is_none());
+        assert!(document_failure_records(&ReportedExit(1).into(), None).is_none());
+        use clap::CommandFactory as _;
+        let usage: Report = crate::args::Cli::command().error(clap::error::ErrorKind::ArgumentConflict, "bad").into();
+        assert!(document_failure_records(&usage, None).is_none());
+    }
+
+    #[test]
+    fn an_explicitly_plain_stream_draws_entries_without_escape_codes() {
+        let environment = super::super::OutputEnvironment {
+            stderr_is_terminal: true,
+            stderr_columns: Some(80),
+            ..Default::default()
+        };
+        let records = document_failure_records(&fence_mismatch(), None).unwrap();
+        let plain = super::super::document_entries_text(&records, Some(std::path::Path::new("/work")), &environment.stderr_entry_terminal(true));
+        assert!(!plain.contains('\x1b'), "{plain:?}");
+        assert!(plain.starts_with("■ Error (dm.frontmatter.parse_failure)") || plain.starts_with("■ Error ("), "{plain}");
+        assert!(plain.contains("doc.md:1"), "{plain}");
     }
 
     #[test]

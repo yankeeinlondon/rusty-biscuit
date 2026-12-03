@@ -134,8 +134,8 @@ fn compose_fails_fast_with_schema_block_before_shell_expansion() {
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert!(
-        stderr.contains("schema validation failed"),
-        "expected schema-validation header on stderr, got stderr:\n{stderr}\nstdout:\n{stdout}",
+        stderr.contains("■ Error (dm.schema.constraint)"),
+        "expected the schema violation's entry on stderr, got stderr:\n{stderr}\nstdout:\n{stdout}",
     );
     assert!(
         stderr.contains("spec"),
@@ -153,7 +153,7 @@ fn compose_fails_fast_with_schema_block_before_shell_expansion() {
         sentinel.display(),
     );
 
-    // The styled block lists the source path so authors can jump to it.
+    // The entry's location names the source path so authors can jump to it.
     assert!(
         stderr.contains("planner.md"),
         "expected source path on stderr, got:\n{stderr}",
@@ -284,8 +284,8 @@ fn compose_renders_summary_for_schema_preparation_failure() {
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
 
     assert!(
-        stderr.contains("schema validation failed"),
-        "expected schema-validation header on stderr, got:\n{stderr}",
+        stderr.contains("■ Error (dm.schema.prepare)"),
+        "expected the schema preparation entry on stderr, got:\n{stderr}",
     );
     // The underlying diagnostic must be visible — not just the path.
     assert!(

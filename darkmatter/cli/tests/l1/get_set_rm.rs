@@ -173,10 +173,10 @@ fn test_get_no_frontmatter_returns_empty_string() {
 /// Regression: malformed frontmatter (a quoted scalar followed by trailing
 /// unquoted text) used to be silently treated as "no frontmatter", so
 /// `md get phases` returned `""` even when the file clearly defined `phases`.
-/// The fix surfaces a `MarkdownError::FrontmatterParse` with the offending
-/// YAML line in the rendered StatusBlock.
+/// The fix surfaces a `MarkdownError::FrontmatterParse`, whose log entry shows
+/// the offending YAML line with a caret at the failure.
 #[test]
-fn test_get_malformed_frontmatter_renders_status_block_with_offending_line() {
+fn test_get_malformed_frontmatter_shows_its_entry_with_the_offending_line() {
     let fixture = CliProcessFixture::named(
         "get-set-rm-test-get-malformed-frontmatter-renders-status-block-with-offending-line",
     );
@@ -193,17 +193,13 @@ fn test_get_malformed_frontmatter_renders_status_block_with_offending_line() {
 
     assert!(!output.status.success(), "expected a failure exit status");
 
-    // The offending YAML line is syntax-highlighted, so its characters are
-    // interleaved with SGR escapes in the raw stderr; strip ANSI before
-    // asserting on the visible text.
-    let stderr = strip_ansi_codes(&String::from_utf8_lossy(&output.stderr));
-    assert!(stderr.contains("MarkdownError"), "stderr: {stderr}");
+    let raw = String::from_utf8_lossy(&output.stderr);
+    assert!(!raw.contains('\x1b'), "`--output plain` keeps stderr plain: {raw:?}");
+    let stderr = strip_ansi_codes(&raw);
+    assert!(stderr.starts_with("■ Error (dm.frontmatter.yaml_parse)\n"), "stderr: {stderr}");
+    assert_eq!(stderr.matches("■ ").count(), 1, "one entry. stderr: {stderr}");
     assert!(
-        stderr.contains("frontmatter parse failed"),
-        "stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains("'@' magic lookup emits results"),
+        stderr.contains("┃ 4 │   - id: '@' magic lookup emits results\n┃   │             ^"),
         "offending line must be shown. stderr: {stderr}"
     );
 }

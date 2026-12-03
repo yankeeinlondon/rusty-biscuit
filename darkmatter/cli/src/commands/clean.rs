@@ -29,7 +29,7 @@ use crate::commands::render::document_value;
 use crate::commands::trigger_findings::emit_warnings;
 use crate::io::{OpenedArgument, open_argument};
 use crate::output::command::{CommandRun, Completed, DataShape};
-use crate::output::report::failure_diagnostics;
+use crate::output::report::{ClassifiedFailure, document_failure_records, failure_diagnostics};
 use crate::output::{ResolvedOutput, stderr_terminal};
 use crate::request::MdRequest;
 use biscuit_terminal::output::{OutputTarget, WidthRequest};
@@ -41,6 +41,7 @@ use biscuit_terminal::components::prose::Prose;
 use biscuit_terminal::components::renderable::TerminalRenderable;
 use biscuit_terminal::terminal::Terminal;
 use color_eyre::eyre::{Context, Report, Result, eyre};
+use darkmatter::findings::{Diagnostic, DiagnosticExcerpt};
 use darkmatter::markdown::Markdown;
 use darkmatter::markdown::cleanup::diagnostic::{CleanDiagnostic, CleanStage};
 use darkmatter::markdown::cleanup::frontmatter::FrontmatterRepairError;
@@ -208,16 +209,20 @@ fn clean_value(
     };
     let cleaned = clean(&raw, &overrides, resolved.as_deref(), &options.schema, &document_request);
     document_request.report_not_saved();
+    // A terminal names the opened file on a record that names none; a data
+    // output's records stay as the library made them.
+    let in_document = |error: Report| if is_data { error } else { in_opened_file(error, resolved.as_deref()) };
+    let plain = output.target == OutputTarget::Plain;
     let result = match cleaned {
         Ok(result) => result,
-        Err(CleanFailure { error, trigger_findings: None }) => return Err(error),
+        Err(CleanFailure { error, trigger_findings: None }) => return Err(in_document(error)),
         Err(CleanFailure { error, trigger_findings: Some(findings) }) => {
             if is_data {
                 let report = clean_schema_failure_report(&findings, resolved, &raw);
                 return Ok(Completed::failure(data_value(report)).with_diagnostics(failure_diagnostics(&error)));
             }
-            emit_warnings(&findings, &stderr_terminal());
-            return Err(error);
+            emit_warnings(&findings, Some(request.launch_dir()), plain);
+            return Err(in_document(error));
         }
     };
 
@@ -233,15 +238,15 @@ fn clean_value(
     }
 
     let terminal = stderr_terminal();
-    emit_warnings(&result.trigger_findings, &terminal);
+    emit_warnings(&result.trigger_findings, Some(request.launch_dir()), plain);
 
     if result.outcome == CleanOutcome::Invalid {
         // The error the document itself reports keeps the message today's
         // users see for unrepairable YAML.
-        return Err(match Markdown::try_from_content(raw) {
+        return Err(in_document(match Markdown::try_from_content(raw) {
             Err(error) => error.into(),
             Ok(_) => eyre!("the frontmatter is not valid YAML"),
-        });
+        }));
     }
 
     report_findings(&result.diagnostics, &terminal);
@@ -258,6 +263,35 @@ fn clean_value(
 
     write_if_changed(&path, &result)?;
     Ok(Completed::success(acknowledgment(save_report(&raw, &result, options, output)?)))
+}
+
+/// `error` as a terminal shows it: a document failure whose records name the
+/// file `md clean` opened wherever the parser, which read only the text,
+/// named none. Any other error is unchanged.
+fn in_opened_file(error: Report, path: Option<&Path>) -> Report {
+    let Some(path) = path else { return error };
+    match document_failure_records(&error, Some(path)) {
+        Some(records) => {
+            let records = records.into_iter().map(|record| in_file(record, path)).collect();
+            ClassifiedFailure::about_document(ClassifiedFailure::located(error, records))
+        }
+        None => error,
+    }
+}
+
+/// `record` located in `path` when its source names no file, keeping its
+/// position and the authored line it was captured with.
+fn in_file(mut record: Diagnostic, path: &Path) -> Diagnostic {
+    let Some(source) = record.source.as_ref().filter(|source| source.file.is_none()) else {
+        return record;
+    };
+    let excerpt = record
+        .excerpt()
+        .map(|excerpt| DiagnosticExcerpt::of_line(Some(path.to_path_buf()), excerpt.text(), excerpt.line(), source.column, excerpt.caret()));
+    if let Some(source) = record.source.as_mut() {
+        source.file = Some(path.to_path_buf());
+    }
+    record.with_excerpt(excerpt)
 }
 
 fn data_value(report: CleanJsonReport) -> CleanValue {

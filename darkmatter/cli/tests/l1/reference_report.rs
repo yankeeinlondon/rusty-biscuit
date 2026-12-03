@@ -38,18 +38,51 @@ fn graph_and_validate_refs_print_the_same_report_body() {
 Broken references in root.md
 
 docs/root.md
-  file not found in hyperlink  `./gone.md`    root.md:3:1
-  hint: create gone.md, or correct the hyperlink reference
-  file not found in image      `./image.png`  root.md:7:1
-  hint: create image.png, or correct the image reference
+  ■ Error (dm.reference.missing_hyperlink)
+  ┃ Missing local target: ./gone.md
+  ┃
+  ┃ file not found
+  ┃ hyperlink ./gone.md
+  ┃ failure: no-match
+  ┃
+  ┃ docs/root.md:3:1
+  ┃ 3 │ [gone](./gone.md)
+  ┃   │ ^
+  ┃
+  ┃ hint: create gone.md, or correct the hyperlink reference
+
+  ■ Error (dm.reference.missing_image)
+  ┃ Missing local target: ./image.png
+  ┃
+  ┃ file not found
+  ┃ image ./image.png
+  ┃ failure: no-match
+  ┃
+  ┃ docs/root.md:7:1
+  ┃ 7 │ ![image](./image.png)
+  ┃   │ ^
+  ┃
+  ┃ hint: create image.png, or correct the image reference
 
 docs/child.md (transcluded at root.md:5)
-  file not found in hyperlink  `./child-gone.md`  child.md:3:1
-  hint: create child-gone.md, or correct the hyperlink reference
+  ■ Error (dm.reference.missing_hyperlink)
+  ┃ Missing local target: ./child-gone.md
+  ┃
+  ┃ file not found
+  ┃ hyperlink ./child-gone.md
+  ┃ failure: no-match
+  ┃
+  ┃ docs/child.md:3:1
+  ┃ 3 │ [gone](./child-gone.md)
+  ┃   │ ^
+  ┃
+  ┃ hint: create child-gone.md, or correct the hyperlink reference
 
 Checked 4 references across 2 documents: 1 ok, 3 broken
 "
     );
+    // The report is the deliverable: stdout only.
+    assert!(refs.stderr.is_empty() && graph.stderr.is_empty(), "{refs:?} {graph:?}");
     let graph_out = stdout_of(&graph);
     assert!(
         graph_out.ends_with(&format!("\n\n{body}")),
@@ -148,9 +181,12 @@ fn verbose_prints_each_destination_beside_its_text() {
 
     let output = fixture.command().args(["-v", "validate", "refs"]).arg(&input).output().unwrap();
     let text = stdout_of(&output);
-    let row = text.lines().find(|line| line.contains("doc.md:3:1")).unwrap_or_else(|| panic!("{text}"));
-    assert!(row.contains("doc.md:3:1 <file:///"), "{text}");
+    let row = text.lines().find(|line| line.starts_with("doc.md <")).unwrap_or_else(|| panic!("{text}"));
+    assert!(row.starts_with("doc.md <file:///"), "{text}");
     assert!(row.ends_with("/doc.md>"), "a bare file URI, no fragment: {text}");
+    // An entry's location line keeps its label; the entry renders without the
+    // report's verbosity.
+    assert!(text.contains("┃ doc.md:3:1\n"), "{text}");
 }
 
 #[test]
@@ -225,11 +261,11 @@ fn compose_reports_broken_references_on_stderr_without_the_old_wording() {
         .code(1)
         .stdout("")
         .stderr(predicate::str::contains("Broken references in doc.md"))
-        .stderr(predicate::str::contains("file not found in hyperlink"))
-        .stderr(predicate::str::contains("doc.md:3:1"))
+        .stderr(predicate::str::contains("■ Error (dm.reference.missing_hyperlink)\n"))
+        .stderr(predicate::str::contains("┃ hyperlink ./gone*.md\n"))
+        .stderr(predicate::str::contains("┃ doc.md:3:1\n"))
         .stderr(predicate::str::contains("are literal in a file reference"))
         .stderr(predicate::str::contains("Checked 1 reference across 1 document: 0 ok, 1 broken"))
-        .stderr(predicate::str::contains("failure:").not())
         .stderr(predicate::str::contains("is not valid").not())
         .stderr(predicate::str::contains("Invalid Hyperlink").not());
 }
@@ -249,7 +285,8 @@ fn compose_warning_row_names_the_inserting_construct() {
         .assert()
         .success()
         .stderr(predicate::str::contains("Checked").not())
-        .stderr(predicate::str::contains("(line 4, column 5, inside inserted text)"));
+        .stderr(predicate::str::contains("■ Warning (dm.reference.missing_hyperlink)\n"))
+        .stderr(predicate::str::contains("┃ doc.md:4:5\n"));
 }
 
 #[test]

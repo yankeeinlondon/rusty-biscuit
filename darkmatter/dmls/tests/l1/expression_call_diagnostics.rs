@@ -717,6 +717,7 @@ mod shared_fields {
             notes: Vec::new(),
             trail: darkmatter::findings::Trail::default(),
             identity: Default::default(),
+            display: Default::default(),
         }
     }
 

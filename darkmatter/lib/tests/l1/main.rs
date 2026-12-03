@@ -207,6 +207,8 @@ mod passive_shared_observations;
 mod report_diagnostics;
 mod diagnostic_source_provenance;
 mod diagnostic_projection;
+mod diagnostic_entry;
+mod diagnostic_excerpts;
 mod runtime_blocking;
 mod frontmatter_coercion_engine;
 mod frontmatter_extraction;

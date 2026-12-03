@@ -57,9 +57,31 @@ impl OutputEnvironment {
             stdout_is_terminal,
             stdout_columns: stdout_is_terminal.then(|| columns.or_else(|| Terminal::default().detected_columns())).flatten(),
             stderr_is_terminal,
-            stderr_columns: stderr_is_terminal.then(|| columns.or_else(stderr_terminal_columns)).flatten(),
+            stderr_columns: test_stderr_columns()
+                .or_else(|| stderr_is_terminal.then(|| columns.or_else(stderr_terminal_columns)).flatten()),
             stdin_is_terminal: std::io::stdin().is_terminal(),
         }
+    }
+
+    /// The [`Terminal`] stderr log entries render with: stderr's own columns
+    /// and capabilities, plain (no color, links, or italics) when stderr is
+    /// not a terminal, when its profile degrades to plain, or when `plain`
+    /// says the request asked for plain output.
+    #[must_use]
+    pub fn stderr_entry_terminal(&self, plain: bool) -> Terminal {
+        self.entry_terminal(self.stderr_terminal(), plain)
+    }
+
+    /// [`Self::stderr_entry_terminal`] from a `terminal` this environment's
+    /// [`Self::stderr_terminal`] already detected, detecting nothing again.
+    #[must_use]
+    pub fn entry_terminal(&self, mut terminal: Terminal, plain: bool) -> Terminal {
+        if plain || self.stderr_options(&terminal).terminal_profile.degrades_to_plain() {
+            terminal.color_depth = ColorDepth::None;
+            terminal.osc_link_support = false;
+            terminal.supports_italic = false;
+        }
+        terminal
     }
 
     /// The options a stderr rendering uses for `terminal`'s capabilities.
@@ -85,6 +107,45 @@ impl OutputEnvironment {
         }
         terminal
     }
+}
+
+/// The stderr width a `test-fixtures` build takes from
+/// `MD_TEST_STDERR_COLUMNS`, so a process test can pin the width of a piped
+/// stderr, which otherwise never wraps. Without the feature it reads no
+/// environment.
+fn test_stderr_columns() -> Option<u32> {
+    #[cfg(feature = "test-fixtures")]
+    {
+        std::env::var("MD_TEST_STDERR_COLUMNS").ok().and_then(|raw| raw.trim().parse::<u32>().ok()).filter(|&n| n > 0)
+    }
+    #[cfg(not(feature = "test-fixtures"))]
+    {
+        None
+    }
+}
+
+/// Every record in `records` as a log entry for `terminal`, one blank line
+/// apart, with paths under `launch_dir` shown relative to it.
+#[must_use]
+pub fn document_entries_text(records: &[Diagnostic], launch_dir: Option<&std::path::Path>, terminal: &Terminal) -> String {
+    use biscuit_terminal::components::renderable::TerminalRenderable as _;
+    records
+        .iter()
+        .map(|record| darkmatter::findings::DiagnosticEntry::new(record, launch_dir).render(terminal))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Writes `records` to stderr as log entries, by stderr's own detection: the
+/// one way `md` shows a document's errors and warnings on a terminal.
+/// `plain` pins plain output for a request that asked for it. Nothing is
+/// written for no records.
+pub fn emit_document_entries(records: &[Diagnostic], launch_dir: Option<&std::path::Path>, plain: bool) {
+    if records.is_empty() {
+        return;
+    }
+    let terminal = OutputEnvironment::detect().stderr_entry_terminal(plain);
+    eprintln!("{}", stderr_text(document_entries_text(records, launch_dir, &terminal)));
 }
 
 /// The [`Terminal`] for what this process renders to stderr.
@@ -170,6 +231,7 @@ pub fn output_diagnostic(code: &str, severity: Severity, message: &str) -> Diagn
         notes: Vec::new(),
         trail: darkmatter::findings::Trail::default(),
         identity: Default::default(),
+        display: Default::default(),
     }
 }
 

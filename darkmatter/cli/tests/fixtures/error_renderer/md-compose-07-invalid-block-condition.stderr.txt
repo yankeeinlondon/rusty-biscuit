@@ -1,0 +1,9 @@
+■ Error (dm.expression.parse_failure)
+┃ Page block error: Failed to parse condition 'name == ' at line 5: Expected
+┃ expression, found '<EOF>'
+┃
+┃ doc.md:5:1
+┃ 5 │ ::block when="name == "
+┃   │ ^
+┃
+┃ hint: correct the `when=` condition's expression syntax

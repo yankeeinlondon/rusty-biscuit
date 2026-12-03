@@ -174,7 +174,8 @@ impl CommandRun {
     }
 
     /// Names the one document this run works on, so a failure whose typed
-    /// error holds no file still reports it.
+    /// error holds no file still reports it, in a data output's value and in
+    /// a terminal's log entries ([`InDocument`](super::report::InDocument)).
     pub fn set_document(&mut self, document: &Path) {
         self.document = Some(document.to_path_buf());
     }
@@ -220,7 +221,7 @@ impl CommandRun {
         }
         match result {
             Err(error) if passes_through(&error) => Err(error),
-            Err(error) if !self.is_data() => Err(error),
+            Err(error) if !self.is_data() => Err(super::report::InDocument::wrap(error, self.document.as_deref())),
             Err(error) => {
                 let mut diagnostics = self.diagnostics.clone();
                 let (mut failure, located) = failure_records(&error);

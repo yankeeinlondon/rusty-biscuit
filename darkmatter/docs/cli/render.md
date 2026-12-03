@@ -280,6 +280,24 @@ prints no page; a data output lists them in `diagnostics` beside the error.
 When `--deny <code>` blocks one warning, that warning becomes the error and
 the others stay warnings.
 
+On stderr each one is a [log entry](../errors/README.md#log-entries), in the
+order found:
+
+```text
+$ md render notes.md --style missing.yaml --output plain   # line 3 of notes.md is `  magin: 4`, under `style:`
+■ Warning (dm.style.unknown_key)
+┃ unknown style key `style.magin`
+┃
+┃ notes.md:3:3
+■ Error (dm.input.read_failure)
+┃ Failed to load file: "missing.yaml"
+┃
+┃ failure: no-match
+┃ hint: Check the path, or the sigil: `@` magic, `&` repository root, `^` repository-scoped.
+```
+
+A data output lists the same records:
+
 ```text
 $ md render notes.md --style missing.yaml --output yaml   # line 3 of notes.md is `  magin: 4`, under `style:`
 outcome: failure

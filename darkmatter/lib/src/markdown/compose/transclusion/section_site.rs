@@ -69,7 +69,11 @@ impl InclusionSite {
         Some(match section_origin(document, text, key, index, value) {
             SectionOrigin::Document(range) => {
                 let authored = range.and_then(|range| AuthoredSpan::locate(text?, range));
-                Self::of_section(file, authored, construct, None)
+                let site = Self::of_section(file, authored, construct, None);
+                match text {
+                    Some(text) => site.with_authored_text(text),
+                    None => site,
+                }
             }
             SectionOrigin::Supplied(supplier) => {
                 let (at, span) = match supplier.at() {

@@ -10,7 +10,7 @@ use super::provenance::{
 };
 use super::snapshot::{PreparedHeading, PreparedHeadingSnapshot, heading_at, prepared_headings_of};
 use super::types::{
-    AuthoredReferenceLocation, NodeId, ReferenceGraph, ReferenceGraphNode, ReferenceGraphOptions, ReferenceInsertion,
+    AuthoredLine, AuthoredReferenceLocation, NodeId, ReferenceGraph, ReferenceGraphNode, ReferenceGraphOptions, ReferenceInsertion,
     ReferenceInsertionContext, ReferenceKind, ReferenceOrigin, ReferenceRecord,
     ReferenceReportDocument, ReferenceSet, ReferenceSyntax, ReferenceTarget, ReferenceTrailStep, classify_target,
     make_reference_id,
@@ -500,7 +500,15 @@ impl<'a> AuthoredLocator<'a> {
         let line_start = self.line_starts[line - 1];
         // A byte-order mark is an encoding signature, not a column.
         let counted = self.loaded[line_start..range.start].trim_start_matches('\u{FEFF}');
-        AuthoredReferenceLocation { line, column: counted.chars().count() + 1, span: range, inserted }
+        let line_end = self.line_starts.get(line).map_or(self.loaded.len(), |next| next - 1);
+        let text = self.loaded[range.start - counted.len()..line_end].trim_end_matches('\r');
+        AuthoredReferenceLocation {
+            line,
+            column: counted.chars().count() + 1,
+            line_text: AuthoredLine::new(text, counted.len()),
+            span: range,
+            inserted,
+        }
     }
 
     /// The location of the prepared-body `span`, from its first character past
@@ -1189,8 +1197,16 @@ fn build_node(
         // but its frontmatter values are still the file's.
         None => InclusionSite::of_section_value(&prepared_document, key, idx, expected)
             .filter(|site| site.supplier().is_none() && matches!(source, ComposeSource::File(file) if file == site.file()))
-            .and_then(|site| site.authored().cloned())
-            .map(|span| AuthoredReferenceLocation { line: span.line(), column: span.column(), span: span.range(), inserted: false }),
+            .and_then(|site| {
+                let line_text = site.excerpt().and_then(|excerpt| Some(AuthoredLine::new(excerpt.text(), excerpt.caret()?)));
+                site.authored().map(|span| AuthoredReferenceLocation {
+                    line: span.line(),
+                    column: span.column(),
+                    span: span.range(),
+                    inserted: false,
+                    line_text: line_text.unwrap_or_default(),
+                })
+            }),
     };
     let pending_reference = |key: &str, index| {
         let Some(entry) = pending_sections.iter().find(|entry| entry.key == key && entry.index == index) else {

@@ -1,9 +1,208 @@
 # Error Rendering Conventions
 
-Darkmatter renders user-facing diagnostics through the `BlockError` trait
-defined in `biscuit-terminal`. The structural rules below are enforced for
-every variant so that errors are consistently rich, actionable, and
-visually reviewable.
+Darkmatter shows a problem with a document in one of two forms:
+
+- **A log entry**, for every coded finding (a record with a `dm.*` code) that
+  `md` shows on a terminal or in plain text: a failed `md compose`, a warning
+  from `md render`, a broken reference in `md validate refs`. This is what an
+  author sees almost every time; see [Log entries](#log-entries).
+- **A typed error block**, built by the `BlockError` trait in
+  `biscuit-terminal`, for output that does not come from a coded record: a
+  library caller printing a typed error, the per-file rows of
+  `md schema validate` that could not be checked, and Claudine's real-run
+  errors. Its rules start at [Body Contract](#body-contract-vecprose).
+
+## Log entries
+
+An entry is one finding drawn as a header and a body. The header gives the
+severity and the code; the body sits beside a thick bar and holds everything
+else, in a fixed order. For a document `e.md` whose fourth line has an
+unclosed call:
+
+```text
+$ md compose e.md
+■ Error (dm.expression.parse_failure)
+┃ interpolation of `upper(name` failed: parse error: Expected ')', found '<EOF>' at position 10
+┃
+┃ e.md:4:7
+┃ 4 │ Hello {{ upper(name }}.
+┃   │       ^
+┃
+┃ hint: review the expression and the values it references
+```
+
+From top to bottom, an entry shows:
+
+1. **The header**, `■ <Severity> (<code>)`. The severity is `Error`,
+   `Warning`, or `Info`, as recorded. On a color terminal the square and the
+   bar share the severity's color: red for an error, orange for a warning,
+   blue for info. A pipe, `--output plain`, or `NO_COLOR` draws the same
+   layout with no color.
+2. **The message.**
+3. **Evidence**, one line each, when the finding has it: notes, the
+   reference as written (`::file ./gone.md`), where it resolved
+   (`resolved to gone.md`), the failure class (`failure: no-match`, see
+   [File reference failures](./file-reference-failures.md)), `did you mean:
+   …` suggestions, and who supplied a value the document did not write.
+4. **The location**, `path:line:column`, with the path relative to the
+   directory `md` was run in. On a terminal that supports OSC 8 links, the
+   location is a link to the file. Below it, when the position is proven
+   (see [Source excerpts](#source-excerpts)), the authored line and a caret.
+5. **Related locations**, such as `other.md:7:2: first declared here`.
+6. **Inclusion context**: for a problem inside a transcluded document, the
+   chain that reached it, outermost first (`included from guide.md:3 →
+   part.md:3`).
+7. **The hint**, `hint: …`, when the finding has one.
+
+Blank lines separate the message, the location, and the hint. Every word of
+the body that came from a document (a path, a value, a line of source) is
+shown as literal text: it never becomes styling, a link, or a terminal
+control.
+
+A warning made blocking by [`--deny`](../cli/policy.md) keeps its `Warning`
+header; the command still exits 1.
+
+### Source excerpts
+
+An excerpt is one line of the file as you wrote it. It appears only when
+Darkmatter has proven that the finding's position is where you wrote the
+construct, so it never points at the wrong line:
+
+| What is known | What the entry shows |
+| --- | --- |
+| line and column | the location, the numbered line, and a caret under the column |
+| line only | the location (`u.md:4`) and the numbered line, with no caret |
+| the file, but no proven position | the path alone |
+| a value supplied from outside the document (`--set`, a setter, a host such as Claudine), an inserted construct, or a position proven only in rewritten text | the location, with no excerpt |
+
+A line-only location, here an undeclared property:
+
+```text
+■ Warning (dm.expression.undeclared_property)
+┃ `nmae` at /work/u.md:4 is an undeclared document property (unknown type; `null` unless supplied at runtime)
+┃
+┃ u.md:4
+┃ 4 │ Hello {{ nmae }}.
+```
+
+A value the document did not write names the file alone and says where the
+value came from (see the
+[message standard](./message-standard.md#origins-are-honest)):
+
+```text
+$ md compose u.md --set '{"name":"{{ nope( }}"}'
+■ Error (dm.expression.parse_failure)
+┃ interpolation of `nope(` failed: parse error: Expected expression, found '<EOF>' at position 5
+┃
+┃ the value of `name` came from a command-line override (`--set`), not from the document
+┃
+┃ u.md
+┃
+┃ hint: review the expression and the values it references
+```
+
+The excerpt is drawn so the caret stays under the right character: a tab
+advances to the next four-cell stop, and a control character is shown as an
+escape (`\e`, `\x07`). When the line is wider than the entry, the excerpt
+shows one slice of it that holds the caret, with `…` where it was cut.
+
+### Report context
+
+A report that groups findings keeps its own context around the entries:
+
+- a **subject heading**, the document (or, in Claudine, the task) the entries
+  below it are about, with each entry indented two cells under it and one
+  blank line between entries;
+- **`ℹ not checked: …` rows**, one per reason, naming the checks that could
+  not run; each is still its own `dm.check.not_checked` record in a data
+  output;
+- the **inclusion heading** of a reference report
+  (`child.md (transcluded at broken.md:5)`), its title
+  (`Broken references in …`), and its summary
+  (`Checked 5 references across 2 documents: 3 ok, 2 broken`);
+- a closing **tally** (`Checked notes.md: 1 error, 1 warning`).
+
+For example, `md compose` on a document with two broken links and an
+expression that cannot be evaluated:
+
+```text
+$ md compose doc.md
+doc.md
+  ■ Error (dm.reference.missing_hyperlink)
+  ┃ file not found in hyperlink
+  ┃
+  ┃ hyperlink ./missing-one.md
+  ┃ resolved to missing-one.md
+  ┃ failure: no-match
+  ┃
+  ┃ doc.md:1:1
+  ┃ 1 │ [one](./missing-one.md)
+  ┃   │ ^
+  ┃
+  ┃ hint: create missing-one.md, or correct the hyperlink reference
+
+  ■ Error (dm.reference.missing_hyperlink)
+  ┃ file not found in hyperlink
+  ┃
+  ┃ hyperlink ./missing-two.md
+  ┃ resolved to missing-two.md
+  ┃ failure: no-match
+  ┃
+  ┃ doc.md:2:1
+  ┃ 2 │ [two](./missing-two.md)
+  ┃   │ ^
+  ┃
+  ┃ hint: create missing-two.md, or correct the hyperlink reference
+
+  ℹ not checked: empty body (the document did not compose: interpolation of `1 / 0` failed: division(): Division by zero)
+
+Checked doc.md: 2 errors, 0 warnings, 1 check not run
+```
+
+### Where entries appear
+
+| Command | Entries |
+| --- | --- |
+| every command | a failure of the document itself, such as frontmatter that does not parse or a file argument that resolves to nothing, on stderr |
+| `md compose` | on stderr: warnings after a successful run, the reference report, the combined report, and a failure a lifecycle `failure` handler caught (printed once, before that handler's output); the composed document stays on stdout |
+| `md render` | style and other warnings on stderr |
+| `md validate refs`, `md graph --validate` | each problem in the [reference report](../cli/validate.md#the-reference-report), on stdout |
+| `md schema validate` | a baseline that cannot be loaded, on stderr; a file's schema slot problems, under its row |
+| `md clean` | a file that cannot be loaded or parsed, and skipped schema triggers, on stderr |
+| `claudine … --dry-run`, a Claudine sequence's preflight report | each finding, under its task heading |
+
+A data output (`--output json`, `json5`, `yaml`, `toml`) never shows an
+entry: it writes one value to stdout, with each finding as a record in its
+`diagnostics`, and leaves stderr empty (see
+[Data contracts](../cli/data-contracts.md#diagnostics)). `--output markdown`,
+`markdown-plus`, and `html` keep the reference report as a table.
+
+Each stream is judged on its own: entries on stderr follow stderr's width,
+color, and link support, whatever stdout is. A piped stream is not wrapped.
+
+### From the library
+
+A library caller draws an entry with
+`darkmatter::findings::DiagnosticEntry::new(&diagnostic, launch_dir)`, a
+`TerminalRenderable`, so it renders with `render(&terminal)` like any other
+component. Paths under `launch_dir` are shown relative to it.
+
+The excerpt and any extra evidence lines ride on the record as display
+metadata (`Diagnostic::display`): they are for the terminal only, are never
+serialized, and do not take part in a record's equality, so two records of
+one problem still merge. `Diagnostic::excerpt()` returns the captured line
+only while the record's location is still the one it was captured for, so
+moving a record (`set_location`) can never leave a stale excerpt behind. The
+frame itself is biscuit-terminal's `StatusBlock` with its rectangle marker
+(see biscuit-terminal's
+[status documentation](biscuit-terminal/docs/components/status.md#rectangle-marker)).
+
+## Typed error blocks
+
+The rest of this page covers the `BlockError` trait in `biscuit-terminal`,
+which builds the typed error blocks described above. The structural rules
+below are enforced for every variant so that those errors are consistently
+rich, actionable, and visually reviewable.
 
 ## Body Contract: `Vec<Prose>`
 

@@ -63,7 +63,7 @@ fn detect_value(files: &[PathBuf], output: SchemaDetectOutput, merge: bool, requ
     }
     if !failures.is_empty() {
         let summary = failures.iter().map(|failure| failure.message.as_str()).collect::<Vec<_>>().join("\n");
-        return Err(ClassifiedFailure::report(eyre!("{summary}"), failures));
+        return Err(ClassifiedFailure::about_document(ClassifiedFailure::report(eyre!("{summary}"), failures)));
     }
 
     if merge || docs.len() <= 1 {

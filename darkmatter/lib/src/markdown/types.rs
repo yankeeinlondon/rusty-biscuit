@@ -145,6 +145,22 @@ pub struct ExpressionMetadata {
     pub value: serde_json::Value,
 }
 
+/// Where a schema failure's problems were authored
+/// ([`MarkdownError::SchemaValidationFailed`]'s `expression_origins`).
+#[derive(Debug, Clone, Default)]
+pub struct ProblemOrigins {
+    /// For each failing top-level property whose value one whole-value
+    /// `{{ … }}` produced, keyed by the decoded property name: where the
+    /// expression was authored and, for a direct `load_data` result, where
+    /// its data came from. Shared by every problem under that property.
+    pub expressions: std::collections::BTreeMap<String, ExpressionMetadata>,
+    /// The document's loaded text, which the problems' lines and columns
+    /// (and each expression's span) were located in: the source of the
+    /// authored line a terminal shows under a problem. `None` for a document
+    /// not loaded from a file, whose positions name no file's text.
+    pub(crate) located_in: Option<std::sync::Arc<str>>,
+}
+
 /// Errors that can occur when working with Markdown documents.
 #[derive(Error, Debug)]
 pub enum MarkdownError {
@@ -346,13 +362,11 @@ pub enum MarkdownError {
         /// `Box` itself as the trait object, so that downcast would miss.
         #[source]
         source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
-        /// For each failing top-level property whose value one whole-value
-        /// `{{ … }}` produced, keyed by the decoded property name: where the
-        /// expression was authored and, for a direct `load_data` result,
-        /// where its data came from. Shared by every problem under that
-        /// property; empty for a preparation failure. Boxed to keep the
-        /// error within the workspace's `large-error-threshold`.
-        expression_origins: Box<std::collections::BTreeMap<String, ExpressionMetadata>>,
+        /// Where the problems were authored: the expressions that produced
+        /// failing properties and the text the problems were located in.
+        /// Empty for a preparation failure. Boxed to keep the error within
+        /// the workspace's `large-error-threshold`.
+        expression_origins: Box<ProblemOrigins>,
     },
 
     /// A present caller override changed file mode after the first
@@ -964,7 +978,7 @@ impl BlockError for MarkdownError {
                 summary,
                 description.as_deref(),
                 schema_preparation_hint(source.as_deref()),
-                expression_origins,
+                &expression_origins.expressions,
             ),
             MarkdownError::CallerFileClassificationChanged { property } => {
                 blocks::caller_file_classification_changed_block(property)

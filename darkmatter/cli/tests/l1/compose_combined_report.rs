@@ -103,8 +103,14 @@ fn a_true_condition_prints_the_reference_report_alone() {
     assert_eq!(run.stdout, "");
     assert_eq!(
         run.stderr,
-        "Broken references in notes.md\n\nnotes.md\n  file not found in `::file`  `./missing.md`  notes.md:6:1\n  hint: create missing.md, or correct the `::file` reference\n\n\
-         Checked 1 reference across 1 document: 0 ok, 1 broken\n"
+        concat!(
+            "Broken references in notes.md\n\nnotes.md\n",
+            "  ■ Error (dm.reference.missing_transclusion)\n  ┃ Missing local target: ./missing.md\n  ┃\n",
+            "  ┃ file not found\n  ┃ ::file ./missing.md\n  ┃ resolved to missing.md\n  ┃ failure: no-match\n  ┃\n",
+            "  ┃ notes.md:6:1\n  ┃ 6 │ ::file ./missing.md\n  ┃   │ ^\n  ┃\n",
+            "  ┃ hint: create missing.md, or correct the `::file` reference\n\n",
+            "Checked 1 reference across 1 document: 0 ok, 1 broken\n",
+        )
     );
 }
 
@@ -119,8 +125,8 @@ fn a_later_expression_failure_leaves_the_empty_body_unchecked() {
     assert_eq!(
         rows(&run.stderr),
         [
-            "  ✗ file not found in hyperlink",
-            "  ✗ file not found in hyperlink",
+            "  ■ Error (dm.reference.missing_hyperlink) file not found in hyperlink",
+            "  ■ Error (dm.reference.missing_hyperlink) file not found in hyperlink",
             "  ℹ not checked: empty body (the document did not compose: interpolation of `1 / 0` failed: division(): Division by zero)",
         ],
         "{}",
@@ -136,9 +142,22 @@ const BROKEN_AND_FAILING: &str = "---\ntitle: x\n---\nhello\n\n{{ 3 / 0 }}\n\n::
 const UNCHECKED_BY_DIVISION: &str =
     "not checked: empty body (the document did not compose: interpolation of `3 / 0` failed: division(): Division by zero)";
 
-/// The record rows of a combined report (no detail lines).
-fn rows(stderr: &str) -> Vec<&str> {
-    stderr.lines().filter(|line| line.starts_with("  ") && !line.starts_with("   ")).collect()
+/// The headline of each finding in a combined report: an entry's header
+/// with the first line of its message, and each not-checked row.
+fn rows(stderr: &str) -> Vec<String> {
+    let lines: Vec<&str> = stderr.lines().collect();
+    lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            if let Some(header) = line.strip_prefix("  ■ ") {
+                let message = lines.get(index + 1).and_then(|next| next.strip_prefix("  ┃ ")).unwrap_or_default();
+                Some(format!("  ■ {header} {message}"))
+            } else {
+                line.starts_with("  ℹ ").then(|| line.to_string())
+            }
+        })
+        .collect()
 }
 
 /// The `code` of every record in a JSON envelope.
@@ -172,7 +191,7 @@ fn a_broken_inclusion_and_a_failing_expression_report_the_unchecked_body() {
     assert_eq!(plain.stdout, "");
     assert_eq!(
         rows(&plain.stderr),
-        ["  ✗ file not found in `::file`", &format!("  ℹ {UNCHECKED_BY_DIVISION}")],
+        ["  ■ Error (dm.reference.missing_transclusion) file not found in `::file`", &format!("  ℹ {UNCHECKED_BY_DIVISION}")],
         "{}",
         plain.stderr
     );
@@ -197,7 +216,7 @@ fn the_lifecycle_route_reports_the_unchecked_body_after_initialize() {
     assert!(initialize < report, "{}", plain.stderr);
     assert_eq!(
         rows(&plain.stderr),
-        ["  ✗ file not found in `::file`", &format!("  ℹ {UNCHECKED_BY_DIVISION}")],
+        ["  ■ Error (dm.reference.missing_transclusion) file not found in `::file`", &format!("  ℹ {UNCHECKED_BY_DIVISION}")],
         "{}",
         plain.stderr
     );
@@ -221,8 +240,14 @@ fn fixing_the_expression_leaves_the_reference_report_alone() {
     assert_eq!(plain.stdout, "");
     assert_eq!(
         plain.stderr,
-        "Broken references in doc.md\n\ndoc.md\n  file not found in `::file`  `./missing.md`  doc.md:8:1\n  hint: create missing.md, or correct the `::file` reference\n\n\
-         Checked 1 reference across 1 document: 0 ok, 1 broken\n"
+        concat!(
+            "Broken references in doc.md\n\ndoc.md\n",
+            "  ■ Error (dm.reference.missing_transclusion)\n  ┃ Missing local target: ./missing.md\n  ┃\n",
+            "  ┃ file not found\n  ┃ ::file ./missing.md\n  ┃ resolved to missing.md\n  ┃ failure: no-match\n  ┃\n",
+            "  ┃ doc.md:8:1\n  ┃ 8 │ ::file ./missing.md\n  ┃   │ ^\n  ┃\n",
+            "  ┃ hint: create missing.md, or correct the `::file` reference\n\n",
+            "Checked 1 reference across 1 document: 0 ok, 1 broken\n",
+        )
     );
 
     let json = compose("combined-division-fixed-json", "doc.md", &document, &["--output", "json"]);
@@ -240,8 +265,8 @@ fn a_missing_required_property_beside_a_broken_reference_reports_both() {
     assert_eq!(plain.status, Some(1), "{}", plain.stderr);
     let rows = rows(&plain.stderr);
     assert_eq!(rows.len(), 3, "{}", plain.stderr);
-    assert_eq!(rows[0], "  ✗ file not found in `::file`", "{}", plain.stderr);
-    assert!(rows[1].starts_with("  ✗ ") && rows[1].contains("count"), "{}", plain.stderr);
+    assert_eq!(rows[0], "  ■ Error (dm.reference.missing_transclusion) file not found in `::file`", "{}", plain.stderr);
+    assert!(rows[1].starts_with("  ■ Error (dm.schema.") && rows[1].contains("count"), "{}", plain.stderr);
     assert_eq!(rows[2], "  ℹ not checked: empty body (the frontmatter does not satisfy its schema)", "{}", plain.stderr);
 
     let json = compose("combined-required-json", "schema.md", document, &["--output", "json"]);
@@ -260,7 +285,7 @@ fn a_missing_required_property_beside_a_broken_reference_reports_both() {
 fn a_deferred_condition_leaves_the_empty_body_unchecked() {
     let run = compose("combined-notes-deferred", "notes.md", &notes_with("$(echo false)"), &[]);
     assert_eq!(run.status, Some(1), "{}", run.stderr);
-    assert!(run.stderr.contains("✗ file not found in `::file`"), "{}", run.stderr);
+    assert!(rows(&run.stderr).contains(&"  ■ Error (dm.reference.missing_transclusion) file not found in `::file`".to_string()), "{}", run.stderr);
     assert!(run.stderr.contains("ℹ not checked: empty body (reads `draft`"), "{}", run.stderr);
     assert!(!run.stderr.contains("would be empty"), "{}", run.stderr);
     assert!(run.stderr.ends_with("Checked notes.md: 1 error, 0 warnings, 1 check not run\n"), "{}", run.stderr);
@@ -279,7 +304,7 @@ fn the_missing_transclusion_recovery_still_composes() {
     assert_eq!(run.status, Some(0), "{}", run.stderr);
     assert_eq!(run.stdout, "\n");
     assert_eq!(run.stderr.matches("the composed body is empty").count(), 1, "{}", run.stderr);
-    assert_eq!(run.stderr.matches("at notes.md:5:1").count(), 1, "{}", run.stderr);
+    assert_eq!(run.stderr.matches("notes.md:5:1").count(), 1, "{}", run.stderr);
     assert_eq!(run.stderr.matches(&format!("hint: {EMPTY_BODY_FIX}")).count(), 1, "{}", run.stderr);
     assert!(!run.stderr.contains("./missing.md"), "{}", run.stderr);
     assert!(!run.stderr.contains("Checked"), "{}", run.stderr);
@@ -334,7 +359,7 @@ fn successful_empty_body_warning(lifecycle: bool, allow_missing: bool, visible: 
     } else {
         assert_eq!(run.stdout, "\n", "{}", run.stderr);
         assert_eq!(run.stderr.matches("the composed body is empty").count(), 1, "{}", run.stderr);
-        let location = if lifecycle { "at notes.md:6:1" } else { "at notes.md:4:1" };
+        let location = if lifecycle { "notes.md:6:1" } else { "notes.md:4:1" };
         assert_eq!(run.stderr.matches(location).count(), 1, "{}", run.stderr);
         assert_eq!(run.stderr.matches(&hint).count(), 1, "{}", run.stderr);
         assert!(!run.stderr.contains("./missing.md"), "{}", run.stderr);
@@ -390,7 +415,7 @@ fn mixed_empty_body_keeps_only_the_established_cause(lifecycle: bool, broken: bo
         assert!(run.stdout.trim().is_empty(), "{}", run.stdout);
         assert!(run.stderr.contains(&message), "{}", run.stderr);
         assert!(!run.stderr.contains("every block"), "{}", run.stderr);
-        assert_eq!(run.stderr.matches("in notes.md").count(), 1, "{}", run.stderr);
+        assert_eq!(run.stderr.matches("■ Warning (dm.compose.empty_body)").count(), 1, "{}", run.stderr);
         assert_eq!(run.stderr.matches(&format!("hint: {RENDERED_BODY_FIX}")).count(), 1, "{}", run.stderr);
         if broken {
             assert!(run.stderr.contains("./missing.md"), "{}", run.stderr);
@@ -617,13 +642,14 @@ fn empty_body_denial_keeps_the_finding(lifecycle: bool, visible: bool) {
     assert_eq!(run.stdout, "");
     let stderr = common::unwrapped(&run.stderr);
     assert_eq!(stderr.matches("the composed body is empty").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("(dm.compose.empty_body)").count(), 1, "{stderr}");
+    // The denied warning keeps its grade; the status says the run failed.
+    assert_eq!(stderr.matches("■ Warning (dm.compose.empty_body)").count(), 1, "{stderr}");
+    assert!(!stderr.contains("■ Error"), "{stderr}");
     let line = if lifecycle { 6 } else { 4 };
-    assert_eq!(stderr.matches(&format!("at <WS>/cwd/empty.md:{line}:1")).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches(&format!("empty.md:{line}:1")).count(), 1, "{stderr}");
     assert_eq!(stderr.matches(&format!("hint: {EMPTY_BODY_FIX}")).count(), 1, "{stderr}");
-    assert!(stderr.contains("These warnings fail the command because its policy denies them"), "{stderr}");
     if lifecycle {
-        assert!(stderr.find("initialized").unwrap() < stderr.find("blocking diagnostics").unwrap(), "{stderr}");
+        assert!(stderr.find("initialized").unwrap() < stderr.find("■ Warning").unwrap(), "{stderr}");
     }
 }
 
@@ -638,8 +664,8 @@ fn a_call_refusal_beside_a_broken_reference_reports_both() {
     assert_eq!(
         rows(&run.stderr),
         [
-            "  ✗ file not found in `::file`",
-            "  ✗ upper: no signature takes 3 arguments; expected upper(x: string | null): string | null",
+            "  ■ Error (dm.reference.missing_transclusion) file not found in `::file`",
+            "  ■ Error (dm.expression.incompatible_call) upper: no signature takes 3 arguments; expected upper(x: string | null): string | null",
             "  ℹ not checked: schema, empty body (a call the check proves wrong stops the document first)",
         ],
         "{}",
@@ -685,7 +711,7 @@ macro_rules! schema_severity_parity {
             assert!(rows.contains(&($code, "error")), "{report:#}");
             let real = compose(concat!("real-", stringify!($name)), "schema.md", frontmatter, &[]);
             assert_eq!(real.status, Some(1), "{}", real.stderr);
-            assert!(real.stderr.contains("schema validation failed"), "{}", real.stderr);
+            assert!(real.stderr.contains(concat!("■ Error (", $code, ")")), "{}", real.stderr);
         }
     )*};
 }
@@ -709,7 +735,7 @@ fn standard_input_is_unchanged() {
         .unwrap();
     let run = observed(&fixture, &output);
     assert_eq!(run.status, Some(1), "{}", run.stderr);
-    assert!(run.stderr.contains("TransclusionError"), "{}", run.stderr);
+    assert!(run.stderr.contains("■ Error (dm.transclusion.failure)"), "{}", run.stderr);
     assert!(!run.stderr.contains("Checked"), "{}", run.stderr);
 }
 
@@ -727,8 +753,8 @@ fn the_lifecycle_route_reports_the_combined_findings_after_initialize() {
     let report = run.stderr.find("Checked notes.md: 1 error, 1 warning").expect("the combined report");
     let failed = run.stderr.find("event:failed").expect("failed ran");
     assert!(initialize < report && report < failed, "{}", run.stderr);
-    assert!(run.stderr.contains("⚠ the body would be empty"), "{}", run.stderr);
-    assert!(run.stderr.contains("at notes.md:9:1"), "{}", run.stderr);
+    assert!(run.stderr.contains("■ Warning (dm.compose.empty_body)\n  ┃ the body would be empty"), "{}", run.stderr);
+    assert!(run.stderr.contains("┃ notes.md:9:1"), "{}", run.stderr);
     assert_eq!(run.stderr.matches(&format!("hint: {EMPTY_BODY_FIX}")).count(), 1, "{}", run.stderr);
 }
 
@@ -751,7 +777,7 @@ const EXCLUDED_AND_WARNED: &str =
 /// The rows of the report a reference stop prints with the hyperlink
 /// warning, the missing inclusion, and the unchecked body.
 const WARNED_ROWS: [&str; 3] =
-    ["  ⚠ no target in hyperlink", "  ✗ file not found in `::file`", "  ℹ not checked: empty body (the document did not compose: interpolation of `3 / 0` failed: division(): Division by zero)"];
+    ["  ■ Warning (dm.reference.missing_hyperlink) no target in hyperlink", "  ■ Error (dm.reference.missing_transclusion) file not found in `::file`", "  ℹ not checked: empty body (the document did not compose: interpolation of `3 / 0` failed: division(): Division by zero)"];
 
 /// The walk's inclusion stop keeps the reference check's warnings, as a
 /// refused check's report keeps them; a data output holds each once.
@@ -906,7 +932,8 @@ fn recovered_target_reports_once(lifecycle: bool, fields: &str, directive: &str,
     let plain = compose_fixture(&fixture, &document, &allowance);
     assert_eq!(plain.status, Some(0), "{plain:?}");
     assert!(plain.stdout.contains("Visible text."), "{plain:?}");
-    assert_eq!(plain.stderr.matches(target).count(), 1, "{plain:?}");
+    assert_eq!(plain.stderr.matches("■ Error (dm.reference.").count(), 1, "the target is reported once: {plain:?}");
+    assert!(plain.stderr.contains(target), "{plain:?}");
     assert!(plain.stderr.contains(&format!("create {}", &target[2..])), "{plain:?}");
     assert!(plain.stderr.contains("1 broken"), "{plain:?}");
     if lifecycle {
@@ -967,7 +994,7 @@ fn recovered_references_survive_a_later_stop(lifecycle: bool, stop: &str) {
     let plain = compose_fixture(&fixture, &document, &args);
     assert_eq!(plain.status, Some(1), "{plain:?}");
     assert!(plain.stdout.is_empty(), "{plain:?}");
-    assert_eq!(plain.stderr.matches("./gone.md").count(), 1, "{plain:?}");
+    assert_eq!(plain.stderr.matches(&format!("({MISSING_INCLUSION})")).count(), 1, "the miss is reported once: {plain:?}");
     assert!(plain.stderr.contains(reason), "{plain:?}");
 
     args.extend(["--output", "json"]);

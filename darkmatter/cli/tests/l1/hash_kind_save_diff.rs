@@ -95,7 +95,7 @@ fn test_hash_diff_malformed_stored_hash_exits_one() {
         .arg(&file)
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("malformed stored hash"));
+        .stderr(predicate::str::starts_with("■ Error (dm.compose.failure)\n┃ Malformed stored hash"));
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn test_hash_diff_detailed_bad_section_level_exits_one() {
         .arg(&file)
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("malformed stored hash"));
+        .stderr(predicate::str::starts_with("■ Error (dm.compose.failure)\n┃ Malformed stored hash"));
 }
 
 #[test]

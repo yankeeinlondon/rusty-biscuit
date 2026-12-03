@@ -136,9 +136,20 @@ output prints the [version-1 envelope](#version-1-json-envelope) instead.
 - Prints report-only findings to stderr, in two sections: "frontmatter
   suggestions (not applied)" and "markdown cleanup" (`clean.invalid-rules`,
   `clean.fidelity-fallback`). Findings do not change the exit code
-- Prints one warning row on stderr for each schema trigger skipped because it
+- Prints one warning on stderr, as a [log entry](../errors/README.md#log-entries),
+  for each schema trigger skipped because it
   [failed to load](../topics/schemas/schema-triggers.md#invalid-discovered-triggers);
-  cleanup continues with the valid triggers
+  cleanup continues with the valid triggers:
+
+  ```text
+  ■ Warning (dm.schema.invalid_trigger)
+  ┃ ignoring invalid schema trigger /repo/schemas/memory.yaml: invalid schema-trigger: schema-trigger envelope supports only `kind`, `name`, `description`, `match`, `$schema`, and `types`; found unknown keys: title, notes
+  ```
+
+- A file that cannot be loaded or parsed is one error entry on stderr, the
+  same one every command prints for its document (see
+  [File reference failures](../errors/file-reference-failures.md#where-the-class-appears)),
+  and the exit status is 1
 
 **Save mode (`--save`)**
 

@@ -11,14 +11,45 @@ exit: 1
 Broken references in root.md
 
 docs/root.md
-  file not found in hyperlink  `./gone.md`    root.md:3:1
-  hint: create gone.md, or correct the hyperlink reference
-  file not found in image      `./image.png`  root.md:7:1
-  hint: create image.png, or correct the image reference
+  ■ Error (dm.reference.missing_hyperlink)
+  ┃ Missing local target: ./gone.md
+  ┃
+  ┃ file not found
+  ┃ hyperlink ./gone.md
+  ┃ failure: no-match
+  ┃
+  ┃ docs/root.md:3:1
+  ┃ 3 │ [gone](./gone.md)
+  ┃   │ ^
+  ┃
+  ┃ hint: create gone.md, or correct the hyperlink reference
+
+  ■ Error (dm.reference.missing_image)
+  ┃ Missing local target: ./image.png
+  ┃
+  ┃ file not found
+  ┃ image ./image.png
+  ┃ failure: no-match
+  ┃
+  ┃ docs/root.md:7:1
+  ┃ 7 │ ![image](./image.png)
+  ┃   │ ^
+  ┃
+  ┃ hint: create image.png, or correct the image reference
 
 docs/child.md (transcluded at root.md:5)
-  file not found in hyperlink  `./child-gone.md`  child.md:3:1
-  hint: create child-gone.md, or correct the hyperlink reference
+  ■ Error (dm.reference.missing_hyperlink)
+  ┃ Missing local target: ./child-gone.md
+  ┃
+  ┃ file not found
+  ┃ hyperlink ./child-gone.md
+  ┃ failure: no-match
+  ┃
+  ┃ docs/child.md:3:1
+  ┃ 3 │ [gone](./child-gone.md)
+  ┃   │ ^
+  ┃
+  ┃ hint: create child-gone.md, or correct the hyperlink reference
 
 Checked 5 references across 2 documents: 2 ok, 3 broken
 --- stderr

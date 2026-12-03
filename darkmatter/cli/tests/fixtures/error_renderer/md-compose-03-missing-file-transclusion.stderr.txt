@@ -1,0 +1,18 @@
+Broken references in doc.md
+
+doc.md
+  ■ Error (dm.reference.missing_transclusion)
+  ┃ Missing local target: ./missing.md
+  ┃
+  ┃ file not found
+  ┃ ::file ./missing.md
+  ┃ resolved to missing.md
+  ┃ failure: no-match
+  ┃
+  ┃ doc.md:6:1
+  ┃ 6 │ ::file ./missing.md
+  ┃   │ ^
+  ┃
+  ┃ hint: create missing.md, or correct the `::file` reference
+
+Checked 1 reference across 1 document: 0 ok, 1 broken

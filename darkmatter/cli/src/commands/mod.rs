@@ -152,6 +152,7 @@ pub fn run_subcommand(command: CliCommand, cli: &Cli, request: &MdRequest) -> Re
             {
                 stderr_warning(warning);
             }
+            let failure_entries = std::cell::OnceCell::new();
             let result = parse_compose_positionals(&args).and_then(|parsed| {
                 run_compose(
                     parsed.input.as_ref(),
@@ -174,11 +175,15 @@ pub fn run_subcommand(command: CliCommand, cli: &Cli, request: &MdRequest) -> Re
                     cli,
                     request,
                     sink.as_ref(),
+                    &failure_entries,
                 )
             });
             match sink {
                 Some(sink) => sink.finish(result)?,
-                None => result?,
+                // A document's failure is shown here, as log entries.
+                None => result.map_err(|error| {
+                    failure_entries.get_or_init(|| compose::StderrEntries::new(request.launch_dir(), None)).failure(error)
+                })?,
             }
         }
         CliCommand::Init { repo, inline, output } => init::run_init(repo, inline, output, cli, request)?,

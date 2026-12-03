@@ -102,8 +102,19 @@ impl Cli {
     /// Whether this invocation prints a data output, which owns stderr too:
     /// nothing may be written there.
     pub fn requests_data_output(&self) -> bool {
+        self.requested_output().is_some_and(OutputTarget::is_data)
+    }
+
+    /// Whether this invocation asked for `--output plain`, which keeps stderr
+    /// plain too.
+    pub fn requests_plain_output(&self) -> bool {
+        self.requested_output() == Some(OutputTarget::Plain)
+    }
+
+    /// The `--output` the invoked command was given, if it takes one.
+    fn requested_output(&self) -> Option<OutputTarget> {
         use crate::args::{Command, SchemaTarget, ValidateTarget};
-        let target: Option<OutputTarget> = match &self.command {
+        match &self.command {
             None => self.render.output,
             Some(Command::Render(options)) => options.output,
             Some(
@@ -127,8 +138,7 @@ impl Cli {
                 },
             ) => Some(*output),
             Some(Command::Schema { target: SchemaTarget::Detect { output, .. } }) => Some(output.target()),
-        };
-        target.is_some_and(OutputTarget::is_data)
+        }
     }
 
     /// Whether this invocation is `md init`, which creates the user file a

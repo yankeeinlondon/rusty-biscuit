@@ -31,8 +31,10 @@ A warning never stops a run on its own. To make one stop it, name its code with
 [`--deny`](../cli/policy.md).
 
 For example, this document has two broken links and an expression that fails.
-The first run reports only the links, together, because references are checked
-before anything is composed. The expression's error appears once they are fixed:
+The first run reports both links, together, because references are checked
+before anything is composed. The expression's error appears once they are
+fixed; until then the report only notes that the empty-body check could not
+run, because the document did not compose:
 
 ```md
 [one](./missing-one.md)
@@ -43,19 +45,43 @@ before anything is composed. The expression's error appears once they are fixed:
 
 ```text
 $ md compose doc.md
-Broken references in doc.md
-
 doc.md
-  file not found in hyperlink  `./missing-one.md`  doc.md:1:1
-  hint: create missing-one.md, or correct the hyperlink reference
-  file not found in hyperlink  `./missing-two.md`  doc.md:2:1
-  hint: create missing-two.md, or correct the hyperlink reference
+  ■ Error (dm.reference.missing_hyperlink)
+  ┃ file not found in hyperlink
+  ┃
+  ┃ hyperlink ./missing-one.md
+  ┃ resolved to missing-one.md
+  ┃ failure: no-match
+  ┃
+  ┃ doc.md:1:1
+  ┃ 1 │ [one](./missing-one.md)
+  ┃   │ ^
+  ┃
+  ┃ hint: create missing-one.md, or correct the hyperlink reference
 
-Checked 2 references across 1 document: 0 ok, 2 broken
+  ■ Error (dm.reference.missing_hyperlink)
+  ┃ file not found in hyperlink
+  ┃
+  ┃ hyperlink ./missing-two.md
+  ┃ resolved to missing-two.md
+  ┃ failure: no-match
+  ┃
+  ┃ doc.md:2:1
+  ┃ 2 │ [two](./missing-two.md)
+  ┃   │ ^
+  ┃
+  ┃ hint: create missing-two.md, or correct the hyperlink reference
+
+  ℹ not checked: empty body (the document did not compose: interpolation of `1 / 0` failed: division(): Division by zero)
+
+Checked doc.md: 2 errors, 0 warnings, 1 check not run
 ```
 
-Only the reference report groups its problems. Every other family keeps its own
-error block in a terminal, except where a reference stop combines them, as
+Each problem is one log entry: its severity and code, the message, the
+evidence, the place with the line as you wrote it, and the fix (see
+[Error Rendering Conventions](./README.md#log-entries)). Only the reference
+check groups its problems under the document that holds them. Every other
+family prints its own entry, except where a reference stop combines them, as
 described next.
 
 ### A reference stop with other findings
@@ -81,13 +107,25 @@ draft: false
 ```text
 $ md compose notes.md
 notes.md
-  ✗ file not found in `::file`
-      ::file ./missing.md
-      at notes.md:6:1
-      hint: create missing.md, or correct the `::file` reference
-  ⚠ the body would be empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
-      at notes.md:5:1
-      hint: pass the values those conditions read, or add body content outside the conditional blocks
+  ■ Error (dm.reference.missing_transclusion)
+  ┃ file not found in `::file`
+  ┃
+  ┃ ::file ./missing.md
+  ┃ resolved to missing.md
+  ┃ failure: no-match
+  ┃
+  ┃ notes.md:6:1
+  ┃ 6 │ ::file ./missing.md
+  ┃   │ ^
+  ┃
+  ┃ hint: create missing.md, or correct the `::file` reference
+
+  ■ Warning (dm.compose.empty_body)
+  ┃ the body would be empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
+  ┃
+  ┃ notes.md:5:1
+  ┃
+  ┃ hint: pass the values those conditions read, or add body content outside the conditional blocks
 
 Checked notes.md: 1 error, 1 warning
 ```
@@ -98,8 +136,8 @@ command's output (`draft: $(echo false)`) is not known until the document runs,
 so the empty-body check is not run. A call refusal stops the schema and
 empty-body checks; both are listed as not checked. An expression that fails
 only when it is evaluated, such as `{{ 1 / 0 }}`, belongs to none of these
-checks, so the example at the top of this section still prints the reference
-report alone.
+checks: it only leaves the empty body not checked, as in the example at the
+top of this section.
 
 The full output, and the same report in `--output json`, are in
 [`md compose`](../cli/compose.md#the-combined-report).
@@ -264,7 +302,7 @@ are in [Destination schema failures](../cli/data-contracts.md#destination-schema
 Each problem carries a `hint`: one next step, worded for what you wrote.
 It is the same text everywhere the problem appears: the `hint:` line of the
 plain report, the `hint` field of `--output json`, the last line of the
-error block, and the warning a recovered failure becomes (`md compose`
+log entry (or of a typed error block), and the warning a recovered failure becomes (`md compose`
 recovering a missing target, a lifecycle's earlier warnings, a policy stop
 from `--deny`, a host's dry run such as `claudine sequence --dry-run`, and
 the warning `claudine compose` prints during a real run).
@@ -408,9 +446,10 @@ Both name your argument, so you can tell which setter to fix:
 
 ```text
 $ md compose doc.md items.9.name=z
-Setter: items.9.name=z
-Path: items.9.name
-`items.9` is out of range: the array has 2 element(s) in `doc.md`
+■ Error (dm.setter.invalid)
+┃ Invalid setter `items.9.name=z` at `items.9.name`: `items.9` is out of range: the array has 2 element(s) in `/work/doc.md`
+┃
+┃ hint: correct the `key=value` setter argument so its path and value fit the document's schema
 
 $ md compose doc.md count=abc --output json
 "code": "dm.schema.type_mismatch",
@@ -605,16 +644,21 @@ reports that miss once, as its reference-check record. You see the
 composition warning above where only composition can report the miss, such as
 a document read from stdin (with a `null` `source`) or a host's dry run.
 
-In a terminal, the error block for such a failure starts with the place,
-one row each for the file and, when it is known, the line:
+In a terminal, the entry for such a failure gives the place as
+`file:line:column`, with the directive's line under it:
 
 ```text
-⤫ TransclusionError: file reference failure
+$ md compose doc.md
+■ Error (dm.reference.failure)
+┃ Transclusion error: /work/repo/nested.md:7:1: File reference error: file reference syntax is invalid: the `@` sigil requires a relative payload: `@`
 ┃
-┃ File: /work/repo/nested.md
-┃ Line: 7
+┃ failure: invalid-reference
 ┃
-┃ file reference syntax is invalid: the `@` sigil requires a relative payload: `@`
+┃ nested.md:7:1
+┃ 7 │ ::file @
+┃   │ ^
+┃
+┃ hint: correct the `::file` reference's sigil: `@` magic, `&` repository root, `^` repository-scoped
 ```
 
 A link or image is not an inclusion: an invalid target such as `[setup](@)`

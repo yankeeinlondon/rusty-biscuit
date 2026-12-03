@@ -49,9 +49,24 @@ fn compose_human_link_title_warnings_keep_both_locations() {
     human_link_title_warnings("compose");
 }
 
+/// `md render` shows each warning as its own log entry at its authored line.
 #[test]
 fn render_human_link_title_warnings_keep_both_locations() {
-    human_link_title_warnings("render");
+    let fixture = CliProcessFixture::named("link-title-human-render");
+    let path = fixture.write_file("cwd/doc.md", BOTH_TITLES);
+    let output = fixture.command_builder().plain_terminal(80, 40).build()
+        .args(["render", "--output", "markdown"]).arg(&path).output().unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("[Docs]") && stdout.contains("[Bad]"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains('\x1b'), "{stderr:?}");
+    assert_eq!(stderr.matches(&format!("■ Warning ({LEGACY})\n")).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches(&format!("■ Warning ({MALFORMED})\n")).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ doc.md:5:1\n┃ 5 │ [Docs]").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ doc.md:7:6\n┃ 7 │ Then [Bad]").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("run `md clean` to migrate it").count(), 1, "{stderr}");
 }
 
 fn human_link_title_warnings(command: &str) {
@@ -64,8 +79,8 @@ fn human_link_title_warnings(command: &str) {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("[Docs]") && stdout.contains("[Bad]"), "{stdout}");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(stderr.matches("at doc.md:5:1").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("at doc.md:7:6").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ doc.md:5:1\n").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ doc.md:7:6\n").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("legacy `key=value` title").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("malformed structured title").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("run `md clean` to migrate it").count(), 1, "{stderr}");
@@ -94,30 +109,62 @@ fn compose_denial_keeps_the_malformed_title_location() {
 
 #[test]
 fn render_denial_keeps_the_legacy_title_location_and_edit() {
-    denied_link_title_warning("render", LEGACY);
+    render_denied_link_title_warning(LEGACY);
 }
 
 #[test]
 fn render_denial_keeps_the_malformed_title_location() {
-    denied_link_title_warning("render", MALFORMED);
+    render_denied_link_title_warning(MALFORMED);
 }
 
+/// `md render --deny <code>` stops before the page with the failure's
+/// records as log entries: the denied warning keeps its `Warning` label and
+/// location, and the other, which the stop held back, is reported once beside
+/// it, as a data output reports both.
+fn render_denied_link_title_warning(code: &str) {
+    let fixture = CliProcessFixture::named("link-title-deny-render");
+    let path = fixture.write_file("cwd/doc.md", BOTH_TITLES);
+    let output = fixture.command_builder().plain_terminal(80, 40).build()
+        .args(["render", "--output", "markdown", "--deny", code]).arg(&path).output().unwrap();
+
+    let raw = String::from_utf8_lossy(&output.stderr);
+    assert!(!raw.contains('\x1b'), "{raw:?}");
+    let stderr = common::unwrapped(&raw);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(raw.matches(&format!("■ Warning ({code})\n")).count(), 1, "{raw}");
+    assert_eq!(raw.matches("■ ").count(), 2, "{raw}");
+    for location in ["doc.md:5:1", "doc.md:7:6"] {
+        assert_eq!(stderr.matches(location).count(), 1, "{stderr}");
+    }
+    assert_eq!(stderr.matches("[Docs](https://example.com/a)").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("[Bad](https://example.com/b)").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("run `md clean` to migrate it").count(), 1, "{stderr}");
+}
+
+/// `md compose --deny <code>` stops before the document with the failure's
+/// records as log entries, as `md render` does: the denied warning keeps its
+/// `Warning` label, and the earlier one the stop held back is reported once
+/// beside it, as the data output reports both.
 fn denied_link_title_warning(command: &str, code: &str) {
     let fixture = CliProcessFixture::named("link-title-deny");
     let path = fixture.write_file("cwd/doc.md", BOTH_TITLES);
     let output = fixture.command_builder().plain_terminal(80, 40).build()
         .args([command, "--output", "markdown", "--deny", code]).arg(&path).output().unwrap();
 
-    let stderr = common::unwrapped(&String::from_utf8_lossy(&output.stderr));
+    let raw = String::from_utf8_lossy(&output.stderr);
+    assert!(!raw.contains('\x1b'), "{raw:?}");
+    let stderr = common::unwrapped(&raw);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    assert_eq!(stderr.matches(&format!("({code})")).count(), 1, "{stderr}");
-    let (location, other_location) = if code == LEGACY { ("doc.md:5:1", "doc.md:7:6") } else { ("doc.md:7:6", "doc.md:5:1") };
-    assert_eq!(stderr.matches(location).count(), 1, "{stderr}");
-    assert!(!stderr.contains(other_location), "{stderr}");
-    assert_eq!(stderr.matches("[Docs](https://example.com/a)").count(), usize::from(code == LEGACY), "{stderr}");
-    assert_eq!(stderr.matches("[Bad](https://example.com/b)").count(), usize::from(code == MALFORMED), "{stderr}");
-    assert_eq!(stderr.matches("run `md clean` to migrate it").count(), usize::from(code == LEGACY), "{stderr}");
+    assert_eq!(raw.matches(&format!("■ Warning ({code})\n")).count(), 1, "{raw}");
+    assert_eq!(raw.matches("■ ").count(), 2, "{raw}");
+    for location in ["doc.md:5:1", "doc.md:7:6"] {
+        assert_eq!(stderr.matches(location).count(), 1, "{stderr}");
+    }
+    assert_eq!(stderr.matches("[Docs](https://example.com/a)").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("[Bad](https://example.com/b)").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("run `md clean` to migrate it").count(), 1, "{stderr}");
 }
 
 #[test]

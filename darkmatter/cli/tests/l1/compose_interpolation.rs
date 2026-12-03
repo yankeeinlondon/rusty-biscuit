@@ -136,9 +136,9 @@ fn test_compose_invalid_file_reference_reports_cause_not_mechanism() {
         // Root cause, not the mechanism word.
         .stderr(predicate::str::contains("invalid file path"))
         .stderr(predicate::str::contains("transform failed").not())
-        // Names the receiving frontmatter key and the involved sibling key.
-        .stderr(predicate::str::contains("iteration"))
-        .stderr(predicate::str::contains("spec:"))
+        // Shows the receiving frontmatter key's authored line, which names
+        // the sibling key it reads.
+        .stderr(predicate::str::contains("4 │ iteration: \"{{ frontmatter(spec, "))
         // Links the prompt file by name.
         .stderr(predicate::str::contains("prompt.md"));
 }

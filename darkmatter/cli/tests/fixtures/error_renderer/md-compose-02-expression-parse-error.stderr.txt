@@ -1,0 +1,9 @@
+■ Error (dm.expression.parse_failure)
+┃ interpolation of `upper(name` failed: parse error: Expected ')', found
+┃ '<EOF>' at position 10
+┃
+┃ doc.md:5:7
+┃ 5 │ Hello {{ upper(name }}.
+┃   │       ^
+┃
+┃ hint: review the expression and the values it references

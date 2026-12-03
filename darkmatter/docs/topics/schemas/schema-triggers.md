@@ -34,7 +34,10 @@ document goes to stdout, and stderr carries one warning naming the trigger,
 the reason, and that it was ignored:
 
 ```text
-ignoring invalid schema trigger /repo/schemas/memory.yaml: invalid schema-trigger: schema-trigger envelope supports only `kind`, `name`, `description`, `match`, `$schema`, and `types`; found unknown keys: title, notes
+■ Warning (dm.schema.invalid_trigger)
+┃ ignoring invalid schema trigger /repo/schemas/memory.yaml: invalid schema-trigger: schema-trigger envelope supports only `kind`, `name`, `description`, `match`, `$schema`, and `types`; found unknown keys: title, notes
+┃
+┃ schemas/memory.yaml
 ```
 
 The warning blames the trigger, never the document being composed, and it is
@@ -257,7 +260,10 @@ $ md compose --shell prompt.md
 No shell commands discovered.
 
 No ICMP probes discovered.
-⚠ ignoring invalid schema trigger /repo/schemas/memory.yaml: …
+■ Warning (dm.schema.invalid_trigger)
+┃ ignoring invalid schema trigger /repo/schemas/memory.yaml: …
+┃
+┃ schemas/memory.yaml
 ```
 
 Each trigger is reported **once per invocation**, however many documents,
@@ -292,8 +298,10 @@ $ cat docs/prompt.md
 
 ::file ../alpha/docs/child.md when=false
 $ md compose --deny dm.schema.invalid_trigger docs/prompt.md
-⤫ MarkdownError: blocking diagnostics
+■ Warning (dm.schema.invalid_trigger)
 ┃ ignoring invalid schema trigger /repo/alpha/schemas/memory.yaml: …
+┃
+┃ alpha/schemas/memory.yaml
 $ echo $?
 1
 ```

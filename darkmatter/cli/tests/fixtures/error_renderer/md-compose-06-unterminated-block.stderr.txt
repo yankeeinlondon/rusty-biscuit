@@ -1,0 +1,8 @@
+■ Error (dm.directive.parse_failure)
+┃ Page block error: Unterminated ::block starting at line 5
+┃
+┃ doc.md:5:1
+┃ 5 │ ::block when="name == 'World'"
+┃   │ ^
+┃
+┃ hint: add a matching `::end-block` directive to close the block

@@ -40,8 +40,8 @@ use super::context::report::ComposeWarning;
 use super::expression::data::locate::{SourceLocator, rendered_source_path};
 use super::expression::data::{DataError, DataSourceLocation, TabularSource};
 use super::expression::{
-    DataLocation, Diagnostic, DiagnosticRelated, DiagnosticSource, ExpressionError, FileRefFailure, FileReferenceDiagnostic,
-    ReferenceDetails, Severity,
+    DataLocation, Diagnostic, DiagnosticExcerpt, DiagnosticRelated, DiagnosticSource, ExpressionError, FileRefFailure,
+    FileReferenceDiagnostic, ReferenceDetails, Severity,
 };
 use super::page_blocks::PageBlockError;
 use super::shell_blocks::ShellBlockError;
@@ -168,7 +168,14 @@ fn unidentified_warning_diagnostic(warning: &ComposeWarning) -> Diagnostic {
         record.hint = failure.hint.clone();
         record.notes = failure.notes.clone();
     }
-    record
+    record.display = warning.display.clone();
+    // The failure class a terminal row used to print beside the warning.
+    match warning.resolution_failure {
+        Some(failure) if record.reference_details.as_ref().is_none_or(|details| details.failure.is_none()) => {
+            record.with_display_note(format!("failure: {}", resolution_failure_name(failure)))
+        }
+        _ => record,
+    }
 }
 
 /// Names `document`, the composed document, as the file of each of
@@ -199,7 +206,20 @@ pub fn with_document_fallback(diagnostics: &mut [Diagnostic], document: Option<&
 /// nearby files, as [`missing_target`](crate::findings::reference::missing_target)
 /// builds them. Listing those nearby files reads the searched directories.
 pub fn reference_issue_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
-    let mut record = reference_issue_legacy_diagnostic(issue);
+    let record = with_missing_target_evidence(reference_issue_legacy_diagnostic(issue), issue);
+    // What a reference table row printed under the issue and the record does
+    // not already say: its detail, and who supplied the value.
+    let supplied = issue.supplier.as_ref().map(|supplier| format!("the value came from {supplier}"));
+    let shown = |text: &String| {
+        record.message.contains(text.as_str()) || record.hint.as_deref().is_some_and(|hint| hint.contains(text.as_str()))
+    };
+    let evidence: Vec<String> = issue.detail.iter().cloned().chain(supplied).filter(|text| !shown(text)).collect();
+    evidence.into_iter().fold(record, Diagnostic::with_display_note)
+}
+
+/// `record`, of `issue`, with the resolver evidence and hint a missing local
+/// target adds; any other issue's record is unchanged.
+fn with_missing_target_evidence(mut record: Diagnostic, issue: &ReferenceIssue) -> Diagnostic {
     if issue.code != ReferenceIssueCode::MissingLocalTarget {
         return record;
     }
@@ -243,6 +263,14 @@ pub fn reference_issue_row(issue: &ReferenceIssue) -> Diagnostic {
         record.message = crate::findings::reference::reference_message(reason, construct);
         if let Some(supplier) = &issue.supplier {
             record.message = format!("{} (the value came from {supplier})", record.message);
+        }
+        // The reworded message no longer carries the issue's detail.
+        if let Some(detail) = issue
+            .detail
+            .as_ref()
+            .filter(|detail| !record.message.contains(detail.as_str()) && record.hint.as_ref() != Some(*detail))
+        {
+            record = record.with_display_note(detail.clone());
         }
     }
     record
@@ -299,7 +327,24 @@ pub fn reference_issue_legacy_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
         notes: Vec::new(),
         trail: crate::findings::Trail::included(&issue.included_via),
         identity: reference_issue_key(issue, code).into(),
+        display: Default::default(),
     }
+    .with_excerpt(reference_excerpt(issue))
+}
+
+/// The authored line of `issue`'s reference, as its locator read it; `None`
+/// for an inserted location, which names the construct that wrote the
+/// reference.
+fn reference_excerpt(issue: &ReferenceIssue) -> Option<DiagnosticExcerpt> {
+    let location = issue.origin.authored.as_ref().filter(|location| !location.inserted)?;
+    let (text, caret) = location.line_text.get()?;
+    Some(DiagnosticExcerpt::of_line(
+        issue.origin.source.document_path(),
+        text,
+        location.line,
+        Some(location.column),
+        Some(caret),
+    ))
 }
 
 /// The identity of a reference-validation `issue` reported as `code`: the
@@ -563,6 +608,14 @@ fn markdown_error_diagnostics(error: &MarkdownError) -> Vec<Diagnostic> {
         None => failure_diagnostics(innermost(error)),
     };
     with_iteration_context(error, &mut diagnostics);
+    // The failure class its status block shows, when the one record does
+    // not already carry it.
+    if let ([record], Some(failure)) = (diagnostics.as_mut_slice(), error.resolution_failure())
+        && record.reference_details.as_ref().is_none_or(|details| details.failure.is_none())
+    {
+        let note = format!("failure: {}", resolution_failure_name(failure));
+        *record = record.clone().with_display_note(note);
+    }
     diagnostics
 }
 
@@ -597,9 +650,15 @@ fn with_iteration_context(error: &MarkdownError, diagnostics: &mut [Diagnostic])
     for diagnostic in diagnostics {
         let positioned = diagnostic.source.as_ref().is_some_and(|source| source.line.is_some());
         if (!positioned || gate_failure)
-            && let Some((source, span)) = location.clone()
+            && let Some((source, span, excerpt)) = location.clone()
         {
-            diagnostic.source = Some(source);
+            // The record keeps its excerpt only where it still proves the
+            // location; otherwise it shows the site's own line.
+            let moved = diagnostic.source.as_ref() != Some(&source);
+            if moved {
+                diagnostic.set_location(Some(source));
+                diagnostic.display.excerpt = excerpt;
+            }
             diagnostic.span = span;
         }
         if !path.is_empty() {
@@ -629,6 +688,19 @@ pub(crate) fn key_advice_diagnostic(problem: &simplified_schema::ValidationProbl
     }
 }
 
+/// `record` with the terminal-only name of the property `problem` is about
+/// (its instance path, plus the missing property's name), which a nested
+/// problem's message and excerpt do not show. Display notes are not
+/// serialized, so the data output is unchanged.
+fn with_schema_property(record: Diagnostic, problem: &simplified_schema::ValidationProblem) -> Diagnostic {
+    let property: Vec<&str> =
+        problem.instance_path.segments().iter().map(String::as_str).chain(problem.property.as_deref()).collect();
+    if property.is_empty() {
+        return record;
+    }
+    record.with_display_note(format!("property: {}", property.join("/")))
+}
+
 /// The records of `leaf`, the deepest Darkmatter error of a failure.
 ///
 /// A schema problem on a property one whole-value `{{ … }}` produced is
@@ -637,22 +709,34 @@ pub(crate) fn key_advice_diagnostic(problem: &simplified_schema::ValidationProbl
 fn failure_diagnostics(leaf: &MarkdownError) -> Vec<Diagnostic> {
     match leaf {
         MarkdownError::SchemaValidationFailed { path, problems, expression_origins, .. } if !problems.is_empty() => {
-            let mut projector = ExpressionProjector::new(expression_origins);
+            let mut projector = ExpressionProjector::new(&expression_origins.expressions);
+            let text = expression_origins.located_in.as_deref();
+            let lines = text.map(biscuit_file::SourcePositions::new);
             problems
                 .iter()
                 .map(|problem| {
                     let expression = projector.project(problem);
                     let authored = expression.as_ref().and_then(|expression| expression.span.as_ref());
+                    let mut excerpt = None;
                     let source = match (authored, problem.line) {
-                        (Some(span), _) => Some(DiagnosticSource::at(named(path), span.line(), span.column())),
-                        (None, Some(line)) => Some(DiagnosticSource {
-                            line: Some(line as usize),
-                            column: problem.column.map(|column| column as usize),
-                            ..DiagnosticSource::file_only(named(path))
-                        }),
+                        (Some(span), _) => {
+                            excerpt = text.and_then(|text| {
+                                DiagnosticExcerpt::at_offset(named(path), text, span.range().start, span.line(), span.column())
+                            });
+                            Some(DiagnosticSource::at(named(path), span.line(), span.column()))
+                        }
+                        (None, Some(line)) => {
+                            let (line, column) = (line as usize, problem.column.map(|column| column as usize));
+                            // A problem's column counts bytes of its line.
+                            excerpt = lines.as_ref().and_then(|lines| {
+                                let caret = column.map(|column| column.saturating_sub(1));
+                                Some(DiagnosticExcerpt::of_line(named(path), lines.line(line)?, line, column, caret))
+                            });
+                            Some(DiagnosticSource { line: Some(line), column, ..DiagnosticSource::file_only(named(path)) })
+                        }
                         (None, None) => file_only(named(path)),
                     };
-                    Diagnostic {
+                    let record = Diagnostic {
                         code: problem.code.diagnostic_code().to_string(),
                         severity: Severity::Error,
                         message: problem.message.clone(),
@@ -677,7 +761,10 @@ fn failure_diagnostics(leaf: &MarkdownError) -> Vec<Diagnostic> {
                         notes: Vec::new(),
                         trail: crate::findings::Trail::default(),
                         identity: Default::default(),
+                        display: Default::default(),
                     }
+                    .with_excerpt(excerpt);
+                    with_schema_property(record, problem)
                 })
                 .collect()
         }
@@ -1180,50 +1267,73 @@ fn cut_union_detail(detail: &str) -> String {
     kept.join("\n")
 }
 
-/// Where `source` is in its file and the bytes it covers: a file alone when
-/// its span was not proven.
-fn located(source: &SourceRef) -> Option<(DiagnosticSource, Option<std::ops::Range<usize>>)> {
+/// A position [`located`] proved: where it is, the bytes it covers, and its
+/// authored line.
+type Located = (DiagnosticSource, Option<std::ops::Range<usize>>, Option<DiagnosticExcerpt>);
+
+/// Where `source` is in its file, the bytes it covers, and its line: a file
+/// alone, with no line, when its span was not proven.
+fn located(source: &SourceRef) -> Option<Located> {
     match source {
         SourceRef::OnDiskSpan { context, span } => Some((
             DiagnosticSource::at(context_file(context), span.line(), span.column()),
             Some(span.range()),
+            authored_excerpt(context, span),
         )),
-        SourceRef::OnDisk(context) => context_source(context).map(|source| (source, None)),
+        SourceRef::OnDisk(context) => context_source(context).map(|source| (source, None, None)),
         SourceRef::Supplied { .. } | SourceRef::Effective { .. } => None,
     }
+}
+
+/// The line of `ctx`'s loaded text holding `authored`, caret at its first
+/// byte, for a record located at `authored` in [`context_file`].
+fn authored_excerpt(ctx: &SourceContext, authored: &crate::markdown::types::AuthoredSpan) -> Option<DiagnosticExcerpt> {
+    DiagnosticExcerpt::at_offset(context_file(ctx), &ctx.content, authored.range().start, authored.line(), authored.column())
+}
+
+/// One-based `line` of `ctx`'s loaded text, for a record located at that
+/// line of [`context_file`] at `column` (the caret's byte in the line).
+fn line_excerpt(ctx: &SourceContext, line: usize, column: Option<(usize, usize)>) -> Option<DiagnosticExcerpt> {
+    let positions = biscuit_file::SourcePositions::new(&*ctx.content);
+    let (column, caret) = column.unzip();
+    Some(DiagnosticExcerpt::of_line(context_file(ctx), positions.line(line)?, line, column, caret))
 }
 
 fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
     let message = error.to_string();
     let mut span = None;
+    let mut excerpt = None;
     let mut proven = |source: Option<&SourceRef>| {
-        let (source, range) = source.and_then(located)?;
+        let (source, range, line) = source.and_then(located)?;
         span = range;
+        excerpt = line;
         Some(source)
     };
     let (code, source) = match error {
         MarkdownError::FrontmatterParse { ctx, source } => (
             FRONTMATTER_PARSE_CODE,
             match source.location() {
-                Some(location) => Some(DiagnosticSource::at(
-                    context_file(ctx),
-                    frontmatter_file_line(ctx, location.line()),
-                    location.column().max(1),
-                )),
+                Some(location) => {
+                    let line = frontmatter_file_line(ctx, location.line());
+                    let column = location.column().max(1);
+                    excerpt = yaml_error_excerpt(ctx, line, column);
+                    Some(DiagnosticSource::at(context_file(ctx), line, column))
+                }
                 None => context_source(ctx),
             },
         ),
-        MarkdownError::FrontmatterFenceMismatch { ctx, line, .. } => (
-            FRONTMATTER_PARSE_CODE,
-            Some(DiagnosticSource::at(context_file(ctx), *line, 1)),
-        ),
+        MarkdownError::FrontmatterFenceMismatch { ctx, line, .. } => {
+            excerpt = line_excerpt(ctx, *line, Some((1, 0)));
+            (FRONTMATTER_PARSE_CODE, Some(DiagnosticSource::at(context_file(ctx), *line, 1)))
+        }
         MarkdownError::SchemaValidationFailed { path, .. } => (simplified_schema::SCHEMA_PREPARE_CODE, file_only(named(path))),
         MarkdownError::FileLoad(_) | MarkdownError::UrlFetch(_) => (INPUT_READ_CODE, None),
         MarkdownError::Interpolation { source, cause, expression, .. } => (
             expression_code(cause),
             match spread_operand_source(source, expression, cause) {
-                Some((source, range)) => {
+                Some((source, range, line)) => {
                     span = Some(range);
+                    excerpt = line;
                     Some(source)
                 }
                 None => proven(Some(source.as_ref())),
@@ -1236,11 +1346,13 @@ fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
             (
             transclusion_code(inner),
             match inner {
-                _ if let Some(site) = located.inclusion_site() => inclusion_site_source(site, &mut span),
+                _ if let Some(site) = located.inclusion_site() => inclusion_site_source(site, &mut span, &mut excerpt),
                 TransclusionError::ConditionEval { ctx, authored, .. }
-                | TransclusionError::ConditionParse { ctx, authored, .. } => condition_source(ctx, authored.as_ref(), &mut span),
+                | TransclusionError::ConditionParse { ctx, authored, .. } => {
+                    condition_source(ctx, authored.as_ref(), &mut span, &mut excerpt)
+                }
                 TransclusionError::ParseDirective { ctx, line, authored, .. } => {
-                    parse_failure_source(ctx, *line, authored.as_ref(), &mut span)
+                    parse_failure_source(ctx, *line, authored.as_ref(), &mut span, &mut excerpt)
                 }
                 // The section's key line when the document wrote the value;
                 // a supplier's value names the supplier's own position, or
@@ -1250,7 +1362,7 @@ fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
                         span = Some(at.range());
                         Some(DiagnosticSource::at(named(file), at.line(), at.column()))
                     }
-                    None => parse_failure_source(ctx, *line, None, &mut span),
+                    None => parse_failure_source(ctx, *line, None, &mut span, &mut excerpt),
                 },
                 // The directive's line is in the current body, so only the
                 // file is authored.
@@ -1269,11 +1381,12 @@ fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
         }
         MarkdownError::PageBlock(inner) => match inner.as_ref() {
             PageBlockError::Condition(condition) => match condition.as_ref() {
-                ConditionError::Parse { ctx, authored, .. } => {
-                    (ComposeWarning::EXPRESSION_PARSE_FAILURE_CODE, condition_source(ctx, authored.as_ref(), &mut span))
-                }
+                ConditionError::Parse { ctx, authored, .. } => (
+                    ComposeWarning::EXPRESSION_PARSE_FAILURE_CODE,
+                    condition_source(ctx, authored.as_ref(), &mut span, &mut excerpt),
+                ),
                 ConditionError::Eval { ctx, authored, cause, .. } => {
-                    (evaluation_code(cause), condition_source(ctx, authored.as_ref(), &mut span))
+                    (evaluation_code(cause), condition_source(ctx, authored.as_ref(), &mut span, &mut excerpt))
                 }
             },
             // The parser counts lines in the current body: published only
@@ -1281,12 +1394,14 @@ fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
             PageBlockError::ParseDirective { ctx, authored, .. }
             | PageBlockError::UnmatchedEnd { ctx, authored, .. }
             | PageBlockError::UnterminatedBlock { ctx, authored, .. } => {
-                (DIRECTIVE_PARSE_CODE, condition_source(ctx, authored.as_ref(), &mut span))
+                (DIRECTIVE_PARSE_CODE, condition_source(ctx, authored.as_ref(), &mut span, &mut excerpt))
             }
         },
         MarkdownError::Collection(inner) => (inner.code(), proven(inner.site().map(|site| site.source.as_ref()))),
         MarkdownError::ShellBlock(inner) => (SHELL_FAILURE_CODE, shell_block_source(inner, &mut span)),
-        MarkdownError::Reference(inner) => (reference_error_code(inner), reference_error_source(inner, &mut span)),
+        MarkdownError::Reference(inner) => {
+            (reference_error_code(inner), reference_error_source(inner, &mut span, &mut excerpt))
+        }
         MarkdownError::ParameterBinding { .. } | MarkdownError::CallerFileClassificationChanged { .. } => {
             (PARAMETER_BINDING_CODE, None)
         }
@@ -1330,6 +1445,17 @@ fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
         notes: Vec::new(),
         trail: crate::findings::Trail::default(),
         identity: Default::default(),
+        display: Default::default(),
+    }
+    .with_excerpt(excerpt);
+    // A supplied value has no document position; its status block named who
+    // supplied it, and so does the record's evidence.
+    let record = match error {
+        MarkdownError::Interpolation { source, key, .. } if let SourceRef::Supplied { supplier } = source.as_ref() => {
+            let value = key.as_ref().map_or_else(|| "the value".to_string(), |key| format!("the value of `{key}`"));
+            record.with_display_note(format!("{value} came from {supplier}, not from the document"))
+        }
+        _ => record,
     };
     // A failure's hint is its one remedy (`MarkdownError::remedy`), the
     // same its status block shows.
@@ -1411,10 +1537,14 @@ fn reference_error_code(error: &ReferenceError) -> &'static str {
 
 /// Where a reference-analysis failure is authored: a directive's opener or a
 /// frontmatter key's line when proven, otherwise its file.
-fn reference_error_source(error: &ReferenceError, span: &mut Option<std::ops::Range<usize>>) -> Option<DiagnosticSource> {
+fn reference_error_source(
+    error: &ReferenceError,
+    span: &mut Option<std::ops::Range<usize>>,
+    excerpt: &mut Option<DiagnosticExcerpt>,
+) -> Option<DiagnosticSource> {
     match error {
         ReferenceError::ParseDirective { ctx, line, authored, .. } => {
-            parse_failure_source(ctx, *line, authored.as_ref(), span)
+            parse_failure_source(ctx, *line, authored.as_ref(), span, excerpt)
         }
         _ => None,
     }
@@ -1442,28 +1572,32 @@ fn directive_source(
 /// `message`, its outermost error's text.
 fn reference_diagnostic(error: &ReferenceError, message: String) -> Diagnostic {
     let mut span = None;
-    let source = reference_error_source(error, &mut span);
+    let mut excerpt = None;
+    let source = reference_error_source(error, &mut span, &mut excerpt);
     with_remedy(
         Diagnostic {
             source,
             span,
             reference_details: reference_error_details(error),
             ..unlocated(reference_error_code(error), Severity::Error, message)
-        },
+        }
+        .with_excerpt(excerpt),
         error.remedy(),
     )
 }
 
 /// The file that wrote a failed inclusion, at its authored position when it
-/// is proven.
+/// is proven, with the line the site captured there.
 fn inclusion_site_source(
     site: &crate::markdown::compose::InclusionSite,
     span: &mut Option<std::ops::Range<usize>>,
+    excerpt: &mut Option<DiagnosticExcerpt>,
 ) -> Option<DiagnosticSource> {
     let file = named(site.file());
     match site.authored() {
         Some(authored) => {
             *span = Some(authored.range());
+            *excerpt = site.excerpt().cloned();
             Some(DiagnosticSource::at(file, authored.line(), authored.column()))
         }
         None => file_only(file),
@@ -1475,10 +1609,12 @@ fn condition_source(
     ctx: &SourceContext,
     authored: Option<&crate::markdown::types::AuthoredSpan>,
     span: &mut Option<std::ops::Range<usize>>,
+    excerpt: &mut Option<DiagnosticExcerpt>,
 ) -> Option<DiagnosticSource> {
     match authored {
         Some(authored) => {
             *span = Some(authored.range());
+            *excerpt = authored_excerpt(ctx, authored);
             Some(DiagnosticSource::at(context_file(ctx), authored.line(), authored.column()))
         }
         None => context_source(ctx),
@@ -1778,7 +1914,7 @@ fn spread_operand_source(
     source: &SourceRef,
     expression: &str,
     cause: &ExpressionError,
-) -> Option<(DiagnosticSource, std::ops::Range<usize>)> {
+) -> Option<(DiagnosticSource, std::ops::Range<usize>, Option<DiagnosticExcerpt>)> {
     let ExpressionError::InvalidSpreadOperand { site, .. } = cause.without_callbacks() else {
         return None;
     };
@@ -1790,7 +1926,8 @@ fn spread_operand_source(
     let operand = super::expression::spread_operand_span(&super::expression::parse_spanned(expression).ok()?, site.ordinal()?)?;
     let range = start + operand.start..start + operand.end;
     let (line, column) = super::expression::one_based_position(&context.content, range.start)?;
-    Some((DiagnosticSource::at(context_file(context), line, column), range))
+    let excerpt = DiagnosticExcerpt::at_offset(context_file(context), &context.content, range.start, line, column);
+    Some((DiagnosticSource::at(context_file(context), line, column), range, excerpt))
 }
 
 /// The policy stop in `error`'s chain: its blocking and earlier warnings.
@@ -1831,6 +1968,15 @@ fn as_shell_error<'e>(error: &'e (dyn Error + 'static)) -> Option<&'e ShellExpan
         .or_else(|| error.downcast_ref::<Box<ShellExpansionError>>().map(AsRef::as_ref))
 }
 
+/// File line `line` of `ctx`, where a YAML error is at one-based character
+/// `column`: its caret is omitted when the line has fewer characters.
+fn yaml_error_excerpt(ctx: &SourceContext, line: usize, column: usize) -> Option<DiagnosticExcerpt> {
+    let positions = biscuit_file::SourcePositions::new(&*ctx.content);
+    let text = positions.line(line)?;
+    let caret = text.char_indices().map(|(byte, _)| byte).chain([text.len()]).nth(column - 1);
+    Some(DiagnosticExcerpt::of_line(context_file(ctx), text, line, Some(column), caret))
+}
+
 /// The file line of YAML line `yaml_line` (one-based) in the frontmatter of
 /// `ctx`.
 fn frontmatter_file_line(ctx: &SourceContext, yaml_line: usize) -> usize {
@@ -1863,14 +2009,17 @@ fn parse_failure_source(
     line: usize,
     authored: Option<&crate::markdown::types::AuthoredSpan>,
     span: &mut Option<std::ops::Range<usize>>,
+    excerpt: &mut Option<DiagnosticExcerpt>,
 ) -> Option<DiagnosticSource> {
     let file = context_file(ctx)?;
     if let Some(authored) = authored {
         *span = Some(authored.range());
+        *excerpt = authored_excerpt(ctx, authored);
         return Some(DiagnosticSource::at(Some(file), authored.line(), authored.column()));
     }
     let frontmatter_lines = ctx.frontmatter.as_ref().map_or(0, |range| ctx.content[..range.end].lines().count());
     Some(if (1..=frontmatter_lines).contains(&line) {
+        *excerpt = line_excerpt(ctx, line, None);
         DiagnosticSource { line: Some(line), ..DiagnosticSource::file_only(Some(file)) }
     } else {
         DiagnosticSource::file_only(Some(file))
@@ -1955,5 +2104,6 @@ fn unlocated(code: &str, severity: Severity, message: String) -> Diagnostic {
         notes: Vec::new(),
         trail: crate::findings::Trail::default(),
         identity: Default::default(),
+        display: Default::default(),
     }
 }

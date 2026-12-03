@@ -4,7 +4,7 @@ kind: canonical-documentation
 # File Reference Failures
 
 When a file reference cannot be resolved, `md` says **why** with one stable
-class: a `failure: <class>` row in an error block, or a `failure` field in a
+class: a `failure: <class>` line in an error, or a `failure` field in a
 [data output](../cli/data-contracts.md). Read the class, not the message, when
 you decide how to fix a reference, and read the data output's field when you
 script against `md`. The message names the reference and the directories it
@@ -37,19 +37,20 @@ classes (`NoMatch`, `InvalidReference`, `MissingContext`, `Io`,
 
 ## Where the class appears
 
-Every surface that reports a failed file reference names the class. The
-[reference report](#the-reference-report) states it as a reason phrase and in
-its data; the other surfaces print the row.
+Every surface that reports a failed file reference names the class, as a
+`failure:` line on a terminal and a `failure` field in a data output. The
+[reference report](#the-reference-report) also states it as a reason phrase.
 
-A **`md` argument** that resolves to nothing:
+A **`md` argument** that resolves to nothing is one error entry, coded
+`dm.input.read_failure`:
 
 ```text
 $ md compose '&/nothing.md'
-⤫ FileReferenceError: file argument not resolved
-┃
-┃ The argument &/nothing.md did not resolve to a file.
+■ Error (dm.input.read_failure)
+┃ Failed to load file: "&/nothing.md"
 ┃
 ┃ failure: no-match
+┃ hint: Check the path, or the sigil: `@` magic, `&` repository root, `^` repository-scoped.
 ```
 
 Commands that read a file argument report it this way (see
@@ -58,18 +59,17 @@ including a malformed one:
 
 ```text
 $ md toc '@'
-⤫ FileReferenceError: file argument not resolved
+■ Error (dm.input.read_failure)
+┃ Failed to load file: "@"
 ┃
-┃ The argument @ did not resolve to a file.
-┃
-┃ file reference syntax is invalid: the `@` sigil requires a relative
-┃ payload: `@`
-┃
+┃ file reference syntax is invalid: the `@` sigil requires a relative payload: `@`
 ┃ failure: invalid-reference
+┃ hint: A relative path stays inside the repository; a file whose name starts with `@`, `&`, `^`, or `!` is spelled with `./` (`./@`).
 ```
 
-`md schema validate` prints the same block under the file's
-`could not be opened` line, and its `--output json` record carries
+`md schema validate` prints the same facts under the file's
+`could not be opened` line, as an older error block that ends with the same
+`failure:` row, and its `--output json` record carries
 `"error": "file_reference"` and `"failure": "<class>"`. `md schema triggers`
 on a document outside every repository prints `failure: missing-context`.
 
@@ -78,11 +78,28 @@ on a document outside every repository prints `failure: missing-context`.
 reports such an argument as a `dm.input.read_failure` diagnostic whose `failure` field
 is the class and whose `reference` field is the argument as written.
 
-A **schema `file` value**, both in `md compose`'s error block and in
+A **schema `file` value**, both in `md compose`'s entry and in
 `md schema validate`, here for a `docs/schema.md` whose fourth line is
-`target: ./nope.md`, so the location is the start of that value:
+`target: ./nope.md` under `$schema: { target: file(eager) }`, so the location
+is the start of that value:
 
 ```text
+$ md compose docs/schema.md
+■ Error (dm.schema.invalid_file_reference)
+┃ no existing file matched reference `./nope.md` while resolving from `/work/repo/docs`
+┃
+┃ property: target
+┃ failure: no-match
+┃
+┃ docs/schema.md:4:9
+┃ 4 │ target: ./nope.md
+┃   │         ^
+┃
+┃ hint: correct the frontmatter so it satisfies the declared `$schema` (or baseline schema)
+```
+
+```text
+$ md schema validate docs/schema.md
 - ✗ the document docs/schema.md failed schema validation:
     - target no existing file matched reference `./nope.md` while resolving
       from `/work/repo/docs` (at line 4, column 9)
@@ -91,23 +108,26 @@ A **schema `file` value**, both in `md compose`'s error block and in
 ```
 
 A **tolerated failure**, where composition replaced the content with a
-notice and carried on, prints the same row under its warning on stderr. A library
+notice and carried on, prints the same `failure:` line in its warning's entry on stderr. A library
 caller that composes without the reference check gets the row at the end of the
 typed error's block (`TocLinkingError::Unresolved`, a transclusion error).
 
 A **glob reference** reports the class its pattern's prefix would give a
-single file reference. `::file-links <glob>` prints the row under its
-warning, and a `find_files()` expression ends its error block with it:
+single file reference. `::file-links <glob>` prints the `failure:` line in
+its warning's entry, and so does a `find_files()` expression's error:
 
 ```text
-⤫ MarkdownError: interpolation failed
+$ md compose ff.md
+■ Error (dm.expression.evaluation_failure)
+┃ interpolation of `find_files('../../**/*.md')` failed: find_files(): glob reference `../../**/*.md` leaves file tree `/work/repo` through `/work`
 ┃
-┃ A document expression failed to evaluate `find_files('../../**/*.md')`:
-┃
-┃ find_files(): glob reference `../../**/*.md` leaves file tree `/work/repo`
-┃ through `/work`
-┃ …
 ┃ failure: invalid-reference
+┃
+┃ ff.md:1:1
+┃ 1 │ {{ find_files('../../**/*.md') }}
+┃   │ ^
+┃
+┃ hint: review the expression and the values it references
 ```
 
 A `::toc-linking` chain reports the class of its first (authored) target.
@@ -123,27 +143,50 @@ value, below the problem list), and under a tolerated failure's warning.
 `md compose` checks the references in a document and everything it transcludes
 before composing, and prints every broken one together. `md validate refs` and
 `md graph --validate` print the same report. Problems are grouped by the document
-that holds them, and each row gives the reason, the construct, the reference as
-written, and where it is:
+that holds them, and each problem is an entry giving the reason, the construct
+and the reference as written, the failure class, and where it is, with the
+authored line:
 
 ```text
 $ md compose guide.md
 Broken references in guide.md
 
 guide.md
-  file not found in hyperlink  `./missing.md`  guide.md:3:5
-  hint: create missing.md, or correct the hyperlink reference
+  ■ Error (dm.reference.missing_hyperlink)
+  ┃ Missing local target: ./missing.md
+  ┃
+  ┃ file not found
+  ┃ hyperlink ./missing.md
+  ┃ resolved to missing.md
+  ┃ failure: no-match
+  ┃
+  ┃ guide.md:3:5
+  ┃ 3 │ See [missing](./missing.md).
+  ┃   │     ^
+  ┃
+  ┃ hint: create missing.md, or correct the hyperlink reference
 
 shared/intro.md (transcluded at guide.md:8)
-  file not found in `::code`  `./examples/basic.rs`  intro.md:9:1
-  hint: create examples/basic.rs, or correct the `::code` reference
+  ■ Error (dm.reference.missing_transclusion)
+  ┃ Missing local target: ./examples/basic.rs
+  ┃
+  ┃ file not found
+  ┃ ::code ./examples/basic.rs
+  ┃ resolved to shared/examples/basic.rs (relative to shared)
+  ┃ failure: no-match
+  ┃
+  ┃ shared/intro.md:9:1
+  ┃ 9 │ ::code ./examples/basic.rs
+  ┃   │ ^
+  ┃
+  ┃ hint: create examples/basic.rs, or correct the `::code` reference
 
 Checked 5 references across 2 documents: 3 ok, 2 broken
 ```
 
-The report has no `failure:` row, because its reason phrase says the same thing
-in plain words. To script against it, ask for a data output and read each
-diagnostic's `failure` field, which holds the class in the table above:
+Each entry's `failure:` line holds the class in the table above; the reason
+phrase above it says the same thing in plain words. To script against the
+report, ask for a data output and read each diagnostic's `failure` field:
 
 ```text
 $ md compose guide.md --output json | jq -r '.diagnostics[] | "\(.failure) \(.reference)"'
@@ -165,14 +208,11 @@ pointing at a form that accepts a glob reference:
 
 ```text
 $ md compose 'docs/*.md'
-⤫ FileReferenceError: file argument not resolved
-┃
-┃ The argument docs/*.md did not resolve to a file.
+■ Error (dm.input.read_failure)
+┃ Failed to load file: "docs/*.md"
+┃ hint: `*`, `?`, and `[` are literal in a file reference; to match a set of files, use a form that accepts a glob reference (for example `::file-links`)
 ┃
 ┃ failure: no-match
-┃
-┃ `*`, `?`, and `[` are literal in a file reference; to match a set of
-┃ files, use a form that accepts a glob reference (for example `::file-links`)
 ```
 
 The same hint follows a `::file`, `::code`, or `::toc-linking` target, a

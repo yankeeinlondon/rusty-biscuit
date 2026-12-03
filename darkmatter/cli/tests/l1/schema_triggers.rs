@@ -459,7 +459,7 @@ fn an_inaccessible_schema_root_fails_validate_and_triggers() {
         )))
         .replace('┃', "");
         assert!(!output.status.success(), "{subcommand}: {output:?}");
-        assert!(text.contains("PermissionDenied"), "{subcommand}: {output:?}");
+        assert!(text.contains("PermissionDenied") || text.contains(&compact("Permission denied")), "{subcommand}: {output:?}");
         assert!(text.contains(&compact(&schemas.display().to_string())), "{subcommand}: {output:?}");
         assert!(!text.contains("fallback_rule") && !text.contains("Schemaroots"), "{subcommand}: {output:?}");
     }

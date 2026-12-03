@@ -113,7 +113,7 @@ fn compose_near_miss_advice_shows_the_authored_key_and_edit_once() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "Body");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stderr.matches("key `promt` is not a declared field").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("at doc.md:6:1").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ doc.md:6:1\n").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("did you mean `prompt`?").count(), 1, "{stderr}");
     assert!(stderr.contains("hint: did you mean `prompt`?"), "{stderr}");
 }

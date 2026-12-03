@@ -317,8 +317,8 @@ fn a_multi_line_flow_sequence_is_located() {
 // ── 3. Markdown mode ───────────────────────────────────────────────────────
 
 /// The default output reports the failure on stderr and prints no document.
-/// The human report is the expression-failure block, which names the data
-/// file and the offending element but not the diagnostic code.
+/// The human report is the record's log entry, which names its code, the
+/// data file, the offending element, and the call site.
 #[test]
 fn a_contract_mismatch_in_markdown_mode_is_reported_on_stderr() {
     let fixture = CliProcessFixture::named("load_data_markdown_mode");
@@ -331,10 +331,10 @@ fn a_contract_mismatch_in_markdown_mode_is_reported_on_stderr() {
     assert!(output.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&output.stdout));
     // The data source is named by its portable spelling on every OS.
     for expected in [
-        "interpolation failed".to_owned(),
+        "■ Error (dm.data.contract_mismatch)".to_owned(),
         format!("`{}` does not match `number[]`", read_entry(&data)),
         "[1]: expected number".to_owned(),
-        "Expression at line: 1, column: 8".to_owned(),
+        "┃ doc.md:1:8".to_owned(),
     ] {
         assert!(stderr.contains(&expected), "{expected:?} in: {stderr}");
     }
@@ -597,7 +597,6 @@ fn a_destination_schema_failure_report_shows_both_positions() {
     assert_eq!(output.status.code(), Some(1), "{}", stderr_of(&output));
     assert!(output.stdout.is_empty(), "no composed document: {}", String::from_utf8_lossy(&output.stdout));
     let report = stderr_of(&output);
-    assert!(report.contains(" at 4:10"), "{report}");
-    let data = read_entry(&fixture.cwd().join("data.yaml"));
-    assert!(report.contains(&format!("{data}:4:8 (/1/age)")), "{report}");
+    assert!(report.contains("┃ doc.md:4:10\n"), "{report}");
+    assert!(report.contains("┃ data: data.yaml:4:8 (/1/age)\n"), "{report}");
 }

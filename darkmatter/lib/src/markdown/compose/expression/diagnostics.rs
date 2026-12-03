@@ -125,13 +125,19 @@ impl ExpressionDiagnostic {
             notes: Vec::new(),
             trail: crate::findings::Trail::default(),
             identity: Default::default(),
+            display: Default::default(),
         }
     }
 
     /// This finding located where its span starts when the analyzed text
-    /// begins at byte `offset` of `text`, the authored file's content.
+    /// begins at byte `offset` of `text`, the authored file's content, with
+    /// that line of `text` as its excerpt.
     pub fn locate(&self, file: Option<PathBuf>, text: &str, offset: usize) -> Diagnostic {
-        self.at(file, one_based_position(text, offset + self.span.start))
+        let start = offset + self.span.start;
+        let position = one_based_position(text, start);
+        let excerpt =
+            position.and_then(|(line, column)| DiagnosticExcerpt::at_offset(file.clone(), text, start, line, column));
+        self.at(file, position).with_excerpt(excerpt)
     }
 }
 
@@ -195,6 +201,10 @@ pub struct Diagnostic {
     /// [`FindingSink`](crate::findings::FindingSink) deduplicates on. Never
     /// serialized and not part of the record's equality.
     pub identity: crate::findings::FindingIdentity,
+    /// What only a terminal entry shows: the authored source line and
+    /// evidence a terminal-only path used to print. Never serialized and not
+    /// part of the record's equality.
+    pub display: DiagnosticDisplay,
 }
 
 impl Diagnostic {
@@ -235,6 +245,7 @@ impl Diagnostic {
             notes: Vec::new(),
             trail: crate::findings::Trail::default(),
             identity: Default::default(),
+            display: Default::default(),
         }
     }
 
@@ -330,6 +341,119 @@ impl Diagnostic {
     pub fn with_reference_details(mut self, details: ReferenceDetails) -> Self {
         self.reference_details = Some(details);
         self
+    }
+
+    /// Moves this finding to `source`, dropping an excerpt of the old
+    /// location. Prefer it to assigning [`Self::source`] directly; a direct
+    /// assignment still never shows a stale excerpt ([`Self::excerpt`]).
+    pub fn set_location(&mut self, source: Option<DiagnosticSource>) {
+        self.source = source;
+        self.display.excerpt = None;
+    }
+
+    /// This finding showing `excerpt`, the authored line at its location.
+    #[must_use]
+    pub fn with_excerpt(mut self, excerpt: Option<DiagnosticExcerpt>) -> Self {
+        self.display.excerpt = excerpt;
+        self
+    }
+
+    /// The authored line a terminal entry shows under the location: `None`
+    /// when none was captured or when [`Self::source`] no longer names the
+    /// file, line, and column it was captured for, or names inserted text.
+    pub fn excerpt(&self) -> Option<&DiagnosticExcerpt> {
+        let excerpt = self.display.excerpt.as_ref()?;
+        self.source.as_ref().filter(|source| excerpt.proves(source)).map(|_| excerpt)
+    }
+
+    /// This finding with one more terminal-only line of evidence (a failure
+    /// class or supplier a terminal report used to print), shown after
+    /// [`Self::notes`].
+    #[must_use]
+    pub fn with_display_note(mut self, note: impl Into<String>) -> Self {
+        let note = note.into();
+        if !self.display.notes.contains(&note) && !self.notes.contains(&note) {
+            self.display.notes.push(note);
+        }
+        self
+    }
+}
+
+/// Terminal-only metadata of a [`Diagnostic`]: never serialized, never part
+/// of a record's equality or identity, and filled, never replaced, when a
+/// [`FindingSink`](crate::findings::FindingSink) merges two reports of one
+/// problem.
+#[derive(Debug, Clone, Default)]
+pub struct DiagnosticDisplay {
+    /// The authored line at the record's location.
+    pub excerpt: Option<DiagnosticExcerpt>,
+    /// Evidence a terminal shows after the record's own notes.
+    pub notes: Vec<String>,
+}
+
+impl PartialEq for DiagnosticDisplay {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for DiagnosticDisplay {}
+
+/// One authored source line, copied from text the producer already held when
+/// it proved the record's location; never read again from disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticExcerpt {
+    file: Option<PathBuf>,
+    line: usize,
+    column: Option<usize>,
+    text: String,
+    caret: Option<usize>,
+}
+
+impl DiagnosticExcerpt {
+    /// The line of `content` holding byte `offset`, the start of an authored
+    /// construct at one-based `line` and `column` of `file`, with the caret at
+    /// that byte. `None` when `offset` is not a character boundary of
+    /// `content`.
+    pub fn at_offset(file: Option<PathBuf>, content: &str, offset: usize, line: usize, column: usize) -> Option<Self> {
+        let before = content.get(..offset)?;
+        let start = before.rfind('\n').map_or(0, |index| index + 1);
+        let end = content[offset..].find('\n').map_or(content.len(), |index| offset + index);
+        let text = &content[start..end];
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        let caret = offset - start;
+        Some(Self { file, line, column: Some(column), text: text.to_string(), caret: (caret <= text.len()).then_some(caret) })
+    }
+
+    /// The authored `text` of one-based `line` in `file`, without its line
+    /// ending. `column` is the location's column when it has one; `caret` is
+    /// the byte in `text` it names, when the producer proved that byte in the
+    /// same text (a caret is shown only then).
+    pub fn of_line(file: Option<PathBuf>, text: &str, line: usize, column: Option<usize>, caret: Option<usize>) -> Self {
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        let caret = caret.filter(|byte| *byte <= text.len() && text.is_char_boundary(*byte));
+        Self { file, line, column, text: text.to_string(), caret }
+    }
+
+    /// The line as authored.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The one-based line number.
+    pub fn line(&self) -> usize {
+        self.line
+    }
+
+    /// The byte in [`Self::text`] the caret marks, when the column is proven.
+    pub fn caret(&self) -> Option<usize> {
+        self.caret
+    }
+
+    /// Whether this excerpt is the authored line at `source`.
+    fn proves(&self, source: &DiagnosticSource) -> bool {
+        !source.inserted && source.file == self.file && source.line == Some(self.line) && source.column == self.column
     }
 }
 

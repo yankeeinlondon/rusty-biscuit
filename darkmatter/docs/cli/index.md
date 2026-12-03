@@ -133,8 +133,12 @@ An argument is parsed before anything is read, so text that is not valid referen
 $ ls
 @   doc.md
 $ md get @ title --output plain   # a bare `@` is an introducer with no path
-⤫ FileReferenceError: file argument not resolved
+■ Error (dm.input.read_failure)
+┃ Failed to load file: "@"
+┃
+┃ file reference syntax is invalid: the `@` sigil requires a relative payload: `@`
 ┃ failure: invalid-reference
+┃ hint: A relative path stays inside the repository; a file whose name starts with `@`, `&`, `^`, or `!` is spelled with `./` (`./@`).
 $ md get ./@ title --output plain # `./` names the literal file
 Literal
 ```

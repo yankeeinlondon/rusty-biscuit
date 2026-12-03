@@ -84,3 +84,41 @@ fn a_combined_failure_report_opens_a_good_local_inclusion_once() {
     let inclusion = opened.lines().filter(|line| std::path::Path::new(line).file_name().is_some_and(|name| name == "inc.md")).count();
     assert_eq!(inclusion, 1, "{opened}\n{value:#}");
 }
+
+/// The terminal run of a transclusion failure opens the authored root and
+/// child exactly as often as the data run of it: the entry's authored line
+/// comes from the text the run already read.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn a_terminal_failure_entry_adds_no_source_reads() {
+    let fixture = CliProcessFixture::named("compose-shared-excerpt-reads");
+    fixture.write_file("cwd/bad.md", "---\ntitle: [\n---\nx\n");
+    fixture.write_file("cwd/doc.md", "# Doc\n\n::file ./bad.md\n");
+    let opens = |name: &str, extra: &[&str]| {
+        let log = fixture.home().join(name);
+        let output = fixture
+            .command_builder()
+            .application_input("MD_TEST_SOURCE_OPENS", &log)
+            .rendering_input("MD_TEST_STDERR_COLUMNS", "120")
+            .build()
+            .args(["compose", "doc.md"])
+            .args(extra)
+            .output()
+            .expect("md runs");
+        assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+        let opened = std::fs::read_to_string(&log).unwrap_or_default();
+        let count = |file: &str| {
+            opened.lines().filter(|line| std::path::Path::new(line).file_name().is_some_and(|name| name == file)).count()
+        };
+        (output, count("doc.md"), count("bad.md"))
+    };
+
+    let (terminal, terminal_root, terminal_child) = opens("terminal-opens.log", &[]);
+    let (_, data_root, data_child) = opens("data-opens.log", &["--output", "json"]);
+
+    let stderr = String::from_utf8_lossy(&terminal.stderr);
+    assert!(stderr.contains("■ Error (dm.frontmatter.yaml_parse)"), "{stderr}");
+    assert!(stderr.lines().any(|line| line.starts_with("┃ 3 │ ---")), "the child's authored line: {stderr}");
+    assert!(terminal_root > 0 && terminal_child > 0, "the log records opens: {terminal_root} {terminal_child}");
+    assert_eq!((terminal_root, terminal_child), (data_root, data_child), "{stderr}");
+}

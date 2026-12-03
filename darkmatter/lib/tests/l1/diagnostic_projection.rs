@@ -86,6 +86,7 @@ fn a_record_with_no_reference_details_omits_those_fields() {
         notes: Vec::new(),
         trail: darkmatter::findings::Trail::default(),
         identity: Default::default(),
+        display: Default::default(),
     };
 
     assert_eq!(

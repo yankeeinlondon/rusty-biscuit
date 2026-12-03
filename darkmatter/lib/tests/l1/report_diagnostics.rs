@@ -133,6 +133,7 @@ fn a_warning_keeps_its_record_or_its_code() {
                 notes: Vec::new(),
                 trail: darkmatter::findings::Trail::default(),
                 identity: Default::default(),
+                display: Default::default(),
             }
         );
     }

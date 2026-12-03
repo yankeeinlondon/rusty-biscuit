@@ -315,8 +315,9 @@ fn schema_validate_of_the_shipped_schema_file_with_a_dirty_data_file_needs_appro
     assert_eq!(grants(record), data_file_grants(&fixture), "{report:#}");
 }
 
-/// The same refusal on a formatted output: the failure header and the
-/// slot's row, and no "checked as written" note.
+/// The same refusal on a formatted output: the failure header, the slot's
+/// record as a coded entry under the file naming the approvals that would
+/// allow it, and no "checked as written" note.
 #[test]
 fn schema_validate_of_a_schema_file_with_a_dirty_data_file_prints_the_slot_failure() {
     let Some(fixture) = sandbox(
@@ -331,7 +332,9 @@ fn schema_validate_of_a_schema_file_with_a_dirty_data_file_prints_the_slot_failu
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{stdout}\n{}", stderr_of(&output));
     assert!(stdout.contains("could not be checked: its schema's slots did not resolve"), "{stdout}");
-    assert!(stdout.contains(APPROVAL_REQUIRED), "{stdout}");
+    assert!(stdout.contains(&format!("\n    ■ Error ({APPROVAL_REQUIRED})\n")), "{stdout}");
+    assert!(stdout.contains("    ┃ allowed by: "), "{stdout}");
+    assert!(!output.stdout.contains(&0x1b), "{stdout:?}");
     assert!(!stdout.contains("checked as written"), "{stdout}");
 }
 

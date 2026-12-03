@@ -66,6 +66,35 @@ These commands read stdin when no file is given (or the file is `-`):
 The reports from `validate refs`, `graph --validate`, `schema validate`, and
 `hash --diff` are the deliverable, so they go to stdout.
 
+In a formatted output each finding is one log entry: a
+`■ <Severity> (<code>)` header, then, beside a `┃` bar, the message, evidence (the
+reference as written, `resolved to …`, `failure: <class>`), the location,
+the authored line with a caret when the position is proven, and `hint:`. A
+report groups entries under the document they are about and closes with a
+tally. The text is for people; scripts read a data output.
+
+```text
+$ md compose g.md
+Broken references in g.md
+
+g.md
+  ■ Error (dm.reference.missing_transclusion)
+  ┃ Missing local target: ./gone.md
+  ┃
+  ┃ file not found
+  ┃ ::file ./gone.md
+  ┃ resolved to gone.md
+  ┃ failure: no-match
+  ┃
+  ┃ g.md:5:1
+  ┃ 5 │ ::file ./gone.md
+  ┃   │ ^
+  ┃
+  ┃ hint: create gone.md, or correct the `::file` reference
+
+Checked 1 reference across 1 document: 0 ok, 1 broken
+```
+
 Host registration conflicts in `diagnostics` include `related` entries with
 the other declaration's `message` and `source`. Read
 `.related[]?.source` to extract those positions from a data report.

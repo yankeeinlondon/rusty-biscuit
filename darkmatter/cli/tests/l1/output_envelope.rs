@@ -427,6 +427,45 @@ streams! {
     streams_render_debug: "render", ["--debug", "2"];
 }
 
+/// An uncertain call (a warning) on line 6, then a division by zero on line 8.
+const WARNING_THEN_FAILURE: &str = "---\n$schema:\n  label: string\nlabel: \"7\"\n---\nBody {{ min(label, 5) }}\n\n{{ 1 / 0 }}\n";
+
+/// A run that warns and then fails writes one value in `format` and nothing
+/// on stderr, the warning record before the failure, as the JSON value has it.
+fn assert_warning_then_failure(format: &str) {
+    let fixture = with_document(&format!("warning_then_failure_{format}"), WARNING_THEN_FAILURE);
+    let output = run(&fixture, &["compose", "doc.md", "--output", format]);
+    assert_eq!(output.status.code(), Some(1), "{}", stdout_of(&output));
+    assert!(output.stderr.is_empty(), "stderr: {}", stderr_of(&output));
+    let envelope = parse_data(format, &stdout_of(&output));
+    assert_eq!(envelope["outcome"], "failure", "{envelope:#}");
+    let records: Vec<(&str, &str)> = envelope["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .map(|row| (row["code"].as_str().expect("a code"), row["severity"].as_str().expect("a severity")))
+        .collect();
+    assert_eq!(records, [("dm.expression.uncertain_call", "warning"), ("dm.expression.evaluation_failure", "error")], "{envelope:#}");
+
+    let baseline = parse_data("json", &stdout_of(&run(&fixture, &["compose", "doc.md", "--output", "json"])));
+    assert_eq!(envelope, if format == "toml" { without_nulls(&baseline) } else { baseline });
+}
+
+macro_rules! warning_then_failure {
+    ($($name:ident: $format:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            assert_warning_then_failure($format);
+        }
+    )*};
+}
+
+warning_then_failure! {
+    warning_then_failure_in_json5: "json5";
+    warning_then_failure_in_yaml: "yaml";
+    warning_then_failure_in_toml: "toml";
+}
+
 #[test]
 fn a_perf_payload_validates_against_the_schema() {
     let envelope = conform(include_str!("../../schemas/output/compose.yaml"), "perf_conforms", Some(GOOD), &["compose", "doc.md", "--perf"], Expect::Success);
@@ -977,8 +1016,68 @@ fn the_problem_report_is_plain_and_unwrapped_on_a_pipe() {
         assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(output.stdout.is_empty(), "{}", stdout_of(&output));
         assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
-        let line = stderr.lines().find(|line| line.contains(reference)).unwrap_or_else(|| panic!("whole on one line: {stderr}"));
-        assert!(line.contains("doc.md:1:1"), "{line}");
+        assert!(stderr.lines().any(|line| line.contains(reference)), "whole on one line: {stderr}");
+        assert!(stderr.lines().any(|line| line.trim() == "┃ doc.md:1:1"), "{stderr}");
+    }
+}
+
+/// `md <args>` with stderr pinned to 80 columns on a pipe.
+fn run_at_80(fixture: &CliProcessFixture, args: &[&str]) -> Output {
+    fixture.command_builder().rendering_input("MD_TEST_STDERR_COLUMNS", "80").build().args(args).output().expect("md runs")
+}
+
+/// A typed document error that reaches the top level is one coded entry at
+/// the offending line, not a free-form error block.
+#[test]
+fn a_document_error_from_render_is_one_entry_at_its_line() {
+    let fixture = with_document("render_entry_malformed", "---\ntitle: [\n---\nbody\n");
+    let output = run_at_80(&fixture, &["doc.md", "--output", "plain"]);
+    let stderr = stderr_of(&output);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(output.stdout.is_empty(), "{}", stdout_of(&output));
+    assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
+    assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
+    assert!(stderr.starts_with("■ Error (dm.frontmatter.yaml_parse)\n"), "{stderr}");
+    assert!(stderr.contains("┃ doc.md:3:1\n┃ 3 │ ---\n┃   │ ^\n"), "{stderr}");
+}
+
+/// A file argument that resolves to nothing is an entry that keeps its
+/// failure class and its next step.
+#[test]
+fn an_unresolved_file_argument_is_one_entry_with_its_hint() {
+    let fixture = CliProcessFixture::named("render_entry_missing");
+    let output = run_at_80(&fixture, &["nope.md", "--output", "plain"]);
+    let stderr = stderr_of(&output);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
+    assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
+    assert!(stderr.starts_with("■ Error (dm.input.read_failure)\n┃ Failed to load file: \"nope.md\"\n"), "{stderr}");
+    assert!(stderr.contains("┃ failure: no-match\n"), "{stderr}");
+    assert!(common::unwrapped(&stderr).contains("hint: Check the path, or the sigil"), "{stderr}");
+}
+
+/// An error about something other than a document keeps its own block.
+#[test]
+fn an_error_that_is_not_about_a_document_keeps_its_block() {
+    let fixture = with_document("render_entry_not_document", GOOD);
+    let output = run_at_80(&fixture, &["schema", "triggers", "doc.md", "--output", "plain"]);
+    let stderr = stderr_of(&output);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
+    assert!(!stderr.contains("■ "), "{stderr}");
+    assert!(stderr.contains("FileReferenceError: document outside every repository"), "{stderr}");
+}
+
+/// A data output carries the failure in its value; stderr stays empty.
+#[test]
+fn a_data_output_keeps_stderr_empty_for_a_document_error() {
+    let fixture = with_document("render_entry_data", "---\ntitle: [\n---\nbody\n");
+    for args in [&["doc.md", "--output", "json"][..], &["nope.md", "--output", "json"]] {
+        let output = run_at_80(&fixture, args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stderr.is_empty(), "{args:?}: {}", stderr_of(&output));
+        let value = parse_data("json", &stdout_of(&output));
+        assert_eq!(value["outcome"], "failure", "{args:?}: {value:#}");
     }
 }
 
@@ -1134,37 +1233,27 @@ fn conforms_render_with_an_empty_read_set_and_no_evaluation() {
     assert!(envelope["document"].as_str().expect("a document").contains("load_data("), "{envelope:#}");
 }
 
-/// The stderr report of a missing `frontmatter()` file, exactly as it was
-/// before diagnostics carried reference details. Only the header icon, which
-/// the environment's icon support selects, is left out of the comparison.
+/// The stderr report of a missing `frontmatter()` file: the log entry of the
+/// record a data output carries, with the resolver's evidence, the
+/// launch-relative location, and the authored line.
 #[test]
-fn a_missing_frontmatter_file_reports_the_same_stderr_text() {
+fn a_missing_frontmatter_file_reports_its_entry_on_stderr() {
     let fixture = with_document("read_set_stderr_unchanged", "---\ntitle: A\n---\nValue: {{ frontmatter(\"missing.md\").title }}\n");
     let output = run(&fixture, &["compose", "doc.md"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr_of(&output));
     assert!(output.stdout.is_empty(), "{}", stdout_of(&output));
-    let document = biscuit_file::canonicalize_simplified(&fixture.cwd().join("doc.md")).expect("the document exists");
-    let expected = format!(
-        "MarkdownError: invalid file path\n\
-         ┃ \n\
-         ┃ A document expression references the file missing.md, which could not be resolved.\n\
-         ┃ \n\
-         ┃ Defined in:\n\
-         ┃ \n\
-         ┃ {}\n\
-         ┃ \n\
-         ┃ Expression at line: 4, column: 8\n\
-         ┃ \n\
-         ┃ ```markdown\n\
-         ┃   2 │ title: A\n\
-         ┃   3 │ ---\n\
-         ┃ > 4 │ Value: {{{{ frontmatter(\"missing.md\").title }}}}\n\
-         ┃ ```\n\
-         ┃ \n\
-         ┃ Confirm the path is correct, or guard an optional reference with `file_exists(...)` so a missing file is not treated as an error.\n",
-        document.display()
+    let expected = concat!(
+        "■ Error (dm.expression.evaluation_failure)\n",
+        "┃ interpolation of `frontmatter(\"missing.md\").title` failed: invalid file path: missing.md\n",
+        "┃\n",
+        "┃ frontmatter() missing.md\n",
+        "┃ failure: no-match\n",
+        "┃\n",
+        "┃ doc.md:4:8\n",
+        "┃ 4 │ Value: {{ frontmatter(\"missing.md\").title }}\n",
+        "┃   │        ^\n",
+        "┃\n",
+        "┃ hint: confirm the path is correct, or guard an optional reference with `file_exists(...)` so a missing file is not treated as an error\n",
     );
-    let stderr = stderr_of(&output);
-    let (_icon, report) = stderr.split_once(' ').unwrap_or_else(|| panic!("an icon, then the report: {stderr}"));
-    assert_eq!(report, expected);
+    assert_eq!(stderr_of(&output).replace("\r\n", "\n"), expected);
 }

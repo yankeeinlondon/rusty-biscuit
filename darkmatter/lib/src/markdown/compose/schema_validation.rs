@@ -857,7 +857,7 @@ pub(crate) fn run_with_registry(
         .collect();
 
     if !report.valid && !composition_independent.is_empty() {
-        let expression_origins = Box::new(expression_metadata(markdown, origins, &composition_independent));
+        let expression_origins = problem_origins(markdown, expression_metadata(markdown, origins, &composition_independent));
         return Err(MarkdownError::SchemaValidationFailed {
             path,
             problems: composition_independent,
@@ -898,7 +898,7 @@ pub(crate) fn run_with_registry(
                 summary: "frontmatter did not satisfy the schema".to_string(),
                 description,
                 source: None,
-                expression_origins: Default::default(),
+                expression_origins: problem_origins(markdown, Default::default()),
             });
         }
     }
@@ -1196,7 +1196,7 @@ pub(crate) fn validate_typed_shell_values(
     if problems.is_empty() {
         return Ok(());
     }
-    let expression_origins = Box::new(expression_metadata(markdown, origins, &problems));
+    let expression_origins = problem_origins(markdown, expression_metadata(markdown, origins, &problems));
     Err(MarkdownError::SchemaValidationFailed {
         path,
         problems,
@@ -1205,6 +1205,20 @@ pub(crate) fn validate_typed_shell_values(
         source: None,
         expression_origins,
     })
+}
+
+/// The origins of problems located in `markdown`: `expressions`, and the
+/// loaded text their positions were drawn from
+/// ([`positions_for`](crate::markdown::schemas::positions_for)).
+fn problem_origins(
+    markdown: &Markdown,
+    expressions: std::collections::BTreeMap<String, crate::markdown::ExpressionMetadata>,
+) -> Box<crate::markdown::ProblemOrigins> {
+    // A frontmatter with no source of its own is located in a rendering of
+    // its values, not in the loaded text.
+    let located_in =
+        markdown.loaded_source().filter(|_| markdown.frontmatter().raw_source().is_some()).map(|loaded| loaded.text.clone());
+    Box::new(crate::markdown::ProblemOrigins { expressions, located_in })
 }
 
 /// The expression metadata of each top-level property `problems` name whose

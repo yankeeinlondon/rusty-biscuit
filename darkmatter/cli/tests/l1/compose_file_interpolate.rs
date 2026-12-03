@@ -136,7 +136,9 @@ macro_rules! invalid_interpolate_values {
                 assert!(output.stdout.is_empty(), "nothing composed");
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 assert!(stderr.contains(concat!("3 │ ::file ./child.md ", $options)), "{stderr}");
-                assert!(stderr.contains("Column 31"), "{stderr}");
+                // The entry shows the record's location, the directive's line.
+                assert!(stderr.contains("■ Error (dm.directive.parse_failure)"), "{stderr}");
+                assert!(stderr.contains("┃ mid.md:3:1"), "{stderr}");
                 assert!(stderr.contains($reason), "{stderr}");
             }
         }

@@ -24,6 +24,7 @@ const PROMPT: darkmatter::findings::HostConstruct =
 fn plain() -> Terminal {
     let mut term = Terminal::new_optimistic(80);
     term.color_depth = biscuit_terminal::discovery::detection::ColorDepth::None;
+    term.osc_link_support = false;
     term
 }
 
@@ -459,7 +460,7 @@ fn the_human_report_groups_skipped_checks_under_their_subject_and_shows_where_an
     let rendered = sink.finish().render_human(&plain(), &HumanLayout { width: Some(80), launch_dir: Some(launch.into()) });
     assert_eq!(
         rendered,
-        "task find (sequence[0])\n  ✗ this task has no executable\n      1. --provider flag  not given\n      at renderers/_fleet.yaml:10:7\n      hint: add `prompt: ./metadata.md`\n  ℹ not checked: provider, inputs (no executable)",
+        "task find (sequence[0])\n  ■ Error (composition.no_executable)\n  ┃ this task has no executable\n  ┃\n  ┃ 1. --provider flag  not given\n  ┃\n  ┃ renderers/_fleet.yaml:10:7\n  ┃\n  ┃ hint: add `prompt: ./metadata.md`\n\n  ℹ not checked: provider, inputs (no executable)",
         "a subject without findings is not shown"
     );
 }
@@ -472,8 +473,9 @@ fn a_long_message_wraps_under_its_text_at_the_layout_width() {
     let rendered = sink.finish().render_human(&plain(), &HumanLayout { width: Some(80), launch_dir: None });
     let lines: Vec<&str> = rendered.lines().collect();
     assert!(lines.iter().all(|line| line.chars().count() <= 80), "{rendered}");
-    assert!(lines[1].starts_with("  ⚠ this task has no executable"));
-    assert!(lines[2].starts_with("    ") && !lines[2].starts_with("     "), "continuation sits under the message: {rendered}");
+    assert_eq!(lines[1], "  ■ Warning (composition.selection_key_as_data)");
+    assert!(lines[2].starts_with("  ┃ this task has no executable"), "{rendered}");
+    assert!(lines[3].starts_with("  ┃ ") && lines[3].len() > 6, "the message continues beside the bar: {rendered}");
 }
 
 #[test]
@@ -571,7 +573,7 @@ fn the_generic_presentation_groups_a_subjects_findings_and_escapes_authored_text
     let rendered = report.presentation().with_launch_dir("/work").render_terminal(&options).unwrap();
     assert_eq!(
         rendered,
-        "task <b>bold</b> (sequence[0])\n  ✗ no executable for <b>x</b>\n      at fleet.yaml:10:7\n      hint: add `prompt: ./a.md`\n  ℹ not checked: inputs (no executable)"
+        "task <b>bold</b> (sequence[0])\n  ■ Error (composition.no_executable)\n  ┃ no executable for <b>x</b>\n  ┃\n  ┃ fleet.yaml:10:7\n  ┃\n  ┃ hint: add `prompt: ./a.md`\n\n  ℹ not checked: inputs (no executable)"
     );
 }
 
@@ -742,6 +744,7 @@ mod reported_codes {
         assert_eq!(codes, [code], "{code} produces exactly its finding");
         let mut term = biscuit_terminal::terminal::Terminal::new_optimistic(80);
         term.color_depth = biscuit_terminal::discovery::detection::ColorDepth::None;
+        term.osc_link_support = false;
         // Unwrapped: the temporary root is replaced after rendering, and its
         // length differs by OS, so a wrapped row would break differently.
         let plain = report.render_human(&term, &HumanLayout { width: None, launch_dir: Some(root.join("work")) });

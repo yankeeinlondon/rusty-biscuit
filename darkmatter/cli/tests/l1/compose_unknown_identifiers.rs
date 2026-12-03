@@ -47,7 +47,8 @@ fn compose_reports_an_undeclared_property_once_and_still_succeeds() {
 
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
     assert_eq!(run.stdout.trim_end(), "[]\n\n[]", "the value renders empty");
-    assert_eq!(run.stderr.matches("undeclared").count(), 1, "{}", run.stderr);
+    assert_eq!(run.stderr.matches("■ Warning (dm.expression.undeclared_property)").count(), 1, "{}", run.stderr);
+    assert_eq!(run.stderr.matches("■ ").count(), 1, "{}", run.stderr);
     assert!(run.stderr.contains("`iteration-1` at"), "{}", run.stderr);
     assert!(run.stderr.contains("doc.md:4"), "the first read's file and line: {}", run.stderr);
     assert!(!run.stdout.contains("undeclared"), "warnings stay on stderr: {}", run.stdout);

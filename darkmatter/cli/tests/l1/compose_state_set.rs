@@ -253,12 +253,9 @@ fn test_compose_shorthand_numeric_leading_key_is_treated_as_input_path() {
         .expect("md compose should run");
 
     assert!(!output.status.success(), "expected a failure exit status");
-    // The error block styles its rows even without color support.
     let stderr = strip_ansi_codes(&String::from_utf8_lossy(&output.stderr));
-    assert!(
-        stderr.contains("The argument 9key=value did not resolve to a file."),
-        "stderr: {stderr}"
-    );
+    assert!(stderr.contains("■ Error (dm.input.read_failure)"), "stderr: {stderr}");
+    assert!(stderr.contains("Failed to load file: \"9key=value\""), "stderr: {stderr}");
     assert!(stderr.contains("failure: no-match"), "stderr: {stderr}");
 }
 
@@ -373,7 +370,7 @@ fn test_set_overlay_strict_rejects_invalid() {
         .arg(dir.path().join("parent.md"))
         .assert()
         .failure()
-        .stderr(predicate::str::contains("invalid frontmatter assignment"));
+        .stderr(predicate::str::contains("Invalid frontmatter assignment"));
 }
 
 #[test]
@@ -419,7 +416,7 @@ fn test_set_overlay_strict_rejects_reassigned() {
         .arg(dir.path().join("parent.md"))
         .assert()
         .failure()
-        .stderr(predicate::str::contains("duplicate frontmatter property"));
+        .stderr(predicate::str::contains("Invalid reassigned frontmatter property"));
 }
 
 #[test]

@@ -252,7 +252,7 @@ fn test_line_numbers_html_output() {
         .stdout(predicate::str::contains("main"));
 }
 
-/// - emits the error type name (`TransclusionError`) on stderr,
+/// - emits the error code (`dm.transclusion.failure`) on stderr,
 /// - emits a human-readable summary (`cycle detected`),
 /// - emits a hint-tagged token from the rendered block.
 #[test]
@@ -270,9 +270,9 @@ fn test_block_rendering_transclusion_cycle_tty() {
         .arg(&a)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("TransclusionError"))
+        .stderr(predicate::str::contains("■ Error (dm.transclusion.failure)"))
         .stderr(predicate::str::contains("cycle detected"))
-        .stderr(predicate::str::contains("Break the cycle"));
+        .stderr(predicate::str::contains("hint: break the cycle"));
 }
 
 /// Non-TTY block rendering: the same cycle error must still produce
@@ -297,7 +297,7 @@ fn test_block_rendering_transclusion_cycle_non_tty() {
         "stderr should contain human-readable summary in non-TTY mode\nstderr:\n{stderr}"
     );
     assert!(
-        stderr.contains("Break the cycle"),
+        stderr.contains("hint: break the cycle"),
         "stderr should contain hint from rendered block in non-TTY mode\nstderr:\n{stderr}"
     );
 }

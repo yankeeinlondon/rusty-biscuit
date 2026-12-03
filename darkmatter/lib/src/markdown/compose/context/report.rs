@@ -702,6 +702,11 @@ pub struct ComposeWarning {
 
     /// The warning's proven authored position in [`Self::document`].
     pub(crate) location: Option<WarningLocation>,
+
+    /// What only a terminal shows of the warning's record: the authored
+    /// line at [`Self::location`], when its producer held that text. Not
+    /// part of the warning's equality.
+    pub(crate) display: crate::markdown::compose::expression::DiagnosticDisplay,
 }
 
 /// A failure composition tolerated, as its [`ComposeWarning`] keeps it.
@@ -889,6 +894,7 @@ impl ComposeWarning {
             use_finding_presentation: false,
             document: None,
             location: None,
+            display: Default::default(),
         }
     }
 
@@ -993,6 +999,7 @@ impl ComposeWarning {
             diagnostic: None,
             use_finding_presentation: false,
             location: None,
+            display: Default::default(),
         }
     }
 
@@ -1049,6 +1056,7 @@ impl ComposeWarning {
             notes: Vec::new(),
             trail: crate::findings::Trail::default(),
             identity: Default::default(),
+            display: Default::default(),
         };
         Self {
             stage: "schema_validation".to_string(),
@@ -1066,6 +1074,7 @@ impl ComposeWarning {
             use_finding_presentation: false,
             document: None,
             location: None,
+            display: Default::default(),
         }
     }
 
@@ -1087,20 +1096,29 @@ impl ComposeWarning {
                 "the link {link} has a legacy `key=value` title, read as plain text with no attributes applied; run `md clean` to migrate it to JSON5"
             ),
         };
-        let (path, line_number, source, span) = match location {
+        let (path, line_number, source, span, excerpt) = match location {
             Some((file, location)) => (
                 Some(file.clone()),
                 Some(location.line),
                 Some(crate::markdown::compose::expression::DiagnosticSource {
-                    file: Some(file),
+                    file: Some(file.clone()),
                     line: Some(location.line),
                     column: Some(location.column),
                     section: None,
                     inserted: location.inserted,
                 }),
                 Some(location.span),
+                location.line_text.get().filter(|_| !location.inserted).map(|(text, caret)| {
+                    crate::markdown::compose::expression::DiagnosticExcerpt::of_line(
+                        Some(file),
+                        text,
+                        location.line,
+                        Some(location.column),
+                        Some(caret),
+                    )
+                }),
             ),
-            None => (None, None, None, None),
+            None => (None, None, None, None, None),
         };
         let diagnostic = crate::markdown::compose::expression::Diagnostic {
             code: crate::markdown::compose::policy::link_title_code(notice).to_string(),
@@ -1120,7 +1138,9 @@ impl ComposeWarning {
             notes: Vec::new(),
             trail: crate::findings::Trail::default(),
             identity: Default::default(),
-        };
+            display: Default::default(),
+        }
+        .with_excerpt(excerpt);
         Self {
             line_number,
             source: Some(Self::LINK_TITLE_SOURCE.to_string()),
@@ -1199,6 +1219,13 @@ impl ComposeWarning {
             line_number: line,
             ..Self::new(stage, message)
         }
+    }
+
+    /// This warning showing `excerpt`, the authored line at its location.
+    #[must_use]
+    pub(crate) fn with_excerpt(mut self, excerpt: Option<crate::markdown::compose::expression::DiagnosticExcerpt>) -> Self {
+        self.display.excerpt = excerpt;
+        self
     }
 
     /// Near-miss key advice ([`simplified_schema::ValidationProblemCode::NearMissKey`])
@@ -1484,6 +1511,7 @@ mod tests {
                 use_finding_presentation: false,
                 document: None,
                 location: None,
+                display: Default::default(),
             }
         };
         let mut report = ComposeReport::new();

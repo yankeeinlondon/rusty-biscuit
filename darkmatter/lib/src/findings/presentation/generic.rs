@@ -4,11 +4,11 @@
 
 use std::path::PathBuf;
 
-use biscuit_terminal::render_tree::render_terminal_output;
+use biscuit_terminal::terminal::Terminal;
 use renderable::output::{CommandOutput, OutputOptions};
-use renderable::tree::{Document, RenderNode, RenderStrictness};
+use renderable::tree::{Document, RenderNode};
 
-use super::super::report::{FindingReport, finding_details, not_checked_text};
+use super::super::report::{FindingReport, HumanLayout, finding_details, not_checked_text};
 use super::super::{Diagnostic, Severity};
 use super::{LinkStyle, dim, glyph_markup, indented, markup};
 
@@ -57,12 +57,20 @@ impl FindingPresentation<'_> {
         self.document(LinkStyle::Portable)
     }
 
-    /// The `terminal` and `plain` output for `options`, or `None` when the
-    /// tree cannot be folded.
+    /// The `terminal` and `plain` output for `options`: the report's
+    /// [`render_human`](FindingReport::render_human) form, each finding a log
+    /// entry, then the summary one blank line after the last subject.
     pub fn render_terminal(&self, options: &OutputOptions) -> Option<String> {
-        render_terminal_output(&self.document(LinkStyle::Terminal), options, RenderStrictness::Warn)
-            .ok()
-            .map(|rendered| rendered.output)
+        let term = Terminal::from_output_options(options);
+        let layout = HumanLayout { width: options.width.as_columns(), launch_dir: self.launch_dir.clone() };
+        let mut rendered = self.report.render_human(&term, &layout);
+        if let Some(summary) = &self.summary {
+            if !rendered.is_empty() {
+                rendered.push_str("\n\n");
+            }
+            rendered.push_str(summary);
+        }
+        Some(rendered)
     }
 
     fn document(&self, links: LinkStyle) -> Document {

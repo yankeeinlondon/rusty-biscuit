@@ -1,5 +1,6 @@
-//! The reference report as a real terminal displays it: its groups, styling,
-//! columns, and narrow layout, on each route that prints it to a terminal.
+//! The reference report as a real terminal displays it: its groups, its
+//! entries' severity colors, excerpts, and narrow layout, on each route that
+//! prints it to a terminal.
 //!
 //! Each tmux test owns its session, because the narrow tests resize their pane
 //! and a pane a broker shares would keep that geometry. tmux's capture does not
@@ -59,6 +60,14 @@ impl Foreground {
             Foreground::Basic(code) => code == 31 || code == 91,
             Foreground::Indexed(index) => matches!(index, 1 | 9 | 160 | 196 | 197 | 202 | 203 | 204 | 209 | 210),
             Foreground::Rgb(red, green, blue) => red > 150 && red > green * 2 && red > blue * 2,
+        }
+    }
+
+    fn is_blue(self) -> bool {
+        match self {
+            Foreground::Basic(code) => code == 34 || code == 94,
+            Foreground::Indexed(index) => matches!(index, 4 | 12 | 27 | 33 | 39 | 63 | 69),
+            Foreground::Rgb(red, green, blue) => blue > 150 && blue > red * 2 && blue > green,
         }
     }
 
@@ -241,17 +250,60 @@ fn row_with<'rows>(rows: &'rows [ScreenRow], needle: &str) -> &'rows ScreenRow {
     }
 }
 
-/// The report's groups in order, with each row's reason red, its construct
-/// italic, and only the `:line:col` of its location dimmed.
+/// The rows of the entry whose body holds `needle`: its `■` header, then
+/// every `┃` row. A header wider than the pane wraps onto a row of its own,
+/// so the header is looked for on the two rows above the body.
+fn entry_around<'rows>(rows: &'rows [ScreenRow], needle: &str) -> (&'rows ScreenRow, &'rows [ScreenRow]) {
+    let at = rows.iter().position(|row| row.text().contains(needle)).unwrap_or_else(|| panic!("no row holds {needle:?}:\n{}", shown(rows)));
+    let in_body = |row: &ScreenRow| row.text().trim_start().starts_with('┃');
+    let first = (0..=at).rev().take_while(|&index| in_body(&rows[index])).last().unwrap_or_else(|| panic!("{needle:?} is outside an entry:\n{}", shown(rows)));
+    let last = (at..rows.len()).take_while(|&index| in_body(&rows[index])).last().unwrap_or(at);
+    let header = rows[first.saturating_sub(2)..first]
+        .iter()
+        .rev()
+        .find(|row| row.text().contains('■'))
+        .unwrap_or_else(|| panic!("the entry of {needle:?} has no header:\n{}", shown(rows)));
+    (header, &rows[first..=last])
+}
+
+/// The header glyph and every body bar of the entry at `location` are drawn
+/// in one color, which `matches` accepts.
+fn assert_entry_color(rows: &[ScreenRow], location: &str, matches: fn(Foreground) -> bool) {
+    let (header, body) = entry_around(rows, location);
+    let glyphs = header.styles_of("■").into_iter().chain(body.iter().flat_map(|row| row.styles_of("┃")));
+    for style in glyphs {
+        let foreground = style.foreground.unwrap_or_else(|| panic!("an uncolored marker in the entry at {location}:\n{}", shown(rows)));
+        assert!(matches(foreground), "the entry at {location} is {foreground:?}:\n{}", shown(rows));
+    }
+}
+
+/// The entry at `location` names it whole on one row, with the authored line
+/// beneath and a caret under its first column.
+fn assert_located_excerpt(rows: &[ScreenRow], location: &str, line: &str) {
+    let (_, body) = entry_around(rows, location);
+    let at = body.iter().position(|row| row.text().trim() == format!("┃ {location}")).unwrap_or_else(|| {
+        panic!("{location} is split or shares a row:\n{}", shown(rows))
+    });
+    let (excerpt, caret) = (&body[at + 1], &body[at + 2]);
+    let column = excerpt.column_of(line).unwrap_or_else(|| panic!("no excerpt {line:?} under {location}:\n{}", shown(rows)));
+    assert_eq!(caret.text().trim_end().chars().last(), Some('^'), "{}", shown(rows));
+    assert_eq!(caret.column_of("^"), Some(column), "the caret is not under {location}'s column:\n{}", shown(rows));
+}
+
+/// The report's groups in order, each broken reference a red entry with its
+/// location and excerpt, the headings bold, and the broken count red.
 fn assert_styled_report(rows: &[ScreenRow]) {
     let text = shown(rows);
     let order = [
         "Broken references in root.md",
         "docs/root.md",
-        "./gone.md",
-        "./image.png",
+        "Missing local target: ./gone.md",
+        "docs/root.md:3:1",
+        "Missing local target: ./image.png",
+        "docs/root.md:7:1",
         "docs/child.md (transcluded at root.md:5)",
-        "./child-gone.md",
+        "Missing local target: ./child-gone.md",
+        "docs/child.md:3:1",
         "Checked 4 references across 2 documents: 1 ok, 3 broken",
     ];
     let mut from = 0;
@@ -260,33 +312,21 @@ fn assert_styled_report(rows: &[ScreenRow]) {
         from += found + needle.len();
     }
 
-    for (reference, construct, location, position) in [
-        ("./gone.md", "in hyperlink", "root.md", ":3:1"),
-        ("./image.png", "in image", "root.md", ":7:1"),
-        ("./child-gone.md", "in hyperlink", "child.md", ":3:1"),
+    for (location, code, line) in [
+        ("docs/root.md:3:1", "Error (dm.reference.missing_hyperlink)", "[gone](./gone.md)"),
+        ("docs/root.md:7:1", "Error (dm.reference.missing_image)", "![image](./image.png)"),
+        ("docs/child.md:3:1", "Error (dm.reference.missing_hyperlink)", "[gone](./child-gone.md)"),
     ] {
-        let row = row_with(rows, reference);
-        for style in row.styles_of("file not found") {
-            let foreground = style.foreground.unwrap_or_else(|| panic!("reason has no color on {:?}", row.text()));
-            assert!(foreground.is_red(), "reason is {foreground:?}, not red, on {:?}", row.text());
-        }
-        assert!(row.styles_of(construct).iter().all(|style| style.italic), "construct is not italic on {:?}", row.text());
-        // Inline code: a themed run or a dim one, depending on the fold's context.
-        assert!(
-            row.styles_of(reference).iter().all(|style| (style.dim || style.background) && !style.foreground.is_some_and(Foreground::is_red)),
-            "reference is not set apart as code on {:?}",
-            row.text()
-        );
-        let full_location = format!("{location}{position}");
-        assert!(row.text().contains(&full_location), "no {full_location} on {:?}", row.text());
-        let start = row.column_of(&full_location).unwrap();
-        let (name, numbers) = row.cells[start..start + full_location.chars().count()].split_at(location.chars().count());
-        assert!(name.iter().all(|(_, style)| !style.dim), "file name is dim on {:?}", row.text());
-        assert!(numbers.iter().all(|(_, style)| style.dim), "{position} is not dim on {:?}", row.text());
+        let (header, body) = entry_around(rows, location);
+        assert!(header.text().contains(code), "the entry at {location} is not {code}:\n{text}");
+        assert!(body.iter().any(|row| row.text().contains("file not found")), "{text}");
+        assert_entry_color(rows, location, Foreground::is_red);
+        assert_located_excerpt(rows, location, line);
     }
 
     assert!(row_with(rows, "Broken references in root.md").styles_of("Broken references").iter().all(|style| style.bold));
-    assert!(row_with(rows, "docs/root.md").styles_of("docs/root.md").iter().all(|style| style.bold));
+    let heading = rows.iter().find(|row| row.text().trim() == "docs/root.md").unwrap_or_else(|| panic!("no root heading:\n{text}"));
+    assert!(heading.styles_of("docs/root.md").iter().all(|style| style.bold));
     let child_heading = row_with(rows, "(transcluded at root.md:5)");
     assert!(child_heading.styles_of("docs/child.md").iter().all(|style| style.bold && !style.dim));
     assert!(child_heading.styles_of("(transcluded at root.md:5)").iter().all(|style| style.dim));
@@ -296,77 +336,58 @@ fn assert_styled_report(rows: &[ScreenRow]) {
     }
 }
 
-fn assert_same_column(rows: &[ScreenRow], needles: &[&str]) {
-    let columns: Vec<Option<usize>> = needles.iter().map(|needle| row_with(rows, needle).column_of(needle)).collect();
-    assert!(columns[0].is_some() && columns.windows(2).all(|pair| pair[0] == pair[1]), "{needles:?} are at columns {columns:?}:\n{}", shown(rows));
+/// The entries' columns line up: every header glyph and bar at one column.
+fn assert_entries_aligned(rows: &[ScreenRow]) {
+    let columns: Vec<usize> = rows.iter().filter_map(|row| row.column_of("■").or_else(|| row.column_of("┃"))).collect();
+    assert!(!columns.is_empty() && columns.iter().all(|&column| column == 2), "entry columns {columns:?}:\n{}", shown(rows));
 }
 
 #[test]
-fn level2_validate_refs_shows_styled_groups_in_aligned_columns() {
+fn level2_validate_refs_shows_styled_groups_of_entries() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
     let mut pane = ReportPane::new(120);
 
     let rows = pane.md("validate refs docs/root.md");
 
     assert_styled_report(&rows);
-    assert_same_column(&rows, &["./gone.md", "./image.png"]);
-    assert_same_column(&rows, &["root.md:3:1", "root.md:7:1"]);
-    assert_eq!(
-        row_with(&rows, "./gone.md").column_of("file not found"),
-        row_with(&rows, "./child-gone.md").column_of("file not found"),
-        "both groups' rows sit under the same indent:\n{}",
-        shown(&rows)
-    );
+    assert_entries_aligned(&rows);
 }
 
-/// A `COLUMNS`-wide layout: each row stacked as reason, reference, location,
-/// with the reference and location whole on rows of their own.
-fn assert_stacked_report(rows: &[ScreenRow], columns: u32) {
+/// A `COLUMNS`-wide layout: every body row fits the pane, and each location
+/// stays whole on its own row above its excerpt.
+fn assert_narrow_report(rows: &[ScreenRow], columns: u32) {
     let text = shown(rows);
-    for row in rows {
-        assert!(row.text().trim_end().chars().count() <= columns as usize, "row overflows {columns} columns:\n{text}");
+    for row in rows.iter().filter(|row| row.text().contains('┃')) {
+        assert!(row.text().trim_end().chars().count() <= columns as usize, "an entry row overflows {columns} columns:\n{text}");
     }
-    for (reference, location) in [
-        ("./gone.md", "root.md:3:1"),
-        ("./image.png", "root.md:7:1"),
-        ("./child-gone.md", "child.md:3:1"),
-    ] {
-        let at = rows
-            .iter()
-            .position(|row| row.text().trim() == reference)
-            .unwrap_or_else(|| panic!("{reference} is split, lost, or shares a row:\n{text}"));
-        assert!(rows[at - 1].text().contains("file not found in"), "{reference} is not under its reason:\n{text}");
-        assert_eq!(rows[at + 1].text().trim(), location, "{reference}'s location is not beneath it:\n{text}");
-        assert_eq!(rows[at - 1].column_of("file not found"), Some(2), "{text}");
-        assert_eq!(rows[at].column_of(reference), Some(4), "{text}");
-        assert_eq!(rows[at + 1].column_of(location), Some(4), "{text}");
+    for (location, excerpt) in [("docs/root.md:3:1", "[gone]"), ("docs/root.md:7:1", "![image]"), ("docs/child.md:3:1", "[gone]")] {
+        assert_located_excerpt(rows, location, excerpt);
+        let (header, _) = entry_around(rows, location);
+        assert!(header.text().contains("■ Error ("), "{text}");
+        assert_entry_color(rows, location, Foreground::is_red);
     }
-    for needle in ["docs/root.md", "docs/child.md", "(transcluded at", "root.md:5)"] {
+    for needle in ["docs/root.md", "docs/child.md", "(transcluded at", "root.md:5)", "./gone.md", "./image.png", "./child-gone.md"] {
         assert!(text.contains(needle), "{needle} is lost:\n{text}");
     }
-    let reason_row = rows.iter().find(|row| row.text().contains("file not found")).expect("a reason row");
-    assert!(reason_row.styles_of("file not found").iter().all(|style| style.foreground.is_some_and(Foreground::is_red)), "{text}");
-    let location_row = row_with(rows, "child.md:3:1");
-    assert!(location_row.styles_of(":3:1").iter().all(|style| style.dim), "{text}");
-    assert!(location_row.styles_of("child.md").iter().all(|style| !style.dim), "{text}");
 }
 
 #[test]
-fn level2_narrow_pane_stacks_rows_and_keeps_every_reference_and_location_whole() {
+fn level2_narrow_pane_fits_every_entry_row_and_keeps_each_location_whole() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
     const COLUMNS: u32 = 30;
     let mut pane = ReportPane::new(COLUMNS);
 
     let rows = pane.md("validate refs docs/root.md");
 
-    assert_stacked_report(&rows, COLUMNS);
+    assert_narrow_report(&rows, COLUMNS);
 }
 
-/// One row per severity, plus a glob hint at a width where the hint must wrap.
+/// One entry per severity, plus a glob hint at a width where the hint must wrap.
 #[test]
-fn level2_reason_color_follows_severity_and_a_hint_wraps_between_words() {
+fn level2_entry_color_follows_severity_and_a_hint_wraps_between_words() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
-    let mut pane = ReportPane::new(72);
+    const COLUMNS: u32 = 72;
+    let mut pane = ReportPane::new(COLUMNS);
     fs::write(
         pane.fixture.path().join("severities.md"),
         "---\nlink: \"[l](./nope.md)\"\n---\nsee {{ link }}\n\n[mail](mailto:a@example.com)\n\n[star](./gone*.md)\n",
@@ -376,16 +397,17 @@ fn level2_reason_color_follows_severity_and_a_hint_wraps_between_words() {
     let rows = pane.md("validate refs severities.md");
     let text = shown(&rows);
 
-    let reason = |reference: &str, phrase: &str| row_with(&rows, reference).styles_of(phrase);
-    assert!(reason("./nope.md", "file not found").iter().all(|style| style.foreground.is_some_and(Foreground::is_yellow)), "warning:\n{text}");
-    assert!(reason("mailto:a@example.com", "unsupported scheme").iter().all(|style| style.dim && style.foreground.is_none()), "info:\n{text}");
-    assert!(reason("./gone*.md", "file not found").iter().all(|style| style.foreground.is_some_and(Foreground::is_red)), "error:\n{text}");
-    assert_same_column(&rows, &["./nope.md", "mailto:a@example.com", "./gone*.md"]);
-    assert_same_column(&rows, &["severities.md:4:5", "severities.md:6:1", "severities.md:8:1"]);
+    assert!(entry_around(&rows, "severities.md:4:5").0.text().contains("Warning ("), "{text}");
+    assert!(entry_around(&rows, "severities.md:6:1").0.text().contains("Info ("), "{text}");
+    assert!(entry_around(&rows, "severities.md:8:1").0.text().contains("Error ("), "{text}");
+    assert_entry_color(&rows, "severities.md:4:5", Foreground::is_yellow);
+    assert_entry_color(&rows, "severities.md:6:1", Foreground::is_blue);
+    assert_entry_color(&rows, "severities.md:8:1", Foreground::is_red);
+    assert_entries_aligned(&rows);
 
     let hint = row_with(&rows, "are literal in a file reference");
-    assert!(hint.styles_of("are literal").iter().all(|style| style.dim), "{text}");
-    assert_eq!(hint.column_of("`*`"), Some(2), "{text}");
+    assert!(hint.text().trim_start().starts_with("┃ hint: `*`"), "{text}");
+    assert!(rows.iter().filter(|row| row.text().contains('┃')).all(|row| row.text().trim_end().chars().count() <= COLUMNS as usize), "{text}");
     assert!(text.contains("`::file-links`"), "the hint's token is split:\n{text}");
     assert!(row_with(&rows, "1 warning").styles_of("1 warning").iter().all(|style| style.dim), "{text}");
 }
@@ -400,7 +422,7 @@ fn level2_graph_validate_shows_the_same_styled_report_after_its_tree() {
     let report_start = rows.iter().position(|row| row.text().contains("Broken references in root.md")).unwrap_or_else(|| panic!("no report:\n{}", shown(&rows)));
     assert!(report_start > 0, "the tree precedes the report:\n{}", shown(&rows));
     assert_styled_report(&rows[report_start..]);
-    assert_same_column(&rows[report_start..], &["./gone.md", "./image.png"]);
+    assert_entries_aligned(&rows[report_start..]);
 }
 
 /// stderr is judged by its own terminal, so a redirected deliverable leaves the
@@ -413,21 +435,21 @@ fn level2_compose_refusal_styles_the_report_on_stderr_with_stdout_redirected() {
     let rows = pane.md("compose docs/root.md > composed.md");
 
     assert_styled_report(&rows);
-    assert_same_column(&rows, &["./gone.md", "./image.png"]);
+    assert_entries_aligned(&rows);
     let deliverable = fs::read(pane.fixture.path().join("composed.md")).expect("read redirected stdout");
     assert!(deliverable.is_empty(), "a refused document writes no deliverable");
 }
 
 /// The narrow layout follows stderr's own columns, whatever stdout is.
 #[test]
-fn level2_compose_refusal_stacks_at_the_width_of_stderrs_pane() {
+fn level2_compose_refusal_fits_the_width_of_stderrs_pane() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
     const COLUMNS: u32 = 30;
     let mut pane = ReportPane::new(COLUMNS);
 
     let rows = pane.md("compose docs/root.md > composed.md");
 
-    assert_stacked_report(&rows, COLUMNS);
+    assert_narrow_report(&rows, COLUMNS);
     let deliverable = fs::read(pane.fixture.path().join("composed.md")).expect("read redirected stdout");
     assert!(deliverable.is_empty(), "a refused document writes no deliverable");
 }
@@ -439,13 +461,14 @@ fn level2_no_color_request_keeps_the_reference_report_plain() {
 
     let rows = pane.run(&format!("{} validate refs docs/root.md", md_shim_word()));
 
-    let reason = row_with(&rows, "`./gone.md`").text();
-    assert!(reason.contains("file not found in hyperlink") && reason.contains("root.md:3:1"), "{reason}");
+    assert!(entry_around(&rows, "docs/root.md:3:1").0.text().contains("■ Error (dm.reference.missing_hyperlink)"), "{}", shown(&rows));
+    assert_located_excerpt(&rows, "docs/root.md:3:1", "[gone](./gone.md)");
     row_with(&rows, "Checked 4 references across 2 documents: 1 ok, 3 broken");
     assert!(rows.iter().flat_map(|row| &row.cells).all(|(_, style)| *style == CellStyle::default()), "{}", shown(&rows));
 }
 
-/// A location is one clickable link to the file holding the problem.
+/// A location is one clickable link to the file holding the problem, on the
+/// entry's location line.
 #[test]
 fn level2_location_reaches_the_terminal_as_a_hyperlink() {
     require_level!(Level::L2, WezTermHarness::available(), Backend::WezTerm);
@@ -459,8 +482,8 @@ fn level2_location_reaches_the_terminal_as_a_hyperlink() {
     let root_row = frame
         .raw
         .lines()
-        .find(|line| line.contains("./gone.md"))
-        .unwrap_or_else(|| panic!("no row of ./gone.md:\n{}", frame.plain));
+        .find(|line| line.contains("docs/root.md:3:1"))
+        .unwrap_or_else(|| panic!("no location row of ./gone.md:\n{}", frame.plain));
     let uri = root_row.find("file://").unwrap_or_else(|| panic!("the location is not a link: {root_row:?}"));
     let opener = root_row[..uri].rfind("\x1b]8;").unwrap_or_else(|| panic!("the location is not a link: {root_row:?}"));
     // WezTerm stores the parameters as a map, so their order is its own.
@@ -470,4 +493,12 @@ fn level2_location_reaches_the_terminal_as_a_hyperlink() {
     }
     let destination = root_row[uri..].split('\x1b').next().unwrap_or_default();
     assert!(destination.ends_with("/docs/root.md"), "the link names a bare file: {destination:?}");
+    // The opener ends in ST or BEL, whichever the capture kept.
+    let after = &root_row[uri..];
+    let label = [after.find('\x07').map(|end| end + 1), after.find("\x1b\\").map(|end| end + 2)]
+        .into_iter()
+        .flatten()
+        .min()
+        .map_or("", |start| &after[start..]);
+    assert!(label.starts_with("docs/root.md:3:1\x1b]8;;"), "the link is not around the location: {root_row:?}");
 }

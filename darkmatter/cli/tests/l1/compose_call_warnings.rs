@@ -35,7 +35,7 @@ fn a_category_3_call_composes_with_one_warning_per_argument() {
     assert_eq!(stderr.matches("category 3").count(), 2, "{stderr}");
     assert_eq!(stderr.matches("doc.md:6:15").count(), 1, "the lifecycle call's argument: {stderr}");
     assert_eq!(stderr.matches("doc.md:10:13").count(), 1, "the body call's argument: {stderr}");
-    assert!(stderr.contains("lifecycle `composed[0].when`"), "{stderr}");
+    assert_eq!(stderr.matches("■ Warning (dm.expression.uncertain_call)").count(), 2, "one entry per argument: {stderr}");
 }
 
 #[test]
@@ -63,8 +63,9 @@ fn deny_all_fails_the_category_3_document() {
         let stderr = common::unwrapped(&String::from_utf8_lossy(&output.stderr));
         assert_eq!(output.status.code(), Some(1), "{}: {stderr}", path.display());
         assert!(output.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&output.stdout));
-        assert!(stderr.contains("blocking diagnostics"), "{stderr}");
-        assert!(stderr.contains("dm.expression.uncertain_call"), "the code is reported: {stderr}");
+        // A denied warning keeps its grade; the status says the run failed.
+        assert_eq!(stderr.matches("■ Warning (dm.expression.uncertain_call)").count(), 1, "{stderr}");
+        assert!(!stderr.contains("■ Error"), "{stderr}");
         assert!(stderr.contains("category 3"), "the severity and message are unchanged: {stderr}");
     }
 }

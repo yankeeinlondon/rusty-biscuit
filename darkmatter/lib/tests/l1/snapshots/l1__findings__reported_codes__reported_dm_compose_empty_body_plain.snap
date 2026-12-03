@@ -1,9 +1,11 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
-assertion_line: 746
 expression: "portable(&plain, &root)"
 ---
 doc.md
-  ⚠ the document has no body
-      in doc.md
-      hint: add text after the frontmatter
+  ■ Warning (dm.compose.empty_body)
+  ┃ the document has no body
+  ┃
+  ┃ doc.md
+  ┃
+  ┃ hint: add text after the frontmatter

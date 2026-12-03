@@ -258,15 +258,23 @@ fn set_checked(
     if problems.is_empty() {
         return Ok((edited, value));
     }
-    Err(MarkdownError::SchemaValidationFailed {
+    let summary = format!("`{}` was not set", path.as_written());
+    let error: Report = MarkdownError::SchemaValidationFailed {
         path: document_label(&md),
         problems,
-        summary: format!("`{}` was not set", path.as_written()),
+        summary: summary.clone(),
         description: description_of(&md),
         source: None,
         expression_origins: Default::default(),
     }
-    .into())
+    .into();
+    // The records name no property for a value that is not in the file yet;
+    // a terminal entry says which one was refused.
+    let records = crate::output::report::failure_diagnostics(&error)
+        .into_iter()
+        .map(|record| record.with_display_note(summary.clone()))
+        .collect();
+    Err(crate::output::report::ClassifiedFailure::about_document(crate::output::report::ClassifiedFailure::report(error, records)))
 }
 
 /// The value at `path` in the copy of `document` that `schema` judges.
@@ -293,7 +301,8 @@ fn edit_schemas(
     if run.is_data() {
         run.add_diagnostics(schemas.discovery_findings().iter().map(finding_diagnostic));
     } else {
-        emit_warnings(schemas.discovery_findings(), &crate::output::stderr_terminal());
+        let plain = run.output().target == biscuit_terminal::output::OutputTarget::Plain;
+        emit_warnings(schemas.discovery_findings(), Some(request.launch_dir()), plain);
     }
     Ok(schemas)
 }

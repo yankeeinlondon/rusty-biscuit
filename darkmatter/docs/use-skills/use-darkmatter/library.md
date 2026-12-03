@@ -290,6 +290,15 @@ the located copy, whichever came first.
 - `findings::reference::check_document` turns a confirmed no-match of a
   document-valued reference into `dm.reference.missing_document`, with the
   resolved path, searched locations, and up to three suggestions.
+- To show one record on a terminal the way `md` does, render
+  `DiagnosticEntry::new(&diagnostic, Some(launch_dir))` (a
+  `TerminalRenderable`): a `■ Error (code)` header, then the message,
+  evidence, location, authored line, and hint beside a bar.
+  `report.render_human(..)` draws every finding this way under its subject
+  heading. The authored line comes from `Diagnostic::excerpt()`, display
+  data that is never serialized and is dropped when the record's location
+  changes (`set_location`); attach one with `with_excerpt` only from text
+  that proved the location.
 - To diagnose an empty body, pass the authored body, rendered body, and
   its `ComposeReport` to `EmptyBodyCause::classify_composed`. The report
   proves whether false conditions account for the entire result. For a

@@ -384,7 +384,8 @@ fn deny_all_fails_a_category_3_document_with_no_document_in_any_mode() {
     let stderr = stderr_of(&result);
     assert_eq!(result.status.code(), Some(1), "{stderr}");
     assert!(result.stdout.is_empty(), "{}", String::from_utf8_lossy(&result.stdout));
-    assert!(stderr.contains("blocking diagnostics"), "{stderr}");
+    // The denied warning keeps its grade; the status says the run failed.
+    assert_eq!(stderr.matches("■ Warning (dm.expression.uncertain_call)").count(), 1, "{stderr}");
     assert!(stderr.contains("category 3"), "the warning keeps its message: {stderr}");
     assert!(!stderr.contains("Failed to open"), "no viewer launch: {stderr}");
     // No temp viewer file was published either.
@@ -467,7 +468,7 @@ fn an_empty_link_target_warns_with_the_link_and_blocks_only_when_denied() {
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert!(String::from_utf8_lossy(&output.stdout).contains("See [Expression Engine]() here."));
     assert!(stderr.contains("`[Expression Engine]()` has no target"), "{stderr}");
-    assert!(stderr.contains("line 3, column 5"), "{stderr}");
+    assert!(stderr.contains("doc.md:3:5"), "{stderr}");
 
     for args in [
         &["compose", "--deny", "missing-hyperlinks"][..],

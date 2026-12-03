@@ -31,13 +31,13 @@ mod sink;
 mod trail;
 
 pub use crate::markdown::compose::expression::diagnostics::{
-    Diagnostic, DiagnosticRelated, DiagnosticSource, ReferenceDetails, Severity,
+    Diagnostic, DiagnosticDisplay, DiagnosticExcerpt, DiagnosticRelated, DiagnosticSource, ReferenceDetails, Severity,
 };
 pub use construct::{AuthoredConstruct, HostConstruct};
 pub use identity::{
     Cause, EnclosingSlot, FindingIdentity, FindingKey, Occurrence, SectionKey, Slot, number_occurrences, number_rendered,
 };
-pub use presentation::{FindingPresentation, ReferencePresentation, ReferenceReportVisibility};
+pub use presentation::{DiagnosticEntry, FindingPresentation, ReferencePresentation, ReferenceRecords, ReferenceReportVisibility};
 pub use report::{FindingCounts, FindingReport, HumanLayout, ReportEntry, launch_relative};
 pub(crate) use report::finding_details;
 pub use sink::{FindingId, FindingSink, Subject, SubjectId};

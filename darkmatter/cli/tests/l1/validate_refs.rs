@@ -852,7 +852,9 @@ fn validating_commands_refuse_a_text_file_inclusion_at_its_directive() {
     let output = fixture.command().args(["validate", "refs"]).arg(&input).output().unwrap();
     let human = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.status.code(), Some(1), "{human}");
-    assert!(human.contains("unsupported file type") && human.contains("Line: 7"), "{human}");
+    assert!(output.stdout.is_empty(), "{human}");
+    assert!(human.starts_with("■ Error (dm.transclusion.failure)\n"), "{human}");
+    assert!(human.contains("Unsupported file type") && human.contains("┃ doc.md:7:1\n"), "{human}");
 
     let control = fixture.write_file("cwd/doc.md", "---\ntitle: x\n---\n\n# Doc\n\n::file ./side.md\n");
     for args in [&["validate", "refs"][..], &["graph", "--validate"]] {

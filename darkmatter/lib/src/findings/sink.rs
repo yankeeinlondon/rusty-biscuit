@@ -128,6 +128,9 @@ impl FindingSink {
             let held = &mut self.entries[index].diagnostic;
             held.source = finding.source;
             held.span = finding.span;
+            // The excerpt moves with the location it proves.
+            held.display.excerpt = finding.display.excerpt;
+            fill_display_notes(held, finding.display.notes);
             if !held.identity.is_some() {
                 held.identity = finding.identity;
             }
@@ -248,7 +251,7 @@ fn unidentified(held: &Diagnostic, new: &Diagnostic) -> bool {
 /// Fills what `held` lacks from `new`, a later report of the same problem:
 /// never replaces a hint, location, or anything else `held` already has.
 fn fill(held: &mut Diagnostic, new: Diagnostic) {
-    let Diagnostic { source, span, hint, notes, related, reference_details, identity, .. } = new;
+    let Diagnostic { source, span, hint, notes, related, reference_details, identity, display, .. } = new;
     // A held record located at no line takes the newcomer's located source
     // in the same file (or any source, when it names none).
     let takes_source = match (&held.source, &source) {
@@ -259,7 +262,17 @@ fn fill(held: &mut Diagnostic, new: Diagnostic) {
     if takes_source {
         held.source = source;
         held.span = held.span.take().or(span);
+        // The excerpt moves with the location it proves.
+        held.display.excerpt = display.excerpt;
+    } else if held.excerpt().is_none() {
+        // A missing excerpt is filled only by one that proves the held
+        // location.
+        let incoming = held.clone().with_excerpt(display.excerpt);
+        if incoming.excerpt().is_some() {
+            held.display.excerpt = incoming.display.excerpt;
+        }
     }
+    fill_display_notes(held, display.notes);
     if held.hint.is_none() {
         held.hint = hint;
     }
@@ -276,6 +289,15 @@ fn fill(held: &mut Diagnostic, new: Diagnostic) {
     }
     if !held.identity.is_some() {
         held.identity = identity;
+    }
+}
+
+/// Adds the terminal-only evidence `held` lacks.
+fn fill_display_notes(held: &mut Diagnostic, notes: Vec<String>) {
+    for note in notes {
+        if !held.display.notes.contains(&note) && !held.notes.contains(&note) {
+            held.display.notes.push(note);
+        }
     }
 }
 

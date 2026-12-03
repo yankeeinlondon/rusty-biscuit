@@ -1,0 +1,5 @@
+■ Warning (dm.expression.undeclared_property)
+┃ `nmae` at [ROOT]/cwd/doc.md:5 is an undeclared document property (unknown type; `null` unless supplied at runtime)
+┃
+┃ doc.md:5
+┃ 5 │ Hello {{ nmae }}.

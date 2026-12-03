@@ -27,7 +27,8 @@ fn converted_calls_compose_to_their_results() {
 }
 
 /// `number("pear")` has no fallback, so the call does not bind: the command
-/// fails with the binder's type error and writes no document.
+/// fails with the call check's type error, as its data output reports it,
+/// and writes no document.
 #[test]
 fn an_unbindable_call_fails_compose_with_the_type_error() {
     let fixture = CliProcessFixture::named("an_unbindable_call_fails_compose_with_the_type_error");
@@ -39,10 +40,10 @@ fn an_unbindable_call_fails_compose_with_the_type_error() {
     assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
     assert!(output.stdout.is_empty(), "no document on stdout: {}", String::from_utf8_lossy(&output.stdout));
     for part in [
-        "invalid arguments for number(x: numberlike, fallback?: number)",
-        "x (argument 1): expected numberlike; received text \"pear\"",
-        "conversion failed: not a number",
-        "Expression at line: 4, column: 1",
+        "■ Error (dm.expression.incompatible_call)",
+        "number: argument 1 (`x`) is literal \"pear\", expected numberlike",
+        "┃ doc.md:4:",
+        "┃ 4 │ {{ number(\"pear\") }}",
     ] {
         assert!(stderr.contains(part), "{part:?} missing from:\n{stderr}");
     }
@@ -71,7 +72,7 @@ fn a_proven_bad_call_in_a_dead_branch_rejects_before_any_evaluation() {
     let stderr = biscuit_test_harness::strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
     assert!(output.stdout.is_empty(), "no document on stdout: {}", String::from_utf8_lossy(&output.stdout));
-    for part in ["min: argument 1 (`a`) is boolean, expected number", "true ? 'ok' : min(flag, 5)", "Expression at line: 7, column: 1"] {
+    for part in ["min: argument 1 (`a`) is boolean, expected number", "true ? 'ok' : min(flag, 5)", "┃ doc.md:7:"] {
         assert!(stderr.contains(part), "{part:?} missing from:\n{stderr}");
     }
     assert!(!sentinel.exists(), "the frontmatter command ran before the rejection");

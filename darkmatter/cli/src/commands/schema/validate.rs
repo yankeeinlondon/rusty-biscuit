@@ -321,19 +321,20 @@ fn validate_all(
             .map_err(|error| SchemaError::Baseline { message: format!("{error:#}"), source: None })
     };
     let session = slot_session(request, is_data);
+    let plain = output.target == OutputTarget::Plain;
+    let launch_dir = request.launch_dir().to_path_buf();
     let (api, baseline) = match loaded {
         Ok((api, baseline)) => (api.with_slot_session(std::sync::Arc::clone(&session)), baseline),
-        Err(err) if is_data => {
+        Err(err) => {
             // A baseline holding a slot keeps its own code.
             let code = darkmatter::markdown::schemas::slots::codes::slot_prohibition_code(&err).unwrap_or("dm.schema.baseline");
             let diagnostic = output_diagnostic(code, Severity::Error, &err.to_string());
-            let value = validate_value(Vec::new(), options.quiet, verbose);
+            if !is_data {
+                crate::output::emit_document_entries(&[diagnostic], Some(&launch_dir), plain);
+                return Err(crate::output::report::ReportedExit(1).into());
+            }
+            let value = validate_value(Vec::new(), options.quiet, verbose, launch_dir);
             return Ok(Completed::failure(value).with_diagnostics(vec![diagnostic]));
-        }
-        Err(err) => {
-            let terminal = stderr_terminal();
-            eprintln!("{}", crate::output::stderr_text(err.status_block(&terminal).render(&terminal)));
-            return Err(crate::output::report::ReportedExit(1).into());
         }
     };
 
@@ -353,7 +354,7 @@ fn validate_all(
         let findings = delivered.first_seen(&findings);
         if let Some(terminal) = &stderr {
             // Warnings, so `--quiet` (which hides successes) keeps them.
-            emit_warnings(&findings, terminal);
+            emit_warnings(&findings, Some(&launch_dir), plain);
             // Only a formatted run prompts, so only it can leave an "always
             // allow" that could not be saved.
             for warning in session.take_not_saved_warnings() {
@@ -369,22 +370,36 @@ fn validate_all(
     }
 
     let failed = results.iter().any(|result| !matches!(result.outcome, FileOutcome::Validated { report_valid: true, .. }));
-    let value = validate_value(results, options.quiet, verbose);
+    let value = validate_value(results, options.quiet, verbose, launch_dir);
     Ok(if failed { Completed::failure(value) } else { Completed::success(value) })
 }
 
-fn validate_value(results: Vec<FileResult>, quiet: bool, verbose: u8) -> ValidateValue {
+/// The command's value. The terminal and plain report draws a coded outcome's
+/// records as log entries, with paths under `launch_dir` relative to it; the
+/// portable body keeps the report's Markdown list items.
+fn validate_value(results: Vec<FileResult>, quiet: bool, verbose: u8, launch_dir: PathBuf) -> ValidateValue {
     let data = ValidateData { files: results.iter().map(|result| file_record(&result.file, &result.outcome, &result.findings)).collect() };
     // The report's rows are already Markdown list items.
-    let plain = pretty_report(&results, quiet, 0, &OutputOptions::new(Width::Unlimited, TerminalProfile::plain()));
-    CommandValue::new(data, prose_document(&plain)).with_terminal(move |options| pretty_report(&results, quiet, verbose, options))
+    let plain = pretty_report(&results, quiet, 0, &OutputOptions::new(Width::Unlimited, TerminalProfile::plain()), RecordView::Bullets);
+    CommandValue::new(data, prose_document(&plain)).with_terminal(move |options| {
+        pretty_report(&results, quiet, verbose, options, RecordView::Entries { launch_dir: &launch_dir })
+    })
 }
 
-fn pretty_report(results: &[FileResult], quiet: bool, verbose: u8, options: &OutputOptions) -> String {
+/// How a coded outcome's records are drawn under their file's heading.
+#[derive(Clone, Copy)]
+enum RecordView<'a> {
+    /// Markdown list items, for the portable body.
+    Bullets,
+    /// Log entries, for a terminal.
+    Entries { launch_dir: &'a Path },
+}
+
+fn pretty_report(results: &[FileResult], quiet: bool, verbose: u8, options: &OutputOptions, view: RecordView<'_>) -> String {
     let terminal = Terminal::from_output_options(options);
     let mut report = String::new();
     for result in results {
-        render_pretty(&mut report, &result.file, result.document.as_deref(), &result.outcome, quiet, verbose, &terminal);
+        render_pretty(&mut report, &result.file, result.document.as_deref(), &result.outcome, quiet, verbose, &terminal, view);
     }
     // An error block paints regardless of its terminal.
     if options.terminal_profile.degrades_to_plain() { strip_escape_codes(report) } else { report }
@@ -920,6 +935,7 @@ fn push_row(out: &mut String, row: &str) {
     out.push('\n');
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_pretty(
     out: &mut String,
     file: &Path,
@@ -928,6 +944,7 @@ fn render_pretty(
     quiet: bool,
     verbose: u8,
     terminal: &Terminal,
+    view: RecordView<'_>,
 ) {
     let link = document_link(file, document);
 
@@ -1008,8 +1025,13 @@ fn render_pretty(
                 "- <red>✗</red> _<dim>the document</dim>_ {link} _<dim>could not be checked: its schema's slots did not resolve:</dim>_"
             );
             push_row(out, &Prose::new(header).with_verbosity(verbose).render(terminal));
-            for diagnostic in diagnostics {
-                push_slot_bullet(out, diagnostic, terminal);
+            match view {
+                RecordView::Bullets => {
+                    for diagnostic in diagnostics {
+                        push_slot_bullet(out, diagnostic, terminal);
+                    }
+                }
+                RecordView::Entries { launch_dir } => push_slot_entries(out, diagnostics, launch_dir, terminal),
             }
         }
         FileOutcome::SchemaError(err) => {
@@ -1094,6 +1116,40 @@ fn push_slot_bullet(out: &mut String, diagnostic: &darkmatter::markdown::compose
             grant.scope
         );
         push_row(out, &Prose::new(line).render(terminal));
+    }
+}
+
+/// The cells a log entry sits in from its file's heading, where a bullet's
+/// text started.
+const ENTRY_INDENT: usize = 4;
+
+/// `diagnostics` as log entries under their file's heading, each grant that
+/// would allow a read shown beside its record as the bullets showed it.
+fn push_slot_entries(
+    out: &mut String,
+    diagnostics: &[darkmatter::markdown::compose::expression::Diagnostic],
+    launch_dir: &Path,
+    terminal: &Terminal,
+) {
+    let records: Vec<_> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            diagnostic.grants_needed.iter().flatten().fold(diagnostic.clone(), |record, grant| {
+                record.with_display_note(format!("allowed by: {} {} ({})", grant.kind, grant.target, grant.scope))
+            })
+        })
+        .collect();
+    let mut narrowed = terminal.clone();
+    if let Some(columns) = terminal.columns() {
+        narrowed.set_output_width(Width::Columns(columns.saturating_sub(ENTRY_INDENT as u32).max(20)));
+    }
+    let pad = " ".repeat(ENTRY_INDENT);
+    for line in crate::output::document_entries_text(&records, Some(launch_dir), &narrowed).lines() {
+        if line.is_empty() {
+            out.push('\n');
+        } else {
+            push_row(out, &format!("{pad}{line}"));
+        }
     }
 }
 

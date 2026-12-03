@@ -301,8 +301,18 @@ When `--validate` is enabled:
   Broken references in broken.md
 
   broken.md
-    file not found in hyperlink  `./missing.md`  broken.md:3:5
-    hint: create missing.md, or correct the hyperlink reference
+    ■ Error (dm.reference.missing_hyperlink)
+    ┃ Missing local target: ./missing.md
+    ┃
+    ┃ file not found
+    ┃ hyperlink ./missing.md
+    ┃ failure: no-match
+    ┃
+    ┃ broken.md:3:5
+    ┃ 3 │ See [missing](./missing.md)
+    ┃   │     ^
+    ┃
+    ┃ hint: create missing.md, or correct the hyperlink reference
 
   Checked 1 reference across 1 document: 0 ok, 1 broken
   ```

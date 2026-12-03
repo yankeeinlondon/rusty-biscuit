@@ -3,6 +3,11 @@ source: darkmatter/lib/tests/l1/findings.rs
 expression: "portable(&plain, &root)"
 ---
 doc.md
-  ✗ key `setup` has been removed
-      at doc.md:7:1
-      hint: use a preceding `side_effect:` task
+  ■ Error (dm.schema.removed_key)
+  ┃ key `setup` has been removed
+  ┃
+  ┃ doc.md:7:1
+  ┃ 7 │ setup: 1
+  ┃   │ ^
+  ┃
+  ┃ hint: use a preceding `side_effect:` task

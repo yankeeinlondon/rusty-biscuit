@@ -20,20 +20,41 @@ $ md validate refs broken.md
 Broken references in broken.md
 
 broken.md
-  file not found in hyperlink  `./missing.md`  broken.md:3:5
-  hint: create missing.md, or correct the hyperlink reference
+  ■ Error (dm.reference.missing_hyperlink)
+  ┃ Missing local target: ./missing.md
+  ┃
+  ┃ file not found
+  ┃ hyperlink ./missing.md
+  ┃ failure: no-match
+  ┃
+  ┃ broken.md:3:5
+  ┃ 3 │ See [missing](./missing.md).
+  ┃   │     ^
+  ┃
+  ┃ hint: create missing.md, or correct the hyperlink reference
 
 child.md (transcluded at broken.md:5)
-  file not found in image  `./nope.png`  child.md:2:1
-  hint: create nope.png, or correct the image reference
+  ■ Error (dm.reference.missing_image)
+  ┃ Missing local target: ./nope.png
+  ┃
+  ┃ file not found
+  ┃ image ./nope.png
+  ┃ failure: no-match
+  ┃
+  ┃ child.md:2:1
+  ┃ 2 │ ![diagram](./nope.png)
+  ┃   │ ^
+  ┃
+  ┃ hint: create nope.png, or correct the image reference
 
 Checked 4 references across 2 documents: 2 ok, 2 broken
 ```
 
-Below each broken reference is its `hint:` line. The hint names the form
-that holds the reference (a hyperlink, an image, `::file`, `prologue:`), so
-it is the edit to make. The same hint is the `hint` field of
-`--output json`.
+Each broken reference is one entry (see [The reference report](#the-reference-report)).
+Its last line is the `hint:`. The hint names the form that holds the
+reference (a hyperlink, an image, `::file`, `prologue:`), so it is the edit
+to make. The same hint is the `hint` field of `--output json`, and the code
+in the entry's header is the diagnostic's `code`.
 
 It exits with status 0 when nothing is broken and 1 when something is. Scripts
 should read the status, not the report's text.
@@ -100,10 +121,14 @@ the check never opens it as a document or sends a request for it:
 
 ```text
 $ md validate refs doc.md --output plain     # line 7 of doc.md is `::file ./notes.txt`
-⤫ TransclusionError: unsupported file type
-┃ File: /work/doc.md
-┃ Line: 7
-┃ File /work/notes.txt is not a supported markdown document.
+■ Error (dm.transclusion.failure)
+┃ Transclusion error: /work/doc.md:7:1: Unsupported file type for transclusion: /work/notes.txt
+┃
+┃ doc.md:7:1
+┃ 7 │ ::file ./notes.txt
+┃   │ ^
+┃
+┃ hint: include a Markdown file (`.md` or `.markdown`) with `::file`, or include /work/notes.txt as text with `::code`
 ```
 
 An admissible `::url` is accepted without a request, and `--remote` checks
@@ -128,16 +153,17 @@ check:
 
 ```text
 $ md validate refs doc.md --output plain     # line 3 of doc.md is a bare `::file`
-⤫ TransclusionError: directive parse failed
-┃ Directive parsing failed here:
-┃   2 │
-┃ > 3 │ ::file
-┃ Error: Expected value, found end of directive
+■ Error (dm.directive.parse_failure)
+┃ Transclusion error: Failed to parse directive at line 3: Expected value, found end of directive
+┃
+┃ doc.md:3:1
+┃ 3 │ ::file
+┃   │ ^
+┃
+┃ hint: correct the directive line: `::file <path>`, `::code <path>`, or `::url <url>`, then any `key=value` options
 $ echo $?
 1
 ```
-
-(The report is abridged here.)
 
 A link is not an inclusion: a link to a file whose frontmatter does not parse
 is checked only for the file's existence. With `--fragments`, a link that
@@ -153,8 +179,17 @@ the command exits 1, but the rest of the document is still checked:
 
 ```text
 doc.md
-  invalid file reference in hyperlink  `@`  doc.md:3:1
-  file reference syntax is invalid: the `@` sigil requires a relative payload: `@`
+  ■ Error (dm.reference.failure)
+  ┃ Cannot resolve local target @: file reference syntax is invalid: the `@`
+  ┃ sigil requires a relative payload: `@`
+  ┃
+  ┃ invalid file reference
+  ┃ hyperlink @
+  ┃ failure: invalid-reference
+  ┃
+  ┃ doc.md:3:1
+  ┃ 3 │ [setup](@)
+  ┃   │ ^
 ```
 
 In `--output json` its diagnostic is `dm.reference.failure` with
@@ -206,8 +241,18 @@ $ md validate refs broken.md --fail-fast
 Broken references in broken.md
 
 broken.md
-  file not found in hyperlink  `./missing.md`  broken.md:3:5
-  hint: create missing.md, or correct the hyperlink reference
+  ■ Error (dm.reference.missing_hyperlink)
+  ┃ Missing local target: ./missing.md
+  ┃
+  ┃ file not found
+  ┃ hyperlink ./missing.md
+  ┃ failure: no-match
+  ┃
+  ┃ broken.md:3:5
+  ┃ 3 │ See [missing](./missing.md).
+  ┃   │     ^
+  ┃
+  ┃ hint: create missing.md, or correct the hyperlink reference
 
 Checked 4 references across 2 documents: 3 ok, 1 broken
 ```
@@ -327,7 +372,24 @@ the fix goes: the named document first, then transcluded documents depth-first. 
 transcluded document's heading says how it was reached, outermost first:
 `(transcluded at types.md:22 → intro.md:4)`.
 
-Each row has a reason, a construct, the reference as written, and a location.
+On a terminal and in `plain`, each problem is an entry. Its header gives the
+severity (`Error`, `Warning`, or `Info`) and the diagnostic code; on a color
+terminal the header's square and the bar down the entry's left edge take the
+severity's color. The body says, in order:
+
+- the message;
+- the reason, then the construct and the reference as written
+  (`hyperlink ./missing.md`), then, from `md compose`, where a relative
+  reference resolved (`resolved to missing.md`), then the failure class
+  (`failure: no-match`) when there is one;
+- the location, the authored line under it, and a caret under the column;
+- the `hint:`, when there is one.
+
+In `markdown`, `markdown-plus`, and `html` the report is a table with one row
+per problem: the reason and construct, the reference, and the location, with
+the hint on a row of its own.
+
+The reasons are:
 
 | Reason | Meaning |
 |---|---|
@@ -343,9 +405,10 @@ Each row has a reason, a construct, the reference as written, and a location.
 
 The construct says what wrote the reference: *in hyperlink*, *in image*, *in
 `::file`*, *in `::code`*, *in `::url`*, *in `::toc-linking`*, *in `::file-links`*,
-*in `prologue:`*, *in `epilogue:`*, and the HTML forms such as *in `<video>`*.
-A detail a reason does not state, such as a remote status or a glob hint, goes on
-a dim line under its row.
+*in `prologue:`*, *in `epilogue:`*, and the HTML forms such as *in `<video>`*;
+an entry writes the construct without the *in*. A detail a reason does not
+state, such as a remote status or a glob hint, goes on a line of its own in
+the entry (a dim line under the row, in a table).
 
 A summary closes the report: the scope and result, then a tally by reason when there
 is more than one, then any warnings and notices.
@@ -361,17 +424,31 @@ When nothing is broken, the report is one line, never empty:
 Checked 3 references across 1 document: all ok
 ```
 
-The report is laid out in columns. A reference and a location are never split, since
-you may want to copy them. At a width too narrow to hold a row, such as `--width 30`
-or a very long reference at `--width 60`, that group's rows stack instead:
+An entry wraps its prose to the width. A location always stays whole on its
+own line, since you may want to copy it. An authored line too long for the
+width is cut with `…`, and its caret still points at the column. At
+`--width 30`:
 
 ```text
 d.md
-  file not found in hyperlink
-    `./missing.md`
-    d.md:5:5
-  hint: create missing.md, or correct the hyperlink reference
+  ■ Error (dm.reference.missing_hyperlink)
+  ┃ Missing local target:
+  ┃ ./missing.md
+  ┃
+  ┃ file not found
+  ┃ hyperlink ./missing.md
+  ┃ failure: no-match
+  ┃
+  ┃ d.md:3:5
+  ┃ 3 │ See [missing](./missi…
+  ┃   │     ^
+  ┃
+  ┃ hint: create missing.md,
+  ┃ or correct the hyperlink
+  ┃ reference
 ```
+
+A header is not wrapped, so at a very narrow width it can run past the edge.
 
 ### Locations
 
@@ -382,7 +459,7 @@ three facts (path, heading, line and column) in the form it supports:
 | Output | A location becomes |
 |---|---|
 | `terminal` with OSC 8 links | `broken.md:3:5`, linked to the bare `file://` path, with `line`, `column`, and `heading` as link parameters |
-| `terminal` without them, and `plain` | the text `broken.md:3:5`; with `-v`, `broken.md:3:5 <file:///work/broken.md>` |
+| `terminal` without them, and `plain` | the text `broken.md:3:5`; with `-v`, the report's title and each group heading also give the document's URI, as `broken.md <file:///work/broken.md>` |
 | `markdown`, `markdown-plus` | `[broken.md:3:5](/work/broken.md#broken '{ qp: { line: 3, column: 5 } }')` |
 | `html` | `<a href="/work/broken.md?heading=broken&line=3&column=5">` |
 | a data output | the diagnostic's `source` fields |

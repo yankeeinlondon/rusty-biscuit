@@ -976,10 +976,23 @@ fn inclusion_site(record: &ReferenceRecord) -> Option<crate::markdown::compose::
         return None;
     };
     (record.kind == ReferenceKind::Transclusion).then(|| {
-        let authored = record.origin.authored.as_ref().map(|location| {
+        let location = record.origin.authored.as_ref();
+        let authored = location.map(|location| {
             crate::markdown::types::AuthoredSpan::proven(location.span.clone(), location.line, location.column)
         });
-        crate::markdown::compose::InclusionSite::new(file.clone(), authored)
+        // An inserted location names the construct that wrote the
+        // reference, whose line is not the reference's own.
+        let excerpt = location.filter(|location| !location.inserted).and_then(|location| {
+            let (text, caret) = location.line_text.get()?;
+            Some(crate::markdown::compose::expression::DiagnosticExcerpt::of_line(
+                Some(file.clone()),
+                text,
+                location.line,
+                Some(location.column),
+                Some(caret),
+            ))
+        });
+        crate::markdown::compose::InclusionSite::new(file.clone(), authored).with_excerpt(excerpt)
     })
 }
 
@@ -1811,6 +1824,7 @@ mod tests {
                     column: 5,
                     span: 40..50,
                     inserted: false,
+                    line_text: Default::default(),
                 }),
                 section: Some("setup".to_string()),
             },

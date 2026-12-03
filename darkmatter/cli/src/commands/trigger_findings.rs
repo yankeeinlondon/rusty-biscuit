@@ -2,16 +2,13 @@
 //! (`dm.schema.invalid_trigger`) for the commands that are not `md compose`.
 //!
 //! The library only records findings; each command decides where they go.
-//! Ordinary output writes them to stderr as warning rows, the data outputs
-//! carry them as `{source, code, path, message}` rows, and an invocation
-//! reports each trigger once however many documents discover it.
+//! Ordinary output writes their records to stderr as log entries, the data
+//! outputs carry the same records, and an invocation reports each trigger
+//! once however many documents discover it.
 
 use std::collections::HashSet;
+use std::path::Path;
 
-use biscuit_terminal::components::prose::{LineBreaks, Prose};
-use biscuit_terminal::components::renderable::TerminalRenderable;
-use biscuit_terminal::prelude::{Status, StatusState};
-use biscuit_terminal::terminal::Terminal;
 use darkmatter::markdown::compose::expression::{Diagnostic, Severity};
 use simplified_schema::triggers::{InvalidTriggerFinding, TriggerSource};
 
@@ -40,17 +37,10 @@ pub(crate) fn finding_diagnostic(finding: &InvalidTriggerFinding) -> Diagnostic 
     crate::output::output_diagnostic(finding.code(), Severity::Warning, &finding.message())
 }
 
-/// Writes each finding to stderr as one warning row, the presentation
-/// `md compose` gives the same warning.
-pub(crate) fn emit_warnings(findings: &[InvalidTriggerFinding], terminal: &Terminal) {
-    for finding in findings {
-        eprintln!("{}", warning_row(finding, terminal));
-    }
-}
-
-fn warning_row(finding: &InvalidTriggerFinding, terminal: &Terminal) -> String {
-    Status::from_prose(Prose::escape_text_outside_code_spans(&finding.message()))
-        .with_line_breaks(LineBreaks::Hard)
-        .state(StatusState::Warning)
-        .render(terminal)
+/// Writes each finding's record ([`finding_diagnostic`]) to stderr as a log
+/// entry, with paths under `launch_dir` relative to it; `plain` pins plain
+/// output for `--output plain`.
+pub(crate) fn emit_warnings(findings: &[InvalidTriggerFinding], launch_dir: Option<&Path>, plain: bool) {
+    let records: Vec<Diagnostic> = findings.iter().map(finding_diagnostic).collect();
+    crate::output::emit_document_entries(&records, launch_dir, plain);
 }

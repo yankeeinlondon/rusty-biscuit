@@ -18,6 +18,7 @@
 //! are final, so a blocking undeclared read stops the document there.
 
 use super::context::report::{CandidateLocus, UnknownRootCandidate};
+use super::expression::DiagnosticExcerpt;
 use super::schema_validation::PreparedSchemas;
 use super::shell_expansion::types::authored_key_line;
 use super::util::abbreviate_path;
@@ -99,6 +100,9 @@ pub(crate) fn undeclared_warnings(
     let home = options.resolution_context().home_dir();
     let display = document.as_deref().map(|path| abbreviate_path(path, home));
     let source = markdown.full_source_context_for_errors();
+    // Built only when a warning has a line to show.
+    let full = std::cell::LazyCell::new(|| biscuit_file::SourcePositions::new(&*source.content));
+    let loaded = std::cell::LazyCell::new(|| markdown.loaded_source().map(|loaded| biscuit_file::SourcePositions::new(&*loaded.text)));
 
     let mut warnings = Vec::new();
     for candidate in unknown {
@@ -108,21 +112,23 @@ pub(crate) fn undeclared_warnings(
         {
             continue;
         }
-        let (line, key) = match &candidate.locus {
-            CandidateLocus::Line(line) => (Some(*line), None),
+        // The line's text is read from the text that proved the line: the
+        // loaded file for a directive's line, the source the key was found in.
+        let (line, key, text) = match &candidate.locus {
+            CandidateLocus::Line(line) => (Some(*line), None, (*loaded).as_ref()),
             CandidateLocus::FrontmatterKey(key) => {
-                (authored_key_line(markdown, &source, key), Some(key.as_str()))
+                (authored_key_line(markdown, &source, key), Some(key.as_str()), Some(&*full))
             }
-            CandidateLocus::BodyLine(_) | CandidateLocus::Document => (None, None),
+            CandidateLocus::BodyLine(_) | CandidateLocus::Document => (None, None, None),
         };
+        let excerpt = line.zip(text).and_then(|(line, text)| {
+            Some(DiagnosticExcerpt::of_line(document.clone(), text.line(line)?, line, None, None))
+        });
         let message = message(&candidate.root, display.as_deref(), line, key);
-        warnings.push(ComposeWarning::undeclared_property(
-            candidate.stage,
-            message,
-            &candidate.root,
-            document.clone(),
-            line,
-        ));
+        warnings.push(
+            ComposeWarning::undeclared_property(candidate.stage, message, &candidate.root, document.clone(), line)
+                .with_excerpt(excerpt),
+        );
     }
     warnings
 }

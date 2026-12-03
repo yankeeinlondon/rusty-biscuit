@@ -1,0 +1,11 @@
+■ Error (dm.schema.missing_required)
+┃ "topic" is a required property
+┃
+┃ property: topic
+┃
+┃ doc.md:2:1
+┃ 2 │ agent: goose
+┃   │ ^
+┃
+┃ hint: correct the frontmatter so it satisfies the declared `$schema` (or
+┃ baseline schema)

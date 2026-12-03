@@ -13,7 +13,15 @@ use renderable::output::OutputOptions;
 use renderable::output::link_metadata::{LinkMetadata, QueryParams};
 use renderable::tree::{Document, RenderNode, RenderStrictness};
 
+use biscuit_terminal::components::renderable::TerminalRenderable as _;
+use biscuit_terminal::terminal::Terminal;
+use renderable::Width;
+
+use super::super::Diagnostic;
+use super::super::report::indent_lines;
+use super::entry::DiagnosticEntry;
 use super::{INDENT, LinkStyle, PathDisplay, dim, file_name, indented, markup, noun, rows_table};
+use crate::markdown::compose::report_diagnostics;
 use crate::markdown::compose::ComposeSource;
 use crate::markdown::reference::types::{ReferenceOrigin, ReferenceSyntax, ReferenceTrailStep};
 use crate::markdown::reference::validate::{ReferenceIssue, ReferenceSeverity, ReferenceValidationReport};
@@ -40,6 +48,20 @@ pub struct ReferencePresentation {
     paths: PathDisplay,
     visibility: ReferenceReportVisibility,
     listing: bool,
+    records: ReferenceRecords,
+}
+
+/// Which record a terminal entry of a reference issue shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReferenceRecords {
+    /// The record `md validate refs` and `md graph --validate` publish
+    /// ([`reference_issue_legacy_diagnostic`](crate::markdown::compose::report_diagnostics::reference_issue_legacy_diagnostic)),
+    /// with the issue's detail, supplier, and remedy shown beside it.
+    #[default]
+    Standalone,
+    /// The record `md compose` publishes
+    /// ([`reference_issue_diagnostic`](crate::markdown::compose::report_diagnostics::reference_issue_diagnostic)).
+    Compose,
 }
 
 impl ReferencePresentation {
@@ -52,6 +74,7 @@ impl ReferencePresentation {
             paths: PathDisplay::default(),
             visibility: ReferenceReportVisibility::default(),
             listing: false,
+            records: ReferenceRecords::default(),
         }
     }
 
@@ -86,6 +109,13 @@ impl ReferencePresentation {
         self
     }
 
+    /// Chooses which record each issue's terminal entry shows.
+    #[must_use]
+    pub fn with_records(mut self, records: ReferenceRecords) -> Self {
+        self.records = records;
+        self
+    }
+
     #[allow(missing_docs)]
     pub fn report(&self) -> &ReferenceValidationReport {
         &self.report
@@ -103,11 +133,76 @@ impl ReferencePresentation {
     }
 
     /// The `terminal` and `plain` output for `options`, or `None` when the
-    /// tree cannot be folded.
+    /// tree cannot be folded: the title, each document's heading with its
+    /// issues as log entries, the listing, and the summary.
     pub fn render_terminal(&self, options: &OutputOptions) -> Option<String> {
-        render_terminal_output(&self.document(LinkStyle::Terminal), options, RenderStrictness::Warn)
-            .ok()
-            .map(|rendered| rendered.output)
+        let fold = |blocks: Vec<RenderNode>| {
+            render_terminal_output(&Document::new(LinkStyle::Terminal.root(vec![blocks])), options, RenderStrictness::Warn)
+                .ok()
+                .map(|rendered| rendered.output.trim_end_matches('\n').to_string())
+        };
+        let mut term = Terminal::from_output_options(options);
+        term.set_output_width(match options.width.as_columns() {
+            Some(width) => Width::Columns(width.saturating_sub(INDENT).max(20)),
+            None => Width::Unlimited,
+        });
+        let mut sections: Vec<String> = Vec::new();
+        if self.report.error_count() > 0 {
+            sections.push(fold(vec![self.title(LinkStyle::Terminal)])?);
+        }
+        for group in self.groups() {
+            let heading = fold(vec![self.group_heading(&group, LinkStyle::Terminal)])?;
+            let entries: Vec<String> = group
+                .issues
+                .iter()
+                .map(|issue| {
+                    let record = self.terminal_record(issue);
+                    let label = |path: &std::path::Path| self.paths.relative_display(path);
+                    let entry = DiagnosticEntry::with_labels(&record, self.paths.launch_dir.as_deref(), &label).without_context();
+                    indent_lines(&entry.render(&term), INDENT as usize)
+                })
+                .collect();
+            sections.push(format!("{heading}\n{}", entries.join("\n\n")));
+        }
+        if self.listing {
+            for section in self.listing_sections(LinkStyle::Terminal) {
+                sections.push(fold(section)?);
+            }
+        }
+        sections.push(fold(self.summary(LinkStyle::Terminal))?);
+        Some(sections.join("\n\n"))
+    }
+
+    /// The record an issue's terminal entry shows, with what only a terminal
+    /// shows beside a standalone record: its detail, supplier, and remedy.
+    fn terminal_record(&self, issue: &ReferenceIssue) -> Diagnostic {
+        let presented = report_diagnostics::reference_issue_diagnostic(issue);
+        let mut record = match self.records {
+            ReferenceRecords::Compose => presented.clone(),
+            ReferenceRecords::Standalone => report_diagnostics::reference_issue_legacy_diagnostic(issue),
+        };
+        // A legacy message can already carry the remedy as its own line.
+        if record.hint.is_none() && !presented.hint.as_deref().is_some_and(|hint| record.message.contains(hint)) {
+            record.hint = presented.hint.clone();
+        }
+        // The reason the issue's table row led with, when the message does
+        // not already say it.
+        let reason = issue.code.reason_phrase();
+        if !record.message.contains(reason) {
+            record = record.with_display_note(reason);
+        }
+        // A detail that restates the remedy or the message is shown once.
+        if let Some(detail) = issue
+            .detail
+            .as_deref()
+            .filter(|detail| Some(*detail) != presented.hint.as_deref() && !record.message.contains(detail))
+        {
+            record = record.with_display_note(detail);
+        }
+        if let Some(supplier) = issue.supplier.as_deref() {
+            record = record.with_display_note(format!("the value came from {supplier}"));
+        }
+        record
     }
 
     fn document(&self, links: LinkStyle) -> Document {

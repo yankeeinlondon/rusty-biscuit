@@ -18,7 +18,6 @@
 //! - The first Ctrl-C cancels the run (cleanup still runs, exit 130); a
 //!   second one exits at once.
 
-use std::cell::OnceCell;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,8 +51,8 @@ use crate::args::policy::ResolvedPolicy;
 use super::{
     combined, ComposedDocument, Initialized, PendingTriggerWarnings, ReferenceCheck, blocked_diagnostics, check_references, compose_error,
     deliver_check_failure_warnings, deliver_refused_check_warnings,
-    open_output_artifact, preflight_approval_error, render_reference_report, render_reference_warnings,
-    report_compose_diagnostics, report_compose_failure, report_deferred_references,
+    open_output_artifact, preflight_approval_error, render_reference_report,
+    report_compose_diagnostics, report_compose_failure, report_deferred_references, StderrEntries,
 };
 use crate::output::report::{ClassifiedFailure, ReportSink, ReportedExit};
 use crate::output::stderr_terminal;
@@ -181,20 +180,19 @@ pub(super) struct LifecycleCompose<'a> {
 /// run's status when it did not succeed.
 pub(super) fn run(mut compose: LifecycleCompose<'_>) -> Result<()> {
     let sink = compose.document.sink;
-    let bootstrap = bootstrap_frontmatter(compose.md, &compose.request, &mut compose.pending_triggers, sink)?;
+    let entries = StderrEntries::new(&compose.launch_dir, compose.md.source().as_ref());
+    let bootstrap = bootstrap_frontmatter(compose.md, &compose.request, &mut compose.pending_triggers, sink, &entries)?;
     let interrupted = install_interrupt_handler();
     ignore_broken_pipe_signal();
-    let term = stderr_terminal();
+    let term = entries.stderr_terminal().clone();
     let started = compose.started;
     let effects = TerminalEffects { term: &term, sink, stage: Mutex::new("") };
-    let mut host = ComposeHost::new(compose, bootstrap, &effects, interrupted);
+    let mut host = ComposeHost::new(compose, bootstrap, &effects, entries, interrupted);
     let config = host.config.clone();
     let end = md_host::drive(&mut host, &config);
     // A run that never reached composition (`initialize` skipped or failed)
     // still delivers what the bootstrap found.
-    let term_cell = OnceCell::new();
-    let _ = term_cell.set(term.clone());
-    host.pending_triggers.deliver(sink, None, &term_cell);
+    host.pending_triggers.deliver(sink, None, &host.entries);
     if let Some(error) = &end.error
         && host.reported.as_deref() != Some(error.msg.as_str())
     {
@@ -203,6 +201,7 @@ pub(super) fn run(mut compose: LifecycleCompose<'_>) -> Result<()> {
             // problem in the document.
             Some(sink) if error.cause.is_some() => sink.document_diagnostics(lifecycle_failure_diagnostics(error)),
             Some(sink) => sink.diagnostics(lifecycle_failure_diagnostics(error)),
+            None if error.cause.is_some() => host.entries.records(lifecycle_failure_diagnostics(error)),
             None => effects.status(StatusState::Error, error.msg.as_str()),
         }
     }
@@ -226,6 +225,7 @@ fn bootstrap_frontmatter(
     request: &ComposeRequest,
     pending_triggers: &mut PendingTriggerWarnings,
     sink: Option<&ReportSink>,
+    entries: &StderrEntries,
 ) -> Result<Map<String, Value>> {
     let bootstrap = request.clone().map_options(|options| {
         options
@@ -236,7 +236,7 @@ fn bootstrap_frontmatter(
     });
     let (projected, report) = md.compose_with_warnings(&bootstrap).map_err(|failure| {
         pending_triggers.hold(&failure.warnings);
-        pending_triggers.deliver(sink, failure.error.blocked_diagnostics(), &OnceCell::new());
+        pending_triggers.deliver(sink, failure.error.blocked_diagnostics(), entries);
         compose_error(failure.error)
     })?;
     pending_triggers.hold(&report.warnings);
@@ -393,6 +393,8 @@ struct ComposeHost<'a> {
     approved: ShellPreApprovals,
     effect_engine: EffectEngine,
     effects: &'a TerminalEffects<'a>,
+    /// Where a formatted run shows the document's findings.
+    entries: StderrEntries,
     interrupted: Arc<AtomicBool>,
     started: Instant,
     stdin_is_input: bool,
@@ -408,6 +410,7 @@ impl<'a> ComposeHost<'a> {
         compose: LifecycleCompose<'a>,
         bootstrap: Map<String, Value>,
         effects: &'a TerminalEffects<'a>,
+        entries: StderrEntries,
         interrupted: Arc<AtomicBool>,
     ) -> Self {
         // The boundary is the caller's launch scope, not the document's
@@ -438,6 +441,7 @@ impl<'a> ComposeHost<'a> {
             approved: ShellPreApprovals::new(),
             effect_engine: EffectEngine::builder().mutation_root(mutation_root).build(),
             effects,
+            entries,
             interrupted,
             started: Instant::now(),
             stdin_is_input: compose.stdin_is_input,
@@ -450,9 +454,14 @@ impl<'a> ComposeHost<'a> {
     /// Renders `report` in full and returns the error the run selects: the
     /// typed diagnostic `md` registers when one is in the report's chain (a
     /// `dm.list.*` failure), else an action failure labeled `verb`.
+    ///
+    /// A formatted run shows a document failure as log entries; any other
+    /// failure, and the summary of references already reported, keep their
+    /// own rendering.
     fn fail(&mut self, verb: &str, report: Report) -> LifecycleErrorInfo {
         match self.document.sink {
             Some(sink) => sink.failure(&report),
+            None if self.entries.document_failure(&report) => {}
             None => eprintln!("{}", render_report(&report)),
         }
         let chain: &(dyn std::error::Error + 'static) = report.as_ref();
@@ -467,9 +476,7 @@ impl<'a> ComposeHost<'a> {
     fn try_prepare(&mut self, state: &mut Initialized) -> std::result::Result<(), (&'static str, Report)> {
         if let Some(allow) = self.check_references {
             let check = check_references(self.md, state, allow).map_err(|error| {
-                let term_cell = OnceCell::new();
-                let _ = term_cell.set(self.effects.term.clone());
-                deliver_check_failure_warnings(&error, state.request(), &mut self.pending_triggers, self.document.sink, &term_cell);
+                deliver_check_failure_warnings(&error, state.request(), &mut self.pending_triggers, self.document.sink, &self.entries);
                 match combined::after_check_failure(self.md, state, allow, &error, &self.launch_dir) {
                     Some(combined) => {
                         combined.deliver(self.document.sink, &self.launch_dir);
@@ -494,9 +501,7 @@ impl<'a> ComposeHost<'a> {
                     self.deferred_report = Some(report);
                 }
                 ReferenceCheck::Refused(report) => {
-                    let term_cell = OnceCell::new();
-                    let _ = term_cell.set(self.effects.term.clone());
-                    deliver_refused_check_warnings(&report, &mut self.pending_triggers, self.document.sink, &term_cell);
+                    deliver_refused_check_warnings(&report, &mut self.pending_triggers, self.document.sink, &self.entries);
                     let combined = combined::after_refusal(self.md, state, &report, &self.launch_dir);
                     match (self.document.sink, combined) {
                         (Some(sink), Some(combined)) => {
@@ -507,7 +512,7 @@ impl<'a> ComposeHost<'a> {
                         (None, Some(combined)) => combined.deliver(None, &self.launch_dir),
                         (None, None) => {
                             eprint!("{}", render_reference_report(&report, &self.launch_dir));
-                            eprint!("{}", render_reference_warnings(&report, self.effects.term));
+                            self.entries.references(&report);
                         }
                     }
                     return Err(("references", unresolved_references()));
@@ -535,11 +540,7 @@ impl<'a> ComposeHost<'a> {
                     self.pending_triggers.merge_into(&mut warnings);
                     match self.document.sink {
                         Some(sink) => sink.warnings(&warnings),
-                        None => super::report_failure_trigger_warnings(
-                            &warnings,
-                            super::preflight_blocked(&error),
-                            &OnceCell::new(),
-                        ),
+                        None => super::report_failure_trigger_warnings(&warnings, super::preflight_blocked(&error), &self.entries),
                     }
                     let error = preflight_approval_error(error);
                     // The condition-blind walk can stop at an inclusion the
@@ -586,7 +587,7 @@ impl<'a> ComposeHost<'a> {
             self.md.compose_with_warnings(state.request()).map_err(|failure| {
                 let error = report_compose_failure(
                     *failure, self.deferred_report.as_ref(), &mut self.pending_triggers,
-                    self.document.sink, &OnceCell::new(),
+                    self.document.sink, &self.entries,
                 );
                 ("compose", error)
             })?;
@@ -634,9 +635,7 @@ impl<'a> ComposeHost<'a> {
         if self.document.show {
             open_output_artifact(&artifact)?;
         }
-        let term_cell = OnceCell::new();
-        let _ = term_cell.set(self.effects.term.clone());
-        report_compose_diagnostics(report, self.deferred_report.as_ref(), &self.launch_dir, &term_cell);
+        report_compose_diagnostics(report, self.deferred_report.as_ref(), &self.entries);
         Ok(())
     }
 }
@@ -683,11 +682,9 @@ impl MdRunHost for ComposeHost<'_> {
                 // shell that cannot be stamped) delivers the bootstrap's
                 // findings ahead of its failure; refused references
                 // delivered them with their own report.
-                let term_cell = OnceCell::new();
-                let _ = term_cell.set(self.effects.term.clone());
-                self.pending_triggers.deliver(self.document.sink, None, &term_cell);
+                self.pending_triggers.deliver(self.document.sink, None, &self.entries);
                 if self.document.sink.is_none() {
-                    report_deferred_references(self.deferred_report.as_ref(), &self.launch_dir, &term_cell);
+                    report_deferred_references(self.deferred_report.as_ref(), &self.entries);
                 }
                 Err(self.fail(verb, report))
             }
@@ -701,10 +698,8 @@ impl MdRunHost for ComposeHost<'_> {
             if self.document.sink.is_none()
                 && let Some((_, composed_report)) = &self.composed
             {
-                let term_cell = OnceCell::new();
-                let _ = term_cell.set(self.effects.term.clone());
-                super::report_failure_trigger_warnings(&composed_report.warnings, None, &term_cell);
-                report_deferred_references(self.deferred_report.as_ref(), &self.launch_dir, &term_cell);
+                super::report_failure_trigger_warnings(&composed_report.warnings, None, &self.entries);
+                report_deferred_references(self.deferred_report.as_ref(), &self.entries);
             }
             LifecycleErrorInfo::from_action_failure_with(&md_host::MdDiagnostics, "write", report.to_string())
         })

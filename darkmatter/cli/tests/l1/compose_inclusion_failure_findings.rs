@@ -128,9 +128,9 @@ fn a_missing_target_the_reference_check_cannot_see_fails_with_its_fix() {
     let plain = run(&[]);
     let stderr = String::from_utf8_lossy(&plain.stderr);
     assert_eq!(plain.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("TransclusionError: file not found in ::file"), "{stderr}");
-    assert!(stderr.contains("Resolved:"), "{stderr}");
-    assert!(stderr.contains("Create nope.md, or correct the `::file` reference."), "{stderr}");
+    assert!(stderr.contains("■ Error (dm.reference.missing_transclusion)\n┃ file not found in `::file`"), "{stderr}");
+    assert!(stderr.contains("┃ resolved to nope.md"), "{stderr}");
+    assert!(stderr.contains("┃ hint: create nope.md, or correct the `::file` reference"), "{stderr}");
     assert!(!stderr.contains("permissions"), "{stderr}");
 
     let json = run(&["--output", "json"]);
@@ -148,7 +148,7 @@ fn an_unparseable_target_keeps_its_parse_failure() {
 
     let (status, _, stderr) = compose(&fixture, &document, &[]);
     assert_eq!(status, Some(1), "{stderr}");
-    assert!(stderr.contains("frontmatter parse failed"), "{stderr}");
+    assert!(stderr.contains("■ Error (dm.frontmatter.yaml_parse)"), "{stderr}");
     assert!(!stderr.contains("correct the reference"), "{stderr}");
 
     let (_, stdout, _) = compose(&fixture, &document, &["--output", "json"]);
@@ -178,8 +178,8 @@ fn an_unreadable_target_keeps_its_read_failure_and_hint() {
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
 
     assert_eq!(status, Some(1), "{stderr}");
-    assert!(stderr.contains("TransclusionError: I/O failure"), "{stderr}");
-    assert!(stderr.contains("Check that the `::file` target exists and can be read."), "{stderr}");
+    assert!(stderr.contains("■ Error (dm.input.read_failure)"), "{stderr}");
+    assert!(stderr.contains("┃ hint: check that the `::file` target exists and can be read"), "{stderr}");
     assert!(!stderr.contains("correct the reference"), "{stderr}");
     let record = error_record(&stdout);
     assert_eq!(record["code"], "dm.input.read_failure", "{record:#}");

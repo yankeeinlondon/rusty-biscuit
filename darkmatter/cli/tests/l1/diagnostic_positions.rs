@@ -218,6 +218,7 @@ fn compose_error_block_shows_line_and_column() {
     let compact: String = common::unwrapped(&stderr).split_whitespace().collect();
 
     assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(compact.contains("schemavalidationfailed"), "{stderr}");
-    assert!(compact.contains("'sya'wasunexpected)at5:9"), "{stderr}");
+    assert!(compact.contains("■Error(dm.schema.unknown_key)"), "{stderr}");
+    assert!(compact.contains("'sya'wasunexpected)"), "{stderr}");
+    assert!(compact.contains("acceptance.md:5:95│"), "{stderr}");
 }

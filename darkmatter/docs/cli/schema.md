@@ -106,7 +106,17 @@ the schema declares it, or write the property in the document.
 }
 ```
 
-A baseline that cannot be loaded leaves nothing to validate:
+A baseline that cannot be loaded leaves nothing to validate. A formatted output
+prints its record on stderr as a [log entry](../errors/README.md#log-entries)
+and exits 1:
+
+```text
+$ md schema validate good.md --schema ./missing-schema.md
+■ Error (dm.schema.baseline)
+┃ baseline schema is invalid: could not load baseline from `./missing-schema.md`: Failed to load file: "./missing-schema.md"
+```
+
+A data output carries the same record:
 
 ```json
 {
@@ -204,6 +214,22 @@ every later run, as choosing "Always allow this file" at the prompt does; see
 `md schema validate` takes no `--allow host=HOST`, so a slot's URL read needs
 `permissions.network: allow` or an answer for this run here (see
 [Schema slot reads](./policy.md#schema-slot-reads)).
+
+In a formatted output, the file's row says its slots did not resolve, and each
+slot problem is a [log entry](../errors/README.md#log-entries) under it. Here the
+slot on line 3 of `provider.md` loads a data file that does not exist:
+
+```text
+$ md schema validate provider.md
+- ✗ the document provider.md could not be checked: its schema's slots did not resolve:
+    ■ Error (dm.schema.slot_failed)
+    ┃ invalid file path: ./data/gone.yaml
+    ┃
+    ┃ load_data() ./data/gone.yaml
+    ┃ failure: no-match
+    ┃
+    ┃ provider.md:3:12
+```
 
 ## `md schema detect`
 

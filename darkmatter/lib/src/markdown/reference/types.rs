@@ -264,7 +264,38 @@ pub struct AuthoredReferenceLocation {
     /// reference's first character, so this location names that construct
     /// rather than the reference.
     pub inserted: bool,
+    /// The line `span` starts on, as the locator read it. Never serialized
+    /// and not part of the location's equality.
+    #[serde(skip)]
+    pub line_text: AuthoredLine,
 }
+
+/// The text of one authored line and the byte in it a location starts at,
+/// copied from the loaded file when the location was proven: what a terminal
+/// shows under the location. Never serialized; every value is equal to every
+/// other, so it never tells two locations apart.
+#[derive(Debug, Clone, Default)]
+pub struct AuthoredLine(Option<(String, usize)>);
+
+impl AuthoredLine {
+    /// `text`, without its line ending, with the location at byte `caret`.
+    pub fn new(text: impl Into<String>, caret: usize) -> Self {
+        Self(Some((text.into(), caret)))
+    }
+
+    /// The line's text and the location's byte in it, when captured.
+    pub fn get(&self) -> Option<(&str, usize)> {
+        self.0.as_ref().map(|(text, caret)| (text.as_str(), *caret))
+    }
+}
+
+impl PartialEq for AuthoredLine {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for AuthoredLine {}
 
 /// Records where a reference was found.
 ///

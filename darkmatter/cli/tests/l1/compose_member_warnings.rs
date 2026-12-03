@@ -2,7 +2,7 @@
 //! constant member selector whose base has a known closed object type that
 //! does not declare the member composes with one located warning, and
 //! `--deny` with the code or `all` turns that warning into a failure with no
-//! deliverable.
+//! deliverable, its entry still graded a warning.
 
 use crate::common;
 
@@ -29,8 +29,34 @@ fn an_undeclared_member_composes_with_a_located_warning() {
 
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
     assert_eq!(stdout.trim_end(), "x", "the missing member renders empty; stderr: {stderr}");
+    assert_eq!(stderr.matches(&format!("■ Warning ({CODE})")).count(), 1, "one warning entry: {stderr}");
     assert!(stderr.contains("Member 'nmae' is not declared by the known object type of 'server'"), "{stderr}");
     assert_eq!(stderr.matches("doc.md:6:13").count(), 1, "the selector's position: {stderr}");
+}
+
+/// The warning's entry on a pinned-width plain stderr: its header, message,
+/// and launch-relative location, as separate rows of the entry, and no
+/// escape bytes.
+#[test]
+fn the_warning_is_one_plain_entry_on_stderr() {
+    let fixture = CliProcessFixture::named("compose_member_warnings_entry");
+    fixture.write_file("cwd/doc.md", DOCUMENT);
+
+    let output = fixture
+        .command_builder()
+        .rendering_input("MD_TEST_STDERR_COLUMNS", "120")
+        .build()
+        .args(["compose", "doc.md"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
+
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(!stderr.contains('\x1b'), "a piped stderr is plain: {stderr:?}");
+    let rows: Vec<&str> = stderr.lines().collect();
+    assert_eq!(rows.first().copied(), Some(format!("■ Warning ({CODE})").as_str()), "{stderr}");
+    assert!(rows.contains(&"┃ Member 'nmae' is not declared by the known object type of 'server'."), "{stderr}");
+    assert!(rows.contains(&"┃ doc.md:6:13"), "{stderr}");
 }
 
 fn assert_denied_without_a_document(fixture_name: &str, selector: &str) {
@@ -42,8 +68,9 @@ fn assert_denied_without_a_document(fixture_name: &str, selector: &str) {
 
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(output.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&output.stdout));
-    assert!(stderr.contains("blocking diagnostics"), "{stderr}");
-    assert!(stderr.contains(CODE), "the code is reported: {stderr}");
+    // One entry, still graded a warning: the status says the run failed.
+    assert_eq!(stderr.matches(&format!("■ Warning ({CODE})")).count(), 1, "{stderr}");
+    assert!(!stderr.contains("■ Error"), "{stderr}");
     assert!(stderr.contains("Member 'nmae'"), "the message is unchanged: {stderr}");
     assert_eq!(stderr.matches("doc.md:6:13").count(), 1, "the selector's position: {stderr}");
 }

@@ -117,6 +117,31 @@ fn rows_with<'a>(text: &'a str, needle: &str) -> Vec<&'a str> {
     text.lines().filter(|line| line.contains(needle)).collect()
 }
 
+/// The header rows of the report's log entries.
+fn entry_headers(text: &str) -> Vec<&str> {
+    text.lines().map(str::trim_start).filter(|line| line.starts_with("■ ")).collect()
+}
+
+/// `text` rendered at `columns` in a plain profile.
+fn plain_at(view: &ValidationReportView, columns: u32) -> String {
+    let options = OutputOptions::new(Width::Columns(columns), TerminalProfile::plain());
+    render_output(view, OutputTarget::Plain, &options).unwrap().text
+}
+
+/// Every excerpt's caret sits under a cell of the source row above it.
+fn assert_carets_aligned(text: &str) {
+    let lines: Vec<&str> = text.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
+        let Some(caret) = line.strip_suffix('^') else { continue };
+        let source = lines[index - 1];
+        let column = caret.chars().count();
+        let (source_gutter, _) = source.split_once(" │ ").expect("a source row above the caret");
+        let (caret_gutter, _) = line.split_once(" │ ").expect("the caret row has the gutter");
+        assert_eq!(source_gutter.chars().count(), caret_gutter.chars().count(), "{text}");
+        assert!(source.chars().count() > column, "the caret is past the source row: {text}");
+    }
+}
+
 #[test]
 fn a_report_reads_as_title_group_rows_and_summary() {
     let fixture = Fixture::new();
@@ -132,25 +157,59 @@ fn a_report_reads_as_title_group_rows_and_summary() {
 Broken references in types.md
 
 docs/types.md
-  file not found in hyperlink       `./one.md`   types.md:3:1
-  hint: create one.md, or correct the hyperlink reference
-  file not found in image           `./two.png`  types.md:7:1
-  hint: create two.png, or correct the image reference
-  no matching heading in hyperlink  `#nope`      types.md:7:19
+  ■ Error (dm.reference.missing_hyperlink)
+  ┃ Missing local target: ./one.md
+  ┃
+  ┃ file not found
+  ┃ hyperlink ./one.md
+  ┃ failure: no-match
+  ┃
+  ┃ docs/types.md:3:1
+  ┃ 3 │ [one](./one.md)
+  ┃   │ ^
+  ┃
+  ┃ hint: create one.md, or correct the hyperlink reference
+
+  ■ Error (dm.reference.missing_image)
+  ┃ Missing local target: ./two.png
+  ┃
+  ┃ file not found
+  ┃ image ./two.png
+  ┃ failure: no-match
+  ┃
+  ┃ docs/types.md:7:1
+  ┃ 7 │ ![two](./two.png) [frag](#nope)
+  ┃   │ ^
+  ┃
+  ┃ hint: create two.png, or correct the image reference
+
+  ■ Error (dm.reference.failure)
+  ┃ Fragment target not found: #nope
+  ┃
+  ┃ no matching heading
+  ┃ hyperlink #nope
+  ┃
+  ┃ docs/types.md:7:19
+  ┃ 7 │ ![two](./two.png) [frag](#nope)
+  ┃   │                   ^
 
 Checked 3 references across 1 document: 0 ok, 3 broken
   2 × file not found · 1 × no matching heading"
     );
 }
 
+/// The failure class is the entry's evidence, shown once; the remedy the
+/// published message already carries is not repeated as a hint.
 #[test]
-fn a_report_has_no_failure_row_verdict_or_kind_heading() {
+fn a_report_has_no_verdict_or_kind_heading_and_says_each_fact_once() {
     let fixture = Fixture::new();
     let path = fixture.write("doc.md", "[a](./a*.md)\n");
     let text = plain(&fixture.view(&path));
-    for banned in ["failure:", "is not valid", "Invalid Hyperlink", "references scanned"] {
+    for banned in ["is not valid", "Invalid Hyperlink", "references scanned"] {
         assert!(!text.contains(banned), "{banned}: {text}");
     }
+    assert_eq!(rows_with(&text, "failure: no-match").len(), 1, "{text}");
+    assert_eq!(rows_with(&text, "are literal in a file reference").len(), 1, "{text}");
     assert_eq!(serde_json::to_value(fixture.view(&path).as_data()).unwrap()["issues"][0]["code"], "MissingLocalTarget");
 }
 
@@ -301,7 +360,13 @@ fn a_remote_group_shows_its_url_unlinked() {
 Broken references in https://example.com/page.md
 
 https://example.com/page.md
-  no matching heading in hyperlink  `#x`  https://example.com/page.md
+  ■ Error (dm.reference.failure)
+  ┃ #x
+  ┃
+  ┃ no matching heading
+  ┃ hyperlink #x
+  ┃
+  ┃ https://example.com/page.md
 
 Checked 1 reference across 0 documents: 0 ok, 1 broken"
     );
@@ -318,10 +383,11 @@ fn an_in_memory_row_shows_its_source_name_without_a_position() {
     let report = md.validate_references(options).unwrap();
     assert_eq!(report.issues[0].code, ReferenceIssueCode::InvalidUrl);
     let text = plain(&ValidationReportView::new(report));
-    let rows = rows_with(&text, "malformed URL");
-    assert_eq!(rows.len(), 1, "{text}");
-    assert!(rows[0].trim_end().ends_with("<stdin>"), "{text}");
+    assert_eq!(rows_with(&text, "malformed URL").len(), 1, "{text}");
+    assert_eq!(entry_headers(&text), ["■ Error (dm.reference.failure)"], "{text}");
+    // The group heading names the input; the entry claims no position in it.
     assert!(!text.contains("<stdin>:"), "{text}");
+    assert!(!text.contains(" │ "), "no authored line to show: {text}");
     assert!(text.starts_with("Broken references in <stdin>\n\n<stdin>\n"), "{text}");
 }
 
@@ -377,7 +443,8 @@ fn every_syntax_has_its_construct() {
         let mut only = issue(ReferenceIssueCode::MissingLocalTarget, ReferenceSeverity::Error, file_source("a.md"), "x");
         only.origin.syntax = syntax;
         let text = plain(&ValidationReportView::new(report_of(vec![only], 1)));
-        assert!(text.replace('`', "").contains(construct), "{construct}: {text}");
+        let evidence = format!("┃ {} x\n", construct.trim_start_matches("in "));
+        assert!(text.contains(&evidence), "{construct}: {text}");
     }
 }
 
@@ -412,13 +479,27 @@ fn all_visibility_lists_every_severity_and_counts_them_apart() {
     }
     assert!(text.ends_with("2 ok, 1 broken\n  1 warning · 1 info"), "{text}");
 
+    assert_eq!(
+        entry_headers(&text),
+        [
+            "■ Error (dm.reference.missing_hyperlink)",
+            "■ Warning (dm.reference.missing_hyperlink)",
+            "■ Info (dm.reference.failure)",
+        ],
+        "{text}"
+    );
+
+    // Each entry's bar takes its severity's color.
     let colored = osc8(&view);
-    let red = rows_with(&colored, "./gone.md")[0];
-    let yellow = rows_with(&colored, "./data.md")[0];
-    let dimmed = rows_with(&colored, "mailto:x")[0];
+    let bar = |reference: &str| -> String {
+        let row = rows_with(&colored, reference)[0];
+        row[..row.find('┃').expect("an entry body row")].to_string()
+    };
+    let (red, orange, blue) = (bar("./gone.md"), bar("./data.md"), bar("mailto:x"));
     assert!(red.starts_with("  \x1b[38;2;"), "{red:?}");
-    assert_ne!(red[..20], yellow[..20], "{red:?} {yellow:?}");
-    assert!(dimmed.contains("\x1b[2m"), "{dimmed:?}");
+    assert_ne!(red, orange, "{colored:?}");
+    assert_ne!(red, blue, "{colored:?}");
+    assert_ne!(orange, blue, "{colored:?}");
 }
 
 #[test]
@@ -484,8 +565,10 @@ fn singular_forms_and_empty_documents() {
     );
 }
 
+/// An issue's detail sits in its own entry, once: here the published message
+/// already carries both the glob remedy and the URL parser's reason.
 #[test]
-fn detail_lines_sit_under_their_rows_without_widening_the_columns() {
+fn detail_lines_sit_in_their_own_entries_once() {
     let fixture = Fixture::new();
     let path = fixture.write("doc.md", "[glob](./a*.md) [url](https://[bad)\n");
     let text = plain(&fixture.view(&path));
@@ -495,10 +578,27 @@ fn detail_lines_sit_under_their_rows_without_widening_the_columns() {
 Broken references in doc.md
 
 doc.md
-  file not found in hyperlink  `./a*.md`       doc.md:1:1
-  hint: `*`, `?`, and `[` are literal in a file reference; to match a set of files, use a form that accepts a glob reference (for example `::file-links`)
-  malformed URL in hyperlink   `https://[bad`  doc.md:1:17
-  invalid IPv6 address
+  ■ Error (dm.reference.missing_hyperlink)
+  ┃ Missing local target: ./a*.md
+  ┃ hint: `*`, `?`, and `[` are literal in a file reference; to match a set of files, use a form that accepts a glob reference (for example `::file-links`)
+  ┃
+  ┃ file not found
+  ┃ hyperlink ./a*.md
+  ┃ failure: no-match
+  ┃
+  ┃ doc.md:1:1
+  ┃ 1 │ [glob](./a*.md) [url](https://[bad)
+  ┃   │ ^
+
+  ■ Error (dm.reference.failure)
+  ┃ Invalid URL: invalid IPv6 address
+  ┃
+  ┃ malformed URL
+  ┃ hyperlink https://[bad
+  ┃
+  ┃ doc.md:1:17
+  ┃ 1 │ [glob](./a*.md) [url](https://[bad)
+  ┃   │                 ^
 
 Checked 2 references across 1 document: 0 ok, 2 broken
   1 × file not found · 1 × malformed URL"
@@ -593,7 +693,10 @@ fn osc8_links_carry_a_bare_uri_and_their_position_as_parameters() {
         "\x1b]8;line=3:column=1:heading=simplified-schema-types;{}\x1b\\",
         fixture.uri("docs/types.md"),
     );
-    assert!(text.contains(&expected), "{text:?}");
+    // The link sits on the entry's primary location line, around its label.
+    let linked = rows_with(&text, &expected);
+    assert_eq!(linked.len(), 1, "{text:?}");
+    assert!(linked[0].contains(&format!("{expected}docs/types.md:3:1\x1b]8;;\x1b\\")), "{text:?}");
     let title = format!("\x1b]8;;{}\x1b\\", fixture.uri("docs/types.md"));
     assert!(text.contains(&title), "the headings link the file: {text:?}");
 }
@@ -603,8 +706,11 @@ fn verbose_plain_prints_the_bare_file_uri() {
     let fixture = Fixture::new();
     let path = fixture.write("docs/types.md", "# Types\n\n[one](./one.md)\n");
     let text = fold(&fixture.view(&path), OutputTarget::Plain, 1);
-    let expected = format!("types.md:3:1 <{}>", fixture.uri("docs/types.md"));
-    assert!(text.contains(&expected), "{text}");
+    let expected = format!("docs/types.md <{}>", fixture.uri("docs/types.md"));
+    assert!(text.lines().any(|line| line == expected), "{text}");
+    // The entry's location line stays the label: a terminal carries no
+    // verbosity into the entry.
+    assert!(text.contains("┃ docs/types.md:3:1\n"), "{text}");
 }
 
 #[test]
@@ -680,21 +786,24 @@ fn an_inserted_reference_points_at_its_construct_in_the_report() {
 }
 
 /// One long reference needs more than 60 columns for its word, and a very
-/// narrow width cannot hold the columns at all; either way no location is lost.
+/// narrow width barely holds an entry; either way no entry or location is
+/// lost, and each excerpt keeps its caret under the reference.
 #[test]
-fn a_width_too_narrow_for_the_columns_keeps_every_row() {
+fn a_width_too_narrow_for_the_reference_keeps_every_entry() {
     let fixture = Fixture::new();
     let long = "./a-very-long-directory-name/with/several/levels/of/nesting/that-goes-on-for-a-while/missing-document-name.md";
     let path = fixture.write("doc.md", &format!("# T\n\n[x]({long}) [y](./gone.md)\n"));
+    let second = format!("doc.md:3:{}", "[x]() ".len() + long.len() + 1);
 
     for columns in [20, 30, 40, 60] {
-        let options = OutputOptions::new(Width::Columns(columns), TerminalProfile::plain());
-        let text = render_output(&fixture.view(&path), OutputTarget::Plain, &options).unwrap().text;
+        let text = plain_at(&fixture.view(&path), columns);
         assert!(!text.contains("could not be rendered"), "{columns}: {text}");
-        assert!(text.contains("doc.md:3:1"), "{columns}: {text}");
+        assert_eq!(entry_headers(&text).len(), 2, "{columns}: {text}");
+        assert!(text.contains("doc.md:3:1\n"), "{columns}: {text}");
+        assert!(text.contains(&second), "{columns}: {text}");
         assert!(text.contains("./gone.md"), "{columns}: {text}");
-        assert!(columns >= 60 || text.contains(long), "a stacked reference prints as written, {columns}: {text}");
         assert!(text.contains("file not found"), "{columns}: {text}");
+        assert_carets_aligned(&text);
     }
 }
 
@@ -707,29 +816,39 @@ fn a_glob_hint_wraps_between_words_at_every_width() {
         let options = OutputOptions::new(Width::Columns(columns), TerminalProfile::plain());
         let text = render_output(&fixture.view(&path), OutputTarget::Plain, &options).unwrap().text;
         // A break after a hyphen is between words; any other is inside one.
-        let joined = text.lines().map(str::trim).collect::<Vec<_>>().join("\n").replace("-\n", "-");
+        let joined = text
+            .lines()
+            .map(|line| line.trim().trim_start_matches('┃').trim())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("-\n", "-");
         assert!(joined.contains("`::file-links`"), "{columns}: {text}");
     }
 }
 
-/// The row is 59 columns, plus the two-column indent. Every width keeps the
-/// reference and the location whole, on one line when they fit.
+/// The evidence row is 26 columns, plus the indent and bar. Every width keeps
+/// the reference and the location whole, on one row with its construct when
+/// they fit, and no body row is wider than the width.
 #[test]
 fn a_reference_is_never_split_at_any_width() {
     let fixture = Fixture::new();
     let path = fixture.write("doc.md", "# T\n\n[x](./missing-one.md)\n");
-    let row = "file not found in hyperlink  `./missing-one.md`  doc.md:3:1";
 
-    for columns in [61, 62, 70, 80, 120, 200] {
-        let options = OutputOptions::new(Width::Columns(columns), TerminalProfile::plain());
-        let text = render_output(&fixture.view(&path), OutputTarget::Plain, &options).unwrap().text;
-        assert!(text.contains(row), "{columns}: {text}");
+    for columns in [30, 40, 50, 60, 61, 62, 70, 80, 120, 200] {
+        let text = plain_at(&fixture.view(&path), columns);
+        assert!(text.contains("┃ hyperlink ./missing-one.md\n"), "{columns}: {text}");
+        assert!(text.contains("┃ doc.md:3:1\n"), "{columns}: {text}");
+        // An entry's header holds its whole code, which may be the wider.
+        let body = text.lines().filter(|line| !line.trim_start().starts_with("■ "));
+        assert!(body.into_iter().all(|line| line.chars().count() <= columns as usize), "{columns}: {text}");
+        assert_carets_aligned(&text);
     }
-    for columns in [20, 30, 40, 50, 60] {
-        let options = OutputOptions::new(Width::Columns(columns), TerminalProfile::plain());
-        let text = render_output(&fixture.view(&path), OutputTarget::Plain, &options).unwrap().text;
-        assert!(text.contains("`./missing-one.md`"), "{columns}: {text}");
-        assert!(text.contains("doc.md:3:1"), "{columns}: {text}");
+    // Narrower than the evidence row, the location and caret still hold.
+    for columns in [20, 24] {
+        let text = plain_at(&fixture.view(&path), columns);
+        assert!(text.contains("┃ doc.md:3:1\n"), "{columns}: {text}");
+        assert!(text.contains("┃ 3 │ [x](./"), "{columns}: {text}");
+        assert_carets_aligned(&text);
     }
 }
 

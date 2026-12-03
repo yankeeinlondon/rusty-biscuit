@@ -217,3 +217,40 @@ fn a_document_schema_that_fails_keeps_the_document_and_trigger_warnings() {
     let errors = value["diagnostics"].as_array().expect("diagnostics").iter().filter(|record| record["severity"] == "error").count();
     assert_eq!(errors, 1, "{value:#}");
 }
+
+/// `md doc.md <args> --output plain` with stderr pinned to 80 columns.
+fn plain_entries(fixture: &CliProcessFixture, args: &[&str]) -> (Option<i32>, String) {
+    let output = fixture
+        .command_builder()
+        .application_input("MD_DRY_RUN", "fail")
+        .rendering_input("MD_TEST_STDERR_COLUMNS", "80")
+        .build()
+        .args([&["doc.md"][..], args, &["--output", "plain"][..]].concat())
+        .output()
+        .expect("md runs");
+    assert!(!output.stderr.contains(&0x1b), "{:?}", String::from_utf8_lossy(&output.stderr));
+    (output.status.code(), String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+#[test]
+fn allowed_warnings_are_coded_entries_at_their_lines() {
+    let fixture = fixture("carried-entries-allowed", DOCUMENT);
+    let (code, stderr) = plain_entries(&fixture, &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains(&format!("■ Warning ({DEPRECATED})\n┃ deprecated style key `style.page.max_width`")), "{stderr}");
+    assert!(stderr.contains("┃ doc.md:5:5\n"), "{stderr}");
+    assert!(stderr.contains(&format!("■ Warning ({UNKNOWN})\n┃ unknown style key `style.magin`\n┃\n┃ doc.md:3:3\n")), "{stderr}");
+    assert!(stderr.contains(&format!("■ Warning ({TRIGGER})")), "{stderr}");
+    assert!(!stderr.contains("■ Error"), "{stderr}");
+}
+
+#[test]
+fn a_denied_warning_is_an_error_entry_beside_the_allowed_ones() {
+    let fixture = fixture("carried-entries-denied", DOCUMENT);
+    let (code, stderr) = plain_entries(&fixture, &["--deny", UNKNOWN]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(stderr.matches(&format!("■ Error ({UNKNOWN})\n┃ unknown style key `style.magin`\n┃\n┃ doc.md:3:3\n")).count(), 1, "{stderr}");
+    assert!(!stderr.contains(&format!("■ Warning ({UNKNOWN})")), "{stderr}");
+    assert!(stderr.contains(&format!("■ Warning ({DEPRECATED})")), "{stderr}");
+    assert!(stderr.contains(&format!("■ Warning ({TRIGGER})")), "{stderr}");
+}

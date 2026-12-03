@@ -633,7 +633,7 @@ fn compose_lifecycle_shell_failing_in_preparation_keeps_the_bootstrap_warning(co
 }
 compose_output_cases! {
     compose_lifecycle_shell_failing_in_preparation_keeps_the_bootstrap_warning;
-    missing_value: ("echo {{ nope }}", "reads `nope`, which is missing"),
+    missing_value: ("echo {{ nope }}", "reads 'nope', which is missing"),
     approval_required: ("echo lifecycle-shell-ran", "Approval required"),
 }
 
@@ -1077,7 +1077,8 @@ fn compose_deny_of_a_childs_warning_stops_before_an_approved_shell(
         ComposeOutput::Text => {
             let stderr = stderr_of(&output);
             assert!(stderr.contains(&compact("memory.yaml")) && stderr.contains(&compact("found unknown keys")), "{stderr}");
-            assert!(stderr.contains(&compact("blocking")), "the policy stop: {stderr}");
+            // A denied warning stops the run (exit 1) and keeps its grade.
+            assert!(stderr.contains(&format!("■Warning({CODE})")) && !stderr.contains("■Error"), "the policy stop: {stderr}");
             assert_eq!(stderr.matches(WARNING).count(), 1, "shown once: {stderr}");
             assert!(!stderr.contains(&compact("schema load failed")), "{stderr}");
         }

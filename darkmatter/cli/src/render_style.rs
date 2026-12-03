@@ -212,7 +212,7 @@ pub fn setter_layer(setters: &[RawStyleSetter], request: &MdRequest) -> Result<S
     }
     if !failures.is_empty() {
         let message = failures.iter().map(|failure| failure.message.as_str()).collect::<Vec<_>>().join("; ");
-        return Err(ClassifiedFailure::located(eyre!(message), failures));
+        return Err(ClassifiedFailure::about_document(ClassifiedFailure::located(eyre!(message), failures)));
     }
     Ok(StyleLayer::setters(parsed, request.launch_context()?.clone()))
 }
@@ -315,13 +315,13 @@ pub fn read_cli_style_inputs(
                 inputs.files.insert(loaded.layer.source().to_string(), loaded.path);
                 inputs.layers.push(loaded.layer);
             }
-            Err(error) => return failed(inputs, ClassifiedFailure::located_from(error)),
+            Err(error) => return failed(inputs, ClassifiedFailure::about_document(ClassifiedFailure::located_from(error))),
         }
     }
     if !setters.is_empty() {
         match setter_layer(setters, request) {
             Ok(layer) => inputs.layers.push(layer),
-            Err(error) => return failed(inputs, ClassifiedFailure::located_from(error)),
+            Err(error) => return failed(inputs, ClassifiedFailure::about_document(ClassifiedFailure::located_from(error))),
         }
     }
     ReadStyleInputs { inputs, failure: None }
@@ -383,7 +383,7 @@ impl CliStyleInputs {
             })
             .collect();
         records.extend(error.diagnostics.iter().filter_map(|diagnostic| self.warning(diagnostic)));
-        ClassifiedFailure::located(eyre!("{error}"), records)
+        ClassifiedFailure::about_document(ClassifiedFailure::located(eyre!("{error}"), records))
     }
 
     fn warning(&self, diagnostic: &StyleDiagnostic) -> Option<Diagnostic> {
@@ -656,7 +656,7 @@ fn kind_name(value: &Value) -> &'static str {
 fn refusal(argument: &str, message: String) -> Report {
     let mut record = output_diagnostic(INPUT_READ_CODE, Severity::Error, &message);
     record.reference_details = Some(ReferenceDetails { reference: Some(argument.to_string()), ..ReferenceDetails::default() });
-    ClassifiedFailure::located(eyre!(message), vec![record])
+    ClassifiedFailure::about_document(ClassifiedFailure::located(eyre!(message), vec![record]))
 }
 
 fn unsupported(argument: &str, file: &str) -> Report {
@@ -672,7 +672,7 @@ fn located_failure(argument: &str, path: &Path, message: String) -> Report {
     let mut record = output_diagnostic(STYLE_INVALID_ROOT_CODE, Severity::Error, &message);
     record.source = Some(DiagnosticSource::file_only(Some(PathBuf::from(biscuit_file::to_forward_slash_string(path)))));
     record.reference_details = Some(ReferenceDetails { reference: Some(argument.to_string()), ..ReferenceDetails::default() });
-    ClassifiedFailure::located(eyre!(message), vec![record])
+    ClassifiedFailure::about_document(ClassifiedFailure::located(eyre!(message), vec![record]))
 }
 
 /// A file that is not UTF-8 or not valid in its format: `dm.data.malformed`,
@@ -700,7 +700,7 @@ fn malformed(argument: &str, path: &Path, error: &DataError) -> Report {
             byte_offset: location.byte_offset,
         });
     }
-    ClassifiedFailure::located(eyre!(message), vec![record])
+    ClassifiedFailure::about_document(ClassifiedFailure::located(eyre!(message), vec![record]))
 }
 
 #[cfg(test)]

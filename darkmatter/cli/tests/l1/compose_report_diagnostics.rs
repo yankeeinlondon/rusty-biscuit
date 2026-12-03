@@ -362,7 +362,8 @@ fn an_unresolvable_link_refuses_the_run_and_keeps_the_earlier_warning() {
         let stderr = common::unwrapped(&String::from_utf8_lossy(&output.stderr));
         assert_eq!(output.status.code(), Some(1), "{path}: {stderr}");
         assert!(output.stdout.is_empty(), "{path}: no document");
-        assert!(stderr.contains("invalid file reference in hyperlink"), "{path}: {stderr}");
+        assert!(stderr.contains("■ Error (dm.reference.failure)"), "{path}: {stderr}");
+        assert!(stderr.contains("invalid file reference"), "{path}: {stderr}");
         assert!(stderr.contains(&format!("doc.md:{line}:1")), "{path}: {stderr}");
     }
 }

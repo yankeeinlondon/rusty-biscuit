@@ -151,8 +151,8 @@ fn a_typed_failure_reports_location_and_iteration_path() {
     assert!(output.stdout.is_empty(), "no successful document: {}", stdout_of(&output));
     assert!(stderr.contains("dm.collection.callback_failed"), "{stderr}");
     assert!(stderr.contains("doc.md"), "{stderr}");
-    assert!(stderr.contains("Collection at line: 8, column: 12"), "{stderr}");
-    assert!(stderr.contains("Iteration path: data[0]"), "{stderr}");
+    assert!(stderr.contains("doc.md:8:12"), "{stderr}");
+    assert!(stderr.contains("at data[0]doc.md"), "the iteration path: {stderr}");
     assert!(stderr.contains("Multiplication requires numeric operands"), "the cause is kept: {stderr}");
     assert!(document.exists());
     assert!(recorder.runs().is_empty());
@@ -185,12 +185,12 @@ fn json_output_agrees_with_the_terminal_on_the_failure() {
         Some(recorder.fixture.cwd().join("doc.md")),
         "the root is named as given"
     );
-    assert!(terminal.contains(&format!("line: {}, column: {}", source["line"], source["column"])), "{terminal}");
+    assert!(terminal.contains(&format!("doc.md:{}:{}", source["line"], source["column"])), "{terminal}");
     assert_eq!(source["line"], 8);
     assert_eq!(source["column"], 12);
     let message = diagnostic["message"].as_str().unwrap();
     assert!(message.ends_with("at data[0]"), "{message}");
-    assert!(terminal.contains("Iteration path: data[0]"), "{terminal}");
+    assert!(terminal.contains(message), "{terminal}");
     // The iteration is the record's whole trail, published beside its
     // `iteration_path` projection.
     assert_eq!(diagnostic["iteration_path"], serde_json::json!([{ "collection": "data", "position": 0 }]));
@@ -244,7 +244,7 @@ macro_rules! report_parity {
 
             // The terminal names the same item.
             let terminal = stderr_of(&recorder.compose(args));
-            assert!(terminal.contains(concat!("Iteration path: ", $path)), "{terminal}");
+            assert!(terminal.contains(concat!(" at ", $path)), "{terminal}");
         }
     };
 }
@@ -354,7 +354,7 @@ macro_rules! budget_exhaustion {
             assert_eq!(output.status.code(), Some(1), "{stderr}");
             assert!(output.stdout.is_empty(), "no document: {}", stdout_of(&output));
             assert!(stderr.contains($code), "{stderr}");
-            assert!(stderr.contains("Iteration path: data["), "{stderr}");
+            assert!(stderr.contains(" at data["), "the iteration path: {stderr}");
             assert!(recorder.runs().is_empty(), "nothing ran: {:?}", recorder.runs());
         }
     };

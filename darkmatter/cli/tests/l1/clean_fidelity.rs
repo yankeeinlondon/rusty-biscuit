@@ -194,7 +194,11 @@ fn unrepairable_frontmatter_fails_without_saving() {
     assert_eq!(human.get_output().status.code(), Some(1));
     assert!(human.get_output().stdout.is_empty());
     let stderr = String::from_utf8_lossy(&human.get_output().stderr);
-    assert!(stderr.contains("frontmatter parse failed"), "{stderr}");
+    // One log entry, located in the file the run opened.
+    assert!(stderr.starts_with("■ Error (dm.frontmatter.yaml_parse)\n"), "{stderr}");
+    assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
+    assert!(stderr.contains("┃ doc.md:3:1\n┃ 3 │ ---\n"), "{stderr}");
+    assert!(!stderr.contains('\x1b'), "{stderr:?}");
 
     let json = fixture
         .command()

@@ -14,7 +14,6 @@ use crate::args::Cli;
 use crate::commands::trigger_findings::{emit_warnings, finding_diagnostic};
 use crate::io::{DocumentOutsideRepository, open_argument};
 use crate::output::command::{CommandRun, Completed, DataShape};
-use crate::output::stderr_terminal;
 use crate::request::MdRequest;
 use darkmatter::config::registration::merge::HOST_TRIGGER_CONFLICT_CODE;
 use darkmatter::markdown::compose::report_diagnostics::schema_error_diagnostics;
@@ -100,7 +99,8 @@ fn triggers_value(run: &mut CommandRun, file: &Path, request: &MdRequest) -> Res
     // command's; the trace names only which triggers were skipped, so the
     // warning is not delivered twice.
     if !is_data {
-        emit_warnings(&findings, &stderr_terminal());
+        let plain = run.output().target == biscuit_terminal::output::OutputTarget::Plain;
+        emit_warnings(&findings, Some(request.launch_dir()), plain);
     }
     let value = CommandValue::new(data, prose)
         .with_terminal(move |options| trace_report(&document, &trace, &findings, registered.as_ref(), options));

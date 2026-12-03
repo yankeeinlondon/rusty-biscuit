@@ -215,6 +215,25 @@ is Markdown to Markdown, so the formatted alternatives belong to `md render`.
 The default is the same on a terminal and on a pipe, so `md compose doc.md > out.md`
 always writes Markdown.
 
+In the Markdown output, every warning and problem on stderr is a
+[log entry](../errors/README.md#log-entries): a header with the severity and
+code, then the message, the place with the line as written, and the fix. A
+failure that the document's `failed` lifecycle event handles is shown once,
+before that event's and `finalize`'s output:
+
+```text
+$ md compose lc.md      # line 7 is `Hi {{ 1 / 0 }}`; `finalize` writes "finalize ran"
+■ Error (dm.expression.evaluation_failure)
+┃ interpolation of `1 / 0` failed: division(): Division by zero
+┃
+┃ lc.md:7:4
+┃ 7 │ Hi {{ 1 / 0 }}
+┃   │    ^
+┃
+┃ hint: review the expression and the values it references
+finalize ran
+```
+
 ```sh
 $ md compose doc.md --output yaml
 file: doc.md
@@ -288,17 +307,43 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
   Broken references in broken.md
 
   broken.md
-    file not found in hyperlink  `./missing.md`  broken.md:3:5
-    hint: create missing.md, or correct the hyperlink reference
+    ■ Error (dm.reference.missing_hyperlink)
+    ┃ Missing local target: ./missing.md
+    ┃
+    ┃ file not found
+    ┃ hyperlink ./missing.md
+    ┃ resolved to missing.md
+    ┃ failure: no-match
+    ┃
+    ┃ broken.md:3:5
+    ┃ 3 │ See [missing](./missing.md).
+    ┃   │     ^
+    ┃
+    ┃ hint: create missing.md, or correct the hyperlink reference
 
   child.md (transcluded at broken.md:5)
-    file not found in image  `./nope.png`  child.md:2:1
-    hint: create nope.png, or correct the image reference
+    ■ Error (dm.reference.missing_image)
+    ┃ Missing local target: ./nope.png
+    ┃
+    ┃ file not found
+    ┃ image ./nope.png
+    ┃ resolved to nope.png
+    ┃ failure: no-match
+    ┃
+    ┃ child.md:2:1
+    ┃ 2 │ ![diagram](./nope.png)
+    ┃   │ ^
+    ┃
+    ┃ hint: create nope.png, or correct the image reference
 
-  Checked 4 references across 2 documents: 2 ok, 2 broken
+  Checked 5 references across 2 documents: 3 ok, 2 broken
   ```
 
-  A data output reports the same problems in `diagnostics`, with the document as `null`.
+  Each broken reference is one log entry: the code, the reason, the
+  reference as written and where it resolved, the failure class, the
+  location with its authored line, and the fix (see
+  [Error Rendering Conventions](../errors/README.md#log-entries)). A data
+  output reports the same problems in `diagnostics`, with the document as `null`.
 
   When the broken reference is not the only problem, compose prints one
   combined report instead; see [The combined report](#the-combined-report).
@@ -312,9 +357,12 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
   add text to the body, `prologue:`, or `epilogue:`.
 
   ```text
-  ⚠ the composed body is empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
-  at notes.md:5:1
-  hint: pass the values those conditions read, or add body content outside the conditional blocks
+  ■ Warning (dm.compose.empty_body)
+  ┃ the composed body is empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
+  ┃
+  ┃ notes.md:5:1
+  ┃
+  ┃ hint: pass the values those conditions read, or add body content outside the conditional blocks
   ```
 
   The document is still written and the exit status is 0.
@@ -324,7 +372,14 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
 - **An empty link target** (`[text]()` or `![alt]()`) only warns: the document composes, the link keeps its text, and stderr names the link and where it is. `--deny missing-hyperlinks` (or `--deny missing-image-refs` for an image, or `--deny all`) makes the warning fail the run with status 1. In a data output it is a `warning` diagnostic with code `dm.reference.missing_hyperlink` (or `dm.reference.missing_image`) and reason `no target`.
 
   ```text
-  hyperlink `[Expression Engine]()` has no target (line 49, column 42)
+  ■ Warning (dm.reference.missing_hyperlink)
+  ┃ hyperlink `[Expression Engine]()` has no target
+  ┃
+  ┃ hyperlink [Expression Engine]()
+  ┃
+  ┃ link.md:3:5
+  ┃ 3 │ See [Expression Engine]() for details.
+  ┃   │     ^
   ```
 
 - **`--allow` allowances** relax validation for specific categories. When every error is a missing target of an allowed kind, compose proceeds normally: content goes to stdout, issues are reported on stderr, and the exit status is 0. If any other error remains (a target of a kind not allowed, or an invalid, unreadable, or malformed target of any kind), compose still blocks with exit status 1, writes no document, and runs no `composed` event.
@@ -395,16 +450,30 @@ draft: false
 
 ```text
 notes.md
-  ✗ file not found in `::file`
-      ::file ./missing.md
-      at notes.md:6:1
-      hint: create missing.md, or correct the `::file` reference
-  ⚠ the body would be empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
-      at notes.md:5:1
-      hint: pass the values those conditions read, or add body content outside the conditional blocks
+  ■ Error (dm.reference.missing_transclusion)
+  ┃ file not found in `::file`
+  ┃
+  ┃ ::file ./missing.md
+  ┃ resolved to missing.md
+  ┃ failure: no-match
+  ┃
+  ┃ notes.md:6:1
+  ┃ 6 │ ::file ./missing.md
+  ┃   │ ^
+  ┃
+  ┃ hint: create missing.md, or correct the `::file` reference
+
+  ■ Warning (dm.compose.empty_body)
+  ┃ the body would be empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
+  ┃
+  ┃ notes.md:5:1
+  ┃
+  ┃ hint: pass the values those conditions read, or add body content outside the conditional blocks
 
 Checked notes.md: 1 error, 1 warning
 ```
+
+Each finding is a log entry under the document's heading.
 
 The missing file is found by the walk that prepares shell approval, which
 reads every block whatever its `when=` condition. The condition still decides
@@ -450,30 +519,51 @@ flowchart TD
 
   ```text
   call.md
-    ✗ file not found in `::file`
-        ::file ./missing.md
-        at call.md:6:1
-        hint: create missing.md, or correct the `::file` reference
-    ✗ upper: no signature takes 3 arguments; expected upper(x: string | null): string | null
-        at call.md:4:4
+    ■ Error (dm.reference.missing_transclusion)
+    ┃ file not found in `::file`
+    ┃
+    ┃ ::file ./missing.md
+    ┃ resolved to missing.md
+    ┃ failure: no-match
+    ┃
+    ┃ call.md:6:1
+    ┃ 6 │ ::file ./missing.md
+    ┃   │ ^
+    ┃
+    ┃ hint: create missing.md, or correct the `::file` reference
+
+    ■ Error (dm.expression.incompatible_call)
+    ┃ upper: no signature takes 3 arguments; expected upper(x: string | null): string | null
+    ┃
+    ┃ call.md:4:4
+    ┃ 4 │ {{ upper("a", "b", "c") }}
+    ┃   │    ^
+
     ℹ not checked: schema, empty body (a call the check proves wrong stops the document first)
 
   Checked call.md: 2 errors, 0 warnings, 2 checks not run
   ```
 
 - A warning the reference check reports, such as a hyperlink with no
-  target (`[x]()`), keeps its row in the combined report, in the reference
+  target (`[x]()`), keeps its entry in the combined report, in the reference
   report's order. This holds whether the reference check refused the
   document or the shell-approval walk stopped at an inclusion inside an
   excluded block:
 
   ```text
   doc.md
-    ⚠ no target in hyperlink
-        hyperlink [x]()
-        at doc.md:4:7
-    ✗ file not found in `::file`
-        ...
+    ■ Warning (dm.reference.missing_hyperlink)
+    ┃ no target in hyperlink
+    ┃
+    ┃ hyperlink [x]()
+    ┃
+    ┃ doc.md:4:5
+    ┃ 4 │ See [x]().
+    ┃   │     ^
+
+    ■ Error (dm.reference.missing_transclusion)
+    ┃ file not found in `::file`
+    …
   ```
 
 - An `--allow missing-*` recovery is applied first, as always: a document

@@ -159,3 +159,55 @@ fn an_edit_refusal_names_the_whole_long_target_and_root_in_json() {
     assert!(message.starts_with("`initialize[0].edit` could not edit the file: "), "{message}");
     staged.assert_full_refusal(&message);
 }
+
+/// A document failure caught by the lifecycle is one log entry on stderr,
+/// before what `failed` and `finalize` print, and the `failed` handler reads
+/// the same `err.*` as the data output's run of the same document.
+#[test]
+fn a_document_failure_is_one_entry_before_the_failed_and_finalize_output() {
+    let fixture = CliProcessFixture::named("lifecycle-document-failure-entry");
+    fixture.write_file(
+        "cwd/doc.md",
+        "---\ntitle: t\nfailed:\n  - message: \"failed saw {{ err.variant }}: {{ err.msg }}\"\nfinalize:\n  - message: finalized\n---\nHello {{ 3 / 0 }}\n",
+    );
+    let run = |extra: &[&str]| {
+        fixture
+            .command_builder()
+            .rendering_input("MD_TEST_STDERR_COLUMNS", "200")
+            .build()
+            .args(["compose", "doc.md"])
+            .args(extra)
+            .output()
+            .expect("md runs")
+    };
+
+    let plain = run(&[]);
+    let stderr = String::from_utf8_lossy(&plain.stderr).replace("\r\n", "\n");
+    assert_eq!(plain.status.code(), Some(1), "{stderr}");
+    assert!(plain.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&plain.stdout));
+    assert!(!stderr.contains('\x1b'), "a piped stderr is plain: {stderr:?}");
+    assert_eq!(stderr.matches("■ Error (").count(), 1, "the error is shown once: {stderr}");
+    let entry = stderr.find("■ Error (dm.expression.evaluation_failure)").expect("the failure's entry");
+    for row in ["┃ doc.md:8:7", "┃ 8 │ Hello {{ 3 / 0 }}", "┃   │       ^", "┃ hint: review the expression and the values it references"] {
+        assert!(stderr.lines().any(|line| line == row), "{row:?} in: {stderr}");
+    }
+    let failed = stderr.find("failed saw ").expect("`failed` ran");
+    let finalized = stderr.find("finalized").expect("`finalize` ran");
+    assert!(entry < failed && failed < finalized, "{stderr}");
+    assert!(!stderr.contains("MarkdownError"), "no second rendering of the error: {stderr}");
+
+    let data = run(&["--output", "json"]);
+    assert_eq!(data.status.code(), Some(1));
+    assert!(data.stderr.is_empty(), "{}", String::from_utf8_lossy(&data.stderr));
+    let envelope: Value = serde_json::from_slice(&data.stdout).expect("one JSON envelope");
+    let handler = envelope["lifecycle_output"]
+        .as_array()
+        .expect("lifecycle output")
+        .iter()
+        .find(|entry| entry["stage"] == "failed")
+        .and_then(|entry| entry["text"].as_str())
+        .expect("`failed` printed")
+        .to_string();
+    assert!(handler.starts_with("failed saw "), "{handler}");
+    assert!(stderr.lines().any(|line| line.ends_with(handler.as_str())), "the handler saw the same `err.*`: {handler:?} in {stderr}");
+}

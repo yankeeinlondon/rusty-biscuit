@@ -10,9 +10,9 @@ use crate::args::{Cli, PreparedRenderOptions, RenderOptions, setter_hint};
 use crate::artifact::{OutputArtifact, html_page, open_output_artifact};
 use crate::commands::trigger_findings::{emit_warnings, finding_diagnostic};
 use crate::io::{DocumentArgumentError, OpenedArgument, load_opened_document};
-use crate::output::report::{ClassifiedFailure, ReportSink, ReportedExit};
+use crate::output::report::{ClassifiedFailure, InDocument, ReportSink, ReportedExit};
 use crate::output::{
-    OutputEnvironment, ResolvedOutput, output_diagnostic, resolve_output, stderr_terminal, stderr_warning, write_stdout,
+    OutputEnvironment, ResolvedOutput, emit_document_entries, output_diagnostic, resolve_output, stderr_warning, write_stdout,
 };
 use crate::render::{PageInputs, PagePresentation, document_style, terminal_page};
 use crate::render_style::{
@@ -28,7 +28,7 @@ use darkmatter::markdown::block::scan_inline_hr_warnings;
 use darkmatter::markdown::cleanup::rules::{Indentation, Leaf, MarkdownRuleOverrides};
 use darkmatter::markdown::compose::expression::{Diagnostic, DiagnosticSource, Severity};
 use darkmatter::markdown::compose::policy::{BlockingPolicy, STYLE_DEPRECATED_CODE};
-use darkmatter::markdown::compose::report_diagnostics::INPUT_READ_CODE;
+use darkmatter::markdown::compose::report_diagnostics::{INPUT_READ_CODE, warning_diagnostics, with_document_fallback};
 use darkmatter::markdown::output::command::{CommandValue, DocumentOutput, document_markdown, empty_document};
 use darkmatter::style::{StylePreparationPolicy, StyleWarning, StyleWarningKind};
 use renderable::Width;
@@ -122,13 +122,24 @@ impl Render<'_> {
     fn run(&self, sink: Option<&ReportSink>) -> Result<()> {
         debug!("rendering document");
         let input = self.options.input.as_ref();
-        let (mut md, opened) = load_opened_document(input, self.request).map_err(|error| with_setter_hint(error, input))?;
+        let (md, opened) = load_opened_document(input, self.request).map_err(|error| with_setter_hint(error, input))?;
+        if let Some(sink) = sink {
+            sink.composes(md.source().as_ref());
+            return self.run_loaded(md, opened, Some(sink));
+        }
+        let document = md.source().as_ref().and_then(darkmatter::markdown::compose::ComposeSource::document_path);
+        self.run_loaded(md, opened, None).map_err(|error| InDocument::wrap(error, document.as_deref()))
+    }
+
+    /// Whether stderr's log entries are pinned plain: `--output plain`.
+    fn plain(&self) -> bool {
+        self.output.target == OutputTarget::Plain
+    }
+
+    fn run_loaded(&self, mut md: Markdown, opened: Option<OpenedArgument>, sink: Option<&ReportSink>) -> Result<()> {
         // Page-relative assets (images, `style:` files) resolve beside the file
         // the argument opened, not beside its spelling (`@doc.md` has no parent).
         let resolved = opened.as_ref().map(|opened| opened.path().to_path_buf());
-        if let Some(sink) = sink {
-            sink.composes(md.source().as_ref());
-        }
 
         // Before cleanup: a rewritten body has no authored position to report.
         let link_warnings = md.link_title_warnings();
@@ -136,12 +147,11 @@ impl Render<'_> {
             sink.warnings(&link_warnings);
         }
         super::compose::blocked_diagnostics(&self.blocking, &link_warnings, &[])?;
-        if sink.is_none() && !link_warnings.is_empty() {
-            let term = stderr_terminal();
-            for warning in &link_warnings {
-                let markup = warning.terminal_markup(Some(self.request.launch_dir()), false);
-                eprintln!("{}", super::compose::warning_rows(&markup, &term));
-            }
+        if sink.is_none() {
+            let mut records = warning_diagnostics(&link_warnings);
+            let document = md.source().as_ref().and_then(darkmatter::markdown::compose::ComposeSource::document_path);
+            with_document_fallback(&mut records, document.as_deref());
+            emit_document_entries(&records, Some(self.request.launch_dir()), self.plain());
         }
 
         // Also before cleanup, so the document's style keeps its positions;
@@ -171,7 +181,7 @@ impl Render<'_> {
         let read = read_cli_style_inputs(md, opened, &options.styles, &options.setters, self.request);
         match sink {
             Some(sink) => sink.diagnostics(read.inputs.trigger_findings.iter().map(finding_diagnostic).collect()),
-            None => emit_warnings(&read.inputs.trigger_findings, &stderr_terminal()),
+            None => emit_warnings(&read.inputs.trigger_findings, Some(self.request.launch_dir()), self.plain()),
         }
         let context = match opened {
             Some(opened) => opened.document_context(self.request)?,
@@ -183,7 +193,7 @@ impl Render<'_> {
         let style = match prepare_read_render_style(read, layer, policy, page) {
             Ok(style) => style,
             Err(failure) => {
-                Self::report_style_warnings(failure.warnings.iter(), sink, page);
+                self.report_style_warnings(failure.warnings.iter(), sink, page);
                 return Err(failure.error);
             }
         };
@@ -193,21 +203,24 @@ impl Render<'_> {
             scan_inline_hr_warnings(md.content()).iter().map(|warning| inline_rule_record(warning, document.as_deref())).collect();
         let denied = self.stop_if_denied(&style, &inline_rules);
         let reported = style.warnings.iter().filter(|warning| denied.is_ok() || !self.blocks(&warning.record));
-        Self::report_style_warnings(reported, sink, page);
+        self.report_style_warnings(reported, sink, page);
         denied?;
         Ok(style)
     }
 
-    /// Reports `warnings` to the data output's `sink`, or on stderr.
-    fn report_style_warnings<'w>(warnings: impl Iterator<Item = &'w StyleWarningRecord>, sink: Option<&ReportSink>, page: bool) {
+    /// Reports `warnings` to the data output's `sink`, or on stderr as log
+    /// entries of the same records.
+    fn report_style_warnings<'w>(&self, warnings: impl Iterator<Item = &'w StyleWarningRecord>, sink: Option<&ReportSink>, page: bool) {
+        let Some(sink) = sink else {
+            // A formatted source output builds no page, so it shows only the
+            // CLI layers' warnings.
+            let records: Vec<Diagnostic> =
+                warnings.filter(|warning| page || !warning.from_document).map(|warning| warning.record.clone()).collect();
+            emit_document_entries(&records, Some(self.request.launch_dir()), self.plain());
+            return;
+        };
         for warning in warnings {
-            match sink {
-                Some(sink) => sink.diagnostics(vec![warning.record.clone()]),
-                // A formatted source output builds no page, so it shows only
-                // the CLI layers' warnings.
-                None if page || !warning.from_document => stderr_warning(&warning.record.message),
-                None => {}
-            }
+            sink.diagnostics(vec![warning.record.clone()]);
         }
     }
 
@@ -234,7 +247,10 @@ impl Render<'_> {
             record.severity = Severity::Error;
         }
         let denied = if self.deny_style { "style" } else { first.code.as_str() };
-        Err(ClassifiedFailure::located(eyre!("the style was rejected by `--deny {denied}`: {}", first.message), records))
+        Err(ClassifiedFailure::about_document(ClassifiedFailure::located(
+            eyre!("the style was rejected by `--deny {denied}`: {}", first.message),
+            records,
+        )))
     }
 
     fn write(&self, md: &Markdown, input: Option<&Path>, opened: Option<&OpenedArgument>, style: &RenderStyle) -> Result<()> {

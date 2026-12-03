@@ -569,3 +569,48 @@ fn the_shell_conflict_and_the_removed_value_are_usage_errors_before_any_work() {
     }
     assert_eq!(std::fs::read_to_string(&document).unwrap(), "---\ntitle:   Spaced\n---\n# Doc\n", "clean saved nothing");
 }
+
+/// `text` without whitespace, so an entry row wrapped at the pinned width
+/// still matches.
+fn unspaced(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+/// A formatted run shows each record its data output carries as one log
+/// entry on stderr, with the record's grade, code, message, and location,
+/// and nothing on stdout; the data run writes nothing to stderr.
+#[test]
+fn the_terminal_entries_show_the_records_the_data_output_carries() {
+    let fixture = CliProcessFixture::named("report_json_terminal_parity");
+    let document = fixture.write_file(cwd_file("doc.md"), CATEGORY_5);
+
+    let data = run_report(&fixture, &document);
+    assert_eq!(data.status.code(), Some(1));
+    assert!(data.stderr.is_empty(), "{}", String::from_utf8_lossy(&data.stderr));
+    let report = report_of(&data);
+    let plain = fixture
+        .command_builder()
+        .rendering_input("MD_TEST_STDERR_COLUMNS", "80")
+        .build()
+        .arg("compose")
+        .arg(&document)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&plain.stderr).replace("\r\n", "\n");
+
+    assert_eq!(plain.status.code(), Some(1), "{stderr}");
+    assert!(plain.stdout.is_empty(), "stdout holds only the deliverable: {}", String::from_utf8_lossy(&plain.stdout));
+    assert!(!stderr.contains('\x1b'), "a piped stderr is plain: {stderr:?}");
+    let records = report["diagnostics"].as_array().unwrap();
+    assert!(!records.is_empty(), "{report:#}");
+    assert_eq!(stderr.matches("■ ").count(), records.len(), "one entry per record: {stderr}");
+    for record in records {
+        let grade = if record["severity"] == "error" { "Error" } else { "Warning" };
+        let header = format!("■ {grade} ({})", record["code"].as_str().unwrap());
+        assert!(stderr.lines().any(|line| line == header), "{header:?} in: {stderr}");
+        assert!(unspaced(&stderr.replace('┃', "")).contains(&unspaced(record["message"].as_str().unwrap())), "{record:#}\n{stderr}");
+        let location = format!("┃ doc.md:{}:{}", record["source"]["line"], record["source"]["column"]);
+        assert!(stderr.lines().any(|line| line == location), "{location:?} in: {stderr}");
+    }
+    assert!(stderr.lines().any(|line| line.starts_with("┃ 6 │ Body {{ min(flag, 5) }}")), "the authored line: {stderr}");
+}

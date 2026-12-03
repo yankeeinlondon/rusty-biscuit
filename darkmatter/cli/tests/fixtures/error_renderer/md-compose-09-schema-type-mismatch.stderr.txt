@@ -1,0 +1,11 @@
+■ Error (dm.schema.type_mismatch)
+┃ "abc" is not of type "number"
+┃
+┃ property: count
+┃
+┃ doc.md:5:8
+┃ 5 │ count: abc
+┃   │        ^
+┃
+┃ hint: correct the frontmatter so it satisfies the declared `$schema` (or
+┃ baseline schema)

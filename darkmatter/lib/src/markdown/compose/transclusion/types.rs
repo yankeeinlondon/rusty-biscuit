@@ -390,6 +390,10 @@ pub struct InclusionSite {
     /// not when the supplier's position is elsewhere; `None` when the
     /// document wrote the inclusion.
     filled: Option<PathBuf>,
+    /// The authored line at `authored`, copied from the text it was located
+    /// in; `None` for a supplied value or an unproven position. Not part of
+    /// the site's equality.
+    excerpt: Option<crate::markdown::compose::expression::DiagnosticExcerpt>,
 }
 
 impl InclusionSite {
@@ -411,7 +415,7 @@ impl InclusionSite {
         match site {
             DirectiveSite::Body => None,
             DirectiveSite::Authored(context, opener) => {
-                Some(Self::new(context.display.clone(), Some(opener.clone())))
+                Some(Self::new(context.display.clone(), Some(opener.clone())).with_authored_text(&context.content))
             }
             DirectiveSite::Unproven => file_of(markdown).map(|file| Self::new(file, None)),
         }
@@ -425,7 +429,36 @@ impl InclusionSite {
         construct: Option<crate::findings::AuthoredConstruct>,
         supplier: Option<crate::markdown::compose::Supplier>,
     ) -> Self {
-        Self { file, authored, construct, supplier, filled: None }
+        Self { file, authored, construct, supplier, filled: None, excerpt: None }
+    }
+
+    /// This site with the line of `text`, the text its authored position was
+    /// located in, at that position.
+    #[must_use]
+    pub(super) fn with_authored_text(mut self, text: &str) -> Self {
+        self.excerpt = self.authored.as_ref().and_then(|at| {
+            crate::markdown::compose::expression::DiagnosticExcerpt::at_offset(
+                Some(self.file.clone()),
+                text,
+                at.range().start,
+                at.line(),
+                at.column(),
+            )
+        });
+        self
+    }
+
+    /// This site showing `excerpt`, the authored line at its position, which
+    /// its producer read when it proved that position.
+    #[must_use]
+    pub(crate) fn with_excerpt(mut self, excerpt: Option<crate::markdown::compose::expression::DiagnosticExcerpt>) -> Self {
+        self.excerpt = excerpt;
+        self
+    }
+
+    /// The authored line at [`Self::authored`], when the site captured it.
+    pub(crate) fn excerpt(&self) -> Option<&crate::markdown::compose::expression::DiagnosticExcerpt> {
+        self.excerpt.as_ref()
     }
 
     /// This supplied section's site, filling a key of `document`.
@@ -444,7 +477,7 @@ impl InclusionSite {
 
     /// `file`, at `authored` when it is proven.
     pub fn new(file: PathBuf, authored: Option<crate::markdown::types::AuthoredSpan>) -> Self {
-        Self { file, authored, construct: None, supplier: None, filled: None }
+        Self { file, authored, construct: None, supplier: None, filled: None, excerpt: None }
     }
 
     /// Who supplied the section value, when the document did not write it.

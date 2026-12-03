@@ -11,6 +11,7 @@
 //! fold it to the requested output; authored tokens enter the tree as text or
 //! inline code, never as markup.
 
+mod entry;
 mod generic;
 mod reference;
 
@@ -25,8 +26,9 @@ use renderable::tree::{RenderNode, SequenceJoin, TreeRenderable};
 
 use super::Severity;
 
+pub use entry::DiagnosticEntry;
 pub use generic::FindingPresentation;
-pub use reference::{ReferencePresentation, ReferenceReportVisibility};
+pub use reference::{ReferencePresentation, ReferenceRecords, ReferenceReportVisibility};
 
 /// How far a reference table or a summary tally sits under its heading in a
 /// terminal.

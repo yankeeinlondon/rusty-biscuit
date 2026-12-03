@@ -122,9 +122,9 @@ fn rows(name: &str, shape: Shape, fixed: &[&str], route: Route, policy: &[&str])
     let stderr = String::from_utf8_lossy(&output.stderr);
     let json = || -> Value { serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{route:?}: {stdout}\n{stderr}")) };
     Some(match route {
-        // The reference report's row, or the combined report's marked one.
+        // The reference report's entry, or the combined report's.
         Route::Human => stderr.lines()
-            .filter(|line| line.trim_start().trim_start_matches("✗ ").starts_with("file not found in"))
+            .filter(|line| line.trim_start().starts_with("■ Error (dm.reference.missing_"))
             .count(),
         Route::ValidateRefs => json()["issues"].as_array().unwrap().iter()
             .filter(|issue| issue["code"] == "MissingLocalTarget").count(),

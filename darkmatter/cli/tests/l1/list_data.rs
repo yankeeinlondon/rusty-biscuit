@@ -80,7 +80,7 @@ fn an_unmet_requirement_is_reported_on_stderr() {
     assert!(output.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&output.stdout));
     assert!(stderr.contains("the caller does not meet the list's requirements"), "{stderr}");
     assert!(stderr.contains("at `/$schema/topic`"), "{stderr}");
-    assert!(stderr.contains("Expression at line: 1, column: 7"), "{stderr}");
+    assert!(stderr.contains("┃ doc.md:1:7"), "{stderr}");
 }
 
 /// A format 4 `acme` registration in the fixture home whose `crew` kind is

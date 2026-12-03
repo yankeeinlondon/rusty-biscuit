@@ -240,6 +240,35 @@ impl DocumentArgumentError {
         });
         diagnostic
     }
+
+    /// [`Self::diagnostic`] as a terminal entry shows it: the resolver's
+    /// reason, the failure class, and the next step, in that order, as
+    /// display notes. Only a terminal sees it; a data output reports
+    /// [`Self::diagnostic`].
+    pub fn entry(&self) -> Diagnostic {
+        let mut entry = self.diagnostic();
+        // The class is a note here, so it reads before the hint.
+        entry.reference_details = None;
+        if let Some(source) = &self.source {
+            entry = entry.with_display_note(source.to_string());
+        }
+        entry = entry.with_display_note(format!("failure: {}", resolution_failure_name(self.failure)));
+        // A literal-glob hint is already part of the message.
+        let hint = self.hint();
+        if entry.message.contains(&hint) { entry } else { entry.with_display_note(format!("hint: {hint}")) }
+    }
+
+    fn hint(&self) -> String {
+        if let Some(setter) = &self.setter_hint {
+            format!("To set a style, write the setter `{setter}`.")
+        } else if let Some(glob_hint) = self.failure.glob_hint(&self.argument) {
+            glob_hint.to_string()
+        } else if self.failure == ResolutionFailure::InvalidReference {
+            "A relative path stays inside the repository; a file whose name starts with `@`, `&`, `^`, or `!` is spelled with `./` (`./@`).".to_string()
+        } else {
+            "Check the path, or the sigil: `@` magic, `&` repository root, `^` repository-scoped.".to_string()
+        }
+    }
 }
 
 impl BlockError for DocumentArgumentError {
@@ -252,20 +281,10 @@ impl BlockError for DocumentArgumentError {
             body.push(Prose::new(Prose::escape_text_outside_code_spans(&source.to_string())));
         }
         body.push(resolution_failure_row(self.failure));
-        let setter_hint = self.setter_hint.as_ref().map(|setter| format!("To set a style, write the setter `{setter}`."));
-        let hint = if let Some(setter_hint) = setter_hint.as_deref() {
-            setter_hint
-        } else if let Some(glob_hint) = self.failure.glob_hint(&self.argument) {
-            glob_hint
-        } else if self.failure == ResolutionFailure::InvalidReference {
-            "A relative path stays inside the repository; a file whose name starts with `@`, `&`, `^`, or `!` is spelled with `./` (`./@`)."
-        } else {
-            "Check the path, or the sigil: `@` magic, `&` repository root, `^` repository-scoped."
-        };
         StatusBlock::new(StatusState::Error)
             .error_header(ErrorHeader::new("FileReferenceError", "file argument not resolved"))
             .body(body)
-            .hint(hint)
+            .hint(self.hint())
     }
 }
 

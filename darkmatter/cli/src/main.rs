@@ -7,8 +7,9 @@ use color_eyre::eyre::{Context, Result};
 use darkmatter::markdown::errors::as_block_error as as_darkmatter_block_error;
 use darkmatter_cli::Cli;
 use darkmatter::markdown::compose::RequestSnapshot;
-use darkmatter_cli::commands::{run_subcommand, validate_subcommand_usage};
-use darkmatter_cli::output::{stderr_terminal, stderr_text};
+use darkmatter_cli::commands::{ReportedExit, run_subcommand, validate_subcommand_usage};
+use darkmatter_cli::output::report::{document_failure_records, failure_document};
+use darkmatter_cli::output::{emit_document_entries, stderr_terminal, stderr_text};
 use darkmatter_cli::request::{MdRequest, with_magic_roots};
 use tracing_subscriber::{filter::EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -213,9 +214,25 @@ fn run() -> Result<()> {
         request.report_config_notices(cli.requests_data_output());
     }
 
-    run_subcommand(cli.command_or_render(), &cli, &request)?;
+    run_subcommand(cli.command_or_render(), &cli, &request).map_err(|error| report_document_failure(error, &cli, &request))
+}
 
-    Ok(())
+/// `error`, or [`ReportedExit`] once a formatted run's document failure is
+/// shown on stderr as log entries, with paths relative to the launch
+/// directory. A data output's value already said everything, and an error
+/// that is not about a document ([`document_failure_records`]) keeps its own
+/// rendering in `main`.
+fn report_document_failure(error: color_eyre::Report, cli: &darkmatter_cli::Cli, request: &MdRequest) -> color_eyre::Report {
+    if cli.requests_data_output() {
+        return error;
+    }
+    match document_failure_records(&error, failure_document(&error)) {
+        Some(records) => {
+            emit_document_entries(&records, Some(request.launch_dir()), cli.requests_plain_output());
+            ReportedExit(1).into()
+        }
+        None => error,
+    }
 }
 
 /// Prints shell completions setup instructions.

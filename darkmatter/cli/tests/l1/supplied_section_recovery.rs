@@ -69,9 +69,9 @@ fn reference_rows(report: &Value) -> Vec<&Value> {
         .collect()
 }
 
-/// The reference report's rows in plain output.
+/// The missing-transclusion entries in plain output.
 fn plain_rows(stderr: &str) -> usize {
-    stderr.lines().filter(|line| line.trim_start().starts_with("file not found in")).count()
+    stderr.matches(&format!(" ({MISSING})\n")).count()
 }
 
 /// Asserts `row` is the reference check's error for a supplied `key` value:
@@ -106,7 +106,7 @@ fn recovered_once(name: &str, lifecycle: bool) {
             assert_eq!(plain.code, Some(0), "{shape}: {}", plain.stderr);
             assert!(plain.stdout.contains("Visible body."), "{shape}: {}", plain.stdout);
             assert_eq!(plain_rows(&plain.stderr), 1, "{shape}: {}", plain.stderr);
-            assert_eq!(plain.stderr.matches("./clip.md").count(), 1, "{shape}: {}", plain.stderr);
+            assert_eq!(plain.stderr.matches("Missing local target: ./clip.md").count(), 1, "{shape}: {}", plain.stderr);
             assert!(plain.stderr.contains("0 ok, 1 broken"), "{shape}: {}", plain.stderr);
 
             // An empty `--set` list clears it, and so does the target under
@@ -336,7 +336,7 @@ fn located_and_compose_only_recoveries_keep_one_report() {
             assert_eq!(row["severity"], "warning", "{body}: {report:#}");
             let plain = case.fixture.command().arg("compose").args(ALLOW).write_stdin(body.clone()).output().unwrap();
             let stderr = String::from_utf8_lossy(&plain.stderr);
-            assert_eq!(stderr.matches("file not found in").count(), 1, "{body}: {stderr}");
+            assert_eq!(plain_rows(&stderr), 1, "{body}: {stderr}");
         }
     }
 }

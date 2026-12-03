@@ -1,6 +1,6 @@
 ---
 name: darkmatter-errors
-description: Conventions for implementing rich, source-aware diagnostics in darkmatter using `BlockError`, `Vec<Prose>` bodies, and `SourceContext`. Use when adding a new error variant, modifying `status_block` impls, or fixing markup-leak regressions.
+description: Conventions for implementing rich, source-aware diagnostics in darkmatter — coded findings drawn as `DiagnosticEntry` log entries (display metadata, authored-line excerpts, CLI routing) and typed `BlockError` blocks with `Vec<Prose>` bodies and `SourceContext`. Use when adding a new error variant or finding, changing how `md` shows a finding on a terminal, modifying `status_block` impls, or fixing markup-leak regressions.
 ---
 
 # darkmatter Error Conventions
@@ -12,6 +12,7 @@ description: Conventions for implementing rich, source-aware diagnostics in dark
 - SourceContext for File-Origin Errors
 - Origin Attribution
 - Findings and the Message Standard
+- Log Entries (`DiagnosticEntry`)
 - Standard Structural Layout
 - Snapshot Tests
 - Adding a New Error Variant
@@ -21,10 +22,15 @@ description: Conventions for implementing rich, source-aware diagnostics in dark
 Use heading search to jump to the listed subsystem.
 
 
-User-facing diagnostics in darkmatter are rendered through the `BlockError`
-trait from `biscuit-terminal`. Every variant follows the structural rules
-below so that rendered errors are consistently rich, actionable, and
-visually reviewable.
+A coded finding (`findings::Diagnostic`) that `md` shows on a terminal or
+in plain text is drawn as one log entry by `findings::DiagnosticEntry` (see
+"Log Entries" below). Typed errors that are not drawn from a record (library
+`Display`/`report_block_error`, `md schema validate`'s per-file rows that
+could not be checked, Claudine's real-run error boxes) are rendered through
+the `BlockError` trait from `biscuit-terminal`. Every variant follows the
+structural rules below so that rendered errors are consistently rich,
+actionable, and visually reviewable. The author-facing layout is
+`darkmatter/docs/errors/README.md`.
 
 ## Body Contract: `Vec<Prose>`
 
@@ -183,8 +189,9 @@ not from `BlockError`s:
   - A hint is offered only when it works: `UnsupportedFileType` suggests
     `::code` only for a UTF-8 target, and the missing-target builder never
     asks to create a directory.
-  - A host shows these warnings through `ComposeWarning::terminal_markup`
-    (`md compose`, `md render`, Claudine's `emit_compose_warnings`), never
+  - `md compose` and `md render` show these warnings as log entries from
+    `report_diagnostics::warning_diagnostics`; Claudine's real run still uses
+    `ComposeWarning::terminal_markup` (`emit_compose_warnings`). Never show
     `warning.message` alone.
   - Guard: `lib/tests/l1/remedy_guard.rs`.
 - **Reference identity.** `findings::reference::missing_document` returns an
@@ -210,6 +217,69 @@ not from `BlockError`s:
   what (the author's construct noun, supplied by the construct's owner),
   where (`SourceRef::OnDiskSpan` only when proven, else the file), why (only
   the established cause), fix (the hint).
+
+## Log Entries (`DiagnosticEntry`)
+
+`findings/presentation/entry.rs::DiagnosticEntry::new(&Diagnostic, launch_dir)`
+is a `TerminalRenderable`: a biscuit-terminal `StatusBlock` with
+`with_rectangle_marker()` and `body_nodes(…)`. Header `■ <Severity> (<code>)`
+(severity as recorded, even when `--deny` made it blocking); body: message,
+evidence (`notes`, then `display.notes`, then `reference_evidence`: the
+construct and reference as written, `resolved to …`, `failure: <class>`,
+suggestions), the location (launch-relative label; OSC 8 link only for a
+location the record names by an absolute path), the excerpt, `related`,
+inclusion context from the `Trail` (`included from a.md:3 → b.md`), and the
+hint. Every authored token is a literal `RenderNode::text`/`inline_code`,
+never Prose markup. The entry has no outer margins; the report indents it.
+
+- **Display metadata.** `Diagnostic::display: DiagnosticDisplay` holds an
+  optional `DiagnosticExcerpt` and display-only notes (`with_display_note`,
+  for a failure class or supplier a terminal path used to print). It is
+  never serialized and its `PartialEq` is always true, so it never changes
+  equality, identity, or dedup; `FindingSink` fills it, never replaces it,
+  when merging two reports of one problem. `Diagnostic::excerpt()` returns
+  the excerpt only while `source` still names its file, line, and column and
+  is not `inserted`; `set_location` drops it. Never read a file to build
+  one: copy the line from text the producer already held when it proved the
+  position (`DiagnosticExcerpt::at_offset`; biscuit-file
+  `SourcePositions::line(n)` for a line-only position).
+- **Where excerpts are captured.** `report_diagnostics.rs`: `located` (an
+  `OnDiskSpan` source), `condition_source` (a `when=` opener), and
+  `parse_failure_source` (a directive or `prologue`/`epilogue` key line);
+  the inclusion site's excerpt (`InclusionSite::excerpt`, carried into
+  reference locations as `AuthoredReferenceLocation::line_text`, which an
+  `inserted` location never shows); undeclared-property warnings
+  (`unknown_identifiers.rs`, line only, no caret); schema problems through
+  `ProblemOrigins::located_in` (the loaded text their positions index). A
+  supplied value (`SourceRef::Supplied`), an inserted construct, or a
+  position proven only in rewritten text gets none.
+- **Drawing rules.** Tabs expand to four-cell stops, control characters
+  show as escapes (`\e`, `\x07`), the caret aligns to shown cells, and a
+  line wider than the entry shows one slice holding the caret with `…` at
+  clipped edges.
+- **Reports.** `FindingReport::render_human` (Claudine's dry-run and
+  preflight reports, `md compose`'s combined report) draws each finding as
+  an entry under its bold subject heading, two cells in, one blank line
+  apart, and keeps grouped `ℹ not checked: …` rows and the tally as report
+  context. `ReferencePresentation`'s terminal fold does the same under the
+  inclusion group headings; `ReferenceRecords::Standalone` (default; `md
+  validate refs`, `md graph --validate`, the legacy record plus its detail,
+  supplier, and remedy) or `ReferenceRecords::Compose` (`md compose`'s
+  record) picks the record via `ValidationReportView::with_records`.
+  Markdown/HTML keep the table.
+- **CLI routing.** `cli/src/output/report.rs::document_failure_records(error,
+  document)` returns the records a terminal shows as entries, or `None` for
+  a usage error, an already reported exit, a configuration failure, or an
+  error no typed document failure explains (those keep their own
+  rendering). A `ClassifiedFailure` is admitted only when tagged
+  `ClassifiedFailure::about_document`. `output::emit_document_entries`
+  writes records to stderr by stderr's own detection (width, color, links;
+  plain on a pipe or `NO_COLOR`). `md compose` routes every batch through
+  `commands/compose.rs::StderrEntries`, one `FindingSink` per run, so a
+  record already shown (a policy stop's earlier warnings, a skipped trigger)
+  is not shown twice. Data outputs never draw entries.
+- **Tests.** A piped stderr never wraps; a `test-fixtures` build reads
+  `MD_TEST_STDERR_COLUMNS` to pin its width in process tests.
 
 ## Standard Structural Layout
 

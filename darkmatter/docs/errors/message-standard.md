@@ -7,10 +7,11 @@ Most people who meet a Darkmatter or Claudine error are writing a document: a
 prompt, a sequence, a schema. The message is the only thing between them and
 a fix. This page is the standard every new or revised error and finding is
 written to, in both packages, so that a reader can always answer the same
-four questions from the same places. It applies to an error block in the
-terminal, to a row of a report such as `md compose`'s
+four questions from the same places. It applies to a log entry in the
+terminal, whether alone or in a report such as `md compose`'s
 [combined report](../cli/compose.md#the-combined-report) or Claudine's
-`--dry-run` report, and to the JSON record those rows are made from (see
+`--dry-run` report, to an error block, and to the JSON record an entry is
+drawn from (see
 [Data contracts — Diagnostics](../cli/data-contracts.md#diagnostics)).
 
 ## The four parts
@@ -35,18 +36,23 @@ A Claudine sequence task names a prompt file that does not exist:
 
 ```text
 task metadata (sequence[1])
-  ✗ the prompt file does not exist
-      prompt: ./_frontmatter.md
-      resolved to renderers/_frontmatter.md (relative to renderers/_fleet.yaml)
-      at renderers/_fleet.yaml:12:15
-      hint: create renderers/_frontmatter.md before a real run, or
-            correct the reference
+  ■ Error (dm.reference.missing_document)
+  ┃ the prompt file does not exist
+  ┃
+  ┃ prompt: ./_frontmatter.md
+  ┃ resolved to renderers/_frontmatter.md (relative to renderers/_fleet.yaml)
+  ┃ failure: no-match
+  ┃
+  ┃ renderers/_fleet.yaml:12:15
+  ┃
+  ┃ hint: create renderers/_frontmatter.md before a real run, or correct the
+  ┃ `prompt:` reference
 ```
 
 | Part | Where it is |
 | --- | --- |
 | What | `the prompt file`, under the subject `task metadata`, and the construct as written, `prompt: ./_frontmatter.md` |
-| Where | `at renderers/_fleet.yaml:12:15`, the authored position of the value |
+| Where | `renderers/_fleet.yaml:12:15`, the authored position of the value |
 | Why | `does not exist`, with the path it resolved to and the file it was resolved against; nothing about permissions, because no permission problem was found |
 | Fix | the `hint:` line |
 
@@ -68,14 +74,17 @@ program never has to parse the prose:
 }
 ```
 
-When the position is not proven, the row names the file alone:
+When the position is not proven, the entry names the file alone:
 
 ```text
-  ✗ `topic` (string) is required and has no value; a non-interactive run fails
-    here
-      in needs.md
-      hint: add `topic` to the task's `with:`, or pass `topic=<value>`
-            after the file
+  ■ Error (composition.missing_properties)
+  ┃ `topic` (string) is required and has no value; a non-interactive run fails
+  ┃ here
+  ┃
+  ┃ needs.md
+  ┃
+  ┃ hint: add `topic` to the task's `with:`, or pass `topic=<value>` after the
+  ┃ file
 ```
 
 ## The rules that go with it
@@ -104,9 +113,10 @@ glued onto the front of the message. It rides on the record as typed data:
 - **notes**, supporting lines with no location of their own, such as each
   link of a provider selection chain.
 
-A report renders that context once, as the heading the rows are grouped
-under (`task first → inner (sequence[0])`), so the same message reads the
-same wherever it is reached from.
+A report renders that context once, as the heading the entries are grouped
+under (`task first → inner (sequence[0])`), or, for an entry on its own, as
+an `included from guide.md:3 → part.md:3` line in its body, so the same
+message reads the same wherever it is reached from.
 
 ### Severity belongs to the finding
 
@@ -146,12 +156,28 @@ where it came from (`The value came from a command-line override (--set), not
 from the document.`) and shows no excerpt of the document. In JSON such a
 problem names the document with a `null` line and column.
 
-### Rendering conventions are unchanged
+The same honesty decides when a terminal shows a source excerpt, the
+authored line with a caret under the column:
 
-The standard decides *what* a message says. How an error block is built
-(a `StatusBlock` with a `Vec<Prose>` body, `SourceContext` excerpts, escaped
-user tokens) is in [Error Rendering Conventions](./README.md). A source
-excerpt is shown only for a proven position, and its line numbers count
+- a proven line and column show the line and the caret;
+- a proven line alone shows the line, with no caret;
+- a file with no proven position shows the path alone;
+- a value supplied from outside the document, a construct a stage inserted,
+  and a position proven only in rewritten text show no excerpt at all.
+
+An excerpt is always the line of the file as written, never a line of
+rewritten text, so it cannot point at text the author never saw. A
+location with no excerpt still appears, as it does when the check that
+found the problem did not keep the authored line: Claudine's own findings,
+such as the missing prompt file above, show their location without one.
+
+### Rendering is separate
+
+The standard decides *what* a message says. How it is laid out (the log
+entry every coded finding becomes on a terminal, its excerpt, and the
+headings and `not checked` rows a report keeps around it, as well as the
+typed error blocks built from `StatusBlock`) is in
+[Error Rendering Conventions](./README.md). An excerpt's line number counts
 lines of the file as written.
 
 ## How the standard is enforced
