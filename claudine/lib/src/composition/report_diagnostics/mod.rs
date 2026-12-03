@@ -1,7 +1,7 @@
 //! Report records for composition failures and warnings, shared by a dry
 //! run's check and a real run's terminal report.
 //!
-//! A record here is Darkmatter's [`Diagnostic`]: the code, severity,
+//! A record here is Darkmatter's [`Diagnostic`](darkmatter::findings::Diagnostic): the code, severity,
 //! message, location, and hint a report shows and a data output serializes.
 //! The mapping is pure. A caller supplies the facts it already proved (the
 //! document, the task's trail, the authored location of a Claudine-owned

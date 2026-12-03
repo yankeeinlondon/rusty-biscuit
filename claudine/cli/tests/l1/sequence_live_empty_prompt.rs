@@ -203,7 +203,7 @@ fn the_catalog_preview_keeps_the_healthy_leg() {
 }
 
 #[rstest]
-#[case::direct_compose(&["compose", CHILD], "line 5: `review`")]
+#[case::direct_compose(&["compose", CHILD], "`review` (line 5)")]
 #[case::invocation_body(&["sequence", CHILD], "`review` (line 6)")]
 fn body_failure_controls_keep_their_cause_and_hint(#[case] args: &[&str], #[case] location: &str) {
     let fixture = CliProcessFixture::named("sequence-live-empty-body-control");
