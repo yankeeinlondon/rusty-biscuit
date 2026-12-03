@@ -561,12 +561,12 @@ fn located_yaml_error(message: String, line: usize, column: usize) -> YamlParseE
 /// Every number is admitted from its written spelling before conversion, which
 /// would otherwise turn `.inf`/`.nan` into `null` and round inexact values.
 #[derive(Debug, Default)]
-struct ParsedYaml {
-    map: FrontmatterMap,
+pub(crate) struct ParsedYaml {
+    pub(crate) map: FrontmatterMap,
     mapping_orders: MappingOrders,
 }
 
-fn parse_yaml_map_rejecting_duplicates(yaml: &str) -> Result<ParsedYaml, YamlParseError> {
+pub(crate) fn parse_yaml_map_rejecting_duplicates(yaml: &str) -> Result<ParsedYaml, YamlParseError> {
     let value = simplified_schema::numeric::load_admitted_yaml(yaml)?;
     let mapping_orders = MappingOrders::collect(&value);
     let map = serde_yaml_ng::from_value(value)?;

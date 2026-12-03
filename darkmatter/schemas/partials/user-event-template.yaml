@@ -1,0 +1,8 @@
+kind: schema
+types:
+    user_event_template:
+        $constraints: {closed: true}
+        title: string(required; not-empty)
+        severity: enum(error, warn, info, debug; required)
+        $schema: schema(required) -> the closed inline detail declaration; passive data, never the document's schema
+        example: object(required) -> event facts validated against the shared fields and detail declaration

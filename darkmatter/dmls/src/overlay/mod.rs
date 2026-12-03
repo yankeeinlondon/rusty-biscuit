@@ -11,8 +11,9 @@
 //! watched change, save, rescan, or configuration change invalidates them.
 //!
 //! A [`DocumentOverlay`] is the per-request snapshot handed to providers through
-//! [`DocumentContext`](crate::providers::DocumentContext); no provider ever
-//! touches the YAML parser or the schema library directly.
+//! [`DocumentContext`](crate::providers::DocumentContext). Event-template
+//! identity survives a missing or malformed envelope, so authoring providers
+//! can use the passive catalog parser without entering document composition.
 
 pub mod analysis;
 pub mod collections;
@@ -201,6 +202,9 @@ fn selected_standalone_document(
 /// The per-request overlay snapshot for one open document.
 #[derive(Clone)]
 pub struct DocumentOverlay {
+    /// A template selected by the authoring trigger, retained even when its
+    /// envelope is absent or malformed and no effective schema can be built.
+    pub user_event_template: Option<String>,
     /// The frontmatter tree. `None` when the current buffer failed to parse and
     /// no previous good tree exists.
     pub ast: Option<Arc<FrontmatterAst>>,
@@ -339,6 +343,7 @@ impl DocumentOverlay {
         let schema = SchemaOutcome::Ready(yaml.bundle.clone());
         let schema_authoring = schema::frontmatter_authoring(yaml.ast.as_deref(), &schema);
         DocumentOverlay {
+            user_event_template: None,
             ast: None,
             stale: false,
             parse_error: None,
@@ -362,11 +367,10 @@ impl DocumentOverlay {
         .with_yaml(yaml)
     }
 
-    /// Whether the root `$schema` names the document's schema (Markdown
-    /// frontmatter, or a YAML document on its root-`$schema` route) rather
-    /// than being data of a YAML document its `kind` selected.
+    /// Whether the root `$schema` names the document's schema. A selected
+    /// YAML kind and a matched event template hold it as declaration data.
     pub fn schema_key_is_reference(&self) -> bool {
-        !self.yaml_document.as_ref().is_some_and(|yaml| yaml.kind_route())
+        !self.yaml_document.as_ref().is_some_and(|yaml| yaml.kind_route()) && self.user_event_template.is_none()
     }
 
     /// Whether `offset` lies in the root `$schema` declaration a whole YAML
@@ -582,8 +586,8 @@ impl OverlayState {
     ///
     /// ## Returns
     ///
-    /// `None` for a document with no frontmatter block and no standalone
-    /// SimplifiedSchema envelope. `Some` otherwise, carrying the (possibly
+    /// `None` for a document with no frontmatter block, standalone schema
+    /// envelope, or matched event-template trigger. `Some` otherwise, carrying the (possibly
     /// stale) tree, the current parse error, effective schema outcome,
     /// suggestion-lint state, and semantic schema-authoring state.
     pub fn for_document(
@@ -648,6 +652,8 @@ impl OverlayState {
             });
         }
 
+        let user_event_template = self.user_event_template_prefix(text, path, workspace_roots, resolution);
+
         // Markdown frontmatter path.
         if let Some(parse) = FrontmatterAst::parse(text) {
             let uri_key = uri.as_str().to_string();
@@ -692,6 +698,7 @@ impl OverlayState {
                         resolution,
                         timings,
                         (uri, &self.slots),
+                        user_event_template.is_some(),
                     )
                 });
             let text_hash = xx_hash_bytes(text.as_bytes());
@@ -734,6 +741,7 @@ impl OverlayState {
             }
             let schema_authoring = schema::frontmatter_authoring(ast.as_deref(), &schema);
             return Some(DocumentOverlay {
+                user_event_template,
                 ast,
                 stale,
                 parse_error,
@@ -752,6 +760,27 @@ impl OverlayState {
             });
         }
 
+        if let Some(prefix) = user_event_template {
+            return Some(DocumentOverlay {
+                user_event_template: Some(prefix),
+                ast: None,
+                stale: false,
+                parse_error: None,
+                schema: SchemaOutcome::Ready(None),
+                suggestions: SuggestionState::Inactive,
+                schema_authoring: SchemaAuthoringState::Inactive,
+                named_types: Arc::default(),
+                schema_references: Arc::default(),
+                standalone_resolution: None,
+                file_failures: FileFailures::default(),
+                analysis: Arc::new(FrontmatterAnalysis::detached()),
+                yaml_document: None,
+                slots: None,
+                host: None,
+                properties: None,
+            });
+        }
+
         // A Markdown body is prose, never a schema envelope: reading it as one
         // would let a column-zero `$schema:` inside a fenced example claim the
         // whole page.
@@ -759,6 +788,26 @@ impl OverlayState {
             return None;
         }
         self.envelope_overlay(uri, text, path, workspace_roots, resolution, timings, None)
+    }
+
+    fn user_event_template_prefix(
+        &self,
+        text: &str,
+        path: &Path,
+        workspace_roots: &[PathBuf],
+        resolution: &DocumentResolution,
+    ) -> Option<String> {
+        darkmatter::user_events::authoring::template_prefix(path)?;
+        schema::trigger_boundary(path, workspace_roots)?;
+        let context = resolution.context().ok()?;
+        let installed = match self.inner.lock().expect("overlay lock poisoned").triggers.lookup(path) {
+            Ok(Some(installed)) => installed,
+            _ => return None,
+        };
+        let markdown = darkmatter::markdown::Markdown::from(text)
+            .with_source(darkmatter::markdown::compose::ComposeSource::File(path.to_path_buf()));
+        darkmatter::markdown::schemas::DarkmatterSchemas::new(context.clone())
+            .with_trigger_registry(installed.registry).user_event_template_prefix(&markdown)
     }
 
     /// The overlay of a schema-trigger or standalone SimplifiedSchema
@@ -801,6 +850,7 @@ impl OverlayState {
             match simplified_schema::triggers::parse_trigger_envelope_from_str(text) {
                 Err(error) if !judged => {
                     return Some(DocumentOverlay {
+                        user_event_template: None,
                         ast: None,
                         stale: false,
                         parse_error: None,
@@ -834,6 +884,7 @@ impl OverlayState {
                     }
                     if let Some(finding) = cache.triggers.finding_for(path) {
                         return Some(DocumentOverlay {
+                            user_event_template: None,
                             ast: None,
                             stale: false,
                             parse_error: None,
@@ -897,6 +948,7 @@ impl OverlayState {
                 };
                 problems.extend(resolved.suggestions.iter().cloned());
                 return Some(DocumentOverlay {
+                    user_event_template: None,
                     ast: None,
                     stale: false,
                     parse_error: None,
@@ -954,6 +1006,7 @@ impl OverlayState {
                 let model = cache.standalone_last_good.get(uri.as_str()).map(Arc::clone);
                 let stale = model.is_some();
                 return Some(DocumentOverlay {
+                    user_event_template: None,
                     ast: None,
                     stale: false,
                     parse_error: None,
@@ -1327,10 +1380,10 @@ impl OverlayState {
     /// its current declaration and installed registrations
     /// ([`yaml_contract`]), inside a workspace folder or not.
     ///
-    /// A document without frontmatter never waits: it is analyzed under
-    /// the registrations installed for its configuration
-    /// ([`unframed_host`](Self::unframed_host)), which the workspace
-    /// preparation loads for every workspace scope.
+    /// An inventory-shaped event-template path waits even without frontmatter,
+    /// so a matched authoring trigger can diagnose its missing envelope.
+    /// Other documents without frontmatter use the registrations already
+    /// installed for their configuration ([`unframed_host`](Self::unframed_host)).
     pub fn registry_demand(
         &self,
         text: &str,
@@ -1341,7 +1394,8 @@ impl OverlayState {
         let yaml = is_yaml_path(path);
         let has_frontmatter =
             matches!(darkmatter::markdown::extract_frontmatter_block(text), Ok(Some(_)));
-        if !has_frontmatter && !yaml {
+        let template_candidate = darkmatter::user_events::authoring::template_prefix(path).is_some();
+        if !has_frontmatter && !yaml && !template_candidate {
             return None;
         }
         let context = resolution.context().ok()?;
@@ -1523,6 +1577,7 @@ impl OverlayCache {
         resolution: &DocumentResolution,
         timings: &RequestTimings,
         (uri, slots): (&Uri, &crate::slot_jobs::SlotSnapshots),
+        event_template: bool,
     ) -> FrontmatterSchema {
         validation_timing::note_assembly(false);
         // A document whose context failed resolves no `$schema` reference or
@@ -1700,7 +1755,7 @@ impl OverlayCache {
         let mut key = key;
         // Eligible whole-value properties are observed by the slot worker
         // too, so a document whose schema is no template still gets a job.
-        let mut property_sites = properties::sites_to_observe(text);
+        let mut property_sites = if event_template { Vec::new() } else { properties::sites_to_observe(text) };
         let host = select_host(text, path, context, installed_hosts.as_ref());
         let registered_sequence = host.markdown_sequence_states().is_some();
         if registered_sequence {
@@ -1737,6 +1792,9 @@ impl OverlayCache {
             template,
         });
         let (named_types, schema_references, reference_suggestions) = buffers::with(&read_sources, || {
+            if event_template {
+                return (Arc::new(NamedTypeCatalog::default()), Arc::new(SchemaReferenceFacts::default()), Arc::new(Vec::new()));
+            }
             let named_types = Arc::new(frontmatter_named_types(text, path, &schema_roots, context));
             let schema_references = Arc::new(SchemaReferenceFacts::select(
                 text,
@@ -2249,6 +2307,55 @@ mod tests {
 
     fn uri(s: &str) -> Uri {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn user_event_template_never_schedules_property_reads_or_schema_imports() {
+        let template = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
+        let trigger = include_str!("../../../schemas/user-event-template.trigger.yaml");
+        let definition = include_str!("../../../schemas/partials/user-event-template.yaml");
+        let directory = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(directory.path()).unwrap();
+        std::fs::create_dir_all(root.join("schemas/partials")).unwrap();
+        std::fs::write(root.join("schemas/user-event-template.trigger.yaml"), trigger).unwrap();
+        std::fs::write(root.join("schemas/partials/user-event-template.yaml"), definition).unwrap();
+        let path = root.join("user-events/interpolate/undefined-untyped/event.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path.parent().unwrap().join("unread.yaml"), "kind: schema\ntypes:\n  Missing: string\n").unwrap();
+        let resolution = crate::context::test_support::resolution_in_repository(&root, &path);
+        let state = OverlayState::default();
+        let text = template.replace(
+            "title: 'Undefined Variable: {{ detail.name }}'",
+            r#"title: "{{ load_data('missing.yaml') }}""#,
+        ).replace("name: string(required)", "name: 'Missing@./unread.yaml'");
+        assert!(!properties::sites_to_observe(&text).is_empty(), "the control must be eligible outside template authoring");
+        let imports = frontmatter_named_types(&text, &path, &[root.join("schemas")], resolution.context().unwrap());
+        assert_eq!(imports.externals().len(), 1, "the declaration would otherwise read the fixture schema");
+        let document_uri = url::Url::from_file_path(&path).unwrap();
+        let overlay = state.for_document(
+            &uri(document_uri.as_str()), &text, &path, &DmlsConfig::default(),
+            std::slice::from_ref(&root), &resolution,
+        ).unwrap();
+        assert!(overlay.bundle().is_some(), "the template declaration is envelope data");
+        assert_eq!(overlay.user_event_template.as_deref(), Some("interpolate/undefined-untyped"));
+        assert!(!overlay.schema_key_is_reference());
+        assert!(overlay.named_types.externals().is_empty());
+        assert!(overlay.schema_references.entries.is_empty());
+        assert!(overlay.properties.is_none());
+        assert!(overlay.slots.is_none());
+        assert!(!state.slots().view(&path).refreshing, "no read job was demanded");
+
+        let misspelled = root.join("user-events/interpolate/misspelled/event.md");
+        let resolution = crate::context::test_support::resolution_in_repository(&root, &misspelled);
+        let document_uri = url::Url::from_file_path(&misspelled).unwrap();
+        let overlay = state.for_document(
+            &uri(document_uri.as_str()), &text, &misspelled, &DmlsConfig::default(),
+            std::slice::from_ref(&root), &resolution,
+        ).unwrap();
+        assert!(overlay.bundle().is_some(), "an invalid prefix stays on the passive authoring route");
+        assert!(overlay.named_types.externals().is_empty());
+        assert!(overlay.schema_references.entries.is_empty());
+        assert!(!state.slots().view(&misspelled).refreshing);
     }
 
     #[test]

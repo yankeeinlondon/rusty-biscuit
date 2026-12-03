@@ -21,6 +21,43 @@ use std::path::{Path, PathBuf};
 type Case = (&'static str, String, bool, Option<&'static str>);
 
 #[test]
+fn classified_event_records_validate_through_the_shipped_partial() {
+    let _ = include_str!("../../../schemas/partials/classification.yaml");
+    let _ = include_str!("../../../schemas/partials/user-event.yaml");
+    let process = CliProcessFixture::new();
+    let valid = "\
+$schema:
+  event: user_event(required)@darkmatter:user-event
+event:
+  code: interpolate/undefined-untyped
+  type: interpolate
+  subtype: undefined-untyped
+  severity: warn
+  at: '2026-12-03T10:04:56Z'
+  origin: author
+  disposition: correctable
+  trail: []
+  related: []
+  detail: {name: nmae}
+  title: Unknown property
+  message: '`nmae` is undefined.'
+";
+    let cases: Vec<Case> = vec![
+        ("valid.md", valid.into(), true, None),
+        ("wrong-detail.md", valid.replace("detail: {name: nmae}", "detail: 123"), false, Some("object")),
+        ("group-only.md", valid.replace("interpolate/undefined-untyped", "expression/arguments"), false, Some("expression/arguments")),
+    ];
+    let documents = write_cases(process.cwd(), &cases);
+    assert_cases(&process, &[], &cases, &documents);
+    let invalid = process.command().args(["schema", "validate", "wrong-detail.md"]).output().unwrap();
+    assert_eq!(invalid.status.code(), Some(1));
+    let output = String::from_utf8(invalid.stdout).unwrap();
+    assert!(output.contains("wrong-detail.md"), "{output}");
+    assert!(output.contains("event/detail"), "{output}");
+    assert!(output.contains("line 14"), "the rejected authored value is on line 14: {output}");
+}
+
+#[test]
 fn model_config_research_contract_enforces_required_and_nested_properties() {
     let process = CliProcessFixture::new();
     let dir = process.cwd();
@@ -263,4 +300,33 @@ fn generated_required_object_state_stays_an_object() {
     let documents = write_cases(dir, &cases);
 
     assert_cases(&process, &["--disable", "schema-triggers"], &cases, &documents);
+}
+
+#[test]
+fn event_template_authoring_uses_the_shipped_passive_contract() {
+    let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
+    let trigger = include_str!("../../../schemas/user-event-template.trigger.yaml");
+    let process = CliProcessFixture::new();
+    assert!(process.initialize_repository());
+    write(&process.cwd().join("schemas/user-event-template.trigger.yaml"), &trigger.replace("user_event_template@./partials/user-event-template.yaml", "user_event_template@darkmatter:user-event-template"));
+    let path = process.cwd().join("user-events/interpolate/undefined-untyped/event.md");
+    for (text, valid, field) in [
+        (source.to_string(), true, ""),
+        (source.replace("name: nmae", "name: 123"), false, "detail"),
+        (source.replace("detail.name", "env.SECRET"), false, "title"),
+    ] {
+        write(&path, &text);
+        let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&path).output().unwrap();
+        assert_eq!(output.status.code(), Some(if valid { 0 } else { 1 }), "{output:?}");
+        assert!(output.stderr.is_empty(), "data validation is stdout-only: {output:?}");
+        let records = common::schema_validate_records(&output.stdout);
+        assert_eq!(records.len(), 1);
+        let record = &records[0];
+        assert_eq!(record["valid"], valid, "{record}");
+        if !valid {
+            let problems = record["problems"].as_array().unwrap();
+            assert!(problems.iter().any(|p| p["path"].as_str().is_some_and(|p| p.contains(field)) && p["line"].is_number()), "{record}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
 }

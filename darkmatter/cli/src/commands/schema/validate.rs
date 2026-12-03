@@ -671,7 +671,11 @@ fn validate_one(
         );
     }
 
-    let schema_label = schema_label_from(&md);
+    let schema_label = if api.user_event_template_prefix(&md).is_some() {
+        Some("user-event-template".to_string())
+    } else {
+        schema_label_from(&md)
+    };
     // Resolve again after assignments: assignments may change which trigger
     // arms match, so the pre-assignment schema is only valid for coercion.
     // The schema-presence wording comes from this same preparation.

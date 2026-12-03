@@ -53,6 +53,10 @@ use crate::workspace::file_path_to_uri;
 
 /// Directive-name, directive-option, and interpolation completions.
 pub fn completion(ctx: &DocumentContext, offset: usize) -> Vec<CompletionItem> {
+    if crate::overlay::schema::user_event_template_prefix(ctx).is_some() {
+        if offset < body_base(ctx.text) { return Vec::new(); }
+        return frontmatter::user_event_template_completion(ctx, offset).unwrap_or_default();
+    }
     // A type-definition string argument completes as a type definition; in
     // frontmatter the frontmatter provider offers those items.
     if let Some(items) = type_definition_argument::completion(ctx, offset, Site::Body) {
@@ -504,6 +508,13 @@ pub(crate) fn with_site_scope<R>(
     offset: Option<usize>,
     analyze: impl FnOnce(&TypeScope<'_>) -> R,
 ) -> R {
+    if let Some(prefix) = crate::overlay::schema::user_event_template_prefix(ctx)
+        && let Ok(prepared) = darkmatter::user_events::template::PreparedTemplate::parse_declaration(&prefix, ctx.text)
+    {
+        let root = simplified_schema::SchemaRoot::Single(prepared.facts_shape().clone());
+        let declared = DeclaredTypes::new(Some(&root));
+        return analyze(&TypeScope::unguarded(&declared));
+    }
     let empty_frontmatter = serde_json::Value::Object(serde_json::Map::new());
     let bundle = ctx.overlay.and_then(|overlay| overlay.bundle());
     let static_frontmatter = bundle
@@ -907,6 +918,9 @@ pub fn folding_ranges(ctx: &DocumentContext) -> Vec<FoldingRange> {
 
 /// All Layer-3 DSL diagnostics for the document.
 pub fn diagnostics(ctx: &DocumentContext) -> Vec<Diagnostic> {
+    if crate::overlay::schema::user_event_template_prefix(ctx).is_some() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     let view = ctx.host_view();
     let _host_functions = enter_view_functions(&view);

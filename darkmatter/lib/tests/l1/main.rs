@@ -21,6 +21,7 @@ mod function_binding_registry;
 mod function_binding_conversions;
 #[cfg(feature = "effects-instrumentation")]
 mod function_catalog_parity;
+mod user_event_records;
 mod compose_diagnostic_identity;
 mod compose_read_set;
 mod composition_defaults;
@@ -432,3 +433,9 @@ mod lifecycle_passive_compose;
 mod lifecycle_schema_generation;
 mod lifecycle_schema_parity;
 mod yaml_serializer_guard;
+
+mod user_event_authoring;
+
+mod user_event_catalog;
+
+mod user_event_templates;

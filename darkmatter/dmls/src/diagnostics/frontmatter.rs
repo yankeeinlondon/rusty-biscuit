@@ -56,10 +56,50 @@ pub fn diagnostics_with_host(ctx: &DocumentContext, host: &LifecycleHost) -> Vec
     diagnostics_under(ctx, Some(host))
 }
 
+/// The catalog parser is the authority for both editor and runtime admission.
+/// Preserve legacy codes until the public record switches, and carry the
+/// precise classification and field in structured diagnostic data.
+fn user_event_template_diagnostics(ctx: &DocumentContext, prefix: &str) -> Vec<Diagnostic> {
+    let Err(error) = darkmatter::user_events::template::PreparedTemplate::parse(prefix, ctx.text) else {
+        return Vec::new();
+    };
+    let ast = ctx.overlay.and_then(|overlay| overlay.ast.as_deref());
+    let keys: Vec<&str> = error.path.split('.').collect();
+    let span = if let Some(parse_error) = ctx.overlay.and_then(|overlay| overlay.parse_error.as_ref()) {
+        parse_error.span.clone()
+    } else if let Some(entry) = ast.filter(|_| error.path == "title").and_then(|ast| ast.entry_by_key_path(&["title"])) {
+        entry.value_span.clone()
+    } else if error.offset > 0 {
+        let start = error.offset.min(ctx.text.len());
+        start..ctx.text[start..].chars().next().map_or(start, |ch| start + ch.len_utf8())
+    } else {
+        (1..=keys.len()).rev().find_map(|length| {
+            ast?.entry_by_key_path(&keys[..length]).map(|entry| entry.value_span.clone())
+        }).or_else(|| ast.map(FrontmatterAst::root_span))
+            .unwrap_or(0..ctx.text.lines().next().map_or(0, str::len))
+    };
+    let Some(range) = ctx.source_map.byte_range_to_lsp(span) else { return Vec::new(); };
+    let legacy = match error.classification.as_str() {
+        "expression/malformed" | "expression/not-allowed" => code::EXPRESSION_MALFORMED,
+        "expression/unknown" => code::EXPRESSION_UNDECLARED_MEMBER,
+        _ => code::SCHEMA_KIND_CHECK,
+    };
+    let mut found = diagnostic(range, DiagnosticSeverity::ERROR, source::SCHEMA, legacy, error.to_string());
+    found.data = Some(serde_json::json!({
+        "classification": error.classification.as_str(),
+        "path": error.path,
+        "failure": error.message,
+    }));
+    vec![found]
+}
+
 fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec<Diagnostic> {
     let Some(overlay) = ctx.overlay else {
         return Vec::new();
     };
+    if let Some(prefix) = crate::overlay::schema::user_event_template_prefix(ctx) {
+        return user_event_template_diagnostics(ctx, &prefix);
+    }
     let _host_functions = crate::providers::dsl::enter_host_functions(ctx);
     let mut out = Vec::new();
 

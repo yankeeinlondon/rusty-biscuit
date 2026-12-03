@@ -85,6 +85,7 @@ definitions away from their references or replace them with placeholders.
 | Public modules and extracted library surfaces | [library-surfaces.md](library-surfaces.md) |
 | DMLS architecture, protocol behavior, and rollout history | [dmls.md](dmls.md) |
 | Render tree, style lowering, disclosure blocks, code blocks | [rendering.md](rendering.md) |
+| Typed user-event classification and serialization: `user_events::{Classification, ClassificationPrefix, EventFacts, UserEvent, UserEventCause}`; declarative registry in `classification_table.rs`, `Classification::as_schema()` golden partial, UTC times, one-level cause, shared fact schemas in `schemas/partials/{classification,user-event}.yaml`. These coexist with legacy diagnostics. Embedded templates and passive authoring use `user_events::{catalog,template,authoring}`; inventory regeneration/check is `just user-event-catalog --write|--check`. Runtime producer migration and public cutover remain planned. | `darkmatter/docs/errors/user-events.md` |
 | Terminal rendering options | [terminal.md](terminal.md) |
 | Frontmatter model, shared views, literal tokens, in-place leaf edits, plain-YAML edits (`yaml_edit`) | [frontmatter.md](frontmatter.md) |
 | `.darkmatter.yaml` schema, `ConfigSnapshot` loading, locked config writes | [library-surfaces.md](library-surfaces.md), `docs/topics/configuration.md` |

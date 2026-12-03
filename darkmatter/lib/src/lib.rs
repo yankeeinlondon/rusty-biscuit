@@ -91,6 +91,7 @@ pub mod prelude;
 pub mod render;
 pub mod style;
 pub mod terminal;
+pub mod user_events;
 pub mod yaml_edit;
 
 pub mod testing;

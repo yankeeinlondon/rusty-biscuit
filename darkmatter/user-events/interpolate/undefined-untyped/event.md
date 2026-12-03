@@ -1,0 +1,28 @@
+---
+title: 'Undefined Variable: {{ detail.name }}'
+severity: warn
+$schema:
+    detail:
+        $constraints: {closed: true}
+        name: string(required)
+        suggestion: string
+        certain: boolean
+example:
+    code: interpolate/undefined-untyped
+    origin: author
+    disposition: correctable
+    at: '2026-11-30T09:34:00Z'
+    location:
+        file: doc.md
+        line: 5
+    detail:
+        name: nmae
+        suggestion: name
+---
+
+While substituting values into the document, Darkmatter found a variable
+with no value at run time and no type in the document's `$schema`.
+
+- Check the spelling{{ detail.suggestion ? " or try " + detail.suggestion : "" }}.
+- If the variable is optional, declare it in the document's `$schema` so
+  Darkmatter knows an empty value is allowed.

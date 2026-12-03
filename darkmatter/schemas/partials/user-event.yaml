@@ -1,0 +1,78 @@
+# Facts and finished records share one field vocabulary. Each active message
+# template replaces detail with its closed, classification-specific object.
+kind: schema
+types:
+    event_common:
+        $constraints: {closed: true}
+        code: code(required)@./classification.yaml
+        type: type(required)@./classification.yaml
+        subtype: string(required)
+        kind: string
+        at: datetime(required)
+        retry_at: datetime
+        location: event_location@this
+        trail: event_trail_frame[](required)@this
+        related: event_related[](required)@this
+        detail: object(required)
+    event_action:
+        $extends: event_common@this
+        $constraints: {closed: true}
+        severity: enum(error, warn, info, debug; required)
+        origin: enum(author, caller, provider, environment, internal; required)
+        disposition: enum(transient, throttled, correctable, needs_input, unrecoverable; required)
+    event_routine:
+        $extends: event_common@this
+        $constraints: {closed: true}
+        severity: enum(info, debug; required)
+    event_facts:
+        - event_action@this
+        - event_routine@this
+    finished_action:
+        $extends: event_action@this
+        $constraints: {closed: true}
+        title: string(required; not-empty)
+        message: string(required)
+    finished_routine:
+        $extends: event_routine@this
+        $constraints: {closed: true}
+        title: string(required; not-empty)
+        message: string(required)
+    user_event_cause:
+        - finished_action@this
+        - finished_routine@this
+    user_event:
+        - $extends: finished_action@this
+          $constraints: {closed: true}
+          cause: user_event_cause@this
+        - $extends: finished_routine@this
+          $constraints: {closed: true}
+          cause: user_event_cause@this
+    event_location:
+        $constraints: {closed: true}
+        file: string(required)
+        line: number(integer; min(1))
+        column: number(integer; min(1))
+        section: string
+    event_related:
+        $extends: event_location@this
+        $constraints: {closed: true}
+        note: string(required)
+    event_trail_frame:
+        - $constraints: {closed: true}
+          frame: literal(included; required)
+          file: string
+          line: number(integer; min(1))
+        - $constraints: {closed: true}
+          frame: literal(iteration; required)
+          collection: string(required)
+          label:
+              - string(required)
+              - number(integer; min(0); required)
+        - $constraints: {closed: true}
+          frame: enum(task, group, sequence; required)
+          label: string(required)
+          property: string(required)
+          file: string
+          line: number(integer; min(1))
+          column: number(integer; min(1))
+          section: string

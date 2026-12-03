@@ -348,3 +348,7 @@ background), `CodeBlock`, `TocTree`, `FileTree`, `DeltaReport`, and
 `CodeBlock::render_terminal_excerpt` takes source regions as
 `(first_line, text)` pairs in source order and renders them in one panel
 with source line numbers and gap markers.
+
+## Classifications and captured facts
+
+::file ../../errors/user-events.md interpolate=false exclude="## Author and verify a template"

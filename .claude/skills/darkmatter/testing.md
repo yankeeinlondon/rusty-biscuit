@@ -69,6 +69,20 @@ seeds `ctx.*`. The production-scope rule (`#[cfg(test)]` blanking) lives in
 `semantic_results_never_persist.rs`; files below an inline
 `#[cfg(test)] mod tests { .. }` (its `tests/` directory) are test-only too.
 
+**Template inventories.** A new `EvaluationLookup` implementation must be
+classified in `lib/src/markdown/compose/tests/lookup_parity.rs::INVENTORY`.
+The restricted `FactsLookup` is covered through public template admission and
+rendering tests, since it has no ambient namespaces. Register a new shipped
+partial in both `schemas/embedded.rs::SHIPPED` and that module's expected-table
+test, then regenerate shipped artifacts. Classify a new trigger in
+`lib/tests/l1/shipped_schema_corpus.rs::EXCEPTIONS` as `Class::Trigger`, so the
+corpus checks its inline payload instead of trying to load it as a schema.
+User-event assets additionally need
+`just user-event-catalog --write`; the Cargo build checker rejects a stale
+literal inventory before semantic L1 verification can run. Write mode generates
+the classification partial before a rebuilt check loads it, so a stale active
+code cannot prevent its own regeneration.
+
 **Glob guard.** `lib/tests/l1/glob_implementation_guard.rs` keeps
 `GlobReference` the one glob implementation. It scans the production source
 of biscuit-file, darkmatter, darkmatter-cli, dmls, claudine, and claudine-cli

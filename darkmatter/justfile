@@ -98,6 +98,19 @@ test *args="":
 shipped-schemas *args="--write":
     cargo run --quiet -p {{ LIBRARY }} --example shipped_schemas -- {{ args }}
 
+# Verify embedded user-event declarations and examples; --write first repairs the inventory.
+user-event-catalog mode="--check":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "{{ mode }}" == "--write" ]]; then
+        python3 lib/tools/user_event_inventory.py
+        cargo run --quiet -p darkmatter --example user_event_catalog -- --write
+    elif [[ "{{ mode }}" != "--check" ]]; then
+        echo "usage: just user-event-catalog [--check | --write]" >&2
+        exit 2
+    fi
+    cargo run --quiet -p darkmatter --example user_event_catalog -- --check
+
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
 slow-tests *args="":
     @just _slow_tests {{ args }}

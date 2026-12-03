@@ -8,6 +8,8 @@
 //! `ctx.today` resolves, and `env` is the namespace even when the document
 //! holds an `env` key. Test fixtures answer from a fixed map and have no
 //! namespace logic to fall back through, so they are listed but not probed.
+//! The restricted event-facts lookup is checked through the public template API,
+//! where schema admission and a full AST walk prohibit ambient roots.
 
 use std::path::Path;
 
@@ -37,6 +39,9 @@ enum Coverage {
     /// tests (`a_selected_ctx_arm_is_pending`,
     /// `a_selected_absent_property_is_pending`).
     Observation,
+    /// Resolves only schema-declared event facts. Public template tests reject
+    /// ambient roots and unknown members before the evaluator can use it.
+    EventFacts,
     /// Answers nothing at all (a standalone list's caller), so it has no
     /// namespace logic to fall back through.
     Empty,
@@ -55,6 +60,7 @@ const INVENTORY: &[(&str, &str, Coverage)] = &[
     ("SiteLookup", "markdown/compose/site_scope.rs", Coverage::Probed),
     ("RowLookup", "markdown/lists/render.rs", Coverage::Probed),
     ("PassLookup", "markdown/schemas/slots/observe.rs", Coverage::Observation),
+    ("FactsLookup", "user_events/template/mod.rs", Coverage::EventFacts),
     ("NoValues", "markdown/lists/render.rs", Coverage::Empty),
     ("Doc", "markdown/compose/expression/binding.rs", Coverage::Fixture),
     ("TestLookup", "markdown/compose/expression/mod.rs", Coverage::Fixture),

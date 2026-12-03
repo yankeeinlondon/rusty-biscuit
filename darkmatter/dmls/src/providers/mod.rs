@@ -75,8 +75,9 @@ pub struct DocumentContext<'a> {
     pub config: &'a DmlsConfig,
     /// Per-client capability gates.
     pub profile: &'a ClientProfile,
-    /// The frontmatter overlay (AST + effective schema) for this document, when
-    /// it has a frontmatter block. `None` for documents without frontmatter.
+    /// The document's schema and authoring overlay, including a matched event
+    /// template whose frontmatter is missing. Ordinary Markdown without
+    /// frontmatter has no overlay.
     pub overlay: Option<&'a DocumentOverlay>,
     /// The document's file-resolution context, or why it has none. Every
     /// file reference resolves through it; with a failure, none resolves.

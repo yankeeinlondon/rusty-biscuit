@@ -75,6 +75,11 @@ pub fn diagnostics(ctx: &DocumentContext) -> Vec<Diagnostic> {
 /// schema-authoring candidates (type keywords, constraints) come from the
 /// SimplifiedSchema grammar, never from a resolution, and are left as they are.
 pub fn completion(ctx: &DocumentContext, offset: usize) -> Vec<CompletionItem> {
+    if offset < crate::providers::dsl::body_base(ctx.text)
+        && let Some(items) = user_event_template_completion(ctx, offset)
+    {
+        return items;
+    }
     if let Some(items) = type_definition_argument::completion(ctx, offset, Site::Frontmatter) {
         return items;
     }
@@ -85,6 +90,48 @@ pub fn completion(ctx: &DocumentContext, offset: usize) -> Vec<CompletionItem> {
     let ordinary = expression_completion(ctx, offset).unwrap_or_else(|| schema_completion(ctx, offset));
     items.extend(with_slot_notes(ctx, ordinary));
     dedup_completions(items)
+}
+
+/// Event-template expressions have no document, host, or function bindings.
+/// Query the same prepared facts declaration the passive validator uses.
+pub(crate) fn user_event_template_completion(
+    ctx: &DocumentContext,
+    offset: usize,
+) -> Option<Vec<CompletionItem>> {
+    let prefix = crate::overlay::schema::user_event_template_prefix(ctx)?;
+    let (start, partial) = if offset < crate::providers::dsl::body_base(ctx.text) {
+        let site = cursor_expression::select(ctx, offset)?;
+        let typed = site.typed.as_ref().filter(|typed| typed.end == offset)?;
+        (typed.start, site.token().to_string())
+    } else {
+        let (start, partial) = expressions::completion_partial(ctx.text, offset)?;
+        (start, partial.to_string())
+    };
+    let prepared = match darkmatter::user_events::template::PreparedTemplate::parse_declaration(&prefix, ctx.text) {
+        Ok(prepared) => prepared,
+        Err(_) => return Some(Vec::new()),
+    };
+    let (parent, typed) = partial.rsplit_once('.').map_or((None, partial.as_str()), |(parent, typed)| (Some(parent), typed));
+    let keys: Vec<String> = match parent {
+        None => prepared.facts_shape().properties.keys().cloned().collect(),
+        Some(parent) => match prepared.facts_schema().query(parent) {
+            Ok(Some(definition)) => definition.alternatives().into_iter().flat_map(|alternative| {
+                match &alternative.atom.ty {
+                    TypeExpr::InlineObject(shape) => shape.properties.keys().cloned().collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                }
+            }).collect(),
+            _ => Vec::new(),
+        },
+    };
+    let replacement = start + parent.map_or(0, |parent| parent.len() + 1);
+    let range = ctx.source_map.byte_range_to_lsp(replacement..offset)?;
+    Some(keys.into_iter().filter(|name| name.starts_with(typed)).map(|name| CompletionItem {
+        label: parent.map_or_else(|| name.clone(), |parent| format!("{parent}.{name}")),
+        kind: Some(CompletionItemKind::FIELD),
+        text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: name })),
+        ..Default::default()
+    }).collect())
 }
 
 /// `items` with the [`slot_note`] appended to each one's `detail`; labels,

@@ -58,6 +58,7 @@ pub use delta::{
     FrontmatterChange, MarkdownDelta, MovedSection, SectionId, SectionPath,
 };
 pub use code_block::{CodeBlock, CodeBlockError};
+pub(crate) use frontmatter::parse_yaml_map_rejecting_duplicates;
 pub use frontmatter::{
     Frontmatter, FrontmatterExtraction, MergeStrategy, extract_frontmatter_block,
 };

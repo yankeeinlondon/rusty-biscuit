@@ -135,6 +135,12 @@ const EXCEPTIONS: &[Exception] = &[
         Class::GlobalCatalog,
         "Darkmatter's global catalog, registered explicitly",
     ),
+    exception(
+        "darkmatter/schemas",
+        "user-event-template.trigger.yaml",
+        Class::Trigger,
+        "the event-template authoring contract, applied by placement and match",
+    ),
     // darkmatter/schemas: Darkmatter's own shipped `kind: yaml-schema`
     // definition, shipped after the library's.
     exception(

@@ -123,6 +123,8 @@ host OS input and take focus.
     - [The Error-Message Standard](./docs/errors/message-standard.md) — what every
       error and finding states (what, where, why, and how to fix it), shared with
       Claudine, and the tests that enforce it
+    - [Classified User-Event Records](./docs/errors/user-events.md) — typed
+      library classifications, captured facts, and embedded message templates
 
 ## License
 

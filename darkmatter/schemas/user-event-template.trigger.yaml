@@ -1,0 +1,7 @@
+kind: schema-trigger
+name: user-event-template
+description: Passive authoring contract for embedded user-event message templates.
+match:
+    $path: './user-events/**/event.md'
+$schema:
+    $extends: user_event_template@./partials/user-event-template.yaml

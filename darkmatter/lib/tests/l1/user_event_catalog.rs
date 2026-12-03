@@ -1,0 +1,343 @@
+//! Catalog behavior crosses authored Markdown, generated Rust, and runtime records.
+
+use std::sync::Arc;
+
+use chrono::{TimeZone, Utc};
+use darkmatter::user_events::catalog::{ACTIVE_CLASSIFICATIONS, EventOccurrence, PreparedCatalog, embedded_catalog, embedded_sources};
+use darkmatter::user_events::{Classification, EventDisposition, EventFacts, EventOrigin, EventSeverity};
+use serde_json::json;
+
+#[path = "../../src/user_events/inventory_check.rs"]
+mod inventory_check;
+
+fn facts(code: &str, detail: serde_json::Value) -> EventFacts {
+    let mut facts = EventFacts::new(code.parse().unwrap(), detail, EventSeverity::Warn, Utc.with_ymd_and_hms(2026, 11, 30, 9, 34, 0).unwrap()).unwrap();
+    facts.origin = Some(EventOrigin::Author);
+    facts.disposition = Some(EventDisposition::Correctable);
+    facts
+}
+
+#[test]
+fn embedded_examples_and_active_classifications_are_verified() {
+    let _inventory = include_str!("../../src/user_events/embedded_templates.rs");
+    let catalog = embedded_catalog().unwrap();
+    catalog.verify(ACTIVE_CLASSIFICATIONS).unwrap();
+    assert_eq!(catalog.templates().len(), embedded_sources().len());
+    assert!(std::ptr::eq(catalog, embedded_catalog().unwrap()));
+}
+
+#[test]
+fn classification_schema_matches_the_committed_artifact() {
+    assert_eq!(Classification::as_schema(), include_str!("../../../schemas/partials/classification.yaml"));
+}
+
+#[test]
+fn weekly_gallery_child_uses_the_parent_template() {
+    let parent_source = include_str!("../../../user-events/agent/plan-capped/event.md");
+    let catalog = PreparedCatalog::parse([("agent/plan-capped", parent_source)]).unwrap();
+    let selected = catalog.select("agent/plan-capped/weekly".parse().unwrap()).unwrap();
+    assert_eq!(selected.prefix(), "agent/plan-capped");
+    assert_eq!(selected.example()["code"], "agent/plan-capped");
+    let result = selected.render(&facts("agent/plan-capped/weekly", json!({"provider":"example-provider"}))).unwrap();
+    assert_eq!(result.title, "Agent Plan Limit Reached");
+    assert!(result.message.contains("example-provider"));
+    assert!(!embedded_sources().iter().any(|(prefix, _)| *prefix == "agent/plan-capped/weekly"));
+}
+
+#[test]
+fn deepest_template_wins_and_unknown_prefixes_do_not_match() {
+    let parent = include_str!("../../../user-events/agent/plan-capped/event.md");
+    let child = parent.replace("code: agent/plan-capped\n", "code: agent/plan-capped/weekly\n").replace("title: Agent Plan Limit Reached", "title: Weekly Allowance Reached");
+    let catalog = PreparedCatalog::parse([("agent/plan-capped", parent), ("agent/plan-capped/weekly", child.as_str())]).unwrap();
+    assert_eq!(catalog.select("agent/plan-capped/weekly".parse().unwrap()).unwrap().prefix(), "agent/plan-capped/weekly");
+    assert_eq!(catalog.select("agent/plan-capped/5-hour".parse().unwrap()).unwrap().prefix(), "agent/plan-capped");
+    assert!(catalog.select("agent/rate-limited".parse().unwrap()).is_none());
+}
+
+#[test]
+fn catalog_rejects_duplicate_and_unregistered_paths() {
+    let source = include_str!("../../../user-events/agent/plan-capped/event.md");
+    let duplicate = PreparedCatalog::parse([("agent/plan-capped", source), ("agent/plan-capped", source)]).err().unwrap();
+    assert!(duplicate.to_string().contains("duplicate template prefix"));
+    let unknown = PreparedCatalog::parse([("agent/plan-capped/unknown", source)]).err().unwrap();
+    assert!(unknown.to_string().contains("not a registered"));
+}
+
+#[test]
+fn coverage_check_rejects_an_active_code_without_a_template() {
+    let source = include_str!("../../../user-events/agent/plan-capped/event.md");
+    let catalog = PreparedCatalog::parse([("agent/plan-capped", source)]).unwrap();
+    let error = catalog.verify(&["interpolate/undefined-untyped"]).unwrap_err();
+    assert_eq!(error.problems[0].classification.as_str(), "schema/malformed");
+    assert!(error.to_string().contains("active classification has no message template"));
+}
+
+#[test]
+fn child_preserves_inherited_detail_types_and_presence() {
+    let parent = include_str!("../../../user-events/agent/plan-capped/event.md");
+    let child = parent.replace("code: agent/plan-capped\n", "code: agent/plan-capped/weekly\n");
+    for (from, to) in [("plan: string", "plan: number"), ("provider: string(required)", "provider: string")] {
+        let changed = child.replace(from, to).replace("        plan: standard\n", "");
+        let error = PreparedCatalog::parse([("agent/plan-capped", parent), ("agent/plan-capped/weekly", changed.as_str())]).err().unwrap();
+        assert!(!error.problems.is_empty(), "{from} -> {to}");
+        assert!(error.to_string().contains("agent/plan-capped/weekly"));
+    }
+}
+
+#[test]
+fn occurrence_clones_share_the_finished_message_and_observation() {
+    let occurrence = EventOccurrence::new(facts("interpolate/undefined-untyped", json!({"name":"nmae", "suggestion":"name"}))).unwrap();
+    let cloned = occurrence.clone();
+    let event = occurrence.finished();
+    assert!(Arc::ptr_eq(&event, &cloned.finished()));
+    assert_eq!(event.title(), "Undefined Variable: nmae");
+    assert_eq!(event.facts().at, occurrence.facts().at);
+    assert!(event.message().contains("or try name"));
+}
+
+#[test]
+fn missing_optional_fact_renders_without_inventing_a_value() {
+    let occurrence = EventOccurrence::new(facts("interpolate/undefined-untyped", json!({"name":"nmae"}))).unwrap();
+    let event = occurrence.finished();
+    assert_eq!(event.title(), "Undefined Variable: nmae");
+    assert!(!event.message().contains("or try"));
+    assert_eq!(event.facts().detail(), &json!({"name":"nmae"}));
+}
+
+#[test]
+fn preparation_failure_preserves_original_facts_and_severity() {
+    let mut original = facts("interpolate/undefined-untyped", json!({"name":12, "authored":"kept"}));
+    original.producer_severity = EventSeverity::Error;
+    let event = EventOccurrence::new(original.clone()).unwrap().finished();
+    assert_eq!(event.title(), "interpolate/undefined-untyped");
+    assert_eq!(event.message(), "The message for this event could not be prepared.");
+    assert_eq!(event.severity(), EventSeverity::Error);
+    assert_eq!(event.facts(), &original);
+}
+
+#[test]
+fn untemplated_classification_uses_an_independent_literal_fallback() {
+    let original = facts("body/empty", json!({}));
+    let event = EventOccurrence::new(original.clone()).unwrap().finished();
+    assert_eq!(event.title(), "body/empty");
+    assert_eq!(event.message(), "The message for this event could not be prepared.");
+    assert_eq!(event.facts(), &original);
+}
+
+#[test]
+fn immediate_cause_uses_its_own_template_and_has_no_nested_cause() {
+    let deepest = EventOccurrence::new(facts("body/empty", json!({}))).unwrap();
+    let cause = EventOccurrence::new(facts("condition/undefined-untyped", json!({"name":"enabled"}))).unwrap().with_cause(deepest);
+    let parent = EventOccurrence::new(facts("interpolate/undefined-untyped", json!({"name":"title"}))).unwrap().with_cause(cause);
+    let serialized = serde_json::to_value(parent.finished().as_ref()).unwrap();
+    assert_eq!(serialized["cause"]["title"], "Undefined Condition Variable: enabled");
+    assert_eq!(serialized["cause"]["code"], "condition/undefined-untyped");
+    assert!(serialized["cause"].get("cause").is_none());
+}
+
+fn inventory(prefixes: &[&str]) -> String {
+    let mut text = "pub(super) const EMBEDDED_TEMPLATES: &[(&str, &str)] = &[\n".to_owned();
+    for prefix in prefixes {
+        text.push_str(&format!("    (\"{prefix}\", include_str!(\"../../../user-events/{prefix}/event.md\")),\n"));
+    }
+    text.push_str("];\n");
+    text
+}
+
+fn asset(tree: &std::path::Path, prefix: &str) {
+    let directory = tree.join(prefix);
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("event.md"), "template").unwrap();
+}
+
+#[test]
+fn build_checker_accepts_matching_assets_and_watches_nested_directories() {
+    let tree = tempfile::tempdir().unwrap();
+    asset(tree.path(), "internal/bug");
+    let watched = inventory_check::check(tree.path(), &inventory(&["internal/bug"])).unwrap();
+    assert!(watched.contains(&tree.path().join("internal")));
+    assert!(watched.contains(&tree.path().join("internal/bug/event.md")));
+}
+
+#[test]
+fn build_checker_rejects_deleted_asset() {
+    let tree = tempfile::tempdir().unwrap();
+    let error = inventory_check::check(tree.path(), &inventory(&["internal/bug"])).unwrap_err();
+    assert!(error.contains("missing [\"internal/bug\"]"));
+    assert!(error.contains("just user-event-catalog --write"));
+}
+
+#[test]
+fn build_checker_rejects_new_asset_missing_from_inventory() {
+    let tree = tempfile::tempdir().unwrap();
+    asset(tree.path(), "internal/bug");
+    asset(tree.path(), "interpolate/undefined-untyped");
+    let error = inventory_check::check(tree.path(), &inventory(&["internal/bug"])).unwrap_err();
+    assert!(error.contains("unlisted [\"interpolate/undefined-untyped\"]"));
+}
+
+#[test]
+fn build_checker_rejects_duplicate_unregistered_and_out_of_tree_entries() {
+    let tree = tempfile::tempdir().unwrap();
+    asset(tree.path(), "internal/bug");
+    for text in [
+        inventory(&["internal/bug", "internal/bug"]),
+        inventory(&["internal/unknown"]),
+        inventory(&["internal/bug"]).replace("../../../user-events/internal/bug/event.md", "../../../../../outside/event.md"),
+    ] {
+        assert!(inventory_check::check(tree.path(), &text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn build_checker_rejects_unregistered_and_invalid_case_asset_paths() {
+    for prefix in ["internal/unknown", "internal/Bug"] {
+        let tree = tempfile::tempdir().unwrap();
+        asset(tree.path(), prefix);
+        let error = inventory_check::check(tree.path(), &inventory(&["internal/bug"])).unwrap_err();
+        assert!(error.contains("just user-event-catalog --write"), "{error}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn build_checker_refuses_symlink_assets_and_directories() {
+    use std::os::unix::fs::symlink;
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("event.md"), "outside").unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tree.path().join("internal/bug")).unwrap();
+    symlink(outside.path().join("event.md"), tree.path().join("internal/bug/event.md")).unwrap();
+    assert!(inventory_check::check(tree.path(), &inventory(&["internal/bug"])).unwrap_err().contains("symlinks"));
+    let directory_tree = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(directory_tree.path().join("internal")).unwrap();
+    symlink(outside.path(), directory_tree.path().join("internal/bug")).unwrap();
+    assert!(inventory_check::check(directory_tree.path(), &inventory(&["internal/bug"])).unwrap_err().contains("symlinks"));
+    let root_link = directory_tree.path().join("root-link");
+    symlink(outside.path(), &root_link).unwrap();
+    assert!(inventory_check::check(&root_link, &inventory(&["internal/bug"])).unwrap_err().contains("never symlinks"));
+}
+
+#[test]
+fn generated_inventory_is_reproducible_from_the_embedded_sources() {
+    let committed = include_str!("../../src/user_events/embedded_templates.rs");
+    let mut expected = "// GENERATED by `just user-event-catalog --write`; do not edit by hand.\npub(super) const EMBEDDED_TEMPLATES: &[(&str, &str)] = &[\n".to_owned();
+    for (prefix, _) in embedded_sources() {
+        expected.push_str(&format!("    (\"{prefix}\", include_str!(\"../../../user-events/{prefix}/event.md\")),\n"));
+    }
+    expected.push_str("];\n");
+    assert_eq!(committed, expected);
+}
+
+#[test]
+fn example_must_select_its_own_deepest_template() {
+    let source = include_str!("../../../user-events/agent/plan-capped/event.md");
+    let child = source.replace("code: agent/plan-capped\n", "code: agent/plan-capped/weekly\n");
+    let error = PreparedCatalog::parse([("agent/plan-capped", child.as_str()), ("agent/plan-capped/weekly", child.as_str())]).err().unwrap();
+    assert!(error.to_string().contains("precise template"));
+}
+
+#[test]
+fn child_can_add_facts_while_preserving_the_parent_contract() {
+    let source = include_str!("../../../user-events/agent/plan-capped/event.md");
+    let child = source.replace("code: agent/plan-capped\n", "code: agent/plan-capped/weekly\n")
+        .replace("        plan: string\n", "        plan: string\n        window: string\n");
+    let catalog = PreparedCatalog::parse([("agent/plan-capped", source), ("agent/plan-capped/weekly", child.as_str())]).unwrap();
+    let selected = catalog.select("agent/plan-capped/weekly".parse().unwrap()).unwrap();
+    let rendered = selected.render(&facts("agent/plan-capped/weekly", json!({"provider":"example-provider", "window":"weekly"}))).unwrap();
+    assert_eq!(rendered.title, "Agent Plan Limit Reached");
+}
+
+#[test]
+fn producer_override_preserves_warning_text_and_severity() {
+    let mut original = facts("interpolate/undefined-untyped", json!({"name":"nmae"}));
+    original.severity_override = Some(EventSeverity::Error);
+    let event = EventOccurrence::new(original.clone()).unwrap().finished();
+    assert_eq!(event.severity(), EventSeverity::Error);
+    assert_eq!(event.title(), "Undefined Variable: nmae");
+    assert_eq!(event.facts(), &original);
+}
+
+#[test]
+fn parent_message_can_read_the_independently_finished_cause_facts() {
+    let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
+    let parent = source.replace("example:\n", "example:\n    cause:\n        code: condition/undefined-untyped\n        origin: author\n        disposition: correctable\n        at: '2026-11-30T09:34:00Z'\n        detail: {name: enabled}\n");
+    let parent = format!("{parent}\nCaused by {{{{ cause.code }}}}.\n");
+    let condition = include_str!("../../../user-events/condition/undefined-untyped/event.md");
+    let catalog = PreparedCatalog::parse([("interpolate/undefined-untyped", parent.as_str()), ("condition/undefined-untyped", condition)]).unwrap();
+    let cause = catalog.finish(&facts("condition/undefined-untyped", json!({"name":"enabled"})), None).unwrap();
+    let event = catalog.finish(&facts("interpolate/undefined-untyped", json!({"name":"title"})), Some(&cause.into())).unwrap();
+    assert!(event.message().contains("Caused by condition/undefined-untyped."));
+    assert_eq!(serde_json::to_value(event).unwrap()["cause"]["title"], "Undefined Condition Variable: enabled");
+}
+
+#[test]
+fn template_expressions_see_the_finished_severity() {
+    let source = include_str!("../../../user-events/internal/bug/event.md");
+    let source = source.replace("title: Internal Error", "title: 'Severity {{ severity }}'");
+    let catalog = PreparedCatalog::parse([("internal/bug", source.as_str())]).unwrap();
+    let original = facts("internal/bug", json!({"reason":"classification unavailable"}));
+    let event = catalog.finish(&original, None).unwrap();
+    assert_eq!(event.severity(), EventSeverity::Error);
+    assert_eq!(event.title(), "Severity error");
+    let mut overridden = original;
+    overridden.severity_override = Some(EventSeverity::Debug);
+    let event = catalog.finish(&overridden, None).unwrap();
+    assert_eq!(event.severity(), EventSeverity::Debug);
+    assert_eq!(event.title(), "Severity debug");
+}
+
+#[test]
+fn cause_example_uses_its_own_detail_schema() {
+    let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
+    let parent = source.replace("example:\n", "example:\n    cause:\n        code: condition/undefined-untyped\n        origin: author\n        disposition: correctable\n        at: '2026-11-30T09:34:00Z'\n        detail: {name: 123}\n");
+    let condition = include_str!("../../../user-events/condition/undefined-untyped/event.md");
+    let error = PreparedCatalog::parse([("interpolate/undefined-untyped", parent.as_str()), ("condition/undefined-untyped", condition)]).err().expect("cause detail must use its own classification's schema");
+    assert!(error.to_string().contains("example.cause.detail.name"));
+}
+
+#[test]
+fn cause_example_uses_its_own_default_severity() {
+    let source = include_str!("../../../user-events/internal/bug/event.md");
+    let parent = source.replace("example:\n", "example:\n    cause:\n        code: condition/undefined-untyped\n        at: '2026-11-30T09:34:00Z'\n        detail: {name: enabled}\n");
+    let condition = include_str!("../../../user-events/condition/undefined-untyped/event.md")
+        .replace("severity: warn", "severity: info")
+        .replace("    origin: author\n", "")
+        .replace("    disposition: correctable\n", "");
+    let catalog = PreparedCatalog::parse([("internal/bug", parent.as_str()), ("condition/undefined-untyped", condition.as_str())]).unwrap();
+    assert_eq!(catalog.select("internal/bug".parse().unwrap()).unwrap().example()["cause"]["severity"], "info");
+    catalog.verify(&["internal/bug", "condition/undefined-untyped"]).unwrap();
+}
+
+#[test]
+fn passive_preparation_defers_pure_evaluation_failure_to_the_verifier() {
+    let source = include_str!("../../../user-events/internal/bug/event.md");
+    let source = format!("{source}\n{{{{ 1 / 0 }}}}\n");
+    let catalog = PreparedCatalog::parse([("internal/bug", source.as_str())]).unwrap();
+    let error = catalog.verify(&["internal/bug"]).unwrap_err();
+    assert_eq!(error.problems.len(), 1);
+    assert_eq!(error.problems[0].classification.as_str(), "expression/malformed");
+    assert!(error.problems[0].path.starts_with("user-events/internal/bug/event.md:"));
+}
+
+#[test]
+fn cause_example_without_its_own_template_is_a_located_refusal() {
+    let source = include_str!("../../../user-events/internal/bug/event.md");
+    let parent = source.replace("example:\n", "example:\n    cause:\n        code: body/empty\n        origin: author\n        disposition: correctable\n        at: '2026-11-30T09:34:00Z'\n        detail: {}\n");
+    let error = PreparedCatalog::parse([("internal/bug", parent.as_str())]).err().unwrap();
+    assert!(error.problems[0].path.ends_with(":example.cause.code"));
+    assert!(error.problems[0].message.contains("no template"));
+}
+
+#[test]
+fn explicit_preparation_checks_the_supplied_cause_detail() {
+    let cause = darkmatter::user_events::UserEvent::new(
+        facts("condition/undefined-untyped", json!({"name":123})),
+        Some(EventSeverity::Warn), "Unvalidated cause", "Message",
+    ).unwrap().into();
+    let error = embedded_catalog().unwrap().finish(
+        &facts("interpolate/undefined-untyped", json!({"name":"title"})), Some(&cause),
+    ).unwrap_err();
+    assert_eq!(error.path, "cause.detail.name");
+    assert_eq!(error.classification.as_str(), "schema/malformed");
+}

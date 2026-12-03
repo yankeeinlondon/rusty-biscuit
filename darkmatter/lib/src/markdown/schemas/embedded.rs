@@ -57,6 +57,18 @@ pub(crate) const SHIPPED: &[EmbeddedDocument<'static>] = &[
         text: include_str!("../../../../schemas/partials/context-variables.yaml"),
     },
     EmbeddedDocument {
+        path: "darkmatter/schemas/partials/classification.yaml",
+        text: include_str!("../../../../schemas/partials/classification.yaml"),
+    },
+    EmbeddedDocument {
+        path: "darkmatter/schemas/partials/user-event-template.yaml",
+        text: include_str!("../../../../schemas/partials/user-event-template.yaml"),
+    },
+    EmbeddedDocument {
+        path: "darkmatter/schemas/partials/user-event.yaml",
+        text: include_str!("../../../../schemas/partials/user-event.yaml"),
+    },
+    EmbeddedDocument {
         path: "darkmatter/schemas/partials/error.yaml",
         text: include_str!("../../../../schemas/partials/error.yaml"),
     },
@@ -172,6 +184,9 @@ mod tests {
                 "darkmatter/schemas/partials/fm.yaml",
                 "darkmatter/schemas/partials/style.yaml",
                 "darkmatter/schemas/partials/context-variables.yaml",
+                "darkmatter/schemas/partials/classification.yaml",
+                "darkmatter/schemas/partials/user-event-template.yaml",
+                "darkmatter/schemas/partials/user-event.yaml",
                 "darkmatter/schemas/partials/error.yaml",
                 "darkmatter/schemas/partials/timing.yaml",
                 "darkmatter/schemas/partials/lifecycle.yaml",

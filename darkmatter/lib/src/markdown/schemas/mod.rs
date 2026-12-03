@@ -1250,6 +1250,24 @@ impl DarkmatterSchemas {
         preparation_memo::prepare_and_keep(&memo, key, || self.prepare_site_schema(source, schema_override))
     }
 
+    /// An event-template prefix selected by the authoring trigger.
+    /// Matching is passive: it evaluates no expression and reads no declaration target.
+    pub fn user_event_template_prefix(&self, source: &Markdown) -> Option<String> {
+        let path = document_path(source)?;
+        let prefix = crate::user_events::authoring::template_prefix(path)?;
+        let registry = self.triggers.as_ref()?;
+        let matched = library_triggers::assemble::matched_triggers(registry, &frontmatter_as_json(source), Some(path));
+        matched.iter().any(|trigger| crate::user_events::authoring::is_template_trigger(&trigger.source)).then_some(prefix)
+    }
+
+    /// Prepare a matched event template without evaluating expressions.
+    pub fn prepare_user_event_template(
+        &self, source: &Markdown,
+    ) -> Result<Option<crate::user_events::template::PreparedTemplate>, crate::user_events::template::TemplateError> {
+        let Some(prefix) = self.user_event_template_prefix(source) else { return Ok(None); };
+        crate::user_events::template::PreparedTemplate::parse(&prefix, source.loaded_text().unwrap_or(source.content())).map(Some)
+    }
+
     fn prepare_site_schema(
         &self,
         source: &Markdown,
@@ -1260,7 +1278,9 @@ impl DarkmatterSchemas {
         preparation_memo::observe(document_path(source));
         let base_dir = base_dir_for(source, &self.file_resolution_context);
         let frontmatter = source.frontmatter().as_map();
-        let schema_value = schema_override.or_else(|| frontmatter.get("$schema"));
+        // An event template declares its facts, not the Markdown envelope.
+        let event_template = self.user_event_template_prefix(source).is_some();
+        let schema_value = schema_override.or_else(|| (!event_template).then(|| frontmatter.get("$schema")).flatten());
 
         let schema_roots = self.bare_name_roots();
 
@@ -1454,6 +1474,7 @@ impl DarkmatterSchemas {
     /// `$schema` that fails for any other reason yields nothing here;
     /// validation reports it.
     pub fn pending_templates_for(&self, source: &Markdown) -> Vec<PendingTemplate> {
+        if self.user_event_template_prefix(source).is_some() { return Vec::new(); }
         let base_dir = base_dir_for(source, &self.file_resolution_context);
         let schema_roots = self.bare_name_roots();
         let mut templates = Vec::new();
@@ -1962,7 +1983,11 @@ impl DarkmatterSchemas {
         &self, source: &Markdown, phase: Option<SchemaPhase>, origin: bound_operands::FlagOrigin<'_>,
         positions: ProblemPositions<'_>,
     ) -> Result<(ValidationReport, PreparationSummary), SchemaError> {
-        let frontmatter_value = frontmatter_as_json(source);
+        let frontmatter_value = if self.user_event_template_prefix(source).is_some() {
+            Value::Object(source.frontmatter().as_map().iter().map(|(key, value)| (key.clone(), value.clone())).collect())
+        } else {
+            frontmatter_as_json(source)
+        };
         let effective = self.effective_for(source)?;
         let summary = PreparationSummary {
             layers: effective.as_ref().map(|effective| effective.layers.clone()).unwrap_or_default(),
@@ -1977,6 +2002,23 @@ impl DarkmatterSchemas {
             }
             (None, _) => ValidationReport::vacuous(),
         };
+        if let Err(error) = self.prepare_user_event_template(source) {
+            report.valid = false;
+            let position = crate::config::load::line_column(source.loaded_text().unwrap_or(source.content()), error.offset);
+            let pointer = if error.path.starts_with('/') { error.path.clone() } else {
+                error.path.split('.').filter(|segment| !segment.is_empty())
+                    .map(|segment| format!("/{}", segment.replace('~', "~0").replace('/', "~1"))).collect()
+            };
+            report.problems.push(ValidationProblem {
+                instance_path: JsonPointer::parse(&pointer), path: pointer,
+                message: error.to_string(), kind: ValidationProblemKind::Invalid,
+                property: None, line: Some(position.line as u32), column: Some(position.column as u32),
+                arm_index: None, description: None, code: ValidationProblemCode::KindCheck,
+                schema_path: None, evidence: None, offending_property: None,
+                offending_properties: Vec::new(), file_reference: None, caller_file: None,
+                default: None, hint: None,
+            });
+        }
         report.trigger_findings = self.discovery_findings().to_vec();
         Ok((report, summary))
     }

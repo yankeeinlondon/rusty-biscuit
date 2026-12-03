@@ -1,0 +1,24 @@
+//! Classified facts and finished messages shared by user-event consumers.
+//!
+//! These records coexist with the legacy diagnostics until the coordinated
+//! public contract switch. Preparing a message must not change its facts.
+
+pub mod classification;
+mod classification_table;
+mod record;
+
+pub use classification::{Classification, ClassificationPrefix};
+pub use record::{
+    EventDisposition, EventFacts, EventFactsError, EventLocation, EventOrigin,
+    EventRelated, EventSeverity, EventTrailFrame, EventTrailLabel, UserEvent,
+    UserEventCause, calculate_retry_at,
+};
+
+/// Embedded message catalog and shared finished occurrences.
+pub mod catalog;
+mod embedded_templates;
+/// Passive preparation and restricted message evaluation.
+pub mod template;
+
+/// Passive identification for schema and editor authoring routes.
+pub mod authoring;

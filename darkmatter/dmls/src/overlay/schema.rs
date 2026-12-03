@@ -1166,6 +1166,15 @@ pub(crate) fn assemble(
     }
 }
 
+/// A matched user-event template uses its declaration as data, while its
+/// expressions read only event facts. Filename resemblance alone never
+/// activates this authoring mode.
+pub(crate) fn user_event_template_prefix(
+    ctx: &crate::providers::DocumentContext<'_>,
+) -> Option<String> {
+    ctx.overlay?.user_event_template.clone()
+}
+
 /// The nearest workspace folder containing a document, which gates trigger
 /// discovery (the schema roots themselves come from the document's context).
 ///

@@ -119,3 +119,5 @@ mod yaml_document_editor;
 mod yaml_document_session;
 mod yaml_serializer_guard;
 mod zed_extension_contract;
+
+mod user_event_templates;

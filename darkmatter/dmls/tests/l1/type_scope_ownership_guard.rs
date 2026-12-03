@@ -15,8 +15,8 @@ const UNGUARDED: &[Unguarded] = &[
     Unguarded {
         path: "providers/dsl.rs",
         item: "with_site_scope",
-        count: 1,
-        reason: "the one editor site scope: a body offset narrows it by its enclosing guards and collection regions (`BodyScopes`), a frontmatter site has none",
+        count: 2,
+        reason: "ordinary document sites narrow by enclosing guards and collection regions; event-template sites use only their prepared facts declaration, with no document or host bindings and no active directives",
     },
     Unguarded {
         path: "providers/dsl.rs",
@@ -124,7 +124,7 @@ fn a_dmls_guard_algebra_or_unreviewed_scope_is_rejected() {
     let baseline = [
         (
             "providers/dsl.rs",
-            "fn with_site_scope() { let u = TypeScope::unguarded(&d); collections::scopes(t).scope_at(u, 0) }
+            "fn with_site_scope() { if template { return TypeScope::unguarded(&facts); } let u = TypeScope::unguarded(&d); collections::scopes(t).scope_at(u, 0) }
              fn expression_diagnostics() { let u = TypeScope::unguarded(&d); collections::scopes(t).scope_at(u, 0) }
              fn transclusion_diagnostics() { analyze_directive_targets(t); a.is_narrowed(); }",
         ),
