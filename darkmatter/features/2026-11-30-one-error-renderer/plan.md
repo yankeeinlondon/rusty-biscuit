@@ -206,12 +206,147 @@ skills_files_updated_during_phase_1:
 - darkmatter/docs/use-skills/use-darkmatter/cli.md
 - darkmatter/docs/use-skills/use-darkmatter/library.md
 packages:
-- biscuit-terminal
-- biscuit-file
-- darkmatter
-- darkmatter-cli
-- darkmatter-lsp
-- claudine-cli
+    - "biscuit-file"
+    - "biscuit-terminal"
+    - "claudine"
+    - "claudine-cli"
+    - "darkmatter"
+    - "darkmatter-cli"
+    - "darkmatter-lsp"
+source_files_during_phase_2:
+    - "claudine/cli/src/commands/compose/loop_run.rs"
+    - "claudine/cli/src/commands/compose/mod.rs"
+    - "claudine/cli/src/commands/compose/prep.rs"
+    - "claudine/cli/src/commands/document_check/inputs.rs"
+    - "claudine/cli/src/commands/document_check/mod.rs"
+    - "claudine/cli/src/commands/document_check/outcome.rs"
+    - "claudine/cli/src/commands/document_check/positions.rs"
+    - "claudine/cli/src/commands/document_check/preview.rs"
+    - "claudine/cli/src/commands/document_check/tasks.rs"
+    - "claudine/cli/src/commands/schema_interactive/mod.rs"
+    - "claudine/cli/src/commands/sequence.rs"
+    - "claudine/cli/src/commands/wrap/sequence/iterate.rs"
+    - "claudine/cli/src/commands/wrap/sequence/jit.rs"
+    - "claudine/cli/src/commands/wrap/sequence/mod.rs"
+    - "claudine/cli/src/commands/wrap/sequence/task_run.rs"
+    - "claudine/cli/src/log.rs"
+    - "claudine/cli/src/main.rs"
+    - "claudine/cli/src/output/error_walker.rs"
+    - "claudine/cli/src/output/error_walker/tests.rs"
+    - "claudine/cli/tests/common/mod.rs"
+    - "claudine/cli/tests/l1/characterization_error_routes.rs"
+    - "claudine/cli/tests/l1/command_routing.rs"
+    - "claudine/cli/tests/l1/compose_caller_file_provenance.rs"
+    - "claudine/cli/tests/l1/compose_initialize_staged_boot.rs"
+    - "claudine/cli/tests/l1/compose_presence_parity.rs"
+    - "claudine/cli/tests/l1/compose_prompt_tiers.rs"
+    - "claudine/cli/tests/l1/compose_removed_grammar.rs"
+    - "claudine/cli/tests/l1/compose_schema_cli.rs"
+    - "claudine/cli/tests/l1/context_construction_guard.rs"
+    - "claudine/cli/tests/l1/ctx_per_run.rs"
+    - "claudine/cli/tests/l1/current_pid.rs"
+    - "claudine/cli/tests/l1/dry_run_body_mode.rs"
+    - "claudine/cli/tests/l1/dry_run_check.rs"
+    - "claudine/cli/tests/l1/dry_run_dropped_optionals.rs"
+    - "claudine/cli/tests/l1/dry_run_inline_prompt_declarations.rs"
+    - "claudine/cli/tests/l1/dry_run_launch_values.rs"
+    - "claudine/cli/tests/l1/dry_run_missing_inputs.rs"
+    - "claudine/cli/tests/l1/dry_run_portable_paths.rs"
+    - "claudine/cli/tests/l1/dry_run_schema_reference_template.rs"
+    - "claudine/cli/tests/l1/effective_diagnostic_render.rs"
+    - "claudine/cli/tests/l1/error_renderer_corpus.rs"
+    - "claudine/cli/tests/l1/handoff_owners.rs"
+    - "claudine/cli/tests/l1/inline_compose_sequence_mismatch.rs"
+    - "claudine/cli/tests/l1/inline_prompt_shell_preflight.rs"
+    - "claudine/cli/tests/l1/launch_trigger_schemas.rs"
+    - "claudine/cli/tests/l1/level1_inline_compose_mismatch_pty.rs"
+    - "claudine/cli/tests/l1/level1_provided_partial_file_pty.rs"
+    - "claudine/cli/tests/l1/level1_review_router_partial_pty.rs"
+    - "claudine/cli/tests/l1/lifecycle_message_drain.rs"
+    - "claudine/cli/tests/l1/lifecycle_mixed_span_validation.rs"
+    - "claudine/cli/tests/l1/lifecycle_refusal_reports.rs"
+    - "claudine/cli/tests/l1/lifecycle_root_preparation.rs"
+    - "claudine/cli/tests/l1/live_recovered_warnings.rs"
+    - "claudine/cli/tests/l1/main.rs"
+    - "claudine/cli/tests/l1/section_value_origin.rs"
+    - "claudine/cli/tests/l1/sequence_dry_run.rs"
+    - "claudine/cli/tests/l1/sequence_initialize_include_preflight.rs"
+    - "claudine/cli/tests/l1/sequence_list_parity.rs"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_sequence_mismatch_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_multiple_executables_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_no_executable_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_operation_mismatch_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_optional_dropped_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_selection_key_as_data_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_shape_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_option_invalid_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_target_invalid_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_with_reserved_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run1_reports_every_problem_and_previews_the_composable_task.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run2_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_exclusive_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_missing_prompt_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__01-undeclared-property.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__02-expression-parse-error.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__03-missing-file-transclusion.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__04-missing-prologue.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__05-frontmatter-yaml-syntax.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__06-unterminated-block.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__07-invalid-block-condition.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__08-required-input-missing.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__09-schema-type-mismatch.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__10-sequence-missing-prompt-live.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__10-sequence-missing-prompt.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__11-sequence-with-key-typo-live.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__11-sequence-with-key-typo.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__12-sequence-step-missing-name-live.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__12-sequence-step-missing-name.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__shared_fact_typed_snapshot.snap"
+    - "claudine/cli/tests/l1/supplied_value_origin.rs"
+    - "claudine/cli/tests/l1/with_file_provenance.rs"
+    - "claudine/cli/tests/l1/wrap_compose_validation.rs"
+    - "claudine/cli/tests/level2/level2_explicit_operation_file_miss.rs"
+    - "claudine/cli/tests/level2/level2_invalid_file_reference_capture.rs"
+    - "claudine/cli/tests/level2/level2_malformed_frontmatter_capture.rs"
+    - "claudine/cli/tests/level2/level2_schema_parse_capture.rs"
+    - "claudine/cli/tests/level2/level2_typed_error_render_capture.rs"
+    - "claudine/lib/src/composition/error/mod.rs"
+    - "claudine/lib/src/composition/error/render/mod.rs"
+    - "claudine/lib/src/composition/frontmatter_excerpt.rs"
+    - "claudine/lib/src/composition/mod.rs"
+    - "claudine/lib/src/composition/report_diagnostics/failure.rs"
+    - "claudine/lib/src/composition/report_diagnostics/mod.rs"
+    - "claudine/lib/src/composition/report_diagnostics/tests.rs"
+    - "claudine/lib/src/composition/report_diagnostics/warning.rs"
+    - "darkmatter/features/2026-11-30-one-error-renderer/corpus/10-sequence-missing-prompt/seq.yaml"
+    - "darkmatter/features/2026-11-30-one-error-renderer/corpus/11-sequence-with-key-typo/seq.yaml"
+    - "darkmatter/features/2026-11-30-one-error-renderer/corpus/12-sequence-step-missing-name/seq.yaml"
+    - "darkmatter/features/2026-11-30-one-error-renderer/corpus/gallery.py"
+    - "darkmatter/lib/src/findings/report.rs"
+    - "darkmatter/lib/tests/l1/diagnostic_excerpts.rs"
+docs_updated_during_phase_2:
+    - "claudine/README.md"
+    - "claudine/docs/cli/sequence.md"
+    - "claudine/docs/topics/composition.md"
+    - "claudine/docs/topics/error-architecture.md"
+    - "claudine/docs/topics/schemas.md"
+    - "darkmatter/docs/errors/README.md"
+    - "darkmatter/features/2026-11-30-one-error-renderer/implementation-log.md"
+    - "darkmatter/features/2026-11-30-one-error-renderer/plan.md"
+    - "darkmatter/features/2026-11-30-one-error-renderer/spec.md"
+docs_created_during_phase_2:
+    - "darkmatter/features/2026-11-30-one-error-renderer/corpus/gallery-after.md"
+skills_files_updated_during_phase_2:
+    - ".claude/skills/claudine/SKILL.md"
+    - ".claude/skills/claudine/architecture.md"
+    - ".claude/skills/darkmatter/SKILL.md"
+    - ".claude/skills/darkmatter/errors.md"
+    - ".claude/skills/rust-testing/l2-tests.md"
+    - "claudine/docs/use-skills/use-claudine/cli.md"
+    - "claudine/docs/use-skills/use-claudine/composition.md"
+    - "claudine/docs/use-skills/use-claudine/sequences.md"
+    - "darkmatter/docs/use-skills/use-darkmatter/library.md"
 ---
 
 # One error renderer implementation plan
@@ -318,27 +453,27 @@ Give Darkmatter and Claudine one terminal entry per reported document finding. P
 
 ### Wave 3
 
-- [ ] Failure projection
+- [x] Failure projection
   - Implement `composition/report_diagnostics/failure.rs` and wire the dry-run error and missing-input builders to it. Preserve the current ordering of check passes, already-held rows, selection and interactive conditions, per-task context, and JSON facts. Keep typed errors and lifecycle selection independent of this report.
   - Use the retained per-file positions for display metadata. Test a transparent wrapper, a typed wrapper whose report has a specific Darkmatter cause, a multi-problem schema failure, a raw-schema missing input, and a supplied prompt value.
 
-- [ ] Warning projection
+- [x] Warning projection
   - Implement `composition/report_diagnostics/warning.rs` and wire the drop, trigger, and composition warning builders. Own the dry-run warning changes in `document_check/preview.rs` and the live warning paths in `compose/loop_run.rs` and `schema_interactive/mod.rs`. Carry authored drop facts through preparation from the already loaded source. Integrate the `Check::report_trigger_findings` change after the failure task merges its edits to `document_check/mod.rs`.
   - Wire all existing drop call sites in `compose/prep.rs`, `sequence.rs`, and `wrap/sequence/jit.rs`, and the preflight agent advisories in `wrap/sequence/mod.rs`. Preserve `--silent`, trigger ordering and once-per-invocation emission, and no-drop cases. Test both successful-run corpus warnings with a provider launch, plus a strict dry run.
 
 ### Wave 4
 
-- [ ] Live delivery
+- [x] Live delivery
   - After Wave 3, connect the shared mapper to the real `compose`, `inline-compose`, and `sequence` error paths in `main.rs` and the early emit sites named in the rules. Use the new stderr terminal helper for their entries and the already migrated report shells in `document_check/{mod,outcome}.rs`. Keep the original typed errors available to the test snapshot and failure handlers, including the cause under `CheckFailed`.
   - Assert ordering against failure and finalize output and one occurrence of each warning or error that the run has already reported. Extend `effective_diagnostic_render.rs`, `lifecycle_refusal_reports.rs`, and the early-evaluation walker tests. Exercise actual `inline-compose` with a document failure and a separate provider-runtime control. Update the affected assertions in `level2_typed_error_render_capture.rs`, `level2_invalid_file_reference_capture.rs`, `level2_malformed_frontmatter_capture.rs`, and `level2_schema_parse_capture.rs`. Replace assertions on the appendix and highlighting with assertions on the proven source line, caret, marker color, and location link. Keep standalone provider, runtime, and approval controls on their current output. Remove the migrated multiline appendix emission and dead CLI formatting, preserving legacy callers.
 
-- [ ] Claudine corpus
+- [x] Claudine corpus
   - Register the twelve corpus inputs in `claudine/cli/tests/l1/error_renderer_corpus.rs`. Use `CliProcessFixture` and its fake-provider installer, and compare real, dry human, and dry JSON routes. Check the typed handler snapshot alongside one shared-fact report case. Cover a real sequence preflight report with task headings, grouped skipped checks, and the stopping footer where the collected findings have yet to state the cause.
   - Prepare the harness and inputs alongside Live delivery. Capture final snapshots and the after gallery after both are integrated. Compare the captured previews, no-launch results, plain rendering, and each data envelope to the baseline, including machine order and the existing per-mode code differences.
 
 ### Validation checkpoint
 
-- [ ] Publish guidance
+- [x] Publish guidance
   - Update `claudine/docs/topics/{error-architecture,composition}.md`, `claudine/docs/cli/sequence.md`, and the README overview. Describe the shared report mapping, the existing lifecycle selection, and provider and usage output. Include a failure-handler selector using the existing typed code and a separate terminal report example.
   - Update Claudine's repo skill error and dry-run sections and the caller examples in `claudine/docs/use-skills/use-claudine/{cli,composition,sequences}.md`. Republish with `just publish-skills` and verify the examples. Keep the spec and the original gallery as historical snapshots.
 
