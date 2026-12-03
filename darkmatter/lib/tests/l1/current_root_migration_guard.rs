@@ -30,6 +30,8 @@
 //! the rest; without a repository it opens every file. Either way the result
 //! is the same, which `the_git_prefilter_skips_only_clean_tracked_files_without_a_needle`
 //! checks.
+//! Separate L1 tests scan disjoint top-level regions. Each limits its Git
+//! pathspecs and filesystem walk to the same region.
 
 use std::collections::BTreeMap;
 use std::fs::FileType;
@@ -43,6 +45,42 @@ const SKIPPED_DIRS: [&str; 4] = ["target", "node_modules", "features", "fixes"];
 /// Workspace-relative internal prompt folders. A prompt may be a draft, and
 /// editing one must never fail the normal suite.
 const INTERNAL_PROMPTS: [&str; 3] = ["prompts", "darkmatter/prompts", "claudine/prompts"];
+
+#[derive(Clone, Copy)]
+enum ScanRegion {
+    Whole,
+    Areas(&'static [&'static str]),
+    Remaining,
+}
+
+impl ScanRegion {
+    fn includes(self, top_level: &str) -> bool {
+        match self {
+            Self::Whole => true,
+            Self::Areas(areas) => areas.contains(&top_level),
+            Self::Remaining => !NAMED_REGIONS.iter().any(|areas| areas.contains(&top_level)),
+        }
+    }
+}
+
+/// Declares each bounded test and the names the remainder must exclude.
+macro_rules! region_tests {
+    ($($test:ident: [$($area:literal),+];)+) => {
+        const NAMED_REGIONS: &[&[&str]] = &[$(&[$($area),+]),+];
+        $(
+            #[test]
+            fn $test() {
+                assert_allowlist(ScanRegion::Areas(&[$($area),+]));
+            }
+        )+
+    };
+}
+
+region_tests! {
+    claudine_nesting_matches_the_allowlist: ["claudine"];
+    darkmatter_nesting_matches_the_allowlist: ["darkmatter"];
+    tooling_nesting_matches_the_allowlist: [".claude", "schematic", "sniff", "tools"];
+}
 
 /// Workspace-relative `/`-separated path, expected occurrence count.
 const ALLOWLIST: &[(&str, usize)] = &[
@@ -122,13 +160,13 @@ fn has_scanned_extension(path: &Path) -> bool {
 
 /// 1-based line of every occurrence, per file, keyed by `/`-separated path
 /// relative to `root`. Files without an occurrence are absent.
-fn scan(root: &Path) -> BTreeMap<String, Vec<usize>> {
-    scan_skipping(root, &clean_tracked_files_without_a_needle(root))
+fn scan(root: &Path, region: ScanRegion) -> BTreeMap<String, Vec<usize>> {
+    scan_skipping(root, region, &clean_tracked_files_without_a_needle(root, region))
 }
 
 /// [`scan`] that opens every scoped file `skippable` does not skip.
-fn scan_skipping(root: &Path, skippable: &CleanTracked) -> BTreeMap<String, Vec<usize>> {
-    scoped_files(root)
+fn scan_skipping(root: &Path, region: ScanRegion, skippable: &CleanTracked) -> BTreeMap<String, Vec<usize>> {
+    scoped_files(root, region)
         .iter()
         .map(|(path, kind)| (key(root, path), path, kind))
         .filter(|(key, _, kind)| !skippable.skips(key, **kind))
@@ -137,16 +175,19 @@ fn scan_skipping(root: &Path, skippable: &CleanTracked) -> BTreeMap<String, Vec<
 }
 
 /// Every regular file the scope rule admits, with its no-follow type.
-fn scoped_files(root: &Path) -> Vec<(PathBuf, FileType)> {
+fn scoped_files(root: &Path, region: ScanRegion) -> Vec<(PathBuf, FileType)> {
     let mut files = Vec::new();
     let mut pending = vec![(root.to_path_buf(), false)];
     while let Some((dir, under_prompts)) = pending.pop() {
         let entries = std::fs::read_dir(&dir).unwrap_or_else(|error| panic!("read {}: {error}", dir.display()));
         for entry in entries {
             let entry = entry.expect("directory entry");
-            let path = entry.path();
             let name = entry.file_name();
             let name = name.to_string_lossy();
+            if dir == root && !region.includes(&name) {
+                continue;
+            }
+            let path = entry.path();
             let kind = entry.file_type().expect("file type");
             if kind.is_dir() {
                 if !is_skipped_dir(&name) && !is_internal_prompts(root, &path) {
@@ -167,21 +208,35 @@ fn scoped_files(root: &Path) -> Vec<(PathBuf, FileType)> {
 /// over this corpus, while a single-threaded `git grep` reads the same bytes
 /// in about 2 s. The pathspecs only narrow Git's work to a superset of the
 /// scope rule.
-fn clean_tracked_files_without_a_needle(root: &Path) -> CleanTracked {
-    const PATHSPECS: [&str; 11] = [
-        ":(glob)**/*.rs",
-        ":(glob)**/*.md",
-        ":(glob)**/*.toml",
-        ":(glob)**/*.yaml",
-        ":(glob)**/*.yml",
-        ":(glob)**/*.json",
-        ":(glob)**/prompts/**",
-        ":(exclude,glob)**/target/**",
-        ":(exclude,glob)**/node_modules/**",
-        ":(exclude,glob)**/features/**",
-        ":(exclude,glob)**/fixes/**",
-    ];
-    git_prefilter::clean_tracked_files_without(root, &NEEDLES, &PATHSPECS)
+fn clean_tracked_files_without_a_needle(root: &Path, region: ScanRegion) -> CleanTracked {
+    let prefixes = match region {
+        ScanRegion::Areas(areas) => areas.iter().map(|area| format!("{area}/")).collect(),
+        ScanRegion::Whole | ScanRegion::Remaining => vec![String::new()],
+    };
+    let mut pathspecs = Vec::new();
+    for prefix in prefixes {
+        for extension in EXTENSIONS {
+            pathspecs.push(format!(":(glob){prefix}**/*.{extension}"));
+        }
+        pathspecs.push(format!(":(glob){prefix}**/prompts/**"));
+        // Git's index listing can drop the region when exclusion globs start
+        // outside the common prefix of its positive pathspecs.
+        for dir in SKIPPED_DIRS {
+            pathspecs.push(format!(":(exclude,glob){prefix}**/{dir}/**"));
+        }
+        for dir in INTERNAL_PROMPTS {
+            if dir.starts_with(prefix.as_str()) {
+                pathspecs.push(format!(":(exclude,glob){dir}/**"));
+            }
+        }
+    }
+    if let ScanRegion::Remaining = region {
+        for area in NAMED_REGIONS.iter().flat_map(|areas| areas.iter().copied()) {
+            pathspecs.push(format!(":(exclude,glob){area}/**"));
+        }
+    }
+    let pathspecs: Vec<&str> = pathspecs.iter().map(String::as_str).collect();
+    git_prefilter::clean_tracked_files_without(root, &NEEDLES, &pathspecs)
 }
 
 fn key(root: &Path, path: &Path) -> String {
@@ -213,11 +268,15 @@ fn occurrences(path: &Path) -> Option<Vec<usize>> {
 }
 
 #[test]
-fn the_removed_nesting_appears_only_where_the_allowlist_expects() {
+fn remaining_workspace_nesting_matches_the_allowlist() {
+    assert_allowlist(ScanRegion::Remaining);
+}
+
+fn assert_allowlist(region: ScanRegion) {
     let allowed: BTreeMap<&str, usize> = ALLOWLIST.iter().copied().collect();
     assert_eq!(allowed.len(), ALLOWLIST.len(), "duplicate allowlist entry");
 
-    let found = scan(&workspace_root());
+    let found = scan(&workspace_root(), region);
     let mut problems = Vec::new();
     for (path, lines) in &found {
         match allowed.get(path.as_str()) {
@@ -230,7 +289,8 @@ fn the_removed_nesting_appears_only_where_the_allowlist_expects() {
         }
     }
     for (path, expected) in ALLOWLIST {
-        if !found.contains_key(*path) {
+        let top_level = path.split('/').next().expect("allowlisted path");
+        if region.includes(top_level) && !found.contains_key(*path) {
             problems.push(format!("stale allowlist entry: {path} expects {expected} occurrences but has none"));
         }
     }
@@ -259,7 +319,7 @@ fn the_scan_counts_occurrences_and_honors_the_scope_rule() {
     write(".git/COMMIT_EDITMSG", "current.ctx.ignored: dot-directory\n");
     write("clean.md", "current_env.HOME and ctx.current are fine\n");
 
-    let found = scan(root.path());
+    let found = scan(root.path(), ScanRegion::Whole);
 
     assert_eq!(
         found,
@@ -269,6 +329,64 @@ fn the_scan_counts_occurrences_and_honors_the_scope_rule() {
             ("src/a.rs".to_string(), vec![1, 1, 3]),
         ]),
     );
+}
+
+#[test]
+fn the_regions_cover_the_whole_scope_once() {
+    let root = tempfile::tempdir().unwrap();
+    let write = |relative: &str, text: &str| {
+        let path = root.path().join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let hit = format!("{}value\n", NEEDLES[0]);
+    let mut expected = BTreeMap::new();
+    let mut clean = Vec::new();
+    for area in NAMED_REGIONS.iter().flat_map(|areas| areas.iter().copied()) {
+        let key = format!("{area}/checked.md");
+        write(&key, &hit);
+        expected.insert(key, vec![1]);
+        let key = format!("{area}/clean.rs");
+        write(&key, "nothing here");
+        clean.push(key);
+    }
+    write("root.md", &hit);
+    expected.insert("root.md".into(), vec![1]);
+    write("root-clean.rs", "nothing here");
+    clean.push("root-clean.rs".into());
+    write("claudine/edited.md", "nothing here");
+    for skipped in ["prompts/draft.md", "darkmatter/prompts/draft.md", "claudine/prompts/draft.md"] {
+        write(skipped, &hit);
+    }
+    write(".gitignore", "ignored.toml\n");
+    git_in(root.path(), &["init", "-q"]);
+    git_in(root.path(), &["add", "-A"]);
+    for key in ["claudine/edited.md", "claudine/ignored.toml", "darkmatter/untracked.rs", "new-area/prompts/active"] {
+        write(key, &hit);
+        expected.insert(key.into(), vec![1]);
+    }
+
+    let mut merged = BTreeMap::new();
+    let mut skipped = Vec::new();
+    let regions = NAMED_REGIONS.iter().copied().map(ScanRegion::Areas)
+        .chain(std::iter::once(ScanRegion::Remaining));
+    for region in regions {
+        let prefilter = clean_tracked_files_without_a_needle(root.path(), region);
+        for (path, lines) in scan_skipping(root.path(), region, &prefilter) {
+            assert!(merged.insert(path.clone(), lines).is_none(), "{path} scanned twice");
+        }
+        for key in &clean {
+            if prefilter.skips(key, no_follow_type(&root.path().join(key))) {
+                skipped.push(key.clone());
+            }
+        }
+    }
+    skipped.sort();
+    clean.sort();
+    assert_eq!(skipped, clean);
+    assert_eq!(merged, expected);
+    assert_eq!(scan(root.path(), ScanRegion::Whole), expected);
+    assert_eq!(scan_skipping(root.path(), ScanRegion::Whole, &CleanTracked::default()), expected);
 }
 
 /// Git's answer only ever skips a tracked file whose working-tree bytes hold
@@ -299,8 +417,8 @@ fn the_git_prefilter_skips_only_clean_tracked_files_without_a_needle() {
     write("assumed.rs", "current.env.C\n");
     write("untracked.toml", "current.ctx.d\n");
 
-    let skippable = clean_tracked_files_without_a_needle(root.path());
-    let scanned = scan(root.path());
+    let skippable = clean_tracked_files_without_a_needle(root.path(), ScanRegion::Whole);
+    let scanned = scan(root.path(), ScanRegion::Whole);
 
     let skipped: Vec<&str> = ["assumed.rs", "clean.md", "edited.md", "skip_worktree.rs", "tracked.rs", "untracked.toml"]
         .into_iter()
@@ -311,7 +429,7 @@ fn the_git_prefilter_skips_only_clean_tracked_files_without_a_needle() {
         ["assumed.rs", "edited.md", "skip_worktree.rs", "tracked.rs", "untracked.toml"].map(|key| (key.to_string(), vec![1])),
     );
     assert_eq!(scanned, expected);
-    assert_eq!(scan_skipping(root.path(), &CleanTracked::default()), expected);
+    assert_eq!(scan_skipping(root.path(), ScanRegion::Whole, &CleanTracked::default()), expected);
 }
 
 /// Git's working-tree grep never reads through a link, so its silence about a
@@ -341,7 +459,7 @@ fn the_git_prefilter_never_skips_a_file_link() {
     std::fs::remove_file(root.path().join("replaced.md")).unwrap();
     assert!(symlink_file(&target, &root.path().join("replaced.md")));
 
-    let skippable = clean_tracked_files_without_a_needle(root.path());
+    let skippable = clean_tracked_files_without_a_needle(root.path(), ScanRegion::Whole);
 
     let kind = |key: &str| no_follow_type(&root.path().join(key));
     assert!(skippable.skips("clean.md", kind("clean.md")));
@@ -354,7 +472,7 @@ fn the_git_prefilter_never_skips_a_file_link() {
     // A tracked link is never offered, even where `core.symlinks` is off and
     // the walk would see it as a plain file.
     assert!(!skippable.skips("linked.md", kind("clean.md")));
-    assert_eq!(scan(root.path()), BTreeMap::from([("tracked.rs".to_string(), vec![1])]));
+    assert_eq!(scan(root.path(), ScanRegion::Whole), BTreeMap::from([("tracked.rs".to_string(), vec![1])]));
 }
 
 fn no_follow_type(path: &Path) -> FileType {

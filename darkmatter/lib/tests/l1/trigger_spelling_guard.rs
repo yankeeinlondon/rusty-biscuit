@@ -47,11 +47,13 @@ fn collect(folder: &Path, out: &mut Vec<PathBuf>) {
         panic!("{} must be readable", folder.display());
     };
     for entry in entries {
-        let path = entry.expect("folder entry").path();
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
-        let file_type = std::fs::symlink_metadata(&path).expect("entry metadata").file_type();
+        let entry = entry.expect("folder entry");
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_str().unwrap_or_default();
+        let file_type = entry.file_type().expect("entry type");
         if file_type.is_dir() {
-            if !SKIPPED_FOLDERS.contains(&name.as_str()) {
+            if !SKIPPED_FOLDERS.contains(&name) {
                 collect(&path, out);
             }
         } else if file_type.is_file()
@@ -61,6 +63,10 @@ fn collect(folder: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
+}
+
+fn may_contain_renamed_spelling(text: &str) -> bool {
+    ["trigger-schema", "any:", "\"any\":"].iter().any(|needle| text.contains(needle))
 }
 
 /// Each renamed spelling found on `line`.
@@ -103,7 +109,7 @@ impl EmptyOrComment for str {
 
 #[test]
 fn no_active_file_spells_a_renamed_trigger_form() {
-    let root = manifest_dir!().join("../..");
+    let root = manifest_dir!().join("../..").canonicalize().expect("canonical root");
     let folders = [
         manifest_dir!().join("src"),
         manifest_dir!().join("tests"),
@@ -131,28 +137,34 @@ fn no_active_file_spells_a_renamed_trigger_form() {
         manifest_dir!().join("../../.claude/skills/claudine"),
         manifest_dir!().join("../../schemas"),
     ];
-    let mut files = vec![
+    let mut files: Vec<_> = [
         manifest_dir!().join("../README.md"),
         manifest_dir!().join("../cli/README.md"),
         manifest_dir!().join("../../claudine/schemas/README.md"),
-    ];
-    for folder in &folders {
-        collect(folder, &mut files);
+    ].into_iter().map(|file| file.canonicalize().expect("canonical file")).collect();
+    for folder in folders {
+        // The walk uses no-follow entry types, so checking each starting folder
+        // establishes the containment of its descendants.
+        let folder = folder.canonicalize().expect("canonical folder");
+        assert!(folder.starts_with(&root), "{} must be inside the repository", folder.display());
+        collect(&folder, &mut files);
     }
     assert!(files.len() > 100, "the scan found {} files", files.len());
 
     let mut offenders = Vec::new();
     let mut allowed_hits = std::collections::BTreeSet::new();
     for file in &files {
-        let relative = std::fs::canonicalize(file)
-            .expect("canonical file")
-            .strip_prefix(std::fs::canonicalize(&root).expect("canonical root"))
+        let relative = file
+            .strip_prefix(&root)
             .expect("inside the repository")
             .to_string_lossy()
             .replace('\\', "/");
         let Ok(text) = std::fs::read_to_string(file) else {
             continue;
         };
+        if !may_contain_renamed_spelling(&text) {
+            continue;
+        }
         for (index, line) in text.lines().enumerate() {
             for spelling in renamed_spellings(line) {
                 if ALLOWED.contains(&relative.as_str()) {
@@ -181,6 +193,7 @@ fn the_guard_recognizes_each_renamed_spelling_and_nothing_else() {
         "match: {any: [{a: string(required)}]}",
         "{\"any\": []}",
     ] {
+        assert!(may_contain_renamed_spelling(line), "{line}");
         assert!(!renamed_spellings(line).is_empty(), "{line}");
     }
     for line in [

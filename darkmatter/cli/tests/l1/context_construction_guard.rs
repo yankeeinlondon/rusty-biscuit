@@ -107,6 +107,23 @@ mod hidden;
     );
     write("hidden.rs", "fn z() { FileResolutionContext::new(dir); }\n");
     write("bin.rs", "fn main() { std::env::var(\"Z\"); }\n");
+    write(
+        "literals.rs",
+        r###"fn after_literals<'a>(value: &'a str) {
+    let r#type = r"std::env::vars()";
+    let bytes = br#"#[cfg(test)] mod visible; std::env::var_os()"#;
+    let unicode = 'é';
+    let escaped = '\'';
+    env::vars_os();
+}
+mod visible;
+#[cfg(all(test, unix))]
+#[path = "fixtures/ignored.rs"]
+mod excluded;
+"###,
+    );
+    write("literals/visible.rs", "fn see() { env::current_dir(); }\n");
+    write("fixtures/ignored.rs", "fn ignore() { std::env::vars(); }\n");
 
     let allowlist = [
         allow(Gate::AmbientState, "lib.rs", "std::env::var", 1, "matches"),
@@ -145,6 +162,8 @@ mod hidden;
         unlisted("ambient-state", "AmbientState", ".resolve_target()", "lib.rs", "[18]", 1),
         unlisted("ambient-state", "AmbientState", context_guard::PORTABLE_WITHOUT_CTX, "lib.rs", "[19]", 1),
         unlisted("ambient-state", "AmbientState", "std::env::var", "bin.rs", "[1]", 1),
+        unlisted("ambient-state", "AmbientState", "std::env::vars_os", "literals.rs", "[6]", 1),
+        unlisted("ambient-state", "AmbientState", "std::env::current_dir", "literals/visible.rs", "[1]", 1),
     ];
     expected.sort();
     assert_eq!(problems, expected);

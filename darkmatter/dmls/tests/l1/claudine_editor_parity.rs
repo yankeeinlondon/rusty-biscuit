@@ -548,8 +548,9 @@ fn depth4_cancelled_branches_offer_stop_but_no_other_flow_control() {
 /// and the per-thread handler counters see every expression-function entry;
 /// the process-wide counters see any effect engine or network attempt.
 fn assert_editor_requests_run_no_actions(
+    name: &str,
     min_answered: usize,
-    build: impl FnOnce(&dyn Fn(&str) -> String) -> (Vec<(&'static str, String)>, Vec<String>),
+    build: impl FnOnce(&dyn Fn(&str) -> String) -> (String, Vec<String>),
 ) {
     #[cfg(feature = "effects-instrumentation")]
     let before = (darkmatter::effects::engine_build_count(), darkmatter::effects::network_attempt_count());
@@ -568,7 +569,8 @@ fn assert_editor_requests_run_no_actions(
     let workspace = LspWorkspace::new();
     let fixture = Fixture::new(workspace.path());
     let spelled = |name: &str| workspace.path().join(name).to_string_lossy().replace('\\', "/");
-    let (documents, sentinels) = build(&spelled);
+    let (text, sentinels) = build(&spelled);
+    let text = text.as_str();
 
     let config = DmlsConfig::default();
     let contexts = RepositoryContexts::new(fixture.snapshot());
@@ -577,44 +579,41 @@ fn assert_editor_requests_run_no_actions(
     let profile = ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
     let repo = [fixture.repo()];
     let mut answered = 0;
-    for (name, text) in &documents {
-        let (name, text) = (*name, text.as_str());
-        let path = fixture.document(name, text);
-        let uri: Uri = uri_of(&path).parse().unwrap();
-        let resolution = contexts.for_document(&path);
-        let overlay = OverlayState::default().for_document(&uri, text, &path, &config, &repo, &resolution);
-        let source_map = SourceMap::new(uri.clone(), 1, PositionEncoding::Utf16, Arc::from(text));
-        let ctx = DocumentContext {
-            uri: &uri,
-            path: &path,
-            text,
-            source_map: &source_map,
-            graph: &graph,
-            doc_id: None,
-            config: &config,
-            profile: &profile,
-            overlay: overlay.as_ref(),
-            resolution: &resolution,
-            host: None,
-        };
-        let diagnostics = registry.diagnostics(&ctx);
-        if name == "nullable.md" {
-            // Validation ran: the trigger typed the document and rejected it.
-            assert!(
-                diagnostics.iter().any(|diagnostic| matches!(&diagnostic.code, Some(lsp_types::NumberOrString::String(code)) if code.starts_with("dm.schema."))),
-                "{diagnostics:#?}"
-            );
-        }
-        // The first of each verb, parameter, template call, and item marker.
-        for needle in ["ensure_file", "{ file:", "content", "recorded", "shell", "touch", "pr_list", "min", "ping", "and", "- "] {
-            if let Some(offset) = text.find(needle) {
-                let hover = registry.hover(&ctx, offset);
-                if name == "acting.md" && ["ensure_file", "shell", "content"].contains(&needle) {
-                    assert!(hover.is_some(), "the depth-4 `{needle}` is analyzed");
-                }
-                registry.completion(&ctx, offset + needle.len());
-                answered += 1;
+    let path = fixture.document(name, text);
+    let uri: Uri = uri_of(&path).parse().unwrap();
+    let resolution = contexts.for_document(&path);
+    let overlay = OverlayState::default().for_document(&uri, text, &path, &config, &repo, &resolution);
+    let source_map = SourceMap::new(uri.clone(), 1, PositionEncoding::Utf16, Arc::from(text));
+    let ctx = DocumentContext {
+        uri: &uri,
+        path: &path,
+        text,
+        source_map: &source_map,
+        graph: &graph,
+        doc_id: None,
+        config: &config,
+        profile: &profile,
+        overlay: overlay.as_ref(),
+        resolution: &resolution,
+        host: None,
+    };
+    let diagnostics = registry.diagnostics(&ctx);
+    if name == "nullable.md" {
+        // Validation ran: the trigger typed the document and rejected it.
+        assert!(
+            diagnostics.iter().any(|diagnostic| matches!(&diagnostic.code, Some(lsp_types::NumberOrString::String(code)) if code.starts_with("dm.schema."))),
+            "{diagnostics:#?}"
+        );
+    }
+    // The first of each verb, parameter, template call, and item marker.
+    for needle in ["ensure_file", "{ file:", "content", "recorded", "shell", "touch", "pr_list", "min", "ping", "and", "- "] {
+        if let Some(offset) = text.find(needle) {
+            let hover = registry.hover(&ctx, offset);
+            if name == "acting.md" && ["ensure_file", "shell", "content"].contains(&needle) {
+                assert!(hover.is_some(), "the depth-4 `{needle}` is analyzed");
             }
+            registry.completion(&ctx, offset + needle.len());
+            answered += 1;
         }
     }
     assert!(answered >= min_answered, "the editor requests reached the stacks: {answered}");
@@ -647,18 +646,13 @@ fn assert_editor_requests_run_no_actions(
 }
 
 
-/// The editor requests that find their needle in each test's documents: a
-/// lower count means a fixture edit moved the stacks out of reach.
-const ACTING_MIN_ANSWERED: usize = 8;
-const GENERATED_MIN_ANSWERED: usize = 7;
-
 /// A depth-four stack that would create files, run a shell, and call an
 /// expression function in templates and conditions runs none of it under
 /// schema validation and editor requests.
 #[test]
 fn claudine_depth4_acting_stacks_run_no_actions_under_editor_requests() {
     let depth4 = include_str!("../../../../claudine/lib/tests/fixtures/claudine-schemas/depth4-completion.md");
-    assert_editor_requests_run_no_actions(ACTING_MIN_ANSWERED, |spelled| {
+    assert_editor_requests_run_no_actions("acting.md", 8, |spelled| {
         let (ensured, touched, gated) = (spelled("ENSURED_AT_DEPTH_4"), spelled("TOUCHED_AT_DEPTH_4"), spelled("GATE_ENSURED"));
         let acting = depth4
             .replacen("ctx.level == 1", "recorded()", 4)
@@ -670,22 +664,28 @@ fn claudine_depth4_acting_stacks_run_no_actions_under_editor_requests() {
             .replacen("- pr_list: { count: 3 }", &format!("- shell: \"touch {touched}\""), 1)
             .replacen("- ensure_file: notes.md", &format!("- ensure_file: \"{gated}\""), 1);
         assert!(acting.contains("TOUCHED_AT_DEPTH_4") && acting.contains("GATE_ENSURED"), "{acting}");
-        (vec![("acting.md", acting)], vec![ensured, touched, gated])
+        (acting, vec![ensured, touched, gated])
     });
 }
 
-/// Generated verbs with deferred operands, an optional non-nullable `null`,
-/// and the variadic `and`/`or` evaluate none of their calls under schema
-/// validation and editor requests.
+/// The generated verbs' deferred operands stay passive during diagnostics,
+/// hover, and completion.
 #[test]
 fn claudine_generated_verb_calls_run_no_actions_under_editor_requests() {
-    let generated = include_str!("../../../../claudine/lib/tests/fixtures/claudine-schemas/generated-verb-deferred.md");
-    let nullable = include_str!("../../../../claudine/lib/tests/fixtures/claudine-schemas/optional-nonnullable-null.md");
-    let variadic = include_str!("../../../../claudine/lib/tests/fixtures/claudine-schemas/variadic-and-or.md");
-    assert_editor_requests_run_no_actions(GENERATED_MIN_ANSWERED, |_| {
-        let documents = [("generated.md", generated), ("nullable.md", nullable), ("variadic.md", variadic)];
-        (documents.map(|(name, text)| (name, text.to_string())).to_vec(), Vec::new())
-    });
+    let text = include_str!("../../../../claudine/lib/tests/fixtures/claudine-schemas/generated-verb-deferred.md");
+    assert_editor_requests_run_no_actions("generated.md", 3, |_| (text.to_owned(), Vec::new()));
+}
+
+#[test]
+fn claudine_nonnullable_null_runs_no_actions_under_editor_requests() {
+    let text = include_str!("../../../../claudine/lib/tests/fixtures/claudine-schemas/optional-nonnullable-null.md");
+    assert_editor_requests_run_no_actions("nullable.md", 2, |_| (text.to_owned(), Vec::new()));
+}
+
+#[test]
+fn claudine_variadic_calls_run_no_actions_under_editor_requests() {
+    let text = include_str!("../../../../claudine/lib/tests/fixtures/claudine-schemas/variadic-and-or.md");
+    assert_editor_requests_run_no_actions("variadic.md", 2, |_| (text.to_owned(), Vec::new()));
 }
 
 /// A control for the editor's compatibility projection through the
