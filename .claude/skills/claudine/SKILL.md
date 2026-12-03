@@ -1872,12 +1872,20 @@ before applying explicit inputs. Keep fallback records in `CallerInputLayers::da
 through preparation and lifecycle handoffs. Darkmatter installs those
 values before schema defaults and resolves file leaves using the records’
 authoring contexts.
+`sequence/grammar.rs` validates `default-values:` on sequence roots and
+eligible tasks before preparation. A written fallback declaration must be a
+mapping. Null entries inside it supply no fallback for their keys.
+The task grammar also rejects reserved `with:` keys before a task is
+prepared, using `composition.task_with_reserved`.
 
 `Loader::load_task` classifies static targets. A `DeferredTarget` retains
 its authored executable and active file ancestry until execution resolves it
 from the task’s authoring document. The resulting graph goes through the
 same shell admission as a static graph before any child starts. Root
 source loading uses the existing data readers and keeps the original text.
+When the loader creates caller file records for a task, it derives the
+authoring context from the invocation. Its repository root and the task's
+source must use the same path spelling for lexical containment.
 
 `sequence/preflight/providers.rs` predicts hints from the folded values.
 The enclosing initializers and prior sequential `side_effect.set.agent`

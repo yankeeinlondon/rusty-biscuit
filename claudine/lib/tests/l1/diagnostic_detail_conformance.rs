@@ -229,6 +229,12 @@ fn composition_representatives() -> Vec<CompositionError> {
             key: None,
             site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("s.yaml"), "sequence[0].default-values")),
         },
+        // composition.task_with_reserved
+        CompositionError::SequenceTaskWithReserved {
+            task: "review".to_string(),
+            key: "seq".to_string(),
+            site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("s.yaml"), "sequence[0].with.seq")),
+        },
         // composition.task_target_invalid
         CompositionError::SequenceTaskTargetInvalid {
             executable: claudine::composition::ExecutableField::Prompt,

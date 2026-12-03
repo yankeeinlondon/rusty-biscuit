@@ -349,10 +349,12 @@ too. A retired task key (`setup:`, `teardown:`, `execution:`, `fail_fast:`)
 keeps its removed-key error, which names its replacement, and container
 events and declarations keep their own placement errors.
 
-`default-values:` must be a mapping (`null` is the same as leaving it out);
-another value, or a key that sequences reserve (`seq`, `group`, `loop`, a
-generated step field such as `index`, or a declaration such as `template`),
-is `composition.default_values_invalid`. See [Task inputs](#task-inputs-with)
+Write `default-values:` as a mapping on a sequence document or a task that
+accepts the option. Omit it or write `default-values: {}` to supply no
+fallbacks. An entry such as `default-values: {model: null}` supplies no
+fallback for that key. A null or other non-mapping declaration, or a
+reserved key such as `seq`, `index`, or `template`, produces
+`composition.default_values_invalid`. See [Task inputs](#task-inputs-with)
 for precedence and examples.
 
 ```yaml
@@ -499,6 +501,20 @@ sequence:
   `with: "{{ payload }}"` is `LifecycleWithWholeMapping`, and a key holding
   `{{ … }}` or `$( … )` is `LifecycleWithDynamicKey`. `with: {}` is the same
   as no `with`.
+
+Preflight refuses reserved keys in `with:`, including generated fields such
+as `index`, lexical bindings such as `seq`, and declarations such as
+`default-values`. For example, `with: {seq: review}` produces
+`composition.task_with_reserved` at `with.seq`. When handling the error in
+a lifecycle stack that receives it, match the code and use `err.detail.key`
+to name the input to rename.
+
+```yaml
+failure:
+  - when: "err.code == 'composition.task_with_reserved'"
+    then:
+      - say: "Rename the input {{ err.detail.key }}."
+```
 
 For a direct prompt task, the first defined value wins in this order.
 The caller's live state uses runtime writes over CLI setters over authored

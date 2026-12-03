@@ -20,6 +20,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use test_toolkit::argv_recorder::read_argv_records;

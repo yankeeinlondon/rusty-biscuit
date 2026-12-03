@@ -166,23 +166,44 @@ fn research_task_rosters_preserve_canonical_rows_and_templates() {
 mod shipped_fleet_graphs_resolve_per_row_prompt_lifecycles {
     use super::*;
 
+    const LOCAL_FLEET: &str = "claudine/docs/research/local-ai/local_runners/_fleet.md";
+
     macro_rules! fleet_graph_tests {
         ($(#[test] fn $name:ident() { $fleet:literal, $research:literal, $roster:literal, $style:literal $(,)? })*) => {
             $(#[test]
             fn $name() {
-                let root = biscuit_test_harness::manifest_dir!().join("../..");
-                let coordinator = std::fs::read_to_string(root.join($fleet)).unwrap();
-                let (fixture, source) = stage_fleet($fleet, &coordinator, Some($research), $roster, $style);
+                let (fixture, source) = stage_shipped_fleet($fleet, $research, $roster, $style);
                 assert_fleet_graph(&fixture, &source);
-                if stringify!($name) == "non_interactive_sessions" {
-                    stage_roster_rows(&fixture, $roster, ..5);
-                }
+                stage_roster_rows(&fixture, $roster, ..5);
                 assert_fleet_preview(&fixture, &source, $roster);
             })*
 
-            /// The fleet of every case above, checked against the shipped set.
-            const CASES: &[&str] = &[$($fleet),*];
+            // Preview the rest of each provider roster in its own invocation.
+            mod remaining_rows {
+                use super::*;
+
+                $(#[test]
+                fn $name() {
+                    let (fixture, source) = stage_shipped_fleet($fleet, $research, $roster, $style);
+                    stage_roster_rows(&fixture, $roster, 5..);
+                    assert_fleet_preview(&fixture, &source, $roster);
+                })*
+            }
+
+            /// The fleet of every graph case, checked against the shipped set.
+            const CASES: &[&str] = &[$($fleet,)* LOCAL_FLEET];
         };
+    }
+
+    fn stage_shipped_fleet(
+        fleet: &str,
+        research: &str,
+        roster: &str,
+        style: &str,
+    ) -> (CliProcessFixture, std::path::PathBuf) {
+        let root = biscuit_test_harness::manifest_dir!().join("../..");
+        let coordinator = std::fs::read_to_string(root.join(fleet)).unwrap();
+        stage_fleet(fleet, &coordinator, Some(research), roster, style)
     }
 
     fn stage_fleet(
@@ -311,21 +332,18 @@ mod shipped_fleet_graphs_resolve_per_row_prompt_lifecycles {
         assert_fleet_preview(&fixture, &source, roster);
     }
 
-    // The full ten-row prompt exceeds the L1 budget. Keep both halves
-    // under the budget while checking all lexical names and launch predictions.
     #[test]
-    fn non_interactive_sessions_remaining_rows() {
-        let fleet = "claudine/docs/research/providers/non-interactive-sessions/_fleet.md";
-        let coordinator = include_str!("../../../../claudine/docs/research/providers/non-interactive-sessions/_fleet.md");
-        let roster = "claudine/docs/research/_provider-tasks.yaml";
+    fn local_runners() {
+        let coordinator = include_str!("../../../../claudine/docs/research/local-ai/local_runners/_fleet.md");
+        let roster = "claudine/docs/research/_local-runner-tasks.yaml";
         let (fixture, source) = stage_fleet(
-            fleet,
+            LOCAL_FLEET,
             coordinator,
-            Some("claudine/docs/research/providers/non-interactive-sessions/_research.md"),
+            Some("claudine/docs/research/local-ai/local_runners/_research.md"),
             roster,
             "tests/fixtures/frozen_prompts/prompts/make-it-markdown.md",
         );
-        stage_roster_rows(&fixture, roster, 5..);
+        assert_fleet_graph(&fixture, &source);
         assert_fleet_preview(&fixture, &source, roster);
     }
 
@@ -362,12 +380,6 @@ mod shipped_fleet_graphs_resolve_per_row_prompt_lifecycles {
         "claudine/docs/research/hooks/_fleet.md",
         "claudine/docs/research/hooks/_research.md",
         "claudine/docs/research/_provider-tasks.yaml",
-        "tests/fixtures/frozen_prompts/prompts/make-it-markdown.md",
-    }
-    #[test] fn local_runners() {
-        "claudine/docs/research/local-ai/local_runners/_fleet.md",
-        "claudine/docs/research/local-ai/local_runners/_research.md",
-        "claudine/docs/research/_local-runner-tasks.yaml",
         "tests/fixtures/frozen_prompts/prompts/make-it-markdown.md",
     }
     #[test] fn acp() {
@@ -492,8 +504,7 @@ mod shipped_fleet_graphs_resolve_per_row_prompt_lifecycles {
     }
     }
 
-    /// Every shipped fleet has exactly one case above: a new fleet without a
-    /// case, or a case whose fleet is gone, fails here.
+    /// Every shipped fleet has one full graph test, including newly added fleets.
     #[test]
     fn every_shipped_fleet_has_a_case() {
         let research = biscuit_test_harness::manifest_dir!().join("../../claudine/docs/research");

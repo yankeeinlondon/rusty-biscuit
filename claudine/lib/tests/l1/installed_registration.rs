@@ -856,10 +856,12 @@ enum Launch {
 }
 
 fn launches() -> Vec<Launch> {
-    let mut launches = vec![Launch::SeparateRepository, Launch::HomeIsRepository];
-    #[cfg(unix)]
-    launches.push(Launch::LinkedRepositoryFile);
-    launches
+    vec![
+        Launch::SeparateRepository,
+        Launch::HomeIsRepository,
+        #[cfg(unix)]
+        Launch::LinkedRepositoryFile,
+    ]
 }
 
 impl Fixture {

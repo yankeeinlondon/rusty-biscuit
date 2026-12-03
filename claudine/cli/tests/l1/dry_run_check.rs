@@ -913,6 +913,7 @@ mod codes {
         operation_mismatch,
         task_option_invalid,
         default_values_invalid,
+        task_with_reserved,
         task_target_invalid,
         agent_conditional_set,
         agent_unverifiable_target,
@@ -1818,6 +1819,8 @@ fn whole_list_state_actions_keep_their_typed_sites_in_the_passive_report() {
     let diagnostics = report["diagnostics"].as_array().unwrap();
     let actions: Vec<_> = diagnostics.iter().filter(|d| d["code"] == "composition.markdown_row_action").collect();
     assert_eq!(actions.len(), 4, "{report:#}");
+    let owner_file = biscuit_file::canonicalize_simplified(&owner).unwrap();
+    let list_file = biscuit_file::canonicalize_simplified(&list).unwrap();
     for (property, line, column, row, name) in [
         ("shell", 3, 3, Value::Null, Value::Null),
         ("prompt", 4, 3, Value::Null, Value::Null),
@@ -1828,8 +1831,8 @@ fn whole_list_state_actions_keep_their_typed_sites_in_the_passive_report() {
         assert_eq!(action["source"]["line"], line, "{action:#}");
         assert_eq!(action["source"]["column"], column, "{action:#}");
         assert_eq!(action["detail"], serde_json::json!({
-            "document": biscuit_file::to_forward_slash_string(&owner),
-            "source": biscuit_file::to_forward_slash_string(&list),
+            "document": biscuit_file::to_forward_slash_string(&owner_file),
+            "source": biscuit_file::to_forward_slash_string(&list_file),
             "property": property, "row": row, "name": name,
         }), "{action:#}");
         assert_eq!(action["related"][0]["source"]["line"], 3, "{action:#}");
@@ -1893,6 +1896,46 @@ fn configured_model_info_is_deduplicated_without_affecting_exit_status() {
     let result = run(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
     assert_eq!(result.status.code(), Some(0), "{}", result.stderr);
     assert_eq!(result.stdout.matches("Use configured-model.").count(), 2, "{}", result.stdout);
+}
+
+#[test]
+fn null_data_defaults_are_refused_even_with_a_provider_flag() {
+    let fixture = CliProcessFixture::named("dry-run-null-default-values");
+    install_provider_binary(&fixture, "goose");
+    fs::write(fixture.cwd().join("ask.md"), "Control prompt.\n").unwrap();
+    let source = fixture.cwd().join("seq.yaml");
+    let text = "kind: sequence\ndefault-values: {}\nsequence:\n  - {name: first, prompt: ./ask.md}\n";
+    fs::write(&source, text).unwrap();
+    let args = ["sequence", "seq.yaml", "--goose", "--dry-run", "--json"];
+    let control = run(&fixture, &args);
+    assert_eq!(control.status.code(), Some(0), "{}\n{}", control.stdout, control.stderr);
+
+    let invalid = text.replace("default-values: {}", "default-values: null");
+    fs::write(&source, &invalid).unwrap();
+    let preview = run(&fixture, &args);
+    assert_eq!(preview.status.code(), Some(2), "{}\n{}", preview.stdout, preview.stderr);
+    let envelope: Value = serde_json::from_str(&preview.stdout).unwrap();
+    let diagnostic = envelope["diagnostics"].as_array().unwrap().iter()
+        .find(|row| row["code"] == "composition.default_values_invalid").unwrap_or_else(|| panic!("{envelope:#}"));
+    assert!(diagnostic["source"]["file"].as_str().unwrap().ends_with("seq.yaml"), "{diagnostic:#}");
+    assert_eq!(diagnostic["source"]["line"], 2, "{diagnostic:#}");
+    assert_eq!(diagnostic["detail"]["property"], "default-values", "{diagnostic:#}");
+    assert_eq!(diagnostic["detail"]["key"], Value::Null, "{diagnostic:#}");
+    assert_eq!(fs::read_to_string(&source).unwrap(), invalid);
+}
+
+#[test]
+fn a_reserved_task_input_blocks_a_live_sequence_before_initialize() {
+    let fixture = CliProcessFixture::named("live-reserved-task-input");
+    install_provider_binary(&fixture, "claude");
+    let source = include_str!("../fixtures/check/codes/task_with_reserved/finding/seq.yaml");
+    fs::write(fixture.cwd().join("seq.yaml"), source).unwrap();
+    fs::write(fixture.cwd().join("ask.md"), "Control prompt.\n").unwrap();
+    let live = run(&fixture, &["sequence", "seq.yaml", "--silent"]);
+    assert_eq!(live.status.code(), Some(1), "{}\n{}", live.stdout, live.stderr);
+    assert!(prose(&live.stderr).contains("reserved `with` key"), "{}", live.stderr);
+    assert!(!fixture.cwd().join("started.log").exists());
+    assert_eq!(fs::read_to_string(fixture.cwd().join("seq.yaml")).unwrap(), source);
 }
 
 #[test]

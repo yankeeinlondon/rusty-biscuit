@@ -442,24 +442,24 @@ mod one_preparation_per_schema {
         (output.status.code(), rows(&envelope), envelope.clone(), watched.iter().map(|name| count(name)).collect())
     }
 
-    /// A sequence of `steps` (each a task's name, prompt, and `count:`).
+    /// A sequence of `steps` (each a task's name, prompt, and `quantity:`).
     fn sequence_of(fixture: &CliProcessFixture, steps: &[(&str, &str, i64)]) {
         let list: String = steps
             .iter()
-            .map(|(name, prompt, count)| format!("  - name: {name}\n    prompt: ./{prompt}\n    with:\n      count: {count}\n"))
+            .map(|(name, prompt, quantity)| format!("  - name: {name}\n    prompt: ./{prompt}\n    with:\n      quantity: {quantity}\n"))
             .collect();
         fs::write(fixture.cwd().join("seq.yaml"), format!("kind: sequence\nsequence:\n{list}")).unwrap();
     }
 
-    /// Prompts `ask.md` (`$schema: ./s.yaml`, `count` at least 1) and
-    /// `other.md` (`$schema: ./t.yaml`, `count` at most 2).
+    /// Prompts `ask.md` (`$schema: ./s.yaml`, `quantity` at least 1) and
+    /// `other.md` (`$schema: ./t.yaml`, `quantity` at most 2).
     fn prompts() -> CliProcessFixture {
         let fixture = fixture("deny");
         let cwd = fixture.cwd();
-        fs::write(cwd.join("s.yaml"), "$schema:\n  count: number(min(1))\n").unwrap();
-        fs::write(cwd.join("t.yaml"), "$schema:\n  count: number(max(2))\n").unwrap();
-        fs::write(cwd.join("ask.md"), "---\nagent: claude\n$schema: ./s.yaml\ncount: 1\n---\nCount {{ count }}.\n").unwrap();
-        fs::write(cwd.join("other.md"), "---\nagent: claude\n$schema: ./t.yaml\ncount: 1\n---\nOther {{ count }}.\n").unwrap();
+        fs::write(cwd.join("s.yaml"), "$schema:\n  quantity: number(min(1))\n").unwrap();
+        fs::write(cwd.join("t.yaml"), "$schema:\n  quantity: number(max(2))\n").unwrap();
+        fs::write(cwd.join("ask.md"), "---\nagent: claude\n$schema: ./s.yaml\nquantity: 1\n---\nQuantity {{ quantity }}.\n").unwrap();
+        fs::write(cwd.join("other.md"), "---\nagent: claude\n$schema: ./t.yaml\nquantity: 1\n---\nOther {{ quantity }}.\n").unwrap();
         fixture
     }
 

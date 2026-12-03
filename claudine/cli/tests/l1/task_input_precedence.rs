@@ -12,6 +12,7 @@ use crate::common::{CliProcessFixture, write_shell_permissions};
 fn stage(name: &str, files: &[(&str, &str)]) -> CliProcessFixture {
     let fixture = CliProcessFixture::named(name);
     fixture.install_fake_provider("goose");
+    fixture.install_echo();
     fixture.seed_user_config();
     write_shell_permissions(fixture.home(), "prefix echo");
     for (name, text) in files {

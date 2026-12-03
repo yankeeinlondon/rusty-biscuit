@@ -226,20 +226,50 @@ fn a_forbidden_option_is_refused_before_its_value_is_judged() {
     }
 }
 
-/// `default-values:` is a mapping naming no reserved sequence key; `null`
-/// is no `default-values`.
+#[test]
+fn with_is_located_after_shape_validation_and_rejects_reserved_keys_in_preflight() {
+    let fixture = Fixture::new();
+    for placement in PLACEMENTS {
+        for value in ["{}", "{ model: null }", "{ model: 'preferred' }"] {
+            let (result, ..) = placement.run(&fixture, &task("prompt: ./p.md", Some(("with", value))), "with");
+            result.unwrap();
+        }
+        for value in ["null", "[]", "''"] {
+            let (result, file, property) = placement.run(&fixture, &task("prompt: ./p.md", Some(("with", value))), "with");
+            let error = result.unwrap_err();
+            assert!(matches!(&error, CompositionError::LifecycleWithNotMapping { source_path, .. }
+                if source_path.ends_with(file)), "{error}");
+            assert_eq!(error.detail()["property"], property, "{error}");
+        }
+        for key in ["index", "loop.count", "default-values.agent"] {
+            let (result, file, property) = placement.run(
+                &fixture, &task("prompt: ./p.md", Some(("with", &format!("{{ '{key}': null }}")))), "with",
+            );
+            let error = result.unwrap_err();
+            assert!(matches!(&error, CompositionError::SequenceTaskWithReserved { key: actual, .. } if actual == key), "{error}");
+            assert_eq!(code(&error), "composition.task_with_reserved");
+            assert_eq!(located(&error), (Some(file), Some(format!("{property}.{key}"))));
+        }
+    }
+}
+
+/// A written `default-values:` must be a mapping. Entries may be null.
 #[test]
 fn default_values_must_be_a_mapping_of_unreserved_keys() {
     let fixture = Fixture::new();
     for placement in PLACEMENTS {
-        for value in ["5", "[]", "text"] {
+        for value in ["5", "[]", "text", "null", ""] {
             let (refused, file, property) = placement.run(&fixture, &task("compose: ./c.md", Some(("default-values", value))), "default-values");
             let error = refused.unwrap_err();
             assert_eq!(code(&error), "composition.default_values_invalid", "{placement:?} {value}: {error}");
             assert_eq!(located(&error), (Some(file), Some(property)), "{placement:?} {value}");
         }
-        let (absent, ..) = placement.run(&fixture, &task("compose: ./c.md", Some(("default-values", "null"))), "default-values");
-        absent.unwrap_or_else(|error| panic!("{placement:?}: a null `default-values` is absent: {error}"));
+        for value in [None, Some("{}"), Some("{ agent: null }")] {
+            let (control, ..) = placement.run(
+                &fixture, &task("compose: ./c.md", value.map(|value| ("default-values", value))), "default-values",
+            );
+            control.unwrap_or_else(|error| panic!("{placement:?} {value:?}: {error}"));
+        }
         for key in ["seq", "index", "template", "default-values", "loop.count"] {
             let (refused, file, property) =
                 placement.run(&fixture, &task("prompt: ./p.md", Some(("default-values", &format!("{{ '{key}': 1 }}")))), "default-values");
@@ -249,6 +279,27 @@ fn default_values_must_be_a_mapping_of_unreserved_keys() {
                 "{placement:?} {key}: {error:?}",
             );
             assert_eq!(located(&error), (Some(file), Some(format!("{property}.{key}"))), "{placement:?} {key}");
+        }
+    }
+}
+
+#[test]
+fn formal_roots_and_inline_containers_use_the_same_default_values_validator() {
+    let fixture = Fixture::new();
+    for (declaration, suffix) in [("{}", None), ("null", Some("")), ("{ 'loop.count': 1 }", Some(".loop.count"))] {
+        for (contents, property) in [
+            (format!("kind: sequence\ndefault-values: {declaration}\nsequence: []\n"), "default-values"),
+            (format!("kind: sequence\nsequence:\n  - {{ name: child, sequence: [], default-values: {declaration} }}\n"),
+             "sequence[0].default-values"),
+        ] {
+            let result = fixture.preflight("seq.yaml", &contents);
+            if let Some(suffix) = suffix {
+                let error = result.unwrap_err();
+                assert_eq!(code(&error), "composition.default_values_invalid", "{contents}: {error}");
+                assert_eq!(located(&error), (Some("seq.yaml".into()), Some(format!("{property}{suffix}"))));
+            } else {
+                result.unwrap();
+            }
         }
     }
 }

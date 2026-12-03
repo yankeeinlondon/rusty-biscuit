@@ -350,7 +350,7 @@ fn validate_task_grammar_at(
     validate_container_events(map, origin, property)?;
     task_when(map, origin, property)?;
     task_with(map, origin, property)?;
-    task_default_values(map, origin, property)?;
+    validate_default_values(map.get("default-values"), origin, &child_property(property, "default-values"))?;
     task_target(map, origin, property)?;
     task_loop(map, origin, property)?;
     if let Some(Value::Object(group)) = map.get("group") {
@@ -509,46 +509,52 @@ fn option_hint(map: &serde_json::Map<String, Value>, executable: Option<super::m
 ///
 /// ## Errors
 ///
-/// The `LifecycleWith*` shape errors, rooted at the task's `with`.
+/// The `LifecycleWith*` shape errors, rooted at the task's `with`, or
+/// [`CompositionError::SequenceTaskWithReserved`] at the offending key.
 fn task_with(map: &serde_json::Map<String, Value>, origin: &std::path::Path, property: &str) -> Result<(), CompositionError> {
-    match map.get("with") {
-        Some(value) => super::super::lifecycle::with_mapping_shape(value, origin, property).map(drop),
-        None => Ok(()),
+    let Some(value) = map.get("with") else { return Ok(()) };
+    let with = super::super::lifecycle::with_mapping_shape(value, origin, property)?;
+    if let Some(key) = with.keys().find(|key| reserved_value_key(key)) {
+        return Err(CompositionError::SequenceTaskWithReserved {
+            task: map.get("name").and_then(Value::as_str).unwrap_or("task").to_string(),
+            key: key.clone(),
+            site: Box::new(SequenceSite::at(origin, &child_property(property, &format!("with.{key}")))),
+        });
     }
+    Ok(())
 }
 
-/// Check a task's `default-values:`: a mapping that names no reserved
+/// Check the authored `default-values:` mapping for reserved
 /// sequence key (a generated step field, `seq`/`group`/`loop`, or a sequence
-/// declaration, through a dotted or indexed path too). `null` is no
-/// `default-values`, as an absent key is.
+/// declaration, through a dotted or indexed path too). A null entry inside
+/// the mapping supplies no fallback for that key.
 ///
 /// ## Errors
 ///
 /// [`CompositionError::SequenceDefaultValuesInvalid`] at the option, or at
 /// the reserved key inside it.
-fn task_default_values(map: &serde_json::Map<String, Value>, origin: &std::path::Path, property: &str) -> Result<(), CompositionError> {
-    let property = child_property(property, "default-values");
-    match map.get("default-values") {
-        None | Some(Value::Null) => Ok(()),
+fn validate_default_values(value: Option<&Value>, origin: &std::path::Path, property: &str) -> Result<(), CompositionError> {
+    match value {
+        None => Ok(()),
         Some(Value::Object(values)) => match values.keys().find(|key| reserved_value_key(key)) {
             Some(key) => Err(CompositionError::SequenceDefaultValuesInvalid {
                 problem: format!("`{key}` is reserved by sequences and cannot be given a fallback value"),
                 key: Some(key.clone()),
-                site: Box::new(SequenceSite::at(origin, &child_property(&property, key))),
+                site: Box::new(SequenceSite::at(origin, &child_property(property, key))),
             }),
             None => Ok(()),
         },
         Some(other) => Err(CompositionError::SequenceDefaultValuesInvalid {
             problem: format!("`default-values` must be a mapping, got {}", json_type_name(other)),
             key: None,
-            site: Box::new(SequenceSite::at(origin, &property)),
+            site: Box::new(SequenceSite::at(origin, property)),
         }),
     }
 }
 
 /// Whether a value key, or the root of its dotted or indexed path, is a
 /// reserved sequence key.
-fn reserved_value_key(key: &str) -> bool {
+pub(super) fn reserved_value_key(key: &str) -> bool {
     let root = key.split(['.', '[']).next().unwrap_or(key);
     super::reserved::is_reserved_state_key(root) || super::reserved::is_declaration_write(key)
 }
@@ -651,7 +657,8 @@ pub(crate) fn group_object_grammar(group: &serde_json::Map<String, Value>, origi
 /// ## Errors
 ///
 /// [`CompositionError::WhenMisplaced`] for a root `when`, the declaration
-/// placement and shape errors, and the loop parser's errors for a root `loop`.
+/// placement and shape errors, invalid `default-values`, and the loop
+/// parser's errors for a root `loop`.
 pub fn validate_sequence_root(root: &serde_json::Map<String, Value>, origin: &std::path::Path) -> Result<(), CompositionError> {
     visit_sequence_root(root, origin, &mut Err)
 }
@@ -670,6 +677,9 @@ pub(super) fn visit_sequence_root(
         })?;
     }
     super::declarations::visit_root_declarations(root, origin, report)?;
+    if let Err(error) = validate_default_values(root.get("default-values"), origin, "default-values") {
+        report(error)?;
+    }
     if let Err(error) = container_loop(root, LoopOwner::Sequence, &LoopLocation::document_root(origin)) {
         report(error)?;
     }

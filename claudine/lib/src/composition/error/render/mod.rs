@@ -594,6 +594,7 @@ impl Diagnostic for CompositionError {
             CompositionError::SequenceTaskOptionInvalid { .. } => "composition.task_option_invalid",
             CompositionError::SequenceOperationMismatch { .. } => "composition.operation_mismatch",
             CompositionError::SequenceDefaultValuesInvalid { .. } => "composition.default_values_invalid",
+            CompositionError::SequenceTaskWithReserved { .. } => "composition.task_with_reserved",
             CompositionError::SequenceTaskTargetInvalid { .. } => "composition.task_target_invalid",
             CompositionError::InlineInteractiveUnsupported { .. } => {
                 "composition.inline_interactive_unsupported"
@@ -766,6 +767,10 @@ impl Diagnostic for CompositionError {
                 base["class"] = json!(class.map(document_class_name));
             }
             CompositionError::SequenceDefaultValuesInvalid { key, site, .. } => {
+                site_detail(&mut base, site);
+                base["key"] = json!(key);
+            }
+            CompositionError::SequenceTaskWithReserved { key, site, .. } => {
                 site_detail(&mut base, site);
                 base["key"] = json!(key);
             }

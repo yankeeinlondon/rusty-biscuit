@@ -186,6 +186,10 @@ fn claudine_bundle_and_its_triggers_resolve_from_supplied_sources() {
             text: include_str!("../../../../claudine/registration/lifecycle-events.yaml"),
         },
         EmbeddedDocument { path: "claudine/linking.yaml", text: include_str!("../../../../claudine/registration/linking.yaml") },
+        EmbeddedDocument {
+            path: "claudine/markdown-sequence-state.yaml",
+            text: include_str!("../../../../claudine/registration/markdown-sequence-state.yaml"),
+        },
         EmbeddedDocument { path: "claudine/sequence.yaml", text: include_str!("../../../../claudine/registration/sequence.yaml") },
         EmbeddedDocument {
             path: "claudine/sequence-document.yaml",

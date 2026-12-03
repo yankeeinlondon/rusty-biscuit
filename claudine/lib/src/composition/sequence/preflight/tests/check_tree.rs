@@ -794,6 +794,30 @@ mod load_positions {
     }
 
     #[test]
+    fn markdown_frontmatter_checks_duplicate_keys_and_trailing_syntax_inside_the_fence() {
+        use crate::composition::error::MarkdownLoadCause;
+        use darkmatter::markdown::MarkdownError;
+
+        let contents = format!("---\nkind: sequence\nprompt:\nsequence:\n{TASK}");
+        let body = "---\n] This is Markdown body text.\n";
+        let fixed = format!("{contents}{body}");
+        let check_child = |text: &str| check_files(&[OK, ("seq.yaml", &referencing("child.md")), ("child.md", text)]);
+        assert!(check_child(&fixed).tasks[0].failures.is_empty());
+
+        for (edit, expected_line) in [("    name: b\n", 4), ("] trailing\n", 6)] {
+            let text = format!("{contents}{edit}{body}");
+            let check = check_child(&text);
+            let [failure] = check.tasks[0].failures.as_slice() else { panic!("{edit:?}: {check:#?}") };
+            let CompositionError::MarkdownLoad { path, source: MarkdownLoadCause::Parse(error) } = &failure.error else {
+                panic!("{edit:?}: {failure:?}");
+            };
+            assert!(path.ends_with("child.md"));
+            let MarkdownError::FrontmatterParse { source, .. } = error.as_ref() else { panic!("{error:?}") };
+            assert_eq!(source.location().unwrap().line(), expected_line, "{edit:?}: {error:?}");
+        }
+    }
+
+    #[test]
     fn json_and_json5_trailing_token_and_duplicate_key() {
         let fixed = r#"[{"name": "a", "prompt": "./ok.md"}]"#;
         assert_located("trail.json", "\n", &format!("{fixed} xx\n"), (1, 38), fixed);
@@ -1485,7 +1509,12 @@ sequence:
 #[test]
 fn successful_root_reference_records_the_observed_rows() {
     let authored = "{kind: 'sequence', sequence: [{name: 'step', prompt: './ok.md', wth: {},}],}\n";
-    let check = check_files(&[OK, ("seq.md", "---\nsequence: ./steps.json5\n---\n"), ("steps.json5", authored)]);
+    let dir = TempDir::new().unwrap();
+    let path = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+    for (name, text) in [OK, ("seq.md", "---\nsequence: ./steps.json5\n---\n"), ("steps.json5", authored)] {
+        write(&path, name, text);
+    }
+    let check = check(&path, "seq.md");
     let [file] = check.files.as_slice() else { panic!("unexpected file observations: {:?}", check.files) };
     assert_eq!(file.file_name().unwrap(), "steps.json5");
     let observed = check.document(file).expect("the successful root reference retains its parse");

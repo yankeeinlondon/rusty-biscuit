@@ -31,7 +31,8 @@ struct Repo {
 impl Repo {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
-        let root = dir.path().join("repo");
+        let path = biscuit_file::canonicalize_simplified(dir.path()).expect("fixture directory");
+        let root = path.join("repo");
         let git = root.join(".git");
         std::fs::create_dir_all(git.join("objects")).expect("git objects");
         std::fs::create_dir_all(git.join("refs/heads")).expect("git refs");
@@ -39,7 +40,7 @@ impl Repo {
         std::fs::write(git.join("config"), "[core]\nrepositoryformatversion = 0\nbare = false\n").expect("git config");
         let docs = root.join("docs");
         std::fs::create_dir_all(&docs).expect("docs dir");
-        let home = dir.path().join("home");
+        let home = path.join("home");
         std::fs::create_dir_all(&home).expect("home dir");
         Self { _dir: dir, docs, home }
     }
@@ -575,7 +576,7 @@ fn passive_shell_source_is_inert() {
 #[test]
 fn passive_yaml_call_retains_the_markdown_rows_and_their_authored_ordinals() {
     let mut repo = Repo::new();
-    repo.docs = repo._dir.path().join("detached");
+    repo.docs = biscuit_file::canonicalize_simplified(repo._dir.path()).unwrap().join("detached");
     std::fs::create_dir(&repo.docs).expect("standalone sources");
     let child = repo.write("child.md", "---\nsequence:\n  - {name: refused, shell: null}\n  - kept\n---\nReview {{ seq.name }}.\n");
     let owner = repo.write("run.yaml", "sequence: [{name: caller, prompt: ./child.md}]\n");

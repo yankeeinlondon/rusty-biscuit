@@ -2801,11 +2801,11 @@ pub enum CompositionError {
     },
 
     /// A task `with:` key targets a reserved key: a generated step field or
-    /// one of the executor-owned `seq`, `group`, and `loop` views.
+    /// executor-owned sequence bindings and declarations.
     #[error(
         "`with.{key}` in {task} targets a reserved key; generated step fields and \
          `seq`, `group`, and `loop` are executor-owned, and the sequence declarations \
-         `$state` and `template` are not values"
+         `$state`, `template`, and `default-values` cannot be assigned here"
     )]
     SequenceTaskWithReserved {
         /// A label locating the task.

@@ -469,10 +469,20 @@ pub const CODES: &[CodeSpec] = &[
         severity_override: None,
         detail: &["source_path", "property", "option", "executable"],
     },
-    // A task's `default-values:` is not a mapping, or names a reserved
+    // A sequence document's or task's `default-values:` is not a mapping, or names a reserved
     // sequence key (`key`).
     CodeSpec {
         code: "composition.default_values_invalid",
+        category: Category::Composition,
+        disposition: Disposition::Correctable,
+        origin: Origin::Author,
+        dry_run_report: true,
+        severity_override: None,
+        detail: &["source_path", "property", "key"],
+    },
+    // A task's `with:` names a reserved sequence key.
+    CodeSpec {
+        code: "composition.task_with_reserved",
         category: Category::Composition,
         disposition: Disposition::Correctable,
         origin: Origin::Author,

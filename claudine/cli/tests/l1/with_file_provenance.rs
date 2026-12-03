@@ -435,6 +435,17 @@ fn assert_with_route(case: &str, notes: Notes, route: usize, expected: &str) {
     assert!(notes.ends_with(expected), "{}: {notes}", document.display());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_referenced_task_with_file_survives_an_aliased_repository_path() {
+    let fixture = fixture("with-provenance-sequence-alias");
+    write_with_routes(&fixture, "./only-here.md");
+    let alias = fixture.home().join("workspace");
+    std::os::unix::fs::symlink(fixture.cwd(), &alias).unwrap();
+    let notes = sequence_notes(&fixture, &alias.join("root.yaml"));
+    assert!(notes.ends_with("sub/only-here.md"), "{notes}");
+}
+
 macro_rules! with_routes {
     ($($(#[$doc:meta])* $name:ident: $case:literal, $notes:expr, $expected:literal;)*) => {$(
         $(#[$doc])*

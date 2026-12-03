@@ -294,6 +294,8 @@ and set root fallbacks on data sequences. Setters define root values in both
 formats. Choose one form for each key.
 
 Use `with: {agent: null}` to clear a defined agent and use a fallback.
+Omit `default-values` or use `default-values: {}` when there are no fallbacks.
+Keep `seq`, `group`, `loop`, and generated or declaration keys out of `with`.
 When the graph knows an agent is missing or invalid, it refuses the run
 before the first task in headless or `--silent` mode. If selection
 relies on an earlier conditional agent write or a path that resolves

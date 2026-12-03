@@ -1249,6 +1249,14 @@ mod corpus {
                 }),
             ),
             (
+                "CompositionError::SequenceTaskWithReserved",
+                Box::new(CompositionError::SequenceTaskWithReserved {
+                    task: "review".into(),
+                    key: "seq.index".into(),
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("seq.yaml"), "sequence[0].with.seq.index")),
+                }),
+            ),
+            (
                 "CompositionError::SequenceTaskTargetInvalid",
                 Box::new(CompositionError::SequenceTaskTargetInvalid {
                     executable: claudine::composition::ExecutableField::Prompt,

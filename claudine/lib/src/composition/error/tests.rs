@@ -4052,6 +4052,7 @@ mod launch_refusals {
         let term = Terminal::builder()
             .width(80)
             .color_depth(biscuit_terminal::discovery::detection::ColorDepth::None)
+            .is_nerd_font(Some(false))
             .build();
         err.report_block_error(&term)
     }

@@ -191,10 +191,7 @@ pub(crate) fn project_caller_flags(
             == Some(claudine::composition::DocumentClass::DataSequence)
     {
         let defaults = source.markdown.frontmatter_mut().as_map_mut()
-            .entry("default-values".to_string()).or_insert(Value::Null);
-        if defaults.is_null() {
-            *defaults = Value::Object(Map::new());
-        }
+            .entry("default-values".to_string()).or_insert_with(|| Value::Object(Map::new()));
         // Leave a malformed authored declaration for the sequence validator.
         if let Some(defaults) = defaults.as_object_mut() {
             defaults.extend(flags);

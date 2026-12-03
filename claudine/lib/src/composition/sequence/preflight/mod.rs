@@ -1838,7 +1838,8 @@ impl<'a> Loader<'a> {
         let guard = TaskGuard::parse(&when, when_property.clone());
 
         let with = option_map(options, "with");
-        let resolution = self.file_resolution_context.for_source(origin);
+        let resolution = self.source_context_for(origin)
+            .map_or_else(|| self.file_resolution_context.for_source(origin), |context| context.file_resolution_context().clone());
         let mut defaults = self.call_defaults(state, options, &resolution);
         let mut isolated = std::collections::BTreeSet::new();
         let mut preflight_approvals = Vec::new();

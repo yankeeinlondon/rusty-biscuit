@@ -941,10 +941,12 @@ enum Launch {
 }
 
 fn launches() -> Vec<Launch> {
-    let mut launches = vec![Launch::SeparateRepository, Launch::HomeIsRepository];
-    #[cfg(unix)]
-    launches.push(Launch::LinkedRepositoryFile);
-    launches
+    vec![
+        Launch::SeparateRepository,
+        Launch::HomeIsRepository,
+        #[cfg(unix)]
+        Launch::LinkedRepositoryFile,
+    ]
 }
 
 /// A user-only grant (a home reference no repository file may hold) and a

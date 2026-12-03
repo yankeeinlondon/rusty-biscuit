@@ -415,6 +415,14 @@
       ]
     },
     {
+      "code": "composition.task_with_reserved",
+      "detail": [
+        "source_path",
+        "property",
+        "key"
+      ]
+    },
+    {
       "code": "composition.unknown_current_member",
       "detail": [
         "path"

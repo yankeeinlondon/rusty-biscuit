@@ -116,6 +116,24 @@ fn another_codes_guard_completes_its_own_fields() {
     assert!(!labels.iter().any(|label| label == "err.detail.path"), "{labels:?}");
 }
 
+#[test]
+fn reserved_task_input_code_and_key_are_available_to_lifecycle_handlers() {
+    let workspace = LspWorkspace::new();
+    let mut session = Session::start(&workspace);
+    let guard = "err.code == 'composition.task_with_reserved'";
+    let text = handler(guard, "err.detail.key");
+    let code = session.labels("reserved-code.md", &text, "'composition.task_with_");
+    assert!(code.iter().any(|label| label == "composition.task_with_reserved"), "{code:?}");
+    let detail = session.labels("reserved-detail.md", &text, "err.detail.");
+    assert!(detail.iter().any(|label| label == "err.detail.key"), "{detail:?}");
+    let (_, clean) = session.open("reserved-handler.md", &text);
+    let malformed = handler(guard, "err.detail.ky");
+    let (_, invalid) = session.open("reserved-detail-typo.md", &malformed);
+    session.lsp.shutdown();
+    assert!(ranges(&clean, UNKNOWN_CODE).is_empty() && ranges(&clean, UNDECLARED).is_empty(), "{clean:#?}");
+    assert_eq!(ranges(&invalid, UNDECLARED), [range_of(&malformed, "ky")], "{invalid:#?}");
+}
+
 /// A compared string that is no registered code is flagged on its text.
 #[test]
 fn a_misspelled_code_is_flagged() {

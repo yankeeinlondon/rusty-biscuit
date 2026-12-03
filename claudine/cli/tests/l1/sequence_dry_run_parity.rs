@@ -152,12 +152,12 @@ fn a_nested_owners_schema_failure_is_the_real_runs_refusal() {
 #[test]
 fn a_failed_owners_prompt_task_is_not_previewed() {
     let root = format!(
-        "kind: sequence\n$schema: {{ count: 'number(required)' }}\ncount: abc\n{FINALIZE}sequence:\n  - name: ask\n    prompt: ./ask.md\n    with: {{ count: \"{{{{ count }}}}\" }}\n"
+        "kind: sequence\n$schema: {{ quantity: 'number(required)' }}\nquantity: abc\n{FINALIZE}sequence:\n  - name: ask\n    prompt: ./ask.md\n    with: {{ quantity: \"{{{{ quantity }}}}\" }}\n"
     );
-    let ask = "---\nagent: goose\n$schema: { count: 'number(required)' }\n---\nCount {{ count }}\n";
+    let ask = "---\nagent: goose\n$schema: { quantity: 'number(required)' }\n---\nQuantity {{ quantity }}\n";
     let pair = pair("seq.yaml", &[("seq.yaml", &root), ("ask.md", ask)]);
     assert_eq!(pair.real.code, Some(1), "stderr:\n{}", pair.real.stderr);
-    assert!(!pair.real.stdout.contains("Count"), "{}", pair.real.stdout);
+    assert!(!pair.real.stdout.contains("Quantity"), "{}", pair.real.stdout);
     let codes: Vec<String> = errors(&pair).into_iter().map(|(code, ..)| code).collect();
     assert_eq!(codes, ["composition.schema_validation", "composition.provider_not_installed"], "{:?}", pair.dry);
     assert!(

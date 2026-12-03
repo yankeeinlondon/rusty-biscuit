@@ -3498,9 +3498,10 @@ mod prompt_tasks {
     /// lexical root or a generated step field fails before the provider runs.
     #[test]
     fn a_with_key_targeting_a_reserved_key_is_rejected_before_the_provider_runs() {
-        for key in ["seq", "loop", "index"] {
-            let (dir, source) = prompt_fixture(json!({ key: "hijacked" }));
-            let fixture = Fixture::build(dir, &source).unwrap();
+        for key in ["seq", "loop.count", "index", "default-values.agent"] {
+            let (dir, source) = prompt_fixture(json!({}));
+            let mut fixture = Fixture::build(dir, &source).unwrap();
+            fixture.graph.steps[0].task.as_mut().unwrap().with.insert(key.to_string(), json!("hijacked"));
             let recorder = Recorder::default();
             let shell = FakeTaskShell::default();
             let prompt = FakePrompt::succeeding("never");

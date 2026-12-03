@@ -20,6 +20,11 @@ expression: envelope
       "actual_type": null,
       "span": null,
       "iteration_path": [],
+      "detail": {
+        "source_path": "/work/seq.yaml",
+        "property": "sequence[0].default-values",
+        "key": null
+      },
       "hint": "Write `default-values` as a mapping of property names to values.",
       "trail": [
         {

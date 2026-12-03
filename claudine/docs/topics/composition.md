@@ -1578,6 +1578,11 @@ authored it**.
 | a `retry.with:` | the retried document itself |
 | the document's own frontmatter | the document |
 
+Opening a repository through a symbolic link preserves that rule. If
+`workspace/root.yaml` calls `tasks/review.yaml`, `with: {notes: ./notes.md}`
+in `tasks/review.yaml` resolves beside `review.yaml` even when `workspace`
+is a link to the checkout.
+
 Each explicit caller setter retains an immutable, per-property record
 containing the raw value and the file-resolution context captured at launch.
 Each `with:` value carries the same kind of record, with the context of the

@@ -1204,7 +1204,8 @@ impl Check {
                     .unwrap_or_else(|| error.to_string());
                 let mut diagnostic = Diagnostic::projected(known.code(), Severity::Error, message, hint);
                 if matches!(composition, Some(CompositionError::MarkdownRowAction { .. }
-                    | CompositionError::MarkdownSequenceWithoutAction { .. } | CompositionError::ListNotRunnable { .. }))
+                    | CompositionError::MarkdownSequenceWithoutAction { .. } | CompositionError::ListNotRunnable { .. }
+                    | CompositionError::SequenceTaskWithReserved { .. } | CompositionError::SequenceDefaultValuesInvalid { .. }))
                 {
                     diagnostic.detail = Some(known.detail());
                 }
@@ -1266,6 +1267,18 @@ impl Check {
         if let Some(site) = error.sequence_site() {
             let file = site.file.as_deref()?;
             let property = site.property.as_deref()?;
+            let reserved_key = match error.presented() {
+                CompositionError::SequenceTaskWithReserved { key, .. }
+                | CompositionError::SequenceDefaultValuesInvalid { key: Some(key), .. } => Some(key),
+                _ => None,
+            };
+            if let Some(key) = reserved_key
+                && let Some(owner) = property.strip_suffix(key).and_then(|prefix| prefix.strip_suffix('.'))
+            {
+                let (file, mut path) = tasks::authored_task_path(file, owner, task);
+                path.push(YamlPathSegment::Key(key.clone()));
+                return Some((file, path, false));
+            }
             if matches!(error.presented(), CompositionError::SequenceOffsetNotAList { .. } | CompositionError::SequenceOffsetMissing { .. }) {
                 let offset = property;
                 let path: Vec<_> = offset.split('.').map(|key| YamlPathSegment::Key(key.into())).collect();

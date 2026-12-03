@@ -241,13 +241,14 @@ mod tests {
             "composition.markdown_row_action",
             "composition.markdown_sequence_without_action",
             "composition.list_not_runnable",
+            "composition.task_with_reserved",
             "composition.agent_conditional_set",
             "composition.agent_unverifiable_target",
             "config.provider_default_unreadable",
         ] {
             assert!(scoped.contains(&code), "{scoped:?}");
         }
-        assert_eq!(scoped.len(), 28, "{scoped:?}");
+        assert_eq!(scoped.len(), 29, "{scoped:?}");
     }
 
     #[test]
@@ -281,8 +282,9 @@ mod tests {
         // lookup's informational `config.provider_default_unreadable` → 73,
         // plus a `current` read naming no member
         // (`composition.unknown_current_member`) → 74, plus the three
-        // Markdown-sequence and list dispatch refusals → 77, plus the two agent-availability advisories → 79.
+        // Markdown-sequence and list dispatch refusals → 77, plus the two agent-availability advisories → 79,
+        // plus `composition.task_with_reserved` → 80.
         // This pins the count so an accidental drop or duplicate is caught.
-        assert_eq!(CODES.len(), 79);
+        assert_eq!(CODES.len(), 80);
     }
 }
