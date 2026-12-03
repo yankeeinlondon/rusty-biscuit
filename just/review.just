@@ -21,7 +21,8 @@ cyan := '\033[36m'
 # rulings session, then the cycle continues; a review that marks every finding
 # blocked without asking for a ruling ends it, because another cycle would
 # change nothing.
-# Pass `--use-defaults` to skip the agent and model prompts.
+# Pass `--use-defaults` to skip the agent and model prompts, or `--just-codex`
+# to skip them and use Codex for both roles.
 [positional-arguments]
 fix +args:
     #!/usr/bin/env bash
@@ -29,12 +30,14 @@ fix +args:
 
     max_cycles=5
     use_defaults=false
+    just_codex=false
     spec=""
     for arg in "$@"; do
         case "${arg}" in
             --use-defaults) use_defaults=true ;;
+            --just-codex) use_defaults=true; just_codex=true ;;
             -*)
-                echo -e "{{ red }}ERROR:{{ reset }} unknown option '${arg}' (supported: --use-defaults)" >&2
+                echo -e "{{ red }}ERROR:{{ reset }} unknown option '${arg}' (supported: --use-defaults, --just-codex)" >&2
                 exit 1
                 ;;
             *)
@@ -47,7 +50,7 @@ fix +args:
         esac
     done
     if [[ -z "${spec}" ]]; then
-        echo -e "{{ red }}ERROR:{{ reset }} no spec given; usage: just fix <spec> [--use-defaults]" >&2
+        echo -e "{{ red }}ERROR:{{ reset }} no spec given; usage: just fix <spec> [--use-defaults | --just-codex]" >&2
         exit 1
     fi
 
@@ -135,10 +138,16 @@ fix +args:
     review_model="gpt-6.1-sol"
     implement_agent="claude"
     implement_model="opus"
+    if [[ "${just_codex}" == "true" ]]; then
+        review_agent="codex"
+        review_model="gpt-6.1-sol"
+        implement_agent="codex"
+        implement_model="gpt-6.2-sol"
+    fi
 
     if [[ "${use_defaults}" == "false" ]]; then
         if [[ ! -t 0 ]]; then
-            echo -e "{{ red }}ERROR:{{ reset }} choosing agents and models requires a terminal or --use-defaults" >&2
+            echo -e "{{ red }}ERROR:{{ reset }} choosing agents and models requires a terminal, --use-defaults, or --just-codex" >&2
             exit 1
         fi
         review_agent="$(choose_agent Review "${review_agent}")"
