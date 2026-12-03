@@ -4,47 +4,50 @@ created: 2026-11-18
 status: finalized-spec
 area: claudine
 depends-on:
-    - 2026-11-22-better-errors-and-dry-run
+- 2026-11-22-better-errors-and-dry-run
 related:
-    - 2026-11-22-better-errors-and-dry-run
-    - 2026-07-02-inline-sections
-    - 2026-11-14-absent-equals-null
+- 2026-11-22-better-errors-and-dry-run
+- 2026-07-02-inline-sections
+- 2026-11-14-absent-equals-null
 references:
-    spike-isolated-schema.md: >-
-        Cross-stack verification of the Simplified Schema `isolated` constraint across all five property forms, sticky-union `EffectiveSchema::isolated_keys()` plumbing across Darkmatter's four child-inheritance sites, host-trigger conflict avoidance, and `just shipped-schemas` regeneration.
-    spike-default-model.md: >-
-        Research-derived 10-provider, 4-OS passive config lookup matrix for `get_default_model(provider)` (sourced from the provider research corpus, not exercised on each OS), including `pi`/`kilo`/`kimi` metadata reconciliation, `OverlayPlan` Tier-6 forwarding predicates, cache-key/deduplication design, and `< 10ms` malformed-config resilience.
+  spike-isolated-schema.md: Cross-stack verification of the Simplified Schema `isolated` constraint across all five property forms, sticky-union `EffectiveSchema::isolated_keys()` plumbing across Darkmatter's four child-inheritance sites, host-trigger conflict avoidance, and `just shipped-schemas` regeneration.
+  spike-default-model.md: Research-derived 10-provider, 4-OS passive config lookup matrix for `get_default_model(provider)` (sourced from the provider research corpus, not exercised on each OS), including `pi`/`kilo`/`kimi` metadata reconciliation, `OverlayPlan` Tier-6 forwarding predicates, cache-key/deduplication design, and `< 10ms` malformed-config resilience.
 $schema:
-    status: |-
-        enum(
-            draft-spec,
-            finalized-spec,
-            planned,
-            implemented,
-            review-findings,
-            human-in-the-loop,
-            completed,
-            on-hold,
-            abandoned
-        ) -> an indicator of progress for this specification
-    reviewed: boolean -> indicates whether the specification file has been reviewed by another agent from the one which created the spec
-    reviewed-by: string -> the agent and model used in the spec review
-    reviewed-on: date -> the date the spec was reviewed
-    review-iterations: number -> the number of implementation reviews have taken place in the review/fix cycle
-    clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
-    clarified-by: string -> the agent and model used in the clarification
-    review-note: string -> a free-text note qualifying the review
-    needs-rulings: boolean -> indicates whether open questions still need the author's ruling
-    implemented: boolean -> indicates whether this spec's plan has been implemented
-    implemented-by: string -> the agent who implemented the plan
+  status: |-
+    enum(
+        draft-spec,
+        finalized-spec,
+        planned,
+        implemented,
+        review-findings,
+        human-in-the-loop,
+        completed,
+        on-hold,
+        abandoned
+    ) -> an indicator of progress for this specification
+  reviewed: boolean -> indicates whether the specification file has been reviewed by another agent from the one which created the spec
+  reviewed-by: string -> the agent and model used in the spec review
+  reviewed-on: date -> the date the spec was reviewed
+  review-iterations: number -> the number of implementation reviews have taken place in the review/fix cycle
+  clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
+  clarified-by: string -> the agent and model used in the clarification
+  review-note: string -> a free-text note qualifying the review
+  needs-rulings: boolean -> indicates whether open questions still need the author's ruling
+  implemented: boolean -> indicates whether this spec's plan has been implemented
+  implemented-by: string -> the agent who implemented the plan
 clarified: true
 clarified-by: antigravity/gemini-4-neon
 reviewed: true
 reviewed-by: antigravity/gemini-4-neon
 reviewed-on: 2026-11-23
-review-iterations: 0
-review-note: "the clarification process served as a review"
+review-iterations: 3
+review-note: the clarification process served as a review
 needs-rulings: false
+os-failing: windows
+implemented: true
+implemented-by: codex/gpt-6.2-sol
+ready: true
+human-review: false
 ---
 
 # Ergonomic Sequences

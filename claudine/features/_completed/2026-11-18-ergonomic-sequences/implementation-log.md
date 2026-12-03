@@ -138,9 +138,10 @@ decisions-for-review:
     Whether an option counts as written is decided by whether its key is
     present, so a forbidden option written as `with: null` beside `task:` is
     still `composition.task_option_invalid`. For the shape check of an allowed
-    `default-values:`, an explicit `null` counts as absent (absent equals null),
-    so `default-values: null` is accepted as no defaults. Alternative: ignore a
-    null forbidden option, or refuse a null `default-values`. Redo: the
+    `default-values:`, Phase 1 initially counted explicit `null` as absent.
+    This was superseded in Phase 7: a written declaration must be a mapping,
+    so `default-values: null` is now refused. Alternative: ignore a
+    null forbidden option, or accept a null `default-values`. Redo: the
     presence test in the shared option validator and the two
     `task_grammar.rs` cases.
   - |-
@@ -317,6 +318,15 @@ decisions-for-review:
     but conflate an authored null with an omitted property. Restoring it would
     require changing the shared validator, flag handling, tests, and author
     documentation together.
+  - |-
+    I changed the stored message of the invalid TOC glob error from String
+    to Box<str> to meet the plan's Windows lint gate. The Windows error
+    measured 136 bytes, above Clippy's 128-byte limit. Boxing the whole TOC
+    error would also reduce the return size but change how callers match
+    every TOC failure. Compacting the message keeps the code, text, source
+    location, and pattern matching for other variants. A reviewer who
+    prefers to retain the String field must replace the size fix and rerun
+    Windows lint and the diagnostic tests.
 source_files_during_phase_2:
 - claudine/cli/tests/l1/dry_run_independent_references.rs
 - claudine/cli/tests/l1/dry_run_one_row_per_cause.rs
@@ -786,6 +796,8 @@ source_files_during_phase_7:
 - darkmatter/lib/generated/shipped.json
 - darkmatter/lib/src/findings/identity.rs
 - darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+- darkmatter/lib/src/markdown/compose/toc_linking/filter.rs
+- darkmatter/lib/src/markdown/compose/toc_linking/types.rs
 - darkmatter/lib/src/markdown/lists/tests.rs
 - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
 - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
@@ -813,9 +825,460 @@ skills_files_updated_during_phase_7:
 - .claude/skills/darkmatter/SKILL.md
 - .claude/skills/os/windows.md
 - claudine/docs/use-skills/use-claudine/sequences.md
+source-code:
+- claudine/cli/src/commands/compose/mod.rs
+- claudine/cli/src/commands/compose/ownership.rs
+- claudine/cli/src/commands/compose/prep.rs
+- claudine/cli/src/commands/compose/setters.rs
+- claudine/cli/src/commands/document_check/keys.rs
+- claudine/cli/src/commands/document_check/mod.rs
+- claudine/cli/src/commands/document_check/outcome.rs
+- claudine/cli/src/commands/document_check/preview.rs
+- claudine/cli/src/commands/document_check/selection.rs
+- claudine/cli/src/commands/document_check/tasks.rs
+- claudine/cli/src/commands/document_check/tests.rs
+- claudine/cli/src/commands/exec_prep/mod.rs
+- claudine/cli/src/commands/exec_prep/tests.rs
+- claudine/cli/src/commands/prep_target.rs
+- claudine/cli/src/commands/sequence.rs
+- claudine/cli/src/commands/wrap/composition/mod.rs
+- claudine/cli/src/commands/wrap/composition/pipeline.rs
+- claudine/cli/src/commands/wrap/composition/runner.rs
+- claudine/cli/src/commands/wrap/composition/target.rs
+- claudine/cli/src/commands/wrap/flags.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs
+- claudine/cli/src/commands/wrap/harness_orch/mod.rs
+- claudine/cli/src/commands/wrap/launch_plan.rs
+- claudine/cli/src/commands/wrap/launch_plan/tests.rs
+- claudine/cli/src/commands/wrap/mod.rs
+- claudine/cli/src/commands/wrap/profile/mod.rs
+- claudine/cli/src/commands/wrap/profile/opencode.rs
+- claudine/cli/src/commands/wrap/profile/resolve.rs
+- claudine/cli/src/commands/wrap/profile/tests/apply_yolo.rs
+- claudine/cli/src/commands/wrap/sequence/container.rs
+- claudine/cli/src/commands/wrap/sequence/iterate.rs
+- claudine/cli/src/commands/wrap/sequence/jit.rs
+- claudine/cli/src/commands/wrap/sequence/jit/tests.rs
+- claudine/cli/src/commands/wrap/sequence/mod.rs
+- claudine/cli/src/commands/wrap/sequence/phase1c.rs
+- claudine/cli/src/commands/wrap/sequence/providers.rs
+- claudine/cli/src/commands/wrap/sequence/resolve.rs
+- claudine/cli/src/commands/wrap/sequence/review/tests.rs
+- claudine/cli/src/commands/wrap/sequence/task_run.rs
+- claudine/cli/src/commands/wrap/sequence/task_run/tests.rs
+- claudine/cli/src/commands/wrap/wrapper_stages.rs
+- claudine/cli/src/commands/wrap/wrapper_stages/tests.rs
+- claudine/cli/src/main.rs
+- claudine/cli/src/output/error_report/tests.rs
+- claudine/cli/tests/common/review_screen.rs
+- claudine/cli/tests/fixtures/check/codes/agent_conditional_set/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/agent_conditional_set/control/ask.md
+- claudine/cli/tests/fixtures/check/codes/agent_conditional_set/control/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/agent_conditional_set/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/agent_conditional_set/finding/ask.md
+- claudine/cli/tests/fixtures/check/codes/agent_conditional_set/finding/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/agent_unverifiable_target/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/agent_unverifiable_target/control/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/agent_unverifiable_target/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/agent_unverifiable_target/finding/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/config.provider_default_unreadable/control/.claude/settings.json
+- claudine/cli/tests/fixtures/check/codes/config.provider_default_unreadable/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/config.provider_default_unreadable/control/doc.md
+- claudine/cli/tests/fixtures/check/codes/config.provider_default_unreadable/finding/.claude/settings.json
+- claudine/cli/tests/fixtures/check/codes/config.provider_default_unreadable/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/config.provider_default_unreadable/finding/doc.md
+- claudine/cli/tests/fixtures/check/codes/default_values_invalid/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/default_values_invalid/control/ask.md
+- claudine/cli/tests/fixtures/check/codes/default_values_invalid/control/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/default_values_invalid/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/default_values_invalid/finding/ask.md
+- claudine/cli/tests/fixtures/check/codes/default_values_invalid/finding/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/operation_mismatch/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/operation_mismatch/control/notes.md
+- claudine/cli/tests/fixtures/check/codes/operation_mismatch/control/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/operation_mismatch/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/operation_mismatch/finding/notes.md
+- claudine/cli/tests/fixtures/check/codes/operation_mismatch/finding/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/task_option_invalid/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/task_option_invalid/control/ask.md
+- claudine/cli/tests/fixtures/check/codes/task_option_invalid/control/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/task_option_invalid/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/task_option_invalid/finding/ask.md
+- claudine/cli/tests/fixtures/check/codes/task_option_invalid/finding/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/task_target_invalid/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/task_target_invalid/control/ask.md
+- claudine/cli/tests/fixtures/check/codes/task_target_invalid/control/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/task_target_invalid/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/task_target_invalid/finding/ask.md
+- claudine/cli/tests/fixtures/check/codes/task_target_invalid/finding/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/control/ask.md
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/control/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/finding/ask.md
+- claudine/cli/tests/fixtures/check/codes/task_with_reserved/finding/seq.yaml
+- claudine/cli/tests/l1/compose_caller_file_provenance.rs
+- claudine/cli/tests/l1/context_command.rs
+- claudine/cli/tests/l1/context_construction_guard.rs
+- claudine/cli/tests/l1/contextual_errors.rs
+- claudine/cli/tests/l1/dry_run_authored_trails.rs
+- claudine/cli/tests/l1/dry_run_body_mode.rs
+- claudine/cli/tests/l1/dry_run_body_sections.rs
+- claudine/cli/tests/l1/dry_run_body_source.rs
+- claudine/cli/tests/l1/dry_run_check.rs
+- claudine/cli/tests/l1/dry_run_collection_deferrals.rs
+- claudine/cli/tests/l1/dry_run_dropped_optionals.rs
+- claudine/cli/tests/l1/dry_run_file_choices.rs
+- claudine/cli/tests/l1/dry_run_independent_references.rs
+- claudine/cli/tests/l1/dry_run_inline_prompt_declarations.rs
+- claudine/cli/tests/l1/dry_run_interactive_session.rs
+- claudine/cli/tests/l1/dry_run_invocation_prerequisites.rs
+- claudine/cli/tests/l1/dry_run_launch_hints.rs
+- claudine/cli/tests/l1/dry_run_occurrence_matrix.rs
+- claudine/cli/tests/l1/dry_run_one_row_per_cause.rs
+- claudine/cli/tests/l1/dry_run_recovered_warnings.rs
+- claudine/cli/tests/l1/dry_run_schema_key_occurrences.rs
+- claudine/cli/tests/l1/dry_run_shared_observations.rs
+- claudine/cli/tests/l1/error_guards.rs
+- claudine/cli/tests/l1/error_guards/sequence-scope-allow.toml
+- claudine/cli/tests/l1/launch_trigger_schemas.rs
+- claudine/cli/tests/l1/level1_provider_overlay_home.rs
+- claudine/cli/tests/l1/lifecycle_edit_action.rs
+- claudine/cli/tests/l1/main.rs
+- claudine/cli/tests/l1/provider_tail_launch.rs
+- claudine/cli/tests/l1/provider_tail_ownership.rs
+- claudine/cli/tests/l1/research_sequence_artifacts.rs
+- claudine/cli/tests/l1/sequence_dry_run_parity.rs
+- claudine/cli/tests/l1/sequence_errors_cli.rs
+- claudine/cli/tests/l1/sequence_frozen_graph.rs
+- claudine/cli/tests/l1/sequence_initialize_include_preflight.rs
+- claudine/cli/tests/l1/sequence_list_parity.rs
+- claudine/cli/tests/l1/sequence_planned_model.rs
+- claudine/cli/tests/l1/sequence_preflight_baselines.rs
+- claudine/cli/tests/l1/sequence_referenced_state.rs
+- claudine/cli/tests/l1/sequence_sources_cli.rs
+- claudine/cli/tests/l1/sequence_task_providers.rs
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_conditional_set_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_conditional_set_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_unverifiable_target_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_unverifiable_target_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_config.provider_default_unreadable_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_config.provider_default_unreadable_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_file_choice_pending_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_file_choice_pending_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_interactive_unsupported_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_interactive_unsupported_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_sequence_mismatch_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_sequence_mismatch_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_interactive_timeout_conflict_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_interactive_timeout_conflict_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_invalid_arguments_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_list_not_runnable_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_row_action_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_row_action_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_sequence_without_action_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_missing_properties_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_missing_properties_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_model_required_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_model_required_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_multiple_executables_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_no_executable_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_no_executable_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_operation_mismatch_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_operation_mismatch_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_optional_dropped_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_optional_dropped_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_not_installed_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_not_installed_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_tail_mismatch_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_tail_mismatch_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unknown_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unknown_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unresolved_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unresolved_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_selection_key_as_data_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_selection_key_as_data_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_shape_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_undefined_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_shell_approval_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_shell_approval_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_option_invalid_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_option_invalid_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_target_invalid_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_target_invalid_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_with_reserved_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_with_reserved_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run1_reports_every_problem_and_previews_the_composable_task.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run2_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run2_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_exclusive_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_missing_prompt_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_unknown_field_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_yaml_json.snap
+- claudine/cli/tests/l1/snapshots/l1__sequence_error_blocks__sequence_block_exclusive_executable.snap
+- claudine/cli/tests/l1/snapshots/l1__sequence_error_blocks__sequence_projection_exclusive_executable.snap
+- claudine/cli/tests/l1/supplied_launch_origin.rs
+- claudine/cli/tests/l1/task_guards.rs
+- claudine/cli/tests/l1/task_input_precedence.rs
+- claudine/cli/tests/l1/with_file_provenance.rs
+- claudine/cli/tests/l1/wrap_compose_exec.rs
+- claudine/cli/tests/level2/level2_sequence_review_screen.rs
+- claudine/docs/providers/catalog.json
+- claudine/docs/providers/dispatch-inventory.json
+- claudine/docs/providers/overrides/kilo.yaml
+- claudine/docs/providers/overrides/pi.yaml
+- claudine/gen/tests/fixtures/generated-artifact-baseline.json
+- claudine/lib/generated/globals.lifecycle.json
+- claudine/lib/generated/shipped.json
+- claudine/lib/src/composition/coordinator/invocation.rs
+- claudine/lib/src/composition/document_class.rs
+- claudine/lib/src/composition/error/mod.rs
+- claudine/lib/src/composition/error/render/mod.rs
+- claudine/lib/src/composition/error/render/sequence.rs
+- claudine/lib/src/composition/error/tests.rs
+- claudine/lib/src/composition/hints.rs
+- claudine/lib/src/composition/lifecycle/executor.rs
+- claudine/lib/src/composition/lifecycle/prewarm/sequence.rs
+- claudine/lib/src/composition/lifecycle/tests/nested_span.rs
+- claudine/lib/src/composition/looping/container.rs
+- claudine/lib/src/composition/mismatch.rs
+- claudine/lib/src/composition/mod.rs
+- claudine/lib/src/composition/preflight.rs
+- claudine/lib/src/composition/prepare.rs
+- claudine/lib/src/composition/resolve.rs
+- claudine/lib/src/composition/runtime_state.rs
+- claudine/lib/src/composition/schema/tests.rs
+- claudine/lib/src/composition/select.rs
+- claudine/lib/src/composition/select/tests.rs
+- claudine/lib/src/composition/sequence/caller_values.rs
+- claudine/lib/src/composition/sequence/data.rs
+- claudine/lib/src/composition/sequence/declarations.rs
+- claudine/lib/src/composition/sequence/declarations/tests.rs
+- claudine/lib/src/composition/sequence/document.rs
+- claudine/lib/src/composition/sequence/document/tests.rs
+- claudine/lib/src/composition/sequence/grammar.rs
+- claudine/lib/src/composition/sequence/mod.rs
+- claudine/lib/src/composition/sequence/model.rs
+- claudine/lib/src/composition/sequence/normalize.rs
+- claudine/lib/src/composition/sequence/preflight/check.rs
+- claudine/lib/src/composition/sequence/preflight/inputs.rs
+- claudine/lib/src/composition/sequence/preflight/inputs/tests.rs
+- claudine/lib/src/composition/sequence/preflight/mod.rs
+- claudine/lib/src/composition/sequence/preflight/providers.rs
+- claudine/lib/src/composition/sequence/preflight/providers/tests.rs
+- claudine/lib/src/composition/sequence/preflight/providers/tests/literal_hints.rs
+- claudine/lib/src/composition/sequence/preflight/shape.rs
+- claudine/lib/src/composition/sequence/preflight/tests.rs
+- claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+- claudine/lib/src/composition/sequence/preflight/tests/prepared_shell_values.rs
+- claudine/lib/src/composition/sequence/preflight/tests/provider_dependencies.rs
+- claudine/lib/src/composition/sequence/reserved.rs
+- claudine/lib/src/composition/sequence/source.rs
+- claudine/lib/src/composition/sequence/task/group.rs
+- claudine/lib/src/composition/sequence/task/mod.rs
+- claudine/lib/src/composition/sequence/task/sequence.rs
+- claudine/lib/src/composition/sequence/task/tests.rs
+- claudine/lib/src/composition/sequence/task/tests/declaration_writes.rs
+- claudine/lib/src/composition/sequence/tests.rs
+- claudine/lib/src/composition/types.rs
+- claudine/lib/src/diagnostics/registry.rs
+- claudine/lib/src/diagnostics/registry/codes.rs
+- claudine/lib/src/doctor/permissions_tests.rs
+- claudine/lib/src/doctor/registration_tests.rs
+- claudine/lib/src/invocation_context.rs
+- claudine/lib/src/invocation_context/document_environment.rs
+- claudine/lib/src/json_duplicates.rs
+- claudine/lib/src/lib.rs
+- claudine/lib/src/provider/antigravity/behavior.rs
+- claudine/lib/src/provider/behavior.rs
+- claudine/lib/src/provider/claude/behavior.rs
+- claudine/lib/src/provider/codex/behavior.rs
+- claudine/lib/src/provider/default_model/cache.rs
+- claudine/lib/src/provider/default_model/mod.rs
+- claudine/lib/src/provider/default_model/plan.rs
+- claudine/lib/src/provider/default_model/read.rs
+- claudine/lib/src/provider/default_model/tests.rs
+- claudine/lib/src/provider/gemini/behavior.rs
+- claudine/lib/src/provider/goose/behavior.rs
+- claudine/lib/src/provider/kilo/behavior.rs
+- claudine/lib/src/provider/kilo/data.rs
+- claudine/lib/src/provider/kimi/behavior.rs
+- claudine/lib/src/provider/mod.rs
+- claudine/lib/src/provider/opencode/behavior.rs
+- claudine/lib/src/provider/pi/behavior.rs
+- claudine/lib/src/provider/pi/data.rs
+- claudine/lib/src/provider/qwen/behavior.rs
+- claudine/lib/src/provider/tests.rs
+- claudine/lib/src/provider_overlay/plan.rs
+- claudine/lib/src/provider_overlay/tests.rs
+- claudine/lib/tests/l1/claudine_schemas.rs
+- claudine/lib/tests/l1/diagnostic_detail_conformance.rs
+- claudine/lib/tests/l1/installed_registration.rs
+- claudine/lib/tests/l1/list_sequence_routes.rs
+- claudine/lib/tests/l1/main.rs
+- claudine/lib/tests/l1/schema_key_parity.rs
+- claudine/lib/tests/l1/sequence_schema.rs
+- claudine/lib/tests/l1/task_grammar.rs
+- claudine/registration/document.yaml
+- claudine/registration/formal-sequence-file.yaml
+- claudine/registration/inline-composition.yaml
+- claudine/registration/linking.yaml
+- claudine/registration/sequence-document.yaml
+- claudine/registration/sequence.yaml
+- claudine/registration/shared.yaml
+- darkmatter/cli/tests/l1/finding_identity_matrix.rs
+- darkmatter/dmls/src/diagnostics/nested_span/nested_span_tests.rs
+- darkmatter/dmls/tests/l1/registered_error_codes.rs
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/src/findings/identity.rs
+- darkmatter/lib/src/markdown/compose/context/options.rs
+- darkmatter/lib/src/markdown/compose/context/report.rs
+- darkmatter/lib/src/markdown/compose/context/runtime.rs
+- darkmatter/lib/src/markdown/compose/expression/call_binding/translate.rs
+- darkmatter/lib/src/markdown/compose/mod.rs
+- darkmatter/lib/src/markdown/compose/nested.rs
+- darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+- darkmatter/lib/src/markdown/compose/pipeline/phases.rs
+- darkmatter/lib/src/markdown/compose/preflight/collect.rs
+- darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+- darkmatter/lib/src/markdown/compose/schema_validation.rs
+- darkmatter/lib/src/markdown/compose/toc_linking/filter.rs
+- darkmatter/lib/src/markdown/compose/toc_linking/types.rs
+- darkmatter/lib/src/markdown/compose/transclusion/engine.rs
+- darkmatter/lib/src/markdown/compose/util.rs
+- darkmatter/lib/src/markdown/compose/value_origin.rs
+- darkmatter/lib/src/markdown/lists/tests.rs
+- darkmatter/lib/src/markdown/reference/graph.rs
+- darkmatter/lib/src/markdown/schemas/about.rs
+- darkmatter/lib/src/markdown/schemas/isolated.rs
+- darkmatter/lib/src/markdown/schemas/mod.rs
+- darkmatter/lib/tests/content_policy_fixtures/mod.rs
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+- darkmatter/lib/tests/l1/base_schema_end_to_end.rs
+- darkmatter/lib/tests/l1/config_init.rs
+- darkmatter/lib/tests/l1/data_defaults.rs
+- darkmatter/lib/tests/l1/findings_portable_paths.rs
+- darkmatter/lib/tests/l1/inclusion_target_sites.rs
+- darkmatter/lib/tests/l1/isolated_inheritance.rs
+- darkmatter/lib/tests/l1/isolated_keys.rs
+- darkmatter/lib/tests/l1/main.rs
+- darkmatter/lib/tests/l1/meta_schema_phase3.rs
+- darkmatter/lib/tests/l1/meta_schema_phase5.rs
+- darkmatter/lib/tests/l1/reference_missing_target_class.rs
+- darkmatter/lib/tests/l1/reference_report.rs
+- darkmatter/schemas/partials/context-variables.yaml
+- darkmatter/schemas/partials/fm.yaml
+- simplified-schema/lib/generated/shipped.json
+- simplified-schema/lib/src/lib.rs
+- simplified-schema/lib/src/resolve.rs
+- simplified-schema/lib/src/resolve/recursive.rs
+- simplified-schema/lib/src/schema/export.rs
+- simplified-schema/lib/src/shipped/registry.rs
+- simplified-schema/lib/src/simplified/convert.rs
+- simplified-schema/lib/src/simplified/grammar.rs
+- simplified-schema/lib/src/simplified/mod.rs
+- simplified-schema/lib/src/simplified/narrowing.rs
+- simplified-schema/lib/src/simplified/serialize.rs
+- simplified-schema/lib/src/simplified/types.rs
+- simplified-schema/lib/src/validate.rs
+- simplified-schema/lib/tests/l1/isolated_constraint.rs
+- simplified-schema/lib/tests/l1/main.rs
+- simplified-schema/lib/tests/l1/shipped_corpus.rs
+- sniff/lib/src/programs/windows_shells.rs
+documentation:
+- .claude/skills/claudine/SKILL.md
+- .claude/skills/claudine/architecture.md
+- .claude/skills/claudine/cli-reference.md
+- .claude/skills/claudine/module-map.md
+- .claude/skills/darkmatter/SKILL.md
+- .claude/skills/darkmatter/compose.md
+- .claude/skills/darkmatter/frontmatter.md
+- .claude/skills/darkmatter/schema.md
+- .claude/skills/os/windows.md
+- .claude/skills/simplified-schema/SKILL.md
+- claudine/README.md
+- claudine/docs/cli/sequence.md
+- claudine/docs/providers/dispatch-inventory.json
+- claudine/docs/research/_TEMPLATE.md
+- claudine/docs/research/hooks/_fleet.md
+- claudine/docs/research/local-ai/local_runners/_fleet.md
+- claudine/docs/research/providers/acp/_fleet.md
+- claudine/docs/research/providers/agent-errors/_fleet.md
+- claudine/docs/research/providers/agent-logging/_fleet.md
+- claudine/docs/research/providers/agent-models/_fleet.md
+- claudine/docs/research/providers/agent-permissions/_fleet.md
+- claudine/docs/research/providers/mcp/_fleet.md
+- claudine/docs/research/providers/memory/_fleet.md
+- claudine/docs/research/providers/model-config/_fleet.md
+- claudine/docs/research/providers/non-interactive-sessions/_fleet.md
+- claudine/docs/research/providers/plugins/_fleet.md
+- claudine/docs/research/providers/resume/_fleet.md
+- claudine/docs/research/providers/signals/_fleet.md
+- claudine/docs/research/providers/skills/_fleet.md
+- claudine/docs/research/providers/slash-commands/_fleet.md
+- claudine/docs/research/providers/steering/_fleet.md
+- claudine/docs/research/providers/subagents/_fleet.md
+- claudine/docs/research/providers/system-prompt/_fleet.md
+- claudine/docs/research/providers/usage/_fleet.md
+- claudine/docs/topics/argv-normalization.md
+- claudine/docs/topics/cli-pre-parsing.md
+- claudine/docs/topics/composition.md
+- claudine/docs/topics/default-models.md
+- claudine/docs/topics/execution-flow.md
+- claudine/docs/topics/flow-control/sequences.md
+- claudine/docs/topics/frontmatter-properties.md
+- claudine/docs/topics/non-interactive-sessions.md
+- claudine/docs/topics/output.md
+- claudine/docs/topics/pre-flight-checks.md
+- claudine/docs/topics/provider-metadata.md
+- claudine/docs/topics/schemas.md
+- claudine/docs/use-skills/use-claudine/SKILL.md
+- claudine/docs/use-skills/use-claudine/cli.md
+- claudine/docs/use-skills/use-claudine/composition.md
+- claudine/docs/use-skills/use-claudine/config.md
+- claudine/docs/use-skills/use-claudine/sequences.md
+- darkmatter/README.md
+- darkmatter/docs/cli/compose.md
+- darkmatter/docs/schemas/darkmatter-schema.md
+- darkmatter/docs/topics/compose-requests.md
+- darkmatter/docs/topics/frontmatter-recursion.md
+- darkmatter/docs/topics/schemas/schema-constraints.md
+- darkmatter/docs/topics/schemas/schema-triggers.md
+- darkmatter/docs/topics/state-management/context-variables.md
+- darkmatter/docs/transclusion/fm-transclusion.md
+- darkmatter/docs/use-skills/use-darkmatter/authoring.md
+- darkmatter/docs/use-skills/use-dmls/schemas.md
+- simplified-schema/README.md
+- simplified-schema/docs/topics/language/objects-and-named-types.md
+- simplified-schema/docs/topics/language/types.md
+- simplified-schema/docs/topics/language/unions.md
+completed-phase: 7
+implemented: true
 ---
 
 # Implementation Log for 2026-11-18-ergonomic-sequences (7 phases)
+
+## Review record correction — 2026-12-03
+
+The earlier `decisions-for-review` entry described whole-null `default-values`
+as accepted without marking that Phase 7 superseded it. The entry now identifies
+the initial behavior and the final mapping-only rule. Verified with the built
+`claudine sequence seq.yaml --goose --dry-run --json` in a temporary home and
+workspace: an empty formal sequence with `default-values: {}` exits 0; changing
+only that value to `null` exits 2 with `composition.default_values_invalid` at
+`seq.yaml:2:17`. The public task-grammar matrix passed as well. Null entries
+inside a valid mapping remain allowed.
 
 ## Phase 1
 
@@ -1828,3 +2291,70 @@ The corresponding macOS slice passed all 22 cases. Native Windows lint then iden
 The native Windows `a_unc_base_keeps_its_native_data_spelling_and_shows_relative_slash_paths` fixture took 13.886 seconds. The path correction had moved canonicalization into the key builder for host-supplied findings. That API can receive a synthetic UNC path, and canonicalization tried to contact its server. The new public L1 regression `findings_portable_paths::identifying_a_standalone_reference_keeps_the_supplied_source_spelling` failed on Linux because it observed the target name instead of the supplied alias. Standalone findings now retain the supplied spelling without filesystem access. Alias matching between composition and reference traversal still normalizes local absolute paths and keeps Windows share paths as written.
 
 The Linux report slice passed all 158 cases after the change. It includes the standalone key regression, the earlier symlinked inclusion regression, and the complete affected reporting matrix. Linux lint passed. The two conditional Darkmatter fixture edits together passed 12 tests on Linux and macOS. They retain the Unix unreadable-path test and the alias variant where those fixtures are available.
+
+Darkmatter's final Linux `just test` passed 19,229 cases with zero timing flags and 10 tier exclusions. macOS passed the same 158-case final slice and reran lint, including the Zed WASM check. Sniff's Linux lint and the tier check for Claudine, Darkmatter, Simplified Schema, and Sniff passed. All three shipped-schema checks and the read-only provider generation check passed again. The generator retained its freshness warning for the upstream model catalog.
+
+Compared the migration commit with the plan's list. It contains exactly 20 coordinator documents and `_TEMPLATE.md`. The three excluded coordinators are unchanged and this phase has no edits in the research tree.
+
+The native Windows Darkmatter package run passed 19,142 assertions with 10 tier exclusions. Five timings were flagged. The UNC fixture took 13.886 seconds before the fix. The other four were `other_families_report_their_positions_and_no_reference_details` (6.315 s), `compose_approval_failure_keeps_a_child_only_warning` (5.433 s), `claudine_generated_verb_calls_run_no_actions_under_editor_requests` (8.520 s), and `sequence_task_guard` (5.195 s). The native processor reported 68% utilization during this run while WSL shared the rig.
+
+The final Linux Claudine slice passed all 105 cases, including the new diagnostic code and its live refusal, file provenance, and occurrence-matrix coverage. No case reached five seconds.
+
+Native Darkmatter lint reached a pre-existing 136-byte `TocLinkingError` payload that made `MarkdownError` exceed Clippy's limit. The library test build emitted 290 `result_large_err` errors. A standalone layout check on the pinned Windows Rust toolchain reproduced the 136-byte shape and showed that storing just the invalid-glob message in `Box<str>` reduced it to 128 bytes. The existing TOC-linking snapshots and source-diagnostic tests cover its pattern, message, error code, and authored position.
+
+An external process advanced the branch from `a427c41a8` to `f86e78b4c` during verification. These commits contain the earlier Phase 7 changes and a plan and log snapshot. I made no staging or commit operations. The phase inventories use the original base so they include the files committed by that process as well as the remaining working-tree edits. Verification used host copies of those source files and their final updates.
+
+The final native Claudine binary passed all nine previously failing task-input cases in isolation in 1.788–3.144 seconds. The corresponding cycle case passed in 1.229 seconds. All four one-invocation context report cases passed in 0.998–1.463 seconds. Native Simplified Schema passed 2,799 default-feature and 2,323 minimal-feature L1 tests and lint, with no timing flags. Its default count differs from the Unix count by one platform-specific case.
+
+WSL2 passed the assertions of all 44 focused Claudine rechecks, including the failed cases from the earlier package run. Ten timings remained above five seconds while native Windows was active on the same rig. The subsequent 98-test Claudine and 154-test Darkmatter slices passed with zero timing flags. The cross-traversal symlink regression passed in 0.471 seconds on WSL2.
+
+WSL2 lint passed for both Claudine and Darkmatter. The existing Simplified Schema lint and both feature-set runs had already passed on the same rig.
+
+Native Windows measured the corrected UNC regression at 0.025 seconds. An earlier isolated report invocation failed to build because `winsafe` was unavailable as an rlib and the compiler reported an internal error through kache. The next invocation rebuilt the artifacts and ran its test. Kache's health checks passed and no shared cache settings were changed. The interrupted report case is included in the quiet timing recheck.
+
+The seven phase inventories contain 370 source and test paths and 66 documentation paths. The `effective-baseline-root-union.digest` and `effective-baseline-schema-file.digest` fixtures were retired during the stored-types work in `5acec0ea0`. Their historical entries belong in the cumulative list alongside the subsequent JSON fixtures.
+
+On the third native Windows attempt, the TOC-linked `MarkdownError` warnings cleared. Darkmatter still reported 21 `result_large_err` errors in each affected library build. The remaining types are `DataError` (11 diagnostics), `YamlBlockError` (4), `FrontmatterRepairError` (2), `LeafLocateError` (2), and `FileTreeError` (2). The Darkmatter library step stopped both the Claudine and Darkmatter lint recipes before their remaining targets could complete. I set `os-failing: windows` on the spec after the third attempt.
+
+### Quiet WSL2 timing rechecks
+
+WSL2 passed the 11 remaining timing rechecks in isolation. The quiet run started at load averages 0.00, 0.25, and 1.00 on the 12-logical-processor guest. Native Windows was active on the physical rig during the first measurements. The final portable-path, conditional fixture, and TOC diagnostic slice also passed 24 tests with zero timing flags.
+
+| Test | While the native run was active (s) | Quiet (s) |
+| --- | --- | --- |
+| `claudine_schemas::task_cancelled_rejects_forbidden_actions` | 5.219 | 4.303 |
+| `current_root_migration_guard::the_removed_nesting_appears_only_where_the_allowlist_expects` | 6.142 | 3.434 |
+| `dry_run_occurrence_matrix::inline_task_map` | 6.159 | 4.738 |
+| `dry_run_occurrence_matrix::inline_task_map_tolerated` | 5.975 | 4.085 |
+| `dry_run_task_turn_writes::a_child_of_a_task_file_sequence_reads_its_entry_events::success` | 5.167 | 3.786 |
+| `dry_run_task_turn_writes::a_leg_of_a_task_file_group_reads_its_entry_events::initialize::matching` | 5.099 | 4.086 |
+| `dry_run_task_turn_writes::a_task_file_sequence_s_events_reach_the_following_sibling::finalize::matching` | 6.746 | 3.892 |
+| `loop_break::breaks_from_finalize_and_the_gate_clean_up_exactly_once` | 5.080 | 3.283 |
+| `research_sequence_artifacts::shipped_fleet_graphs_resolve_per_row_prompt_lifecycles::remaining_rows::non_interactive_sessions` | 5.969 | 3.500 |
+| `research_sequence_artifacts::shipped_fleet_graphs_resolve_per_row_prompt_lifecycles::signals` | 5.369 | 3.567 |
+| `sequence_dry_run_parity::a_failed_owners_prompt_task_is_not_previewed` | 5.988 | 3.018 |
+
+### Quiet native Windows timing rechecks
+
+All 12 isolated assertions passed. Nine timings remained above five seconds after the third attempt. The host reported 3% processor utilization on 12 logical processors before the quiet run. The prior report-family duration is from the package run because the first exact invocation could not start the test. Sniff lint and all 24 native Windows shell tests passed. The spec retains `os-failing: windows` for the nine timing failures and the Claudine and Darkmatter lint failures.
+
+| Test | Prior (s) | Quiet (s) |
+| --- | --- | --- |
+| `claudine_editor_parity::claudine_generated_verb_calls_run_no_actions_under_editor_requests` | 5.284 | 4.955 |
+| `compose_report_diagnostics::other_families_report_their_positions_and_no_reference_details` | 6.315 | 3.792 |
+| `dry_run_launch_refusals::a_blacklisted_body_shell_line_is_refused` | 5.162 | 5.294 |
+| `invalid_trigger_warnings::compose_approval_failure_keeps_a_child_only_warning` | 9.118 | 6.687 |
+| `research_sequence_artifacts::shipped_fleet_graphs_resolve_per_row_prompt_lifecycles::agent_permissions` | 5.145 | 5.102 |
+| `research_sequence_artifacts::shipped_fleet_graphs_resolve_per_row_prompt_lifecycles::coordinator_example_previews_the_model_config_roster` | 5.849 | 5.181 |
+| `research_sequence_artifacts::shipped_fleet_graphs_resolve_per_row_prompt_lifecycles::local_runners` | 5.498 | 5.134 |
+| `research_sequence_artifacts::shipped_fleet_graphs_resolve_per_row_prompt_lifecycles::non_interactive_sessions` | 6.218 | 5.851 |
+| `research_sequence_artifacts::shipped_fleet_graphs_resolve_per_row_prompt_lifecycles::remaining_rows::non_interactive_sessions` | 5.660 | 5.232 |
+| `research_sequence_artifacts::shipped_fleet_graphs_resolve_per_row_prompt_lifecycles::signals` | 5.086 | 4.966 |
+| `sequence_list_parity::inline_list_and_load_data_share_prepared_rows_and_live_results` | 6.206 | 6.100 |
+| `sequence_shell_templates::forbidden_roots_are_still_refused` | 5.323 | 5.225 |
+
+### Closing verification
+
+Linux and macOS passed the package test and lint gates, with the documented quiet rechecks and final focused slices. WSL2 passed package assertions after the stale fixtures were corrected, all isolated timing checks, the focused final slices, and lint. Native Windows passed the Simplified Schema gates and the focused functional slices. Both native lints that stopped in Darkmatter left their remaining targets unexecuted. The six detached tmux review tests passed on Linux, macOS, and WSL2. Native Windows does not select that Unix-only target. The `review_screen` filter selected zero tests in the generator on the three Unix environments.
+
+Ran `git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py` after saving the completion frontmatter. It returned `change_class: package` and `packages: [darkmatter, test-toolkit]` for the remaining working-tree changes. Running the same calculator on the paths changed from `a427c41a8` returned `change_class: package` and `packages: [claudine, claudine-cli, darkmatter, darkmatter-cli, darkmatter-lsp, simplified-schema, sniff, test-toolkit]` for the whole phase. No gate was waived by the scope calculator. The final shipped-schema checks, provider generation check, and `git diff --check` passed. `md get` confirmed the completion properties and matching cumulative inventories in the plan and log, and the implementation and Windows status in the spec.
