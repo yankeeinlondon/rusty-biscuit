@@ -55,7 +55,7 @@ impl RuntimeFixture {
         for entry in std::fs::read_dir(directory).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() { self.read_documents(&path); continue; }
-            if !matches!(path.extension().and_then(|ext| ext.to_str()), Some("yaml" | "yml" | "json" | "json5")) { continue; }
+            if !matches!(path.extension().and_then(|ext| ext.to_str()), Some("yaml" | "yml" | "json" | "json5" | "jsonl" | "ndjson")) { continue; }
             let Ok(loaded) = super::super::data::load_document(&path) else { continue };
             let path = canonical(&path);
             self.originals.insert(path.clone(), loaded.value.clone());
@@ -90,8 +90,9 @@ impl RuntimeFixture {
     }
 
     fn restore(&self, task: &mut PreflightTask, loader: &mut Loader<'_>, in_group: bool) -> Result<(), CompositionError> {
-        let root = &self.originals[&canonical(&task.origin_path)];
-        if let Some(raw) = root.pointer(task.authored.pointer()) {
+        let file = task.authored.selected_path().unwrap_or(&task.origin_path);
+        let root = &self.originals[&canonical(file)];
+        if let Some(raw) = task.authored.object(root)? {
             task.setup = raw.get("setup").cloned();
             task.teardown = raw.get("teardown").cloned();
         }
@@ -106,14 +107,17 @@ impl RuntimeFixture {
         loader.collect_lifecycle_shell(task, &scope)?;
         if let PreflightAction::Group(group) = &mut task.action {
             let group_root = &self.originals[&canonical(&group.origin_path)];
-            let raw = if group_root.get("kind").and_then(Value::as_str) == Some("group") {
-                Some(group_root)
+            let authored = task.authored.child("group");
+            let inline;
+            let execution = if group_root.get("kind").and_then(Value::as_str) == Some("group") {
+                group_root.get("execution")
             } else if group_root.get("kind").and_then(Value::as_str) == Some("group-catalog") {
-                group_root.get("groups").and_then(|groups| groups.get(&group.name))
+                group_root.get("groups").and_then(|groups| groups.get(&group.name)).and_then(|group| group.get("execution"))
             } else {
-                group_root.pointer(task.authored.child("group").pointer())
+                inline = authored.object(root)?;
+                inline.as_ref().and_then(|group| group.get("execution"))
             };
-            group.execution = match raw.and_then(|raw| raw.get("execution")).and_then(Value::as_str) {
+            group.execution = match execution.and_then(Value::as_str) {
                 Some("parallel") => GroupExecution::Parallel,
                 _ => GroupExecution::Serial,
             };

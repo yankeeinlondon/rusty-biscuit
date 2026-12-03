@@ -1274,6 +1274,8 @@ fn each_choice_at_a_resolved_site_saves_its_row() {
 fn each_choice_at_a_template_site_saves_its_row() {
     let chain = "::shell git --version {{ last(seq.outputs) }} && just build {{ last(seq.outputs) }}\n";
     let rule = "template git --version {{ string }} && just build {{ string }}";
+    let candidates = late_candidates(chain);
+    let [candidate] = candidates.as_slice() else { panic!("expected one chain site") };
     // (decision, saved rules, approved)
     let cases: [(ShellApprovalDecision, &[&str], bool); 5] = [
         (ShellApprovalDecision::AllowTemplatePersist, &[rule], true),
@@ -1285,20 +1287,20 @@ fn each_choice_at_a_template_site_saves_its_row() {
     ];
     for (decision, saved, approved) in cases {
         let dir = tempfile::TempDir::new().unwrap();
-        let candidates = late_candidates(chain);
         let handler = recording(decision.clone());
         let options = template_options(&dir, Some(handler.clone()));
 
-        let result = crate::harness::shell::validate_and_approve_template_site(&candidates[0], &options);
+        let result = crate::harness::shell::validate_and_approve_template_site(candidate, &options);
 
-        let request = &handler.requests.lock().unwrap()[0];
+        let requests = handler.requests.lock().unwrap();
+        let [request] = requests.as_slice() else { panic!("expected one prompt for {decision:?}") };
         assert!(!request.offered.exact && request.offered.shape && request.offered.prefix);
         assert_eq!(request.chain_executables, ["git", "just"], "every program of the chain is listed");
         assert_eq!(saved_rules(dir.path()), saved, "{decision:?}");
         assert_eq!(result.is_ok(), approved, "{decision:?}: {result:?}");
         if decision == ShellApprovalDecision::AllowOnce {
             // Once approves the shape for this session only.
-            let key = candidates[0].template_key().unwrap();
+            let key = candidate.template_key().unwrap();
             assert_eq!(
                 options.approval_cache.lock().unwrap().get(&key),
                 Some(&crate::harness::shell::CachedApprovalDecision::Allowed)

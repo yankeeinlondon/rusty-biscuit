@@ -18,8 +18,8 @@ use simplified_schema::validation::{KEY_ADVICE_SCOPE_ANNOTATION, KeyAdviceScope}
 
 use super::model::ExecutableField;
 
-/// The eight mutually-exclusive executable fields. Exactly one may appear on a
-/// task; a step may carry zero (it runs the document body) or one.
+/// Mutually exclusive executable fields. An executable task uses one field,
+/// and a step without an executable runs the document body.
 pub const EXECUTABLE_KEYS: &[&str] =
     &["compose", "inline-compose", "prompt", "shell", "side_effect", "group", "task", "sequence"];
 
@@ -70,7 +70,7 @@ pub const ROOT_OVERLAY_KEYS: &[&str] = &["seq", "group", "loop"];
 /// name-coercion key set (spec → *Referencing Sequence States*).
 pub const NAME_COERCION_KEYS: &[&str] = &["seq", "seq.previous", "seq.next"];
 
-/// Whether `key` is one of the six executable fields.
+/// Whether `key` is in [`EXECUTABLE_KEYS`].
 pub fn is_executable_key(key: &str) -> bool {
     EXECUTABLE_KEYS.contains(&key)
 }

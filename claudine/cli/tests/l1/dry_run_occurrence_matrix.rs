@@ -106,23 +106,43 @@ fn rows(route: Route, tolerates: bool, (frontmatter, body): (&str, &str), fixed:
     count
 }
 
-fn assert_cell(name: &str, route: Route, tolerates: bool) {
+#[derive(Debug, Clone, Copy)]
+enum Variation {
+    Full,
+    Fewer,
+    Fixed,
+}
+
+fn assert_cell(name: &str, route: Route, tolerates: bool, variation: Variation) {
     let construct = construct(name);
-    for (variant, prompt, fixed, expected) in [
-        ("full", construct.full, &[][..], construct.occurrences),
-        ("fewer", construct.fewer, &[][..], construct.occurrences - 1),
-        ("fixed", construct.full, construct.fix, 0),
-    ] {
-        let count = rows(route, tolerates, prompt, fixed);
-        assert_eq!(count, expected, "{name} {route:?} tolerates={tolerates} {variant}: one row per occurrence");
-    }
+    let (prompt, fixed, expected) = match variation {
+        Variation::Full => (construct.full, &[][..], construct.occurrences),
+        Variation::Fewer => (construct.fewer, &[][..], construct.occurrences - 1),
+        Variation::Fixed => (construct.full, construct.fix, 0),
+    };
+    let count = rows(route, tolerates, prompt, fixed);
+    assert_eq!(count, expected, "{name} {route:?} tolerates={tolerates} {variation:?}: one row per occurrence");
 }
 
 macro_rules! matrix {
     ($($test:ident: $name:literal, $route:ident, $tolerates:literal;)+) => {$(
-        #[test]
-        fn $test() {
-            assert_cell($name, Route::$route, $tolerates);
+        mod $test {
+            use super::*;
+
+            #[test]
+            fn full() {
+                assert_cell($name, Route::$route, $tolerates, Variation::Full);
+            }
+
+            #[test]
+            fn fewer() {
+                assert_cell($name, Route::$route, $tolerates, Variation::Fewer);
+            }
+
+            #[test]
+            fn fixed() {
+                assert_cell($name, Route::$route, $tolerates, Variation::Fixed);
+            }
         }
     )+};
 }

@@ -297,9 +297,9 @@ fn markdown_and_yaml_lists_are_filled_and_typed_alike() {
     assert_eq!((state.row(), state.id()), (Some(2), Some("red")));
 }
 
-/// A referenced whole document is its own owner in every whole-document
-/// format: its template reads its own properties under the caller's setters,
-/// never the referring document's, and resolves files from its own folder.
+/// A root `sequence:` file reference uses the roster's own properties under
+/// the invocation's setters in every supported whole-document format. File
+/// references resolve from the roster's folder.
 #[test]
 fn a_referenced_whole_document_fills_its_template_from_its_own_values() {
     let dir = TempDir::new().unwrap();
@@ -376,10 +376,8 @@ fn a_selection_ignores_the_selected_documents_declarations() {
     }
 }
 
-/// A referenced document's template never reads its referrer's properties:
-/// a key only the referrer defines stays undefined (the template's own
-/// fallback applies), the document's own value fills its key, and a caller
-/// setter wins over both.
+/// At a root roster reference, the template uses the roster's values and
+/// fallback. An invocation setter can supply either value.
 #[test]
 fn a_referenced_template_never_reads_a_value_only_its_referrer_defines() {
     let dir = TempDir::new().unwrap();
@@ -461,9 +459,8 @@ fn authored_file_values_keep_their_text_and_setters_are_converted_from_the_calle
     );
 }
 
-/// A referring document's properties never enter a referenced document's
-/// schema instance: a required input only the referrer defines is still
-/// missing for the referenced document.
+/// Discovery checks a called sequence's schema with its inherited values,
+/// so a caller property can satisfy a required input.
 #[test]
 fn a_referrers_property_satisfies_a_called_sequence_input() {
     let dir = TempDir::new().unwrap();

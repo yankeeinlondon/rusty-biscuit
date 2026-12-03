@@ -11,19 +11,22 @@ use std::path::{Path, PathBuf};
 use biscuit_file::{FileResolutionContext, canonicalize_simplified};
 use claudine::composition::sequence::{grammar, reserved};
 use claudine::composition::{
-    CompositionError, DocumentClass, ExecutableField, ResolvedCompositionSource, build_preflight_graph,
-    classify_document, load_yaml_document, resolve_sequence_plan,
+    CompositionError, DocumentClass, ExecutableField, PreflightAction, PreflightGraph,
+    ResolvedCompositionSource, build_preflight_graph_with_context, classify_document,
+    load_yaml_document, resolve_sequence_plan,
 };
+use claudine::composition::sequence::preflight::{InputDiscoveryOptions, discover_sequence_inputs};
 use claudine::diagnostics::Diagnostic;
 use darkmatter::markdown::Markdown;
-use darkmatter::markdown::compose::{RequestSnapshot, build_resolution_context};
+use darkmatter::markdown::compose::{ComposeContext, RequestSnapshot, build_resolution_context};
 use serde_json::{Value, json};
 
 /// A temporary work folder with every target the matrix names.
 struct Fixture {
     _dir: tempfile::TempDir,
     work: PathBuf,
-    home: PathBuf,
+    resolution: FileResolutionContext,
+    compose: ComposeContext,
 }
 
 impl Fixture {
@@ -33,7 +36,10 @@ impl Fixture {
         let (work, home) = (root.join("work"), root.join("home"));
         std::fs::create_dir_all(&work).unwrap();
         std::fs::create_dir_all(&home).unwrap();
-        let fixture = Self { _dir: dir, work, home };
+        let snapshot = RequestSnapshot::new(work.clone()).with_home(Some(home)).with_env(HashMap::new());
+        let resolution = build_resolution_context(&snapshot).unwrap();
+        let compose = ComposeContext::capture_for_content(&work, "");
+        let fixture = Self { _dir: dir, work, resolution, compose };
         fixture.write("c.md", "Compose body.\n");
         fixture.write("i.md", "---\nprompt: Rewrite this.\n---\nInline body.\n");
         fixture.write("p.md", "Prompt body.\n");
@@ -45,30 +51,33 @@ impl Fixture {
         fixture
     }
 
-    fn context(&self) -> FileResolutionContext {
-        let snapshot = RequestSnapshot::new(self.work.clone()).with_home(Some(self.home.clone())).with_env(HashMap::new());
-        build_resolution_context(&snapshot).unwrap()
-    }
-
     fn write(&self, name: &str, text: &str) -> PathBuf {
         let path = self.work.join(name);
         std::fs::write(&path, text).unwrap();
         path
     }
 
-    /// Plan and pre-flight the YAML sequence `name`.
-    #[allow(clippy::result_large_err, reason = "the entry points' own result, returned unchanged")]
+    #[allow(clippy::result_large_err, reason = "the entry points' own error, returned unchanged")]
     fn preflight(&self, name: &str, text: &str) -> Result<(), CompositionError> {
+        self.graph(name, text).map(drop)
+    }
+
+    #[allow(clippy::result_large_err, reason = "the entry points' own result, returned unchanged")]
+    fn graph(&self, name: &str, text: &str) -> Result<PreflightGraph, CompositionError> {
+        let source = self.source(name, text)?;
+        let plan = resolve_sequence_plan(&source, &self.resolution)?.expect("a sequence");
+        build_preflight_graph_with_context(&plan, &source, self.compose.clone(), &self.resolution)
+    }
+
+    #[allow(clippy::result_large_err, reason = "the loader's own error, returned unchanged")]
+    fn source(&self, name: &str, text: &str) -> Result<ResolvedCompositionSource, CompositionError> {
         let path = self.write(name, text);
-        let context = self.context();
-        let source = ResolvedCompositionSource {
+        Ok(ResolvedCompositionSource {
             original_ref: path.display().to_string(),
             resolved_path: path.clone(),
             original_text: text.to_string(),
             markdown: load_yaml_document(&path)?,
-        };
-        let plan = resolve_sequence_plan(&source, &context)?.expect("a sequence");
-        build_preflight_graph(&plan, &source, &context).map(drop)
+        })
     }
 }
 
@@ -188,6 +197,100 @@ fn each_executable_and_form_takes_only_its_options() {
                 "{placement:?} `{executable}`: {error:?}",
             );
             assert_eq!(located(&error), (Some(file), Some(property)), "{placement:?} `{executable}`");
+        }
+    }
+}
+
+#[test]
+fn group_composition_tasks_take_operation_and_flow() {
+    let fixture = Fixture::new();
+    fixture.write("auto.md", "---\nprompt: Rewrite this.\n---\nAnother inline body.\n");
+    let graph = fixture.graph("seq.yaml", r#"kind: sequence
+sequence:
+  - name: work
+    group:
+      name: jobs
+      operation: group-op
+      flow: group-flow
+      tasks:
+        - { name: direct, compose: ./c.md, operation: direct-op }
+        - { name: inline, inline-compose: ./i.md, flow: inline-flow }
+        - { name: auto-compose, prompt: ./p.md }
+        - { name: auto-inline, prompt: ./auto.md, operation: auto-op, flow: auto-flow }
+        - { name: shell, shell: "true" }
+        - { name: markdown-child, prompt: ./s.md }
+        - { name: data-child, prompt: ./child.yaml }
+"#).unwrap();
+    let PreflightAction::Group(group) = &graph.steps[0].task.as_ref().unwrap().action else {
+        panic!("expected the group");
+    };
+    let expected = [
+        ("c.md", "direct-op", "group-flow"),
+        ("i.md", "group-op", "inline-flow"),
+        ("p.md", "group-op", "group-flow"),
+        ("auto.md", "auto-op", "auto-flow"),
+    ];
+    assert_eq!(group.tasks.len(), 7);
+    for (task, (file, operation, flow)) in group.tasks.iter().zip(expected) {
+        let PreflightAction::Prompt { path, .. } = &task.action else {
+            panic!("expected a composition task for {file}");
+        };
+        assert_eq!(path.file_name().unwrap(), file);
+        assert_eq!(task.operation.as_deref(), Some(operation));
+        assert_eq!(task.flow.as_deref(), Some(flow));
+    }
+    assert!(matches!(group.tasks[4].action, PreflightAction::Shell { .. }));
+    for task in &group.tasks[5..] {
+        assert!(matches!(task.action, PreflightAction::Sequence(_)));
+    }
+    for task in &group.tasks[4..] {
+        assert_eq!((task.operation.as_deref(), task.flow.as_deref()), (None, None));
+    }
+}
+
+#[test]
+fn non_composition_tasks_refuse_operation_and_flow() {
+    let fixture = Fixture::new();
+    for (executable, field) in [
+        ("shell: 'true'", ExecutableField::Shell),
+        ("side_effect: { append_line: [out.txt, x] }", ExecutableField::SideEffect),
+        ("group: { name: inner, tasks: [{ name: l, shell: 'true' }] }", ExecutableField::Group),
+        ("task: ./t.yaml", ExecutableField::Task),
+        ("sequence: [{ name: in, shell: 'true' }]", ExecutableField::Sequence),
+        ("sequence: ./child.yaml", ExecutableField::Sequence),
+        ("prompt: ./s.md", ExecutableField::Prompt),
+        ("prompt: ./child.yaml", ExecutableField::Prompt),
+    ] {
+        let (control, ..) = Placement::Step.run(&fixture, &task(executable, None), "operation");
+        control.unwrap_or_else(|error| panic!("{executable}: {error}"));
+        for option in ["operation", "flow"] {
+            let item = task(executable, Some((option, "review")));
+            let text = format!("kind: sequence\nsequence:\n  - {item}\n");
+            let source = fixture.source("seq.yaml", &text).unwrap();
+            let discovery = discover_sequence_inputs(
+                &source,
+                InputDiscoveryOptions::new(&fixture.resolution, &fixture.compose),
+            );
+            let authored_property = format!("sequence[0].{option}");
+            // A target-specific refusal happens during the graph walk, whose standalone
+            // API labels the resolved root task as `tasks[0]`. Discovery names the authored row.
+            let graph_property = if field == ExecutableField::Prompt {
+                format!("tasks[0].{option}")
+            } else {
+                authored_property.clone()
+            };
+            for (error, property) in [
+                (discovery.unwrap_err(), authored_property),
+                (fixture.graph("seq.yaml", &text).unwrap_err(), graph_property),
+            ] {
+                assert_eq!(code(&error), "composition.task_option_invalid");
+                assert!(matches!(
+                    &error,
+                    CompositionError::SequenceTaskOptionInvalid { option: found, executable: Some(found_field), .. }
+                        if found == option && *found_field == field
+                ), "{executable}: {error}");
+                assert_eq!(located(&error), (Some("seq.yaml".into()), Some(property)));
+            }
         }
     }
 }

@@ -56,7 +56,12 @@ These properties bound or end the run. A document value is one layer of each con
 | `exit_expressions` | Output patterns that end the run. A bare list of entries (`pattern` or `patterns`, `kind: literal \| regex`, `ignore_case`, `scope`) merges into the configured rules; `{ mode: merge \| override, rules }` chooses how. | [timeouts.md](timeouts.md#configuration-surface) | [`extract_frontmatter_exit_expressions`](../../lib/src/runaway/config.rs) · [`ExitExpressionEntry`](../../lib/src/runaway/config.rs) |
 | `guard_settings` | Thresholds of the runaway-output guards: `repetition` (`enabled`, `max_repeats`, `max_cycle_length`) and `volume` (`enabled`, `max_lines`, `max_bytes`), non-negative integers. | [timeouts.md](timeouts.md#content-guards-runaway-output) | [`GuardSettings`](../../lib/src/runaway/config.rs) · [`resolve_guard_settings`](../../lib/src/runaway/config.rs) |
 
-`yolo: true` requests the provider's native permission bypass for the session; `--yolo`/`-y` or `CLAUDINE_YOLO` take precedence, and `false`, `null`, or an absent value does not enable it ([composition.md](composition.md#provider-auto-approval-with-yolo)). It does not approve Claudine's own shell pre-flight; only `--yolo` or `CLAUDINE_YOLO` do that. `operation` is **not** a document control, although the schema declares it so the editor can describe it: it comes from `--operation` or a sequence task's `operation:` field ([sequences.md](flow-control/sequences.md)), and setting it in a prompt's frontmatter changes nothing.
+`yolo: true` requests the provider's native permission bypass for the session; `--yolo`/`-y` or `CLAUDINE_YOLO` take precedence, and `false`, `null`, or an absent value does not enable it ([composition.md](composition.md#provider-auto-approval-with-yolo)). It does not approve Claudine's own shell pre-flight; only `--yolo` or `CLAUDINE_YOLO` do that.
+
+Set `operation` with `--operation` or in the sequence task that runs the
+composition document. The schema declares the property for editor help.
+Setting it in the composition document's own frontmatter has no effect.
+See [Operations](flow-control/sequences.md#operations).
 
 ## Values an Agent Writes
 

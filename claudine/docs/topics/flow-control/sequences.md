@@ -4,8 +4,8 @@ kind: canonical-documentation
 
 # Sequences in Claudine
 
-A **sequence** runs an ordered list of *steps*. Each step composes and executes
-one unit of work, and later steps can see what earlier steps produced.
+A **sequence** runs an ordered list of *steps*. Each step runs one unit of
+work, and later steps can see what earlier steps produced.
 
 Use a sequence when work must happen in order, and a group when independent
 tasks can run concurrently. Either can contain the other. Each container has
@@ -85,8 +85,8 @@ both the source key and the Markdown reference that uses it.
 ## Container grammar
 
 A task can declare a nested `sequence:` list or a file reference using the
-same `-> offset` and `::operator` suffixes as a sequence source. It is
-exclusive with `prompt`, `shell`, `side_effect`, `group`, and `task`.
+same `-> offset` and `::operator` suffixes as a sequence source. Use it
+as the task's only [executable field](#steps-and-tasks).
 
 ```yaml
 sequence:
@@ -164,6 +164,9 @@ Both calls print `2`. An authored `rank: 1` in `inspect.yaml` is
 overridden by the inherited `2`. If the child also declares
 `$schema: {rank: number(isolated)}`, it keeps its `1`. To explicitly
 supply `3` to that child, write `with: {rank: 3}` beside the file call.
+The same inputs are visible in the child's lifecycle events, loop controls,
+and steps. A call-site override stays inside the child. A runtime `set`
+writes back to the invocation, so the enclosing sequence sees it afterward.
 
 An informal list referenced from a Markdown root supplies state rows to
 that Markdown document's action. For example, `sequence: ./names.yaml`
@@ -286,7 +289,7 @@ A task declares **exactly one** executable field:
 |---|---|
 | `compose: <file-ref>` | The referenced compose document, composed and sent to the agent; any other [document class](#document-classes) is refused |
 | `inline-compose: <file-ref>` | The referenced inline-compose document, run inline; any other [document class](#document-classes) is refused |
-| `prompt: <file-ref>` | The referenced Markdown document (inline-compose if *that* document is configured for it, otherwise a normal compose) |
+| `prompt: <file-ref>` | The referenced compose document, inline-compose document, or child sequence, as determined by its [document class](#document-classes) |
 | `shell: <string \| string[]>` | One or more shell commands |
 | `side_effect: <action>` | One Darkmatter side effect, written as a one-verb lifecycle dictionary in short or long form (`side_effect: { set_frontmatter: ["state.md", "status", "done"] }`) |
 | `group: <group-ref \| inline group>` | A [group](#groups) |
@@ -304,19 +307,22 @@ The list file still owns its rows, schema, and sequence state. A dry run uses
 these same prompt and list boundaries. Body steps take caller setters and
 document state. Put `with:` on a `prompt:` task to supply that task's inputs.
 
-Optional task fields: `name`, `with:`
+### Task options by executable
+
+Optional task fields include `name`, `with:`
 (frontmatter values for the task's target; see
 [Task inputs](#task-inputs-with)), `default-values:` (fallback values for
 the target), `timeout:` (per shell command), `operation:`, `flow:`, and
 `when:` (any task with an executable; see [Task guards](#task-guards-when)).
-Which of them a task takes depends on its executable and on how that
+Which options a task takes depends on its executable and on how that
 executable is written:
 
 | Executable or step form | `name` | `when` | `with` | `default-values` | `operation`, `flow` | `timeout` | `loop`, container events, `$schema`, `$state`, `template` |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `compose: <file-ref>` | yes | yes | yes | yes | yes | no | no |
 | `inline-compose: <file-ref>` | yes | yes | yes | yes | yes | no | no |
-| `prompt: <file-ref>` | yes | yes | yes | yes | yes | no | no |
+| `prompt: <file-ref>` targeting a compose or inline-compose document | yes | yes | yes | yes | yes | no | no |
+| `prompt: <file-ref>` targeting a child sequence | yes | yes | yes | yes | no | no | no |
 | `sequence: <file-ref>` | yes | yes | yes | yes | no | no | no |
 | `sequence: [ … ]` (inline list) | yes | yes | yes | yes | no | no | yes |
 | `shell: <cmd \| cmd[]>` | yes | yes | no | no | no | yes | no |
@@ -327,7 +333,7 @@ executable is written:
 
 A group leg follows the row of its own executable, with the same call
 precedence over the group's start snapshot. When `prompt:` resolves to a
-sequence, omit `operation` and `flow` as you would for a `sequence:` call.
+sequence, Claudine ignores any `operation` and `flow` defaults from the group.
 A `task:` reference is
 fixed where it is written: put `with:`, `default-values:`, and the other
 options inside the `kind: task` file, beside its executable.
@@ -807,8 +813,9 @@ sequence: <file-ref> [-> <offset.path>] [::<operator>(<args>)]
   the suffix is parsed, and resolution is relative to the **authoring
   document's** context: implicit paths check its directory before the repository
   root, while explicit `./`/`../` paths stay pinned to its directory.
-- `->` is a dot-notation **offset** into the document. YAML/JSON/JSON5 only; a
-  typed error on JSONL/NDJSON, whose root is always the list.
+- `->` is a dot-notation **offset** into a YAML, JSON, or JSON5 document or
+  Markdown frontmatter. JSONL and NDJSON always expose their records as the
+  root list and refuse offsets.
 - `::` is an **operator** on the resolved list. Exactly one per reference.
 - Expression (`{{ … }}`) and shell (`$( … )`) sources produce lists directly and
   take no suffix. A value is an expression source when it is exactly one
@@ -847,7 +854,7 @@ sequence: things.yaml -> colors.data::template(color + '-is-great')
 
 ### Data formats
 
-YAML, JSON, JSON5, JSONL, and NDJSON all work and normalize identically.
+YAML, JSON, JSON5, JSONL, NDJSON, and Markdown frontmatter can supply rows.
 JSONL/NDJSON take operators but never an offset:
 
 ```yaml
@@ -1270,10 +1277,11 @@ sequence:
 ```
 
 An inline container's `$state` and `template:` behave like a root's: they
-fill and type the container's own children, and a template reads the
-enclosing document's **prepared** values (the same list as above: defaults
-applied, derived properties computed, values converted), then the setters
-and the root's `initialize` writes, then the child's own fields. This holds
+fill and type the container's own children. The template reads the
+container's folded inputs, which include the enclosing document's **prepared**
+values, setters, and root `initialize` writes subject to schema isolation.
+Explicit `with:` values override those inputs. The child's own step fields
+override template defaults. This holds
 wherever the container sits: directly in a document, as a group leg, in a
 `kind: task` file, or inside a whole document another one references, whose
 own prepared values it then reads. A value that is absent, or written as
@@ -1297,10 +1305,11 @@ sequence:
 #### An inline container's `$schema` is a check at its turn
 
 An inline container's `$schema` does not declare new caller inputs. It is a
-check of the values the container can see **when it is reached**: the
-enclosing document's values, the caller's setters, and every runtime `set`
-written so far, including by earlier tasks. So an earlier task can supply
-what a later container requires:
+check of the child values visible **when it is reached**, including
+explicit `with:` inputs and earlier runtime `set` writes inherited through
+the call. An `isolated` property in the declaration keeps implicit inputs
+from crossing either edge of the child, and an explicit `with:` can still
+supply it. An earlier task can supply an ordinary required value:
 
 ```yaml
 sequence:
@@ -1405,6 +1414,15 @@ document. It reads the frontmatter of the document that authored the
 reference, like an inline list, and never activates the selected file's
 `$schema`, `$state`, `template:`, or lifecycle. Foreign data keeps the
 lenient rules in [Strictness depends on provenance](#strictness-depends-on-provenance).
+
+A YAML sequence root can select executable tasks. For example,
+`sequence: ./data/steps.yaml -> items` can read an item whose
+`sequence: ./child.yaml` calls a child next to the root sequence. A selected
+row may also contain an inline child sequence, a group, or a `prompt:` call.
+When a selected container starts, Claudine rereads its declaration from the
+data file and keeps its planned child roster and approvals.
+For executable rows produced by an expression, the invocation keeps the
+evaluated row values for later execution.
 
 #### From authored file to running steps
 
@@ -1875,7 +1893,7 @@ validates all entries when you open the catalog.
 | `tasks` (required, ≥1) | Concurrent legs, each with a unique, nonempty string `name` |
 | `max_parallel` | Cap on simultaneous tasks. Integer ≥ 1. |
 | `fail_fast` | Boolean, default `true`; stops admission on failure and cancels running legs that declare `cancelled` |
-| `operation` / `flow` | Defaults for the group's tasks; task-level values override |
+| `operation` / `flow` | Defaults for legs that run a compose or inline-compose document. Options on those legs take precedence. |
 
 A single-task group is legitimate — it is the honest way to get a semantic name
 or `variables` scoping around one task.
@@ -2685,10 +2703,10 @@ just-in-time validation still finds a required property missing, the normal
 behavior applies: interactive collection in a serial TTY context, a typed error
 otherwise. Arrange for earlier tasks to `set` what later tasks require.
 
-**Each step is its own composition, so each step reaches its own completion
-verdict.** A step that ends with a `required` property missing or a value of the
-wrong type fails at that step and stops the sequence — the schema
-describes the document and its lifecycle, not the sequence as a whole. A
+**Each step that composes a document reaches its own completion verdict.**
+A composition that ends with a `required` property missing or a value of
+the wrong type fails at that step. An unhandled failure stops the sequence.
+The schema describes the composition document and its lifecycle. A
 property that is only meant to accumulate across steps must therefore not be
 declared `required`. Values supplied transiently — a caller `key=value`, step
 state, or a `proxy.with` overlay — count toward the verdict exactly as they
@@ -2697,9 +2715,12 @@ count everywhere else, and are still never written to the source. See
 
 ## Operations
 
-Any step may define `operation`, whose value becomes the `OPERATION`
-environment variable for that step — the same dimension the `--operation` CLI
-switch sets, and a reportable field in Claudine's logs.
+Set `operation` on a `compose:` or `inline-compose:` task, or on a
+`prompt:` task that targets either kind of composition document. Claudine
+exports the value as `OPERATION` for that task and records it in its logs.
+The task's value takes precedence over `--operation` on the command line.
+The [task options table](#task-options-by-executable) shows which calls
+accept `operation` and `flow`.
 
 ## Remaining planned behavior
 

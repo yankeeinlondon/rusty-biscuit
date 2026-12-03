@@ -555,8 +555,9 @@ help) right after the `--output` refusal, before tracing, telemetry,
 `request::darkmatter_config()`, migration, registration refresh, and
 `ensure_config_exists`; `--json` (`SharedComposeArgs`, clap `requires =
 "dry_run"`) selects one envelope on stdout, else the human report on stderr
-then previews on stdout; exit 0 or `EXIT_USAGE` (2), never 1. Configuration
-is read with `dispatch::loader::load_claudine_config_passive` (YAML, else the
+then previews on stdout. The check exits `0` for a clean or informational
+report, `1` for warnings only, and `2` for errors or invalid CLI usage.
+Configuration is read with `dispatch::loader::load_claudine_config_passive` (YAML, else the
 legacy `config.json` projected by `json_conversion::project_legacy`, else
 defaults with a note; never writes, converts, or backs up); a load error is a
 root finding and the check continues on defaults. Invocation-wide
@@ -1468,13 +1469,17 @@ targets, and `prompt:`'s, are plain file references
 `composition.task_target_invalid`). The loader checks the target with
 `composition::classify_document` (non-null key presence on the target's
 authored frontmatter; a mismatch is `composition.operation_mismatch`).
-Which options each executable and form takes comes only from the
-`$key-advice-scope` in `registration/sequence.yaml`, read by
-`reserved::allows_task_option`. One validator applies it to steps, group
-legs, and `kind: task` files, before any value shape is checked. A
-forbidden option is `composition.task_option_invalid`. `default-values` is
-a sequence declaration (`SEQUENCE_DECLARATION_KEYS`); a non-mapping value or
-a reserved key inside it is `composition.default_values_invalid`.
+The authored-form option table comes from the `$key-advice-scope` in
+`registration/sequence.yaml`, read by `reserved::allows_task_option` for
+steps, group legs, and `kind: task` files before option values are checked.
+After target classification, input discovery and graph preparation both
+call `reject_prompt_sequence_options` to reject explicit `operation` or
+`flow` on `prompt:` calls that resolve to a Markdown or data sequence.
+Group defaults for these options apply only to legs that run composition
+documents. A forbidden option is `composition.task_option_invalid`.
+`default-values` is a sequence declaration (`SEQUENCE_DECLARATION_KEYS`).
+A non-mapping value or a reserved key inside it is
+`composition.default_values_invalid`.
 
 Sequence tasks accept an exclusive `sequence:` list or file reference. At
 a Markdown owner's `sequence:` source, `is_list_document` recognizes a
@@ -1580,12 +1585,20 @@ with `ResolutionContext::with_caller_file_origins`, so a template's failed
 read of a caller `file(…)` value names the caller's spelling (the value is
 already the caller's absolute path). The dry run's root `kind: list`
 reference reads the root's prepared values too (`check.rs`, via
-`list_caller_values`). A whole
-referenced document fills its template from its own values under the
-setters (and the root's `initialize` writes), never the referrer's, in both
-`source.rs::plan_referenced_sequence` and `inputs.rs::walk_referenced`; the
-research fleets pass `research_prompt` to their shared rosters through a
-root `initialize` `set`. It sets `SequencePlan::document_scope`, whose `declaring_path` is where the root's rows resolve their references (`Loader::walk_plan`, `inputs.rs::walk_referenced`), so a root reference behaves as a direct or nested run; a data selection has no scope and reads as the root's. A prompt task's `with:` files resolve from `PromptReference::with_origin` in passive approval and from `PromptTaskRequest::with_origin_path` in the step barrier and the run (`task_run.rs::task_caller_records`). A container-start reread (`prepare_nested_{sequence,group}`) resolves through the task's `InvocationContext`, as the launch walk did. The preflight `Loader` normalizes every
+`list_caller_values`). A root `sequence:` source that references a whole
+sequence document fills its template from the roster's authored values,
+invocation setters, and root `initialize` writes. Research fleets pass
+`research_prompt` to their shared rosters through that hook. A child call
+folds its caller's live values and `with:` into the child's template inputs,
+subject to the same isolation rule as an inline child. A whole-document
+reference sets `SequencePlan::document_scope`; `declaring_path` supplies the
+rows' reference context (`Loader::walk_plan`, `inputs.rs::walk_referenced`).
+A data selection has no document scope and uses the consuming sequence's.
+A prompt task's `with:` files resolve from `PromptReference::with_origin`
+in passive approval and `PromptTaskRequest::with_origin_path` in the step
+barrier and the run (`task_run.rs::task_caller_records`). A container-start
+reread (`prepare_nested_{sequence,group}`) resolves through the task's
+`InvocationContext`, as the launch walk did. The preflight `Loader` normalizes every
 inline nested list through the same pipeline
 (`formal::render_formal_plan`: the task's own `template`/`$state`,
 and the prepared values of its owner, `Loader::owner_template_values`: the
@@ -1594,8 +1607,14 @@ taken from discovery's `InputOwner::values` after discovery, else prepared
 once per owner, and only for a string template; never the step view
 `step_frontmatter`, whose authored values miss defaults and derived values) and prepares an inline container's `$schema` into
 `PreflightSequence::inline_schema` (a check only: never a document schema,
-input, or provider hint). Prepared `$schema` checks are cached in `NestedSources`
-by file and property, invalidated by declaration or schema-file bytes;
+input, or provider hint). `AuthoredTask` keeps a selected row's data-file
+address through inline descendants and deferred calls while preserving the
+consumer's resolution scope. An expression-derived executable row retains
+its evaluated value in the plan. Sequence and group preparation and inline
+admission use the recorded origin to recover the task. Group freshness includes the
+data file, and selected `$schema` diagnostics point into that file. Prepared
+`$schema` checks are cached in `NestedSources` by authored location and
+resolution source, invalidated by declaration or schema-file bytes;
 `$state` is prepared by the renderer on each render
 (`Work::SequenceSchemaPrepare` counts both). A nested reread (`prepare_nested_sequence`,
 `load_sequence_with(…, refresh = true)`) rejudges declarations, the check, and
@@ -1633,24 +1652,23 @@ the root is empty. Phase 1c's per-step probes compose against the root's
 `RuntimeState` snapshot (its `initialize` writes), as
 the first step does at its turn, so an `initialize` write satisfies a
 required root input on every route. An inline container's `$schema` is judged in
-`TaskExecution::run_validated` (`task/sequence.rs::admit_inline_container`;
-state + setters + runtime writes) after `when:` and before the run opens,
+`TaskExecution::run_validated` (`task/sequence.rs::admit_inline_container`)
+against the folded child inputs after `when:` and before the run opens,
 against the declaration as the file reads then
 (`preflight::reread_inline_check`: the task's own declarations only, through
 the `NestedSources` declaration cache; children and approval stay frozen),
 and again at each `start` reread (including the first, after `initialize`);
-a container proxy judges the approved check (a whole-document target has
-none); a refusal at admission is an unstarted
-failure (no container event runs), one at a `start` reread blocks the started
+a refusal at admission is an unstarted failure (no container event runs), one at a `start` reread blocks the started
 container. User docs:
 [Sequences → Sequence documents](topics/flow-control/sequences.md#sequence-documents-schema-state-and-template).
-A whole referenced document is prepared at run time, never read as authored:
-`task/sequence.rs::referenced_owner_values` (its events' and children's base
-state) calls `PreflightGraph::prepare_whole_document` (the file as it reads
-now, through the `NestedSources` memo; its derived context via
-`document::owner_resolution`) under `PreflightGraph::caller_layers` (recorded
-by `build_preflight_graph_after_discovery`; bare `user_setters` otherwise)
-plus runtime writes as data. Before `initialize` the verdict is deferred; at
+Inline and referenced children both seed their own live frontmatter from
+the folded caller inputs (`task/sequence.rs::sequence_values`), including
+the union of caller and callee isolation. Events, guards, descendants,
+and loop controls see that scope. Runtime writes still publish upward.
+A whole referenced document also prepares its authored values via
+`PreflightGraph::prepare_whole_document` (the current file through the
+`NestedSources` memo, with context derived by `document::owner_resolution`).
+Before `initialize` the verdict is deferred; at
 each `start` reread (nested, leg, task file, loop pass, retry, container
 proxy) the document's `$schema` judges, and a refusal blocks the started
 container. A root `sequence: child.yaml` is judged

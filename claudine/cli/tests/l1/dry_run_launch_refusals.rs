@@ -11,7 +11,7 @@
 //! - Phase 1c's probe of a looping root, which binds no `loop` values, so a
 //!   read of one there fails or passes as it does in the real run.
 //!
-//! Each row runs the dry run and the real run in fixtures of their own. The
+//! Each row has separate dry-run and live test cases. The
 //! real runs use the compiled `claudine-fake-goose`, installed as `goose`
 //! and `claude`, which appends one line per launch to `PROVIDER_MARKER`; no
 //! dry run launches it. A blacklisted command writes `ran.txt` if it ever
@@ -41,14 +41,15 @@ enum Expect {
     Clean(usize),
 }
 
+enum RunMode {
+    DryRun,
+    Live,
+}
+
 fn staged(name: &str, files: &[(&str, &str)]) -> CliProcessFixture {
     let fixture = CliProcessFixture::named(name);
     for provider in ["goose", "claude", "opencode"] {
-        fs::copy(
-            biscuit_test_harness::bin_exe!("claudine-fake-goose"),
-            fixture.bin_dir().join(format!("{provider}{}", std::env::consts::EXE_SUFFIX)),
-        )
-        .expect("the fake provider is built with `test-fixtures`");
+        fixture.install_fake_provider(provider);
     }
     for (path, text) in files {
         fs::write(fixture.cwd().join(path), text).unwrap();
@@ -92,25 +93,30 @@ fn dry_run(fixture: &CliProcessFixture, args: &[&str]) -> (Option<i32>, Vec<Stri
     (output.status.code(), errors, envelope)
 }
 
-fn cell(name: &str, files: &[(&str, &str)], args: &[&str], expect: Expect) {
-    let dry = staged(&format!("{name}-dry"), files);
-    let (status, errors, envelope) = dry_run(&dry, args);
-    assert_eq!(launches(&dry), 0, "a dry run launched a provider");
-    assert!(!dry.cwd().join("ran.txt").exists(), "a dry run ran a command");
-
-    let real = staged(&format!("{name}-real"), files);
-    let live = command(&real).args(args).output().unwrap();
-    let stderr = String::from_utf8_lossy(&live.stderr);
-    assert!(!real.cwd().join("ran.txt").exists(), "a blacklisted command ran: {stderr}");
-    match expect {
-        Expect::Refused(code) => {
-            assert_eq!((status, errors.as_slice()), (Some(2), &[code.to_string()][..]), "{envelope:#}");
-            assert_eq!((live.status.code(), launches(&real)), (Some(1), 0), "{stderr}");
+fn cell(name: &str, files: &[(&str, &str)], args: &[&str], expect: Expect, mode: RunMode) {
+    let fixture = staged(name, files);
+    match mode {
+        RunMode::DryRun => {
+            let (status, errors, envelope) = dry_run(&fixture, args);
+            assert_eq!(launches(&fixture), 0, "a dry run launched a provider");
+            assert!(!fixture.cwd().join("ran.txt").exists(), "a dry run ran a command");
+            match expect {
+                Expect::Refused(code) => assert_eq!((status, errors.as_slice()), (Some(2), &[code.to_string()][..]), "{envelope:#}"),
+                Expect::Clean(_) => {
+                    assert_eq!(status, Some(0), "{envelope:#}");
+                    assert!(errors.is_empty(), "{envelope:#}");
+                }
+            }
         }
-        Expect::Clean(count) => {
-            assert_eq!(status, Some(0), "{envelope:#}");
-            assert!(errors.is_empty(), "{envelope:#}");
-            assert_eq!((live.status.code(), launches(&real)), (Some(0), count), "{stderr}");
+        RunMode::Live => {
+            let output = command(&fixture).args(args).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!fixture.cwd().join("ran.txt").exists(), "a blacklisted command ran: {stderr}");
+            let expected = match expect {
+                Expect::Refused(_) => (Some(1), 0),
+                Expect::Clean(count) => (Some(0), count),
+            };
+            assert_eq!((output.status.code(), launches(&fixture)), expected, "{stderr}");
         }
     }
 }
@@ -125,9 +131,11 @@ const ECHO_STEP: &str = "hostname";
 
 macro_rules! rows {
     ($($name:ident: $files:expr, [$($arg:expr),*], $expect:expr;)*) => {$(
-        #[test]
-        fn $name() {
-            cell(stringify!($name), $files, &[$($arg),*], $expect);
+        #[rstest::rstest]
+        #[case::dry_run(RunMode::DryRun)]
+        #[case::live(RunMode::Live)]
+        fn $name(#[case] mode: RunMode) {
+            cell(stringify!($name), $files, &[$($arg),*], $expect, mode);
         }
     )*};
 }
@@ -216,18 +224,20 @@ fn shell_source(command: &str) -> Vec<(&'static str, String)> {
 const BLACKLISTED: &str = "dd if=seq.yaml of=ran.txt";
 const ALLOWED: &str = "echo allowed";
 
-fn shell_cell(name: &str, files: Vec<(&'static str, String)>, args_in: &[&str], expect: Expect) {
+fn shell_cell(name: &str, files: Vec<(&'static str, String)>, args_in: &[&str], expect: Expect, mode: RunMode) {
     let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
     let mut args = args_in.to_vec();
     args.push("--yolo");
-    cell(name, &files, &args, expect);
+    cell(name, &files, &args, expect, mode);
 }
 
 macro_rules! shell_rows {
     ($($name:ident: $files:expr, [$($arg:expr),*], $expect:expr;)*) => {$(
-        #[test]
-        fn $name() {
-            shell_cell(stringify!($name), $files, &[$($arg),*], $expect);
+        #[rstest::rstest]
+        #[case::dry_run(RunMode::DryRun)]
+        #[case::live(RunMode::Live)]
+        fn $name(#[case] mode: RunMode) {
+            shell_cell(stringify!($name), $files, &[$($arg),*], $expect, mode);
         }
     )*};
 }
@@ -276,16 +286,18 @@ fn body_step(read: &str) -> Vec<(&'static str, String)> {
     vec![("seq.md", format!("---\nagent: goose\n{LOOP}sequence:\n  - name: step\n---\nPass {{{{ {read} }}}}.\n"))]
 }
 
-fn loop_cell(name: &str, files: Vec<(&'static str, String)>, expect: Expect) {
+fn loop_cell(name: &str, files: Vec<(&'static str, String)>, expect: Expect, mode: RunMode) {
     let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
-    cell(name, &files, &["sequence", files[0].0], expect);
+    cell(name, &files, &["sequence", files[0].0], expect, mode);
 }
 
 macro_rules! loop_rows {
     ($($name:ident: $files:expr, $expect:expr;)*) => {$(
-        #[test]
-        fn $name() {
-            loop_cell(stringify!($name), $files, $expect);
+        #[rstest::rstest]
+        #[case::dry_run(RunMode::DryRun)]
+        #[case::live(RunMode::Live)]
+        fn $name(#[case] mode: RunMode) {
+            loop_cell(stringify!($name), $files, $expect, mode);
         }
     )*};
 }

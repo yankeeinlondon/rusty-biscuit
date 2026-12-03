@@ -1,8 +1,8 @@
-//! A referenced sequence document is a document: its events and rows read
-//! its own prepared values (its properties, defaulted and converted by its
-//! `$schema`), whether it runs directly or from a caller. Invocation setters
-//! and runtime mutations layer above them, as they do for a directly run
-//! document; the caller's frontmatter does not reach it.
+//! A referenced child sequence starts with its authored frontmatter. The
+//! caller's live values override it unless either schema isolates the key,
+//! and explicit `with:` takes precedence even for isolated keys. Its events
+//! and rows read the resulting prepared state. At a root `sequence:` file
+//! reference, the referenced file supplies the roster and its authored inputs.
 
 use std::fs;
 
@@ -13,6 +13,10 @@ use crate::common::{CliProcessFixture, strip_ansi};
 /// stdout, stderr, and the exit code.
 fn run_sequence(root: &str, files: &[(&str, &str)], extra: &[&str]) -> (String, String, i32) {
     let fixture = CliProcessFixture::named("sequence-referenced-state");
+    run_sequence_in(&fixture, root, files, extra)
+}
+
+fn run_sequence_in(fixture: &CliProcessFixture, root: &str, files: &[(&str, &str)], extra: &[&str]) -> (String, String, i32) {
     // Rows run a templated `echo`, which Windows has no program for.
     #[cfg(feature = "test-fixtures")]
     fixture.install_echo();
@@ -21,7 +25,8 @@ fn run_sequence(root: &str, files: &[(&str, &str)], extra: &[&str]) -> (String, 
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, contents).unwrap();
     }
-    let output = fixture.command().args(["sequence", "--goose", "--yolo", "--silent"]).args(extra)
+    let output = fixture.command().env("FAKE_DIR", fixture.cwd().join("launches"))
+        .args(["sequence", "--goose", "--yolo", "--silent"]).args(extra)
         .arg(fixture.cwd().join(root)).assert().get_output().clone();
     assert!(!fixture.audio_spool().exists());
     (strip_ansi(&String::from_utf8_lossy(&output.stdout)),
@@ -190,12 +195,254 @@ referenced_state!(referenced_sequence_mutation_reaches_the_caller,
     ],
     expected: "caller-value");
 
+mod child_scope {
+    use super::*;
+
+    const ROOT: &str = "kind: sequence\n$schema: { guarded: 'string(isolated)' }\nguarded: parent\ntopic: parent\n";
+    const EVENTS: &str = "initialize: [{ stdout: 'INIT [{{ guarded }}] {{ topic }}' }]\nstart: [{ stdout: 'START [{{ guarded }}] {{ topic }}' }]\nsuccess: [{ stdout: 'SUCCESS [{{ guarded }}] {{ topic }}' }]\nfinalize: [{ stdout: 'FINAL [{{ guarded }}] {{ topic }}' }]\nsequence: []\n";
+
+    fn indent(block: &str, prefix: &str) -> String {
+        block.lines().map(|line| format!("{prefix}{line}\n")).collect()
+    }
+
+    fn child_options(referenced: bool, body: &str) -> &str {
+        if referenced { "sequence: child.yaml\n" } else { body }
+    }
+
+    fn run_events(referenced: bool, route: &str, root_setup: &str, explicit: bool, args: &[&str]) {
+        let with = if explicit { "with: { topic: inner, guarded: explicit }" } else { "with: { topic: inner }" };
+        let child = format!("{with}\n{}", child_options(referenced, EVENTS));
+        let (rows, outer) = match route {
+            "root" => (format!("  - name: child\n{}", indent(&child, "    ")), String::new()),
+            "group" => (format!("  - name: group\n    group:\n      tasks:\n        - name: child\n{}", indent(&child, "          ")), String::new()),
+            "task" => ("  - name: task\n    task: outer.yaml\n".into(), format!("kind: task\n{child}")),
+            "inline" => (format!("  - name: outer\n    sequence:\n      - name: child\n{}", indent(&child, "        ")), String::new()),
+            "referenced" => ("  - name: outer\n    sequence: outer.yaml\n".into(), format!("kind: sequence\nsequence:\n  - name: child\n{}", indent(&child, "    "))),
+            _ => unreachable!(),
+        };
+        let root = format!("{ROOT}{root_setup}sequence:\n{rows}finalize: [{{ stdout: 'ROOT {{{{ topic }}}}' }}]\n");
+        let (stdout, stderr, code) = run_sequence("root.yaml", &[
+            ("root.yaml", &root), ("child.yaml", &format!("kind: sequence\n{EVENTS}")), ("outer.yaml", &outer),
+        ], args);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        let expected_guarded = if explicit { "explicit" } else { "" };
+        let expected = format!("INIT [{expected_guarded}] inner\nSTART [{expected_guarded}] inner\nSUCCESS [{expected_guarded}] inner\nFINAL [{expected_guarded}] inner\nROOT parent");
+        assert_eq!(stdout.trim(), expected, "{stderr}");
+    }
+
+    macro_rules! event_route {
+        ($inline:ident, $reference:ident, $route:literal, $setup:expr, $explicit:expr, $args:expr) => {
+            #[test]
+            fn $inline() { run_events(false, $route, $setup, $explicit, $args); }
+            #[test]
+            fn $reference() { run_events(true, $route, $setup, $explicit, $args); }
+        };
+    }
+
+    event_route!(inline_authored, referenced_authored, "root", "", false, &[]);
+    event_route!(inline_cli, referenced_cli, "root", "", false, &["guarded=cli"]);
+    event_route!(inline_runtime, referenced_runtime, "root", "initialize: [{ set: { guarded: runtime } }]\n", false, &[]);
+    event_route!(inline_explicit, referenced_explicit, "root", "", true, &[]);
+    event_route!(inline_group_leg, referenced_group_leg, "group", "", false, &[]);
+    event_route!(inline_task_file, referenced_task_file, "task", "", false, &[]);
+    event_route!(inline_inside_inline, referenced_inside_inline, "inline", "", false, &[]);
+    event_route!(inline_inside_reference, referenced_inside_reference, "referenced", "", false, &[]);
+
+    fn run_child(fixture: &CliProcessFixture, referenced: bool, input: &str, body: &str) -> (String, String, i32) {
+        let task = format!("{input}{}", child_options(referenced, body));
+        let root = format!("{ROOT}sequence:\n  - name: child\n{}finalize: [{{ stdout: 'ROOT {{{{ topic }}}}' }}]\n", indent(&task, "    "));
+        run_sequence_in(fixture, "root.yaml", &[("root.yaml", &root), ("child.yaml", &format!("kind: sequence\n{body}"))], &[])
+    }
+
+    fn guards_and_writes(referenced: bool) {
+        let fixture = CliProcessFixture::named("sequence-child-guards-and-writes");
+        let body = "initialize: [{ set: { copied: '{{ topic }}' } }]\nstart: [{ stdout: 'COPIED {{ copied }}' }]\nsequence:\n  - name: guarded\n    when: guarded != null\n    side_effect: { append_line: [ran.trace, unexpected] }\n  - name: allowed\n    when: topic == 'inner' && copied == 'inner'\n    side_effect: { append_line: [ran.trace, inner] }\n  - name: publish\n    side_effect: { set: { topic: published } }\n";
+        let (stdout, stderr, code) = run_child(&fixture, referenced, "with: { topic: inner }\n", body);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(stdout.trim(), "COPIED inner\nROOT published", "{stderr}");
+        assert_eq!(fs::read_to_string(fixture.cwd().join("ran.trace")).unwrap().trim(), "inner");
+    }
+
+    #[test]
+    fn inline_guards_and_writes() { guards_and_writes(false); }
+
+    #[test]
+    fn referenced_guards_and_writes() { guards_and_writes(true); }
+
+    fn loop_state(referenced: bool) {
+        let fixture = CliProcessFixture::named("sequence-child-loop-state");
+        let body = "loop:\n  max: '{{ passes }}'\n  until: topic == 'inner' && stopped == true\n  gate: [{ stdout: 'GATE {{ topic }} {{ stopped }}' }]\nstart: [{ stdout: 'PASS {{ topic }}' }]\nfinalize: [{ set: { stopped: true } }]\nsequence: []\n";
+        let (stdout, stderr, code) = run_child(&fixture, referenced, "with: { topic: inner, passes: 2 }\n", body);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(stdout.trim(), "PASS inner\nGATE inner true\nROOT parent", "{stderr}");
+    }
+
+    #[test]
+    fn inline_loop_state() { loop_state(false); }
+
+    #[test]
+    fn referenced_loop_state() { loop_state(true); }
+
+    fn guarded_rows(referenced: bool) {
+        let fixture = CliProcessFixture::named("sequence-child-guarded-rows");
+        let body = "sequence:\n  - {name: forbidden, when: 'guarded != null', side_effect: {append_line: [ran.trace, unexpected]}}\n  - {name: allowed, when: 'topic == \"parent\"', side_effect: {append_line: [ran.trace, expected]}}\n";
+        let (stdout, stderr, code) = run_child(&fixture, referenced, "", body);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(stdout.trim(), "ROOT parent", "{stderr}");
+        assert_eq!(fs::read_to_string(fixture.cwd().join("ran.trace")).unwrap().trim(), "expected");
+    }
+
+    #[test]
+    fn inline_guarded_rows() { guarded_rows(false); }
+
+    #[test]
+    fn referenced_guarded_rows() { guarded_rows(true); }
+
+    #[cfg(feature = "test-fixtures")]
+    fn child_shell(referenced: bool, accepts: bool) {
+        let fixture = CliProcessFixture::named("sequence-child-shell");
+        let body = if accepts {
+            "sequence: [{name: work, shell: 'echo CHILD {{ topic }}'}]\nsuccess: [{stdout: '{{ seq.outputs }}'}]\n"
+        } else {
+            "sequence: [{name: work, shell: 'echo CHILD {{ guarded }}'}]\nsuccess: [{stdout: UNEXPECTED}]\n"
+        };
+        let (stdout, stderr, code) = run_child(&fixture, referenced, "with: {topic: inner}\n", body);
+        if accepts {
+            assert_eq!(code, 0, "{stderr}\n{stdout}");
+            assert_eq!(stdout.trim(), "[\"CHILD inner\"]\nROOT parent", "{stderr}");
+        } else {
+            assert_ne!(code, 0, "{stderr}\n{stdout}");
+            assert!(stderr.contains("guarded"), "{stderr}");
+            assert_eq!(stdout.trim(), "ROOT parent", "{stderr}");
+        }
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn inline_shell_uses_explicit_value() { child_shell(false, true); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn referenced_shell_uses_explicit_value() { child_shell(true, true); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn inline_shell_refuses_missing_isolated_value() { child_shell(false, false); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn referenced_shell_refuses_missing_isolated_value() { child_shell(true, false); }
+
+    #[cfg(feature = "test-fixtures")]
+    fn child_prompt(referenced: bool, proxy: Option<bool>) {
+        let fixture = CliProcessFixture::named("sequence-child-prompt");
+        fixture.install_fake_provider("goose");
+        fs::write(fixture.cwd().join("leaf.md"), "---\nagent: goose\n---\nVALUE [{{ guarded }}] / {{ topic }}.\n").unwrap();
+        let body = match proxy {
+            Some(true) => "initialize: [{proxy: {target: leaf.md, with: {guarded: explicit}}}]\nsequence: [{name: approved, when: 'false', compose: leaf.md}]\n",
+            Some(false) => "initialize: [{proxy: leaf.md}]\nsequence: [{name: approved, when: 'false', compose: leaf.md}]\n",
+            None => "sequence: [{name: work, compose: leaf.md}]\n",
+        };
+        let (stdout, stderr, code) = run_child(&fixture, referenced, "with: { topic: inner }\n", body);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        let launches = fixture.cwd().join("launches");
+        let prompt = fs::read_to_string(launches.join("launch-1.txt")).unwrap();
+        let expected = if proxy == Some(true) { "VALUE [explicit] / inner." } else { "VALUE [] / inner." };
+        assert!(prompt.contains(expected), "{prompt}");
+        assert!(!launches.join("launch-2.txt").exists());
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn inline_prompt_has_folded_values() { child_prompt(false, None); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn referenced_prompt_has_folded_values() { child_prompt(true, None); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn inline_proxy_has_folded_values() { child_prompt(false, Some(false)); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn referenced_proxy_has_folded_values() { child_prompt(true, Some(false)); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn inline_proxy_passes_its_explicit_input() { child_prompt(false, Some(true)); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn referenced_proxy_passes_its_explicit_input() { child_prompt(true, Some(true)); }
+
+    fn child_schema(referenced: bool, explicit: bool) {
+        let fixture = CliProcessFixture::named("sequence-child-inline-schema");
+        fs::write(fixture.cwd().join("grandchild.yaml"),
+            "kind: sequence\nstart: [{stdout: 'GRANDCHILD [{{ topic }}]'}]\nsequence: []\n").unwrap();
+        let body = "$schema: { topic: 'string(isolated)' }\nstart: [{stdout: 'CHILD [{{ topic }}]'}]\nsequence: [{name: descend, sequence: grandchild.yaml}]\n";
+        let input = if explicit { "with: {topic: inner}\n" } else { "" };
+        let (stdout, stderr, code) = run_child(&fixture, referenced, input, body);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        let expected = if explicit { "CHILD [inner]" } else { "CHILD []" };
+        assert_eq!(stdout.trim(), format!("{expected}\nGRANDCHILD []\nROOT parent"), "{stderr}");
+    }
+
+    #[test]
+    fn inline_schema_isolates_both_edges() { child_schema(false, false); }
+
+    #[test]
+    fn inline_schema_explicit_input_stays_at_its_edge() { child_schema(false, true); }
+
+    #[test]
+    fn referenced_schema_isolates_both_edges() { child_schema(true, false); }
+
+    #[test]
+    fn referenced_schema_explicit_input_stays_at_its_edge() { child_schema(true, true); }
+
+
+    #[cfg(feature = "test-fixtures")]
+    fn child_template(referenced: bool) {
+        let fixture = CliProcessFixture::named("sequence-child-template");
+        let body = "template: {seen: 'VALUE[{{ guarded }}]/{{ topic }}'}\nsequence: [{name: work, shell: 'echo {{ seq.seen }}'}]\nsuccess: [{stdout: '{{ seq.outputs }}'}]\n";
+        let (stdout, stderr, code) = run_child(&fixture, referenced, "", body);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(stdout.trim(), "[\"VALUE[]/parent\"]\nROOT parent", "{stderr}");
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn inline_template_uses_folded_values_without_task_options() { child_template(false); }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn referenced_template_uses_folded_values_without_task_options() { child_template(true); }
+
+
+    #[test]
+    fn initialize_can_isolate_an_inherited_runtime_value_before_start() {
+        let root = "kind: sequence\ninitialize: [{set: {topic: ancestor, owned: kept}}]\nfinalize: [{stdout: 'ROOT {{ topic }}'}]\nsequence:\n  - name: child\n    initialize:\n      - stdout: 'INITIAL {{ topic }}'\n      - set: {owned: kept}\n      - append_line: [root.yaml, '    $schema: {topic: \"string(isolated)\", owned: \"string(isolated)\"}']\n    start: [{stdout: 'START [{{ topic }}] [{{ owned }}]'}]\n    sequence: []\n";
+        let (stdout, stderr, code) = run_sequence("root.yaml", &[("root.yaml", root)], &[]);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(stdout.trim(), "INITIAL ancestor\nSTART [] [kept]\nROOT ancestor", "{stderr}");
+    }
+
+    #[test]
+    fn an_edited_inline_schema_isolates_explicit_inputs_from_frozen_children() {
+        let root = "kind: sequence\ntopic: root\nsequence:\n  - name: edit\n    side_effect: {append_line: [root.yaml, '    $schema: {topic: \"string(isolated)\"}']}\n  - name: child\n    with: {topic: explicit}\n    start: [{stdout: 'CHILD {{ topic }}'}]\n    sequence:\n      - name: grandchild\n        start: [{stdout: 'GRANDCHILD [{{ topic }}]'}]\n        sequence: []\n";
+        let (stdout, stderr, code) = run_sequence("root.yaml", &[("root.yaml", root)], &[]);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(stdout.trim(), "CHILD explicit\nGRANDCHILD []", "{stderr}");
+    }
+
+}
+
 /// Writes the argv recorder and a sequence whose referenced `start` shell
 /// reads a caller property, and returns the fixture and its record file.
+#[cfg(feature = "test-fixtures")]
 fn shell_fixture(name: &str) -> (CliProcessFixture, std::path::PathBuf) {
     let fixture = CliProcessFixture::named(name);
-    fs::copy(biscuit_test_harness::bin_exe!("claudine-argv-recorder"),
-        fixture.bin_dir().join(format!("argv-recorder{}", std::env::consts::EXE_SUFFIX))).unwrap();
+    fixture.install_argv_recorder("argv-recorder");
     fs::write(fixture.cwd().join("root.yaml"),
         "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n").unwrap();
     fs::write(fixture.cwd().join("child.yaml"),
@@ -204,6 +451,7 @@ fn shell_fixture(name: &str) -> (CliProcessFixture, std::path::PathBuf) {
     (fixture, records)
 }
 
+#[cfg(feature = "test-fixtures")]
 #[test]
 fn referenced_sequence_shell_executes_with_the_callers_property() {
     use test_toolkit::argv_recorder::{ARGV_RECORDER_FILE, read_argv_records};
@@ -218,6 +466,7 @@ fn referenced_sequence_shell_executes_with_the_callers_property() {
 
 /// Without `--yolo`, preflight discovers the referenced shell with the
 /// caller’s folded value and accepts the exact approval for it.
+#[cfg(feature = "test-fixtures")]
 #[test]
 fn referenced_sequence_shell_is_approved_with_the_callers_property() {
     use test_toolkit::argv_recorder::{ARGV_RECORDER_FILE, read_argv_records};
@@ -317,13 +566,13 @@ fn a_nested_references_missing_input_joins_the_roots_in_one_report_and_runs_no_e
 }
 
 // ============================================================================
-// A referenced document's `template:` reads no property of its referrer
+// Template inputs for root roster references and child calls
 // ============================================================================
 //
-// The child's row prints the value its template filled. Without `--silent` a
-// shell row's output is the only text on stdout. Every route a whole
-// referenced document takes (root, nested, group leg, task file) leaves a key
-// the child never defines undefined, so the template's fallback applies.
+// Each row prints the value its template filled. A direct run and a root
+// roster reference use the roster's fallback for an unset key. Nested,
+// group-leg, and task-file calls supply live caller values. Setters and root
+// `initialize` writes can supply values to the root roster.
 
 /// Runs `root` like [`run_sequence`] but without `--silent`, so a shell row's
 /// output reaches stdout, and asserts it printed `expected` and nothing else.

@@ -376,7 +376,8 @@ migration, cache, or `inline-compose` edit.
   constructs marked `[not evaluated in a dry run]`.
 - `--json` (requires `--dry-run`) = one envelope (`file`, `outcome`,
   `diagnostics`, `summary`) on stdout and nothing on stderr.
-- Exit `2` when any finding is an error or warning, else `0`; never `1`.
+- Exit `0` for a clean or informational report, `1` for warnings only, and
+  `2` for errors or invalid CLI usage.
 - The provider is chosen by the real selectors and must be on `PATH`; with
   no terminal, a choice the run would ask for is an error, on a terminal a
   warning. The finding lists each source consulted.

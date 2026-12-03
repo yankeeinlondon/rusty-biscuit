@@ -298,15 +298,14 @@ mod counted {
         sequence_document(dir, "flag: true\n", &steps)
     }
 
-    /// The step state a conditional assignment's branches read is the step
-    /// view, never a copy of the other steps' definitions: the nodes copied
-    /// grow linearly with the step count (each step copies only its own `seq`
-    /// position, which is a few nodes smaller at the first and last step), and
-    /// both branches of every step stay in the approval inventory.
+    /// A conditional assignment in an inline child shares its folded scope.
+    /// Group events still clone the step view's owned overlay. Work grows
+    /// linearly in both cases, and each branch stays in the approval inventory.
     #[test]
     fn a_conditional_shell_set_value_copies_bounded_state_per_step() {
         for group in [false, true] {
             let mut copied = Vec::new();
+            let mut prepared = Vec::new();
             for steps in [10, 55, 100] {
                 let dir = TempDir::new().unwrap();
                 let path = assignment_steps(dir.path(), steps, group, "$( flag ? echo yes : echo no )");
@@ -319,10 +318,17 @@ mod counted {
                     assert_eq!(commands.len() - assignments.len(), steps, "every leg's command is recorded");
                 }
                 copied.push(claudine.get(Work::ShellValueStateNodes));
+                prepared.push(claudine.get(Work::PreflightStepFrontmatterNodes));
             }
             let [small, middle, large] = copied[..] else { unreachable!() };
-            assert!(small > 0, "group={group}: the ternary's branches read no state");
-            assert_eq!(middle - small, large - middle, "group={group}: {small} → {middle} → {large}");
+            if group {
+                assert!(small > 0, "group approval clones the step overlay");
+                assert_eq!(middle - small, large - middle, "group shell state: {small} → {middle} → {large}");
+            } else {
+                assert_eq!(copied, [0, 0, 0], "inline child approval shares the prepared scope");
+            }
+            let [small, middle, large] = prepared[..] else { unreachable!() };
+            assert_eq!(middle - small, large - middle, "prepared state, group={group}: {small} → {middle} → {large}");
         }
     }
 

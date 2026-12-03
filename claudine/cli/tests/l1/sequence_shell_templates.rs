@@ -40,18 +40,9 @@ impl Outcome {
 impl Sequence {
     fn new(name: &str, document: &str) -> Self {
         let fixture = CliProcessFixture::named(name);
-        let suffix = std::env::consts::EXE_SUFFIX;
-        std::fs::copy(
-            biscuit_test_harness::bin_exe!("claudine-argv-recorder"),
-            fixture.bin_dir().join(format!("argv-recorder{suffix}")),
-        )
-        .expect("the recorder fixture binary is built with `test-fixtures`");
+        fixture.install_argv_recorder("argv-recorder");
         // Native fake provider also serves prompt-document and body steps.
-        std::fs::copy(
-            biscuit_test_harness::bin_exe!("claudine-fake-goose"),
-            fixture.bin_dir().join(format!("goose{suffix}")),
-        )
-        .expect("the fake provider is built with `test-fixtures`");
+        fixture.install_fake_provider("goose");
         let document_name = if document.starts_with("kind: sequence\n") { "seq.yaml" } else { "seq.md" };
         std::fs::write(fixture.cwd().join(document_name), document).unwrap();
         let records = fixture.cwd().join("argv.bin");
@@ -228,25 +219,22 @@ fn an_absent_caller_value_fails_preflight_before_step_one() {
 
 /// `err`, `timing`, and `current` are not late values: a command reading one
 /// is still refused at preflight, even beside an allowed late root.
-#[test]
-fn forbidden_roots_are_still_refused() {
-    for (read, root) in [
-        ("{{ err.msg }}", "err"),
-        ("{{ timing.total }}", "timing"),
-        ("{{ last(seq.outputs) }} {{ current.branch }}", "current"),
-    ] {
-        let sequence = Sequence::new(
-            "sequence-shell-templates",
-            &format!(
-                "kind: sequence\nsequence:\n    - name: first\n      shell: \"argv-recorder first\"\n    - name: second\n      shell: \"argv-recorder {read}\"\n"
-            ),
-        );
-        sequence.whitelist("prefix argv-recorder\n");
-        let refused = sequence.run(&[]);
-        assert!(!refused.success);
-        assert!(refused.names(&format!("references `{root}`")), "{root}: {}", refused.stderr);
-        assert!(sequence.runs().is_empty());
-    }
+#[rstest::rstest]
+#[case::err("{{ err.msg }}", "err")]
+#[case::timing("{{ timing.total }}", "timing")]
+#[case::current_beside_late_root("{{ last(seq.outputs) }} {{ current.branch }}", "current")]
+fn forbidden_roots_are_still_refused(#[case] read: &str, #[case] root: &str) {
+    let sequence = Sequence::new(
+        "sequence-shell-templates",
+        &format!(
+            "kind: sequence\nsequence:\n    - name: first\n      shell: \"argv-recorder first\"\n    - name: second\n      shell: \"argv-recorder {read}\"\n"
+        ),
+    );
+    sequence.whitelist("prefix argv-recorder\n");
+    let refused = sequence.run(&[]);
+    assert!(!refused.success);
+    assert!(refused.names(&format!("references `{root}`")), "{root}: {}", refused.stderr);
+    assert!(sequence.runs().is_empty());
 }
 
 /// A late value that is `null` when its step is reached fails that step

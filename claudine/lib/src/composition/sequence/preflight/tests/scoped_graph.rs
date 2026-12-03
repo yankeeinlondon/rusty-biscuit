@@ -156,6 +156,23 @@ fn reread(graph: &PreflightGraph, frozen: &PreflightSequence) -> Result<Prefligh
         .map(|(sequence, _)| sequence)
 }
 
+#[test]
+fn a_disappeared_executable_names_its_selected_row() {
+    let dir = TempDir::new().unwrap();
+    let path = write(dir.path(), "seq.yaml", "sequence: './tasks.yaml -> items'\n");
+    write(dir.path(), "tasks.yaml", "items: [{name: outer, sequence: []}]\n");
+    let (graph, _) = build(&path).unwrap();
+    let frozen = root_container(&graph, 0);
+
+    write(dir.path(), "tasks.yaml", "items: [{name: outer}]\n");
+    let error = reread(&graph, frozen).unwrap_err();
+    assert!(matches!(&error, CompositionError::SequenceInvalid { message, .. } if message.contains("executable changed")));
+    let site = error.sequence_site().unwrap();
+    let file = biscuit_file::canonicalize_simplified(&dir.path().join("tasks.yaml")).unwrap();
+    assert_eq!(site.file.as_ref(), Some(&file));
+    assert_eq!(site.property.as_deref(), Some("items[0].sequence"));
+}
+
 /// A reread keeps the frozen rows, ids, and template-filled state even when
 /// the source's `template:` and `$state` changed, judges the reread
 /// declarations' syntax, and takes the reread container check.

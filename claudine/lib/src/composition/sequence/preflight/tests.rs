@@ -2577,14 +2577,15 @@ fn first_task_shell_template_scripted_choices_persist_and_settle() {
             Ok(self.0.clone())
         }
     }
+    let source = TempDir::new().unwrap();
+    let path = write_legacy_sequence(source.path(), "seq.yaml", &[("word", json!("hello")), ("sequence", json!([{ "name": "probe", "shell": "git --version {{ word }}" }]))]);
+    let graph = legacy_graph_for(&path).unwrap();
     for (decision, row, template_mode) in [
         (ShellApprovalDecision::AllowExactPersist, "exact git --version hello\n", false),
         (ShellApprovalDecision::AllowTemplatePersist, "template git --version {{ string }}\n", true),
         (ShellApprovalDecision::AllowCommandPersist, "prefix git\n", false),
     ] {
         let dir = TempDir::new().unwrap();
-        let path = write_legacy_sequence(dir.path(), "seq.yaml", &[("word", json!("hello")), ("sequence", json!([{ "name": "probe", "shell": "git --version {{ word }}" }]))]);
-        let graph = legacy_graph_for(&path).unwrap();
         let options = ShellApprovalOptions { permissions: crate::harness::shell::test_support::user_permissions(dir.path(), &[]), approval_handler: Some(Arc::new(Handler(decision))), ..Default::default() };
         crate::composition::preflight::resolve_graph_shell_approvals(&graph, &options, &|_| unreachable!()).unwrap();
         assert_eq!(crate::harness::shell::test_support::saved_rules(dir.path()), [row.trim_end()]);
@@ -2596,10 +2597,11 @@ fn first_task_shell_template_scripted_choices_persist_and_settle() {
 
 mod shell_template_program_approval {
     use super::*;
-    use crate::composition::preflight::{resolve_graph_shell_approvals, resolve_shell_approvals, resolve_lifecycle_shell_commands};
+    use crate::composition::preflight::{PreFlightResult, resolve_graph_shell_approvals, resolve_shell_approvals, resolve_lifecycle_shell_commands};
     use crate::harness::shell::ShellApprovalOptions;
     use darkmatter::markdown::compose::{ComposeOptions, ComposeRequest};
     use darkmatter::markdown::compose::shell_expansion::{ShellApprovalDecision, ShellApprovalHandler, ShellApprovalRequest};
+    use darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals;
     use std::sync::Mutex;
 
     struct Handler(ShellApprovalDecision, Mutex<Vec<ShellApprovalRequest>>);
@@ -2613,69 +2615,98 @@ mod shell_template_program_approval {
     }
 
     fn check(adapter: &str, event: &str, long: bool, chain: bool) {
+        let source = TempDir::new().unwrap();
+        let command = if chain { "git --version && {{ tool }} probe" } else { "{{ tool }} probe" };
+        let resolved = command.replace("{{ tool }}", "argv-recorder");
+        let action = if long { json!({"shell": {"command": command}}) } else { json!({"shell": command}) };
+        let event_value = if event == "loop" { json!({"gate": [action]}) } else { json!([action]) };
+        let mut fm = vec![("tool", json!("argv-recorder"))];
+        if adapter == "standalone" {
+            fm.push((event, event_value));
+            let path = write_source(source.path(), "prompt.md", &fm, "Body.");
+            let source = crate::composition::resolve_fixture_source(&path).unwrap();
+            let frontmatter = crate::composition::prepare::frontmatter_to_value(source.markdown.frontmatter());
+            let mut lifecycle = crate::composition::lifecycle::parse_lifecycle_config(&frontmatter, &source.resolved_path).unwrap();
+            let request = ComposeRequest::with_context(ComposeOptions::new(), crate::test_support::context_for(&source.resolved_path)).unwrap();
+            // A restamp of the resolved command must retain its authored program hole.
+            for _ in 0..2 {
+                resolve_lifecycle_shell_commands(&mut lifecycle, &frontmatter, request.context(), &source.resolved_path,
+                    request.resolution_context(), None, crate::composition::lifecycle::bindings::EnclosingLoop::Outside, None).unwrap();
+            }
+            check_decisions(&resolved, &[], |options| {
+                crate::composition::preflight::settle_lifecycle_shell_modes(
+                    &lifecycle, &crate::composition::LifecycleSignal::ALL, &ShellPreApprovals::new(),
+                );
+                resolve_shell_approvals(None, None, options, Some(&lifecycle), Some(&source.resolved_path))
+            });
+        } else {
+            let task = if adapter.contains("prompt") {
+                let prompt = write_legacy_source(source.path(), "prompt.md", &[("tool", json!("argv-recorder")), (event, event_value)], "Prompt.");
+                json!({"name": "probe", "prompt": prompt})
+            } else {
+                match event {
+                    "primary" => json!({"name": "probe", "shell": command}),
+                    stage => json!({"name": "probe", "shell": "echo baseline", stage: [action]}),
+                }
+            };
+            let step = if adapter.starts_with("group") {
+                json!({"name": "bundle", "group": {"name": "group", "tasks": [task]}})
+            } else {
+                task
+            };
+            fm.push(("sequence", json!([step])));
+            let path = write_legacy_sequence(source.path(), "seq.yaml", &fm);
+            let graph = legacy_graph_for(&path).unwrap();
+            assert_eq!(graph.prompt_references.len(), usize::from(adapter.contains("prompt")));
+            let prompt_request = graph.prompt_references.first().map(|reference| {
+                ComposeRequest::with_context(
+                    ComposeOptions::new().with_source_file(&reference.path)
+                        .with_deferred_schema_verdict(true).with_deferred_shell_roots(reference.deferred_shell_roots())
+                        .with_data_overrides(Value::Object(reference.with.clone())),
+                    crate::test_support::context_for(&reference.path),
+                ).unwrap()
+            });
+            check_decisions(&resolved, &["exact echo baseline"], |options| {
+                let result = resolve_graph_shell_approvals(&graph, options, &|_| {
+                    Ok(prompt_request.clone().expect("prepared the fixture's only prompt"))
+                });
+                let approvals = graph.approved_shell_commands().unwrap();
+                assert_eq!(approvals.contains_exact(&resolved), result.is_ok());
+                result
+            });
+        }
+    }
+
+    fn check_decisions(
+        resolved: &str,
+        rules: &[&str],
+        approve: impl Fn(&ShellApprovalOptions) -> Result<PreFlightResult, CompositionError>,
+    ) {
         for decision in [ShellApprovalDecision::AllowCommandPersist, ShellApprovalDecision::AllowTemplatePersist,
             ShellApprovalDecision::AllowExactPersist, ShellApprovalDecision::AllowOnce, ShellApprovalDecision::Deny] {
+            // The prepared source is shared. Each decision gets its own policy and cache.
             let dir = TempDir::new().unwrap();
-            let command = if chain { "git --version && {{ tool }} probe" } else { "{{ tool }} probe" };
-            let action = if long { json!({"shell": {"command": command}}) } else { json!({"shell": command}) };
-            let event_value = if event == "loop" { json!({"gate": [action]}) } else { json!([action]) };
-            let mut fm = vec![("tool", json!("argv-recorder"))];
-            if adapter == "standalone" {
-                fm.push((event, event_value));
-            } else {
-                let task = if adapter.contains("prompt") {
-                    let prompt = write_legacy_source(dir.path(), "prompt.md", &[("tool", json!("argv-recorder")), (event, event_value)], "Prompt.");
-                    json!({"name": "probe", "prompt": prompt})
-                } else {
-                    match event {
-                        "primary" => json!({"name": "probe", "shell": command}),
-                        stage => json!({"name": "probe", "shell": "echo baseline", stage: [action]}),
-                    }
-                };
-                let step = if adapter.starts_with("group") { json!({"name": "bundle", "group": {"name": "group", "tasks": [task]}}) } else { task };
-                fm.push(("sequence", json!([step])));
-                crate::harness::shell::test_support::write_shell_rules(dir.path(), "exact echo baseline\n");
-            }
-            let path = if adapter == "standalone" {
-                write_source(dir.path(), "prompt.md", &fm, "Body.")
-            } else {
-                write_legacy_sequence(dir.path(), "seq.yaml", &fm)
-            };
             let handler = Arc::new(Handler(decision.clone(), Mutex::new(Vec::new())));
-            let options = ShellApprovalOptions { permissions: crate::harness::shell::test_support::user_permissions(dir.path(), &[]), approval_handler: Some(handler.clone()), ..Default::default() };
-            let result = if adapter == "standalone" {
-                let source = crate::composition::resolve_fixture_source(&path).unwrap();
-                let frontmatter = crate::composition::prepare::frontmatter_to_value(source.markdown.frontmatter());
-                let mut lifecycle = crate::composition::lifecycle::parse_lifecycle_config(&frontmatter, &source.resolved_path).unwrap();
-                let request = ComposeRequest::with_context(ComposeOptions::new(), crate::test_support::context_for(&source.resolved_path)).unwrap();
-                resolve_lifecycle_shell_commands(&mut lifecycle, &frontmatter, request.context(), &source.resolved_path,
-                    request.resolution_context(), None, crate::composition::lifecycle::bindings::EnclosingLoop::Outside, None).unwrap();
-                resolve_lifecycle_shell_commands(&mut lifecycle, &frontmatter, request.context(), &source.resolved_path,
-                    request.resolution_context(), None, crate::composition::lifecycle::bindings::EnclosingLoop::Outside, None).unwrap();
-                resolve_shell_approvals(None, None, &options, Some(&lifecycle), Some(&source.resolved_path))
-            } else {
-                let graph = legacy_graph_for(&path).unwrap();
-                resolve_graph_shell_approvals(&graph, &options, &|reference| {
-                    Ok(ComposeRequest::with_context(ComposeOptions::new().with_source_file(&reference.path)
-                        .with_deferred_schema_verdict(true).with_deferred_shell_roots(reference.deferred_shell_roots())
-                        .with_data_overrides(Value::Object(reference.with.clone())), crate::test_support::context_for(&reference.path)).unwrap())
-                })
+            let options = ShellApprovalOptions {
+                permissions: crate::harness::shell::test_support::user_permissions(dir.path(), rules),
+                approval_handler: Some(handler.clone()),
+                ..Default::default()
             };
+            let result = approve(&options);
             let requests = handler.1.lock().unwrap();
-            assert_eq!(requests.len(), 1, "{adapter}/{event}/{long}/{chain}/{decision:?}: {result:?}");
-            let resolved = command.replace("{{ tool }}", "argv-recorder");
+            assert_eq!(requests.len(), 1, "{decision:?}: {result:?}");
             assert_eq!(requests[0].normalized_exact, resolved);
+            let allowed = matches!(decision, ShellApprovalDecision::AllowExactPersist | ShellApprovalDecision::AllowOnce);
+            assert_eq!(result.is_ok(), allowed, "{decision:?}: {result:?}");
             if let Ok(approved) = &result {
-                assert!(approved.approved_commands.contains_exact(&resolved));
+                assert!(approved.approved_commands.contains_exact(resolved));
                 assert_eq!(approved.approved_commands.templates().count(), 0);
             }
-            let saved = crate::harness::shell::test_support::saved_rules(dir.path()).join("\n");
-            assert!(!saved.lines().any(|line| line.starts_with("prefix ")));
-            match decision {
-                ShellApprovalDecision::AllowExactPersist => { assert!(result.is_ok(), "{result:?}"); assert!(saved.contains("argv-recorder")); }
-                ShellApprovalDecision::AllowOnce => { assert!(result.is_ok(), "{result:?}"); assert!(!saved.contains("argv-recorder")); }
-                _ => { assert!(result.is_err()); assert!(!saved.contains("argv-recorder")); }
+            let mut expected_rules = rules.iter().map(|rule| (*rule).to_string()).collect::<Vec<_>>();
+            if decision == ShellApprovalDecision::AllowExactPersist {
+                expected_rules.push(format!("exact {resolved}"));
             }
+            assert_eq!(crate::harness::shell::test_support::saved_rules(dir.path()), expected_rules, "{decision:?}");
         }
     }
 
@@ -2709,21 +2740,34 @@ mod shell_template_program_approval {
         assert!(crate::harness::shell::test_support::saved_rules(dir.path()).is_empty(), "no grant persisted");
     }
 
-    #[test]
-    fn leading_curated_redirects_withdraw_program_choice() {
-        for command in ["> /dev/null {{ tool }} probe", "2> /dev/null {{ tool }} probe", ">&2 {{ tool }} probe", "2>&1 {{ tool }} probe"] {
-            boundary_choice(command, false);
-        }
+    macro_rules! boundary_cases {
+        ($group:ident, $shape:literal, $($name:ident => $command:literal),+ $(,)?) => {
+            mod $group {
+                use super::*;
+                $(
+                    #[test]
+                    fn $name() {
+                        boundary_choice($command, $shape);
+                    }
+                )+
+            }
+        };
     }
 
-    #[test]
-    fn native_shell_line_boundaries_withdraw_program_choice() {
-        for command in ["git --version\n{{ tool }} probe", "git --version\r\n{{ tool }} probe",
-            "git --version\n> /dev/null {{ tool }} probe", "git --version\r\n2> /dev/null {{ tool }} probe",
-            "git --version\n>&2 {{ tool }} probe", "git --version\r\n2>&1 {{ tool }} probe"] {
-            boundary_choice(command, true);
-        }
-    }
+    boundary_cases!(leading_curated_redirects_withdraw_program_choice, false,
+        stdout_file => "> /dev/null {{ tool }} probe",
+        stderr_file => "2> /dev/null {{ tool }} probe",
+        stdout_to_stderr => ">&2 {{ tool }} probe",
+        stderr_to_stdout => "2>&1 {{ tool }} probe",
+    );
+    boundary_cases!(native_shell_line_boundaries_withdraw_program_choice, true,
+        lf => "git --version\n{{ tool }} probe",
+        crlf => "git --version\r\n{{ tool }} probe",
+        lf_stdout_file => "git --version\n> /dev/null {{ tool }} probe",
+        crlf_stderr_file => "git --version\r\n2> /dev/null {{ tool }} probe",
+        lf_stdout_to_stderr => "git --version\n>&2 {{ tool }} probe",
+        crlf_stderr_to_stdout => "git --version\r\n2>&1 {{ tool }} probe",
+    );
 
     macro_rules! cases {
         ($name:ident, $adapter:literal, $event:literal) => {

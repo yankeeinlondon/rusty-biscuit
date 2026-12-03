@@ -214,8 +214,9 @@ from saved frontmatter. See [sequence bindings](docs/topics/flow-control/sequenc
 
 A Markdown sequence runs the document prompt for each state row. Put the
 rows inline or read a shared Darkmatter `kind: list` file with
-`sequence: ./roster.yaml`. YAML and JSON-family sequence files dispatch tasks and can call
-Markdown sequences. A nested call can supply values with `with:` and
+`sequence: ./roster.yaml`. YAML and JSON-family sequence files dispatch tasks
+and can call Markdown sequences. YAML roots can also select executable rows
+from a data file. A nested call can supply values with `with:` and
 fallbacks with `default-values:`. For example, on a YAML sequence
 `--claude` supplies a provider fallback and `agent=claude` defines
 an inherited value. See [Sequences](docs/topics/flow-control/sequences.md#run-one-markdown-action-for-each-state)

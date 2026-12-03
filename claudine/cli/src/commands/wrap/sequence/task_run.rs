@@ -198,6 +198,7 @@ pub(super) fn run_step_task(
         graph: run.graph,
         stack: &stack,
         state: &state,
+        owning_inputs: None,
         runtime: Some(runtime_state),
         user_setters: run.user_set_overrides.as_ref(),
         overlay: Some(overlay),

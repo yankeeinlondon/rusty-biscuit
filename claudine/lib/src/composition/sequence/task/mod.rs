@@ -454,6 +454,8 @@ pub struct TaskExecution<'a> {
     pub stack: &'a StackExecutionContext<'a>,
     /// The state `with` and `timeout` evaluate against.
     pub state: &'a EffectiveState,
+    /// Caller input origins established by the running sequence container.
+    pub owning_inputs: Option<&'a crate::composition::CallerInputLayers>,
     /// The runtime cell this task accumulates mutations and outputs into.
     ///
     /// A sequence step uses its invocation cell; a concurrent group leg gets
@@ -630,12 +632,13 @@ impl TaskExecution<'_> {
         // once its guard admitted it and before its run opens: a refusal
         // starts nothing, not even its `initialize`, and the enclosing
         // container handles a failed task.
-        if let PreflightAction::Sequence(sequence) = &self.task.action
-            && let Err(error) = self.admit_inline_container(sequence, self.runtime.map(std::sync::Arc::as_ref))
-        {
-            return self.unstarted_outcome(TaskStatus::Failed,
-                Some(TaskDiagnostic::from_composition(TaskStage::Primary, &error)));
-        }
+        let inline_schema = if let PreflightAction::Sequence(sequence) = &self.task.action {
+            match self.admit_inline_container(sequence) {
+                Ok(schema) => schema,
+                Err(error) => return self.unstarted_outcome(TaskStatus::Failed,
+                    Some(TaskDiagnostic::from_composition(TaskStage::Primary, &error))),
+            }
+        } else { None };
         let started = Instant::now();
         let mutations_before = self.mutation_snapshot();
 
@@ -647,7 +650,7 @@ impl TaskExecution<'_> {
             group_tasks,
             group_output,
             withheld,
-        } = self.run_stages(validated);
+        } = self.run_stages(validated, inline_schema);
 
         let container = matches!(self.task.action, PreflightAction::Group(_) | PreflightAction::Sequence(_));
         let publishes = !withheld && (group_output.is_some() || !container);
@@ -674,7 +677,11 @@ impl TaskExecution<'_> {
     }
 
     /// The stage machine, without output commit or timing bookkeeping.
-    fn run_stages(&self, validated: Option<&ValidatedTask>) -> StageOutcome {
+    fn run_stages(
+        &self,
+        validated: Option<&ValidatedTask>,
+        inline_schema: Option<super::declarations::PreparedSequenceSchema>,
+    ) -> StageOutcome {
         if let PreflightAction::Group(group) = &self.task.action {
             let outcome = self.run_group_container(group);
             let (status, error) = match outcome.result {
@@ -687,6 +694,14 @@ impl TaskExecution<'_> {
                 group_output: outcome.group_output, withheld: outcome.withheld };
         }
         let mut task = self.task.clone();
+        if let PreflightAction::Sequence(sequence) = &mut task.action
+            && sequence.frontmatter.is_none()
+            && matches!(sequence.plan.source, super::model::SequenceSource::Inline)
+        {
+            sequence.own_isolation = super::caller_values::inline_isolation(inline_schema.as_ref());
+            sequence.isolated_call_keys = task.caller_isolation.union(&sequence.own_isolation).cloned().collect();
+            sequence.inline_schema = inline_schema;
+        }
         self.graph.settle_task_shell_modes(&mut task);
         TaskExecution { task: &task, ..*self }.run_settled_stages(validated)
     }
@@ -1006,7 +1021,10 @@ impl TaskExecution<'_> {
     }
 
     fn prompt_request(&self, path: &std::path::Path, reference: &str) -> Result<PromptTaskRequest, CompositionError> {
-        let with = self.evaluate_with()?;
+        self.prompt_request_with(path, reference, self.evaluate_with()?)
+    }
+
+    fn prompt_request_with(&self, path: &std::path::Path, reference: &str, with: Map<String, Value>) -> Result<PromptTaskRequest, CompositionError> {
         let layers = self.call_layers(&with, &self.task.isolated_call_keys)?;
         Ok(PromptTaskRequest {
             body_only: false, authored_sequence: None, sequence_caller_inputs: Some(layers.caller_input_records.clone()),
@@ -1319,7 +1337,7 @@ impl TaskExecution<'_> {
                 None,
                 &self.task.origin_path,
                 &self.stack_property(stage),
-                &self.task.authored.child(stage.key()),
+                self.task.authored.child(stage.key()).order(),
             )
             .map(|items| (!items.is_empty()).then_some(items)),
         };
@@ -1559,34 +1577,40 @@ impl TaskExecution<'_> {
     fn call_layers(
         &self, with: &Map<String, Value>, isolated: &std::collections::BTreeSet<String>,
     ) -> Result<crate::composition::CallerInputLayers, CompositionError> {
+        let (writes, sources) = self.runtime.map(|runtime| runtime.mutations_with_sources()).unwrap_or_default();
+        self.call_layers_with_writes(with, isolated, &writes, &sources)
+    }
+
+    fn call_layers_with_writes(
+        &self, with: &Map<String, Value>, isolated: &std::collections::BTreeSet<String>,
+        writes: &darkmatter::markdown::FrontmatterMap,
+        sources: &std::collections::BTreeMap<String, std::path::PathBuf>,
+    ) -> Result<crate::composition::CallerInputLayers, CompositionError> {
         let origin = self.authoring_context(&self.task.origin_path)?;
         let fallback = crate::composition::CallerInputLayers::from_caller_overrides(
             self.user_setters.cloned(), origin.as_ref().clone(),
         );
-        let recorded = self.task.caller_layers.as_ref().or(self.graph.caller_layers());
+        let recorded = self.owning_inputs.or(self.task.caller_layers.as_ref()).or(self.graph.caller_layers());
         let mut parent = recorded.unwrap_or(&fallback).clone();
         let mut defined = self.task.caller_defined.clone();
         let mut state = self.state.data().clone();
         if recorded.is_none() && let Some(Value::Object(setters)) = self.user_setters {
             state.extend(setters.clone());
         }
-        if let Some(runtime) = self.runtime {
-            let (writes, sources) = runtime.mutations_with_sources();
-            for (key, value) in &writes {
-                if key == "model" && parent.caller_input_records.get(key).is_some_and(|model| model.is_explicit()) {
-                    continue;
-                }
-                parent.caller_input_records.remove(key);
-                parent.value_suppliers.insert(key.clone(), crate::composition::runtime_set_supplier());
-                if let Some(path) = sources.get(key) {
-                    parent.caller_input_records.insert(key.clone(), darkmatter::markdown::compose::CallerInputRecord::new(
-                        value.clone(), origin.for_source(path),
-                    ));
-                }
+        for (key, value) in writes {
+            if key == "model" && parent.caller_input_records.get(key).is_some_and(|model| model.is_explicit()) {
+                continue;
             }
-            defined.extend(writes.keys().cloned());
-            state.extend(writes);
+            parent.caller_input_records.remove(key);
+            parent.value_suppliers.insert(key.clone(), crate::composition::runtime_set_supplier());
+            if let Some(path) = sources.get(key) {
+                parent.caller_input_records.insert(key.clone(), darkmatter::markdown::compose::CallerInputRecord::new(
+                    value.clone(), origin.for_source(path),
+                ));
+            }
         }
+        defined.extend(writes.keys().cloned());
+        state.extend(writes.iter().map(|(key, value)| (key.clone(), value.clone())));
         Ok(super::caller_values::called_layers(
             state.iter(), with, isolated, &origin, &origin.for_source(&self.task.caller_owner), Some(&parent), self.task.data_defaults.clone(), &defined,
             state.get("default-values"),

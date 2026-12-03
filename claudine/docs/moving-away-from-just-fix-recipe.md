@@ -37,11 +37,13 @@ the approach recommended.
 ```sh
 just fix 2026-11-14-output-flag            # pick agents and models interactively
 just fix 2026-11-14-output-flag --use-defaults
+just fix 2026-11-14-output-flag --just-codex
 ```
 
 The recipe lives in `just/review.just` and is imported by the root `justfile`
 and by several area justfiles, so it runs from the repository root or from an
-area directory. It accepts exactly one spec, plus an optional `--use-defaults`.
+area directory. It accepts exactly one spec, plus optional `--use-defaults` and
+`--just-codex` flags.
 
 1. **Resolve the spec.** An existing file path is used as is. Otherwise the
    recipe lists `*spec*.md` under `features/` and `fixes/` (skipping
@@ -52,9 +54,11 @@ area directory. It accepts exactly one spec, plus an optional `--use-defaults`.
    `completed: true`, the recipe stops with success.
 3. **Choose agents and models.** Pick the review agent and the implementation
    agent in `fzf`. After each pick, enter a model or press Enter to accept the
-   displayed default. The review defaults are `codex` and `gpt-6.2-sol`, and
+   displayed default. The review defaults are `codex` and `gpt-6.1-sol`, and
    the implementation defaults are `claude` and `opus`. Pass `--use-defaults`
-   to skip these prompts. To also skip spec selection, pass the spec's file path.
+   to skip these prompts, or `--just-codex` to skip them and use
+   `codex/gpt-6.1-sol` for review and `codex/gpt-6.2-sol` for implementation.
+   To also skip spec selection, pass the spec's file path.
 4. **Loop for at most five cycles.**
 
 The "latest review" is `review-{N}.md` beside the spec, where `N` is the

@@ -19,7 +19,7 @@ fn siblings(containers: usize, container: impl Fn(usize) -> Value) -> Fixture {
     let source = write_sequence_fixture(
         dir.path(),
         "seq.yaml",
-        &[("title", json!("Release")), ("cap", json!(3)), ("n", json!(0)), ("sequence", json!([step]))],
+        &[("topic", json!("Release")), ("cap", json!(3)), ("n", json!(0)), ("sequence", json!([step]))],
     );
     Fixture::build(dir, &source).unwrap()
 }
@@ -37,7 +37,7 @@ fn looping(index: usize) -> Value {
 fn speaking(index: usize) -> Value {
     json!({
         "name": format!("c{index}"),
-        "start": [{ "say": "{{ title }} starts" }],
+        "start": [{ "say": "{{ topic }} starts" }],
         "sequence": [{ "name": "work", "shell": format!("echo {index}") }],
     })
 }
@@ -135,7 +135,6 @@ fn a_container_loop_reads_runtime_writes_through_its_view() {
 
 #[test]
 fn a_speaking_container_start_copies_the_same_state_beside_10_and_100_siblings() {
-    let mut copied = Vec::new();
     for containers in SIZES {
         let fixture = siblings(containers, speaking);
         let fake = FakePreparer::recording();
@@ -156,12 +155,11 @@ fn a_speaking_container_start_copies_the_same_state_beside_10_and_100_siblings()
         // each submission resolves it once, and de-duplication queues the one
         // text once.
         assert_eq!(work.get(Work::PrewarmStateBuild), 2 * containers as u64, "two early resolutions per container");
-        copied.push(work.get(Work::PrewarmStateNodes));
+        assert_eq!(work.get(Work::PrewarmStateNodes), 0, "pre-warm shares the prepared child scope");
         let prepared = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap()
             .block_on(async { tokio::time::timeout(Duration::from_secs(5), fake.wait_for_calls(1)).await });
         assert!(prepared.is_ok(), "the queued phrase was never prepared");
         drop(worker);
         assert_eq!(fake.texts(), ["Release starts"], "the `fm` phrase is early, with its resolved text");
     }
-    assert_linear(&copied, "pre-warm state nodes for a container's start phrase");
 }

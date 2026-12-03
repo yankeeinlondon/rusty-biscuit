@@ -2,7 +2,7 @@
 //! retaining invocation mutations and the outer invocation identity.
 
 use crate::composition::LifecycleErrorInfoExt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use darkmatter::markdown::compose::{EffectiveStateBuilder, SharedFrontmatter};
 use serde_json::{Map, Value};
@@ -15,25 +15,30 @@ use crate::composition::lifecycle::executor::StackExecutionContext;
 use crate::composition::lifecycle::policy::{RefusalRoute, SubjectKind};
 use crate::composition::lifecycle::runtime::{ContainerEventDecision, ContainerRunner, LifecycleTransitionAbort};
 use crate::composition::looping::{ContainerPassEnd, LoopFrame, LoopResultKind, PassCheckpoint, finish_container_pass};
-use crate::composition::runtime_state::RuntimeState;
+use crate::composition::runtime_state::{IsolatedMutations, RuntimeState};
 use crate::composition::sequence::preflight::{PreflightAction, PreflightSequence};
 
 impl TaskExecution<'_> {
     pub(super) fn run_sequence(&self, sequence: &PreflightSequence) -> PrimaryOutcome {
         if self.interrupted() { return PrimaryOutcome::interrupted(String::new()); }
-        let called = match self.evaluate_with().and_then(|explicit| self.call_layers(&explicit, &sequence.isolated_call_keys)) {
-            Ok(layers) => Some(layers),
+        let explicit = match self.evaluate_with() {
+            Ok(explicit) => explicit,
             Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
         };
+        self.run_sequence_with(sequence, explicit)
+    }
+
+    fn run_sequence_with(&self, sequence: &PreflightSequence, explicit: Map<String, Value>) -> PrimaryOutcome {
         let owned_runtime = Arc::new(RuntimeState::new_sequence());
         let runtime = self.runtime.unwrap_or(&owned_runtime);
-        let mut withheld = sequence.isolated_call_keys.clone();
-        withheld.extend(self.task.with.keys().cloned());
-        let _isolation = runtime.isolate_mutations(&withheld);
-        // A referenced document's `initialize` reads its prepared values
-        // before its schema has judged them: that event may still supply or
-        // correct a value, and the verdict waits for `start`.
-        let base = match self.referenced_owner_values(sequence, runtime, false, called.as_ref()) {
+        let isolation = runtime.isolate_mutations();
+        let called = match self.call_layers_with_writes(&explicit, &sequence.isolated_call_keys, &isolation.withheld, &isolation.sources) {
+            Ok(layers) => layers,
+            Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
+        };
+        // A whole document's verdict waits for `start` so `initialize`
+        // can supply or correct its inputs.
+        let base = match self.sequence_values(sequence, runtime, false, &called) {
             Ok(base) => base,
             Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
         };
@@ -51,7 +56,6 @@ impl TaskExecution<'_> {
         };
         let guard = LifecycleRunGuard::new(&sequence.lifecycle, &runtime_context, self.stack.emitter);
         let mut runner = ContainerRunner::new(guard).with_subject(SubjectKind::Sequence);
-        let state = base.clone().unwrap_or_else(|| self.stack.frontmatter.clone());
         // The container's events, gate, loop cap, proxy, and children read its
         // own document: its path and that document's context travel together.
         // Its reread (`prepare_nested_sequence`) resolves the reference from
@@ -63,14 +67,18 @@ impl TaskExecution<'_> {
                     file_resolution_context: &own_context,
                     ..self.stack.with_signal(self.stack.signal)
                 };
-                match (TaskExecution { stack: &own_stack, ..*self }).open_loop(sequence.loop_config.as_ref(), LoopResultKind::Sequence, &state, runtime) {
-                    Ok(mut frame) => self.run_sequence_attempts(sequence, runtime, &run_id, &mut runner, frame.as_mut(), OwnDocument { stack: &own_stack, base, called }),
+                match (TaskExecution { stack: &own_stack, ..*self }).open_loop(sequence.loop_config.as_ref(), LoopResultKind::Sequence, &base, runtime) {
+                    Ok(mut frame) => self.run_sequence_attempts(sequence, runtime, &run_id, &mut runner, frame.as_mut(), OwnDocument { stack: &own_stack, base, called, explicit, isolation: &isolation }),
                     Err(error) => PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
                 }
             }
             Err(error) => PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
         };
         runtime.replace_sequence_scope(outer_seq, outer_outputs);
+        drop(isolation);
+        if let Some(live) = self.stack.live_frontmatter {
+            live.lock().expect("sequence live frontmatter poisoned").extend(runtime.mutations());
+        }
         result
     }
 
@@ -79,7 +87,7 @@ impl TaskExecution<'_> {
         runner: &mut ContainerRunner<'_>, mut frame: Option<&mut LoopFrame>,
         own: OwnDocument<'_, '_>,
     ) -> PrimaryOutcome {
-        let OwnDocument { stack: own_stack, mut base, called } = own;
+        let OwnDocument { stack: own_stack, mut base, called, explicit, isolation } = own;
         let file_resolution_context = own_stack.file_resolution_context;
         let mut signal = LifecycleSignal::Initialize;
         // Taken as each pass enters `start`; a retry of the pass returns here.
@@ -90,11 +98,10 @@ impl TaskExecution<'_> {
         let mut interrupted_stdout = String::new();
         let mut prepared = None;
         let mut called_inputs = None;
-        let mut prepared_writes = base.as_ref().map(|_| runtime.mutations());
-        // A referenced document's events share their own live state, as a
-        // directly run document's events do, rather than the caller's.
-        let own_live = sequence.frontmatter.is_some().then(|| std::sync::Mutex::new(SharedFrontmatter::default()));
-        let live_frontmatter = own_live.as_ref().or(self.stack.live_frontmatter);
+        let mut refreshed_inputs = None;
+        let mut prepared_writes = runtime.mutations();
+        let own_live = Mutex::new(base.clone());
+        let live_frontmatter = Some(&own_live);
         loop {
             // The `loop` values this container's events and children read:
             // its own loop's, else the enclosing loop's.
@@ -108,15 +115,16 @@ impl TaskExecution<'_> {
                 error = runner.primary_error().cloned();
                 signal = LifecycleSignal::Cancelled;
             }
-            if signal == LifecycleSignal::Start {
+            let refresh_live = signal == LifecycleSignal::Start;
+            if refresh_live {
                 let context = self.stack.prepared_context.cloned().unwrap_or_else(|| self.state.context().clone());
                 let mut supplied = match self.user_setters { Some(Value::Object(setters)) => setters.clone(), _ => Map::new() };
                 supplied.extend(runtime.mutations());
                 let prepared_run = if let Some(source) = &sequence.markdown_source {
-                    self.prepare_markdown_call(sequence, source, runtime, called.as_ref(), file_resolution_context, context, prepared.as_ref())
+                    self.prepare_markdown_call(sequence, source, runtime, &called, file_resolution_context, context, prepared.as_ref())
                         .map(|(fresh, values, inputs)| {
                             called_inputs = Some(inputs);
-                            (fresh, Some(values))
+                            (fresh, values)
                         })
                 } else {
                     crate::composition::sequence::preflight::prepare_nested_sequence(
@@ -124,15 +132,27 @@ impl TaskExecution<'_> {
                         self.stack.group.is_some(), self.graph.nested_sources(), self.document,
                     ).and_then(|(fresh, graph)| {
                         self.verify_nested_graph(&graph)?;
-                        self.check_inline_container(&fresh, Some(runtime))?;
-                        let values = self.referenced_owner_values(&fresh, runtime, true, called.as_ref())?;
+                        refreshed_inputs = if fresh.isolated_call_keys == sequence.isolated_call_keys {
+                            None
+                        } else {
+                            Some(self.call_layers_with_writes(
+                                &explicit, &fresh.isolated_call_keys, &isolation.withheld, &isolation.sources,
+                            )?)
+                        };
+                        let inputs = refreshed_inputs.as_ref().unwrap_or(&called);
+                        let values = self.sequence_values(&fresh, runtime, true, inputs)?;
+                        if let Err(error) = self.judge_inline_check(fresh.inline_schema.as_ref(), &values) {
+                            base = values;
+                            prepared_writes = runtime.mutations();
+                            return Err(error);
+                        }
                         Ok((fresh, values))
                     })
                 };
                 match prepared_run {
                     Ok((fresh, values)) => {
                         base = values;
-                        prepared_writes = base.as_ref().map(|_| runtime.mutations());
+                        prepared_writes = runtime.mutations();
                         runner.guard_mut().set_config((*fresh.lifecycle).clone());
                         prepared = Some(fresh);
                         shell_enabled = true;
@@ -154,14 +174,14 @@ impl TaskExecution<'_> {
             let sequence = prepared.as_ref().unwrap_or(sequence);
             let (mutations, outputs) = runtime.mutations_and_outputs();
             let seq = SequenceBinding::container(run_id, outputs).to_value();
-            let mut event_frontmatter = base.clone().unwrap_or_else(|| self.stack.frontmatter.clone());
-            event_frontmatter.extend(mutations.iter().filter(|(key, value)| prepared_writes.as_ref()
-                .is_none_or(|prepared| prepared.get(*key) != Some(*value))).map(|(key, value)| (key.clone(), value.clone())));
-            if let Some(live) = &own_live {
-                layer_onto(&mut live.lock().expect("sequence live frontmatter poisoned"), &event_frontmatter);
-            }
-            if let Some(live) = self.stack.live_frontmatter {
-                live.lock().expect("sequence live frontmatter poisoned").extend(mutations);
+            let event_frontmatter = sequence_values_with_writes(&base, &prepared_writes, mutations);
+            {
+                let mut live = own_live.lock().expect("sequence live frontmatter poisoned");
+                if refresh_live {
+                    *live = event_frontmatter.clone();
+                } else {
+                    layer_onto(&mut live, &event_frontmatter);
+                }
             }
             let disabled = crate::composition::lifecycle::executor::DisabledShellRunner;
             let stack = StackExecutionContext {
@@ -188,6 +208,7 @@ impl TaskExecution<'_> {
                     plan.sequence_id = run_id.to_string();
                     for step in &mut plan.steps { step.state.sequence_id = run_id.to_string(); }
                     error = None;
+                    let child_isolation = &sequence.own_isolation;
                     for (index, step) in sequence.steps.iter().enumerate() {
                         if self.interrupted() {
                             signal = LifecycleSignal::Cancelled;
@@ -199,22 +220,15 @@ impl TaskExecution<'_> {
                             break;
                         }
                         let overlay = crate::composition::sequence::build_step_overlay(&plan, index);
-                        let (mut mutations, outputs) = runtime.mutations_and_outputs();
+                        let (mutations, outputs) = runtime.mutations_and_outputs();
                         let seq = SequenceBinding::step(&overlay, outputs).to_value();
                         runtime.set_sequence_binding(seq.clone());
-                        let mut data = base.clone().unwrap_or_else(|| self.state.data().clone());
-                        if let Some(prepared) = &prepared_writes {
-                            mutations.retain(|key, value| prepared.get(key) != Some(value));
-                        }
-                        data.extend(mutations);
-                        let state = match EffectiveStateBuilder::new().with_shared_frontmatter(data)
-                            .with_context(self.state.context().clone()).with_allow_ctx_override(true)
-                            .with_current_authority(self.current_authority()).build()
+                        let data = sequence_values_with_writes(&base, &prepared_writes, mutations);
+                        let state = match self.sequence_state(data)
                         {
                             Ok(state) => state,
                             Err(source) => {
-                                let diagnostic = TaskDiagnostic::from_composition(TaskStage::Primary,
-                                    &CompositionError::PreFlightStateBuildFailed { source });
+                                let diagnostic = TaskDiagnostic::from_composition(TaskStage::Primary, &source);
                                 runner.set_error(diagnostic.info.clone()); error = Some(diagnostic.info);
                                 break;
                             },
@@ -242,6 +256,13 @@ impl TaskExecution<'_> {
                                 &body_task
                             }
                         };
+                        let scoped_task;
+                        let task = if &task.caller_isolation == child_isolation {
+                            task
+                        } else {
+                            scoped_task = scoped_child_task(task, child_isolation, self.graph, file_resolution_context);
+                            &scoped_task
+                        };
                         let run = self.prompt.open_member_run(task);
                         let child_stack = StackExecutionContext {
                             seq: Some(&seq), runtime_state: Some(runtime.as_ref()),
@@ -252,6 +273,7 @@ impl TaskExecution<'_> {
                         };
                         let child = TaskExecution {
                             task, runtime: Some(runtime), state: &state, stack: &child_stack,
+                            owning_inputs: Some(refreshed_inputs.as_ref().unwrap_or(&called)),
                             overlay: Some(&scope_overlay),
                             document: run.as_ref().and_then(|opened| opened.document.as_ref()).or(self.document),
                             run_evidence: run.as_ref().map(|opened| &opened.run).or(self.run_evidence),
@@ -360,12 +382,9 @@ impl TaskExecution<'_> {
                 ContainerEventDecision::Finished { failed: false } => {
                     if let Some(frame) = frame.as_deref_mut() {
                         let ambient = frame.ambient();
-                        let mut gate_frontmatter = base.clone().unwrap_or_else(|| self.stack.frontmatter.clone());
-                        let (mut mutations, outputs) = runtime.mutations_and_outputs();
-                        if let Some(prepared) = &prepared_writes {
-                            mutations.retain(|key, value| prepared.get(key) != Some(value));
-                        }
-                        gate_frontmatter.extend(mutations);
+                        let (mutations, outputs) = runtime.mutations_and_outputs();
+                        let gate_frontmatter = sequence_values_with_writes(&base, &prepared_writes, mutations);
+                        layer_onto(&mut own_live.lock().expect("sequence live frontmatter poisoned"), &gate_frontmatter);
                         let gate_seq = SequenceBinding::container(run_id, outputs).to_value();
                         let gate = StackExecutionContext {
                             seq: Some(&gate_seq), runtime_state: Some(runtime.as_ref()), frontmatter: &gate_frontmatter,
@@ -413,7 +432,7 @@ impl TaskExecution<'_> {
                 }
                 ContainerEventDecision::Retry { delay, overlay } => {
                     if !delay.is_zero() { std::thread::sleep(delay); }
-                    let state = base.clone().unwrap_or_else(|| self.state.data().clone());
+                    let state = &base;
                     // A looping container replaces only the failed attempt
                     // of this pass: its outputs and runtime writes return to
                     // the pass's entry. Without a loop the attempt's results
@@ -425,7 +444,7 @@ impl TaskExecution<'_> {
                         }
                         None => runtime.clear_outputs(),
                     }
-                    if let Err(failure) = runtime.set_batch_from(self.stack.effect_engine, &overlay, &state, &sequence.origin_path) {
+                    if let Err(failure) = runtime.set_batch_from(self.stack.effect_engine, &overlay, state, &sequence.origin_path) {
                         let diagnostic = TaskDiagnostic { stage: TaskStage::Primary,
                             info: crate::composition::lifecycle::context::LifecycleErrorInfo::from_error_or_action("retry", &failure) };
                         runner.set_error(diagnostic.info.clone()); error = Some(diagnostic.info);
@@ -450,7 +469,21 @@ impl TaskExecution<'_> {
                     signal = if signal == LifecycleSignal::Failure { LifecycleSignal::Finalize } else { LifecycleSignal::Failure };
                 }
                 ContainerEventDecision::Proxy { target, overlay } => {
-                    return (TaskExecution { stack: own_stack, ..*self }).run_container_proxy(&target, overlay);
+                    let data = own_live.lock().expect("sequence live frontmatter poisoned").clone();
+                    let state = match self.sequence_state(data) {
+                        Ok(state) => state,
+                        Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
+                    };
+                    let proxy_stack = StackExecutionContext {
+                        frontmatter: state.data(), live_frontmatter, seq: Some(&seq), loop_values,
+                        runtime_state: Some(runtime.as_ref()), err: error.as_ref(),
+                        ..own_stack.with_signal(signal)
+                    };
+                    return (TaskExecution {
+                        stack: &proxy_stack, state: &state, runtime: Some(runtime),
+                        owning_inputs: Some(refreshed_inputs.as_ref().unwrap_or(&called)), ..*self
+                    })
+                        .run_container_proxy(&target, overlay);
                 }
                 decision => {
                     let diagnostic = TaskDiagnostic::from_composition(TaskStage::Primary,
@@ -468,56 +501,38 @@ impl TaskExecution<'_> {
 }
 
 impl TaskExecution<'_> {
-    /// Judge `sequence`'s inline `$schema` check, when it declares one,
-    /// against the values visible at its turn: the enclosing values, the
-    /// caller's setters, and every runtime write so far.
-    ///
-    /// The check is passive: the converted or defaulted copy it judges is
-    /// discarded, and nothing it reads is changed.
-    ///
-    /// ## Errors
-    ///
-    /// [`CompositionError::SequenceContainerSchemaViolation`] for the first
-    /// problem.
-    pub(super) fn check_inline_container(
-        &self, sequence: &PreflightSequence, runtime: Option<&RuntimeState>,
-    ) -> Result<(), CompositionError> {
-        self.judge_inline_check(sequence.inline_schema.as_ref(), runtime)
+    fn sequence_state(&self, data: SharedFrontmatter) -> Result<darkmatter::markdown::compose::EffectiveState, CompositionError> {
+        EffectiveStateBuilder::new().with_shared_frontmatter(data)
+            .with_context(self.state.context().clone()).with_allow_ctx_override(true)
+            .with_current_authority(self.current_authority()).build()
+            .map_err(|source| CompositionError::PreFlightStateBuildFailed { source })
     }
 
-    /// Admit `sequence` at this task's turn: judge its inline `$schema` as
-    /// the declaring file reads now, not as the approved graph froze it, so a
-    /// declaration an earlier task edited refuses the container before its
-    /// `initialize` runs.
-    ///
-    /// ## Errors
-    ///
-    /// As [`crate::composition::sequence::preflight::reread_inline_check`]
-    /// for a declaration that no longer reads, and as
-    /// [`Self::check_inline_container`] for values it refuses.
+    /// Judge the current inline declaration before any child event runs.
     pub(super) fn admit_inline_container(
-        &self, sequence: &PreflightSequence, runtime: Option<&RuntimeState>,
-    ) -> Result<(), CompositionError> {
+        &self, sequence: &PreflightSequence,
+    ) -> Result<Option<crate::composition::sequence::declarations::PreparedSequenceSchema>, CompositionError> {
         let current = crate::composition::sequence::preflight::reread_inline_check(
             self.task, sequence, self.stack.file_resolution_context, self.graph.nested_sources(), self.document,
         )?;
-        self.judge_inline_check(current.as_ref(), runtime)
+        if let Some(check) = &current {
+            let mut isolated = self.task.caller_isolation.as_ref().clone();
+            isolated.extend(super::super::caller_values::inline_isolation(Some(check)).iter().cloned());
+            let explicit = self.evaluate_with()?;
+            let called = self.call_layers(&explicit, &isolated)?;
+            let values = inline_sequence_values(&called, Default::default());
+            self.judge_inline_check(Some(check), &values)?;
+        }
+        Ok(current)
     }
 
     fn judge_inline_check(
         &self, check: Option<&crate::composition::sequence::declarations::PreparedSequenceSchema>,
-        runtime: Option<&RuntimeState>,
+        values: &SharedFrontmatter,
     ) -> Result<(), CompositionError> {
         let Some(check) = check else { return Ok(()) };
-        let container = check.property().strip_suffix(".$schema").unwrap_or(check.property());
-        let mut snapshot: Map<String, Value> = self.state.data().iter()
-            .map(|(key, value)| (key.clone(), value.clone())).collect();
-        if let Some(Value::Object(setters)) = self.user_setters {
-            snapshot.extend(setters.clone());
-        }
-        if let Some(runtime) = runtime {
-            snapshot.extend(runtime.mutations());
-        }
+        let container = check.property().rsplit_once('.').map_or(check.property(), |(task, _)| task);
+        let snapshot = values.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
         let Some(report) = check.validate(&Value::Object(snapshot)) else { return Ok(()) };
         match report.problems.first() {
             None => Ok(()),
@@ -533,11 +548,9 @@ impl TaskExecution<'_> {
         }
     }
 
-    /// The base state of a whole referenced sequence document's events and
-    /// children: the document's prepared values (its own properties, coerced,
-    /// defaulted and derived by its `$schema`), under the invocation's caller
-    /// inputs and then every runtime write so far. `None` for an inline list
-    /// or a step selection, which read the enclosing state.
+    /// The container's folded values for events, children, and loop controls.
+    /// A whole document prepares its own values under the caller inputs. An
+    /// inline list or selection has no independent document values.
     ///
     /// With `verdict`, the document's schema judges those values, which is
     /// what a direct run does at each of its steps; without, they are only
@@ -549,28 +562,14 @@ impl TaskExecution<'_> {
     /// The document's preparation errors, located in the document:
     /// [`CompositionError::SchemaValidation`] or
     /// [`CompositionError::MissingProperties`] for a value its schema refuses.
-    fn referenced_owner_values(
+    fn sequence_values(
         &self, sequence: &PreflightSequence, runtime: &RuntimeState, verdict: bool,
-        called: Option<&crate::composition::CallerInputLayers>,
-    ) -> Result<Option<SharedFrontmatter>, CompositionError> {
+        called: &crate::composition::CallerInputLayers,
+    ) -> Result<SharedFrontmatter, CompositionError> {
         if sequence.frontmatter.is_none() {
-            if !sequence.scoped_values { return Ok(None) }
-            let mut values = called.and_then(|layers| layers.set_overrides.as_ref()).and_then(Value::as_object)
-                .cloned().unwrap_or_default();
-            if let Some(layers) = called {
-                for (key, record) in &layers.data_defaults {
-                    if values.get(key).is_none_or(Value::is_null) {
-                        values.insert(key.clone(), record.raw().clone());
-                    }
-                }
-            }
-            return Ok(Some(values.into()));
+            return Ok(inline_sequence_values(called, runtime.mutations()));
         }
-        let mut options = crate::composition::PrepareOptions::new(self.stack.file_resolution_context.clone());
-        match called.or_else(|| self.graph.caller_layers()) {
-            Some(layers) => options = layers.apply_to(options),
-            None => options.set_overrides = self.user_setters.cloned(),
-        }
+        let mut options = called.apply_to(crate::composition::PrepareOptions::new(self.stack.file_resolution_context.clone()));
         let mut overrides = options.layered_overrides();
         overlay_runtime_writes(runtime, &mut overrides, &mut options.caller_input_records, self.stack.file_resolution_context);
         options.set_layered_overrides(overrides);
@@ -585,7 +584,7 @@ impl TaskExecution<'_> {
         } else {
             self.graph.prepare_whole_document(&sequence.origin_path, options, self.document)?
         };
-        Ok(Some(prepared.values.into()))
+        Ok(prepared.values.into())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -594,12 +593,12 @@ impl TaskExecution<'_> {
         sequence: &PreflightSequence,
         source: &crate::composition::ResolvedCompositionSource,
         runtime: &RuntimeState,
-        called: Option<&crate::composition::CallerInputLayers>,
+        called: &crate::composition::CallerInputLayers,
         resolution: &biscuit_file::FileResolutionContext,
         context: darkmatter::markdown::compose::ComposeContext,
         frozen: Option<&PreflightSequence>,
     ) -> Result<(PreflightSequence, SharedFrontmatter, crate::composition::CallerInputLayers), CompositionError> {
-        let mut layers = called.cloned().unwrap_or_else(|| crate::composition::CallerInputLayers::new(resolution.clone()));
+        let mut layers = called.clone();
         let mut overrides = layers.layered_overrides();
         overlay_runtime_writes(runtime, &mut overrides, &mut layers.caller_input_records, resolution);
         layers.set_layered_overrides(overrides);
@@ -683,37 +682,78 @@ impl TaskExecution<'_> {
                 return Ok(PrimaryOutcome::failed(TaskDiagnostic { stage: TaskStage::Primary,
                     info: crate::composition::lifecycle::context::LifecycleErrorInfo::from_error_or_action("proxy", &error) }));
             }
-            if let Some(sequence) = approved_sequence(&self.graph.steps, &path) {
-                let mut task = self.task.clone();
-                task.action = PreflightAction::Sequence(Box::new(sequence.clone()));
+            let caller_isolation = match &self.task.action {
+                PreflightAction::Sequence(sequence) => Arc::clone(&sequence.own_isolation),
+                _ => Arc::clone(&self.task.caller_isolation),
+            };
+            let explicit = Map::from_iter(overlay);
+            let mut task = self.task.clone();
+            task.caller_owner.clone_from(source);
+            task.caller_isolation = Arc::clone(&caller_isolation);
+            task.with.clear();
+            if let Some(approved) = approved_sequence(&self.graph.steps, &path) {
+                let mut sequence = approved.clone();
+                sequence.isolated_call_keys = caller_isolation.union(&sequence.own_isolation).cloned().collect();
                 task.origin_path = sequence.origin_path.clone();
                 task.origin_dir = sequence.origin_path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
                 task.authored = Default::default();
-                // A proxy enters its container through the same admission as
-                // a task's turn, never around it. Its target is a file, whose
-                // container has no authored task here to reread a check at,
-                // so the approved check judges.
+                task.action = PreflightAction::Sequence(Box::new(sequence));
+                let PreflightAction::Sequence(sequence) = &task.action else { unreachable!() };
                 let execution = TaskExecution { task: &task, runtime: Some(runtime), ..*self };
-                execution.check_inline_container(sequence, Some(runtime))?;
-                return Ok(execution.run_sequence(sequence));
+                return Ok(execution.run_sequence_with(sequence, explicit));
             }
-            if self.graph.prompt_document(&path).is_none() {
+            let Some(document) = self.graph.prompt_document(&path) else {
                 return Err(CompositionError::SequenceTaskUnsupported {
                     task: self.label(), construct: "container proxy".into(),
                     detail: format!("target `{target}` was not approved during sequence preflight"),
                     site: Box::new(self.task.error_site()),
                 });
-            }
-            let mut task = self.task.clone();
+            };
+            task.origin_path.clone_from(source);
+            task.isolated_call_keys = caller_isolation.union(&crate::composition::schema::document_isolated_keys(
+                &document.markdown, &path, &self.stack.file_resolution_context.for_source(&path),
+            )).cloned().collect();
             task.action = PreflightAction::Prompt { path: path.clone(), reference: target.into() };
-            task.with.clear(); task.setup = None; task.teardown = None;
+            task.setup = None; task.teardown = None;
             let execution = TaskExecution { task: &task, ..*self };
-            let request = execution.prompt_request(&path, target)?;
+            let request = execution.prompt_request_with(&path, target, explicit)?;
             self.prompt.validate(&request)?;
             Ok(execution.run_prompt_request(&request))
         })();
         result.unwrap_or_else(|error| PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)))
     }
+}
+
+/// Rows stay frozen when a declaration is reread, but the current owner's
+/// isolation must still apply to every task reached through those rows.
+fn scoped_child_task(
+    task: &super::super::preflight::PreflightTask,
+    owner: &Arc<std::collections::BTreeSet<String>>,
+    graph: &super::super::preflight::PreflightGraph,
+    resolution: &biscuit_file::FileResolutionContext,
+) -> super::super::preflight::PreflightTask {
+    let mut task = task.clone();
+    task.caller_isolation = Arc::clone(owner);
+    match &mut task.action {
+        PreflightAction::Prompt { path, .. } => {
+            task.isolated_call_keys = owner.as_ref().clone();
+            if let Some(document) = graph.prompt_document(path) {
+                task.isolated_call_keys.extend(crate::composition::schema::document_isolated_keys(
+                    &document.markdown, path, &resolution.for_source(path.as_path()),
+                ).iter().cloned());
+            }
+        }
+        PreflightAction::Sequence(sequence) => {
+            sequence.isolated_call_keys = owner.union(&sequence.own_isolation).cloned().collect();
+        }
+        PreflightAction::Group(group) => {
+            for member in &mut group.tasks {
+                *member = scoped_child_task(member, owner, graph, resolution);
+            }
+        }
+        _ => {}
+    }
+    task
 }
 
 fn overlay_runtime_writes(
@@ -746,17 +786,8 @@ fn approved_sequence<'a>(steps: &'a [crate::composition::sequence::preflight::Pr
     steps.iter().filter_map(|step| step.task.as_ref()).find_map(|task| find(task,path))
 }
 
-/// Write every entry of `values` into `live`, as [`Extend`] would, copying
-/// only the entries whose value `live` does not already hold.
-///
-/// A referenced document's own live cell receives its whole event state at
-/// each event; the first write shares that state's base, and a later one
-/// writes only what changed, so no event deep-copies the document.
+/// Keep values mirrored by a lifecycle file edit until the next preparation.
 fn layer_onto(live: &mut SharedFrontmatter, values: &SharedFrontmatter) {
-    if live.is_empty() {
-        *live = values.clone();
-        return;
-    }
     for (key, value) in values.iter() {
         if live.get(key).is_none_or(|current| !std::ptr::eq(current, value) && current != value) {
             live.insert(key.clone(), value.clone());
@@ -764,11 +795,36 @@ fn layer_onto(live: &mut SharedFrontmatter, values: &SharedFrontmatter) {
     }
 }
 
-/// What a sequence container reads from its own document: the stack its
-/// events, gate, proxy, and children run in, and the document's prepared
-/// values (`None` for an inline list, which reads the caller's).
+fn inline_sequence_values(
+    called: &crate::composition::CallerInputLayers,
+    writes: darkmatter::markdown::FrontmatterMap,
+) -> SharedFrontmatter {
+    let mut values = called.set_overrides.as_ref().and_then(Value::as_object)
+        .cloned().unwrap_or_default();
+    values.extend(writes);
+    for (key, record) in &called.data_defaults {
+        if values.get(key).is_none_or(Value::is_null) {
+            values.insert(key.clone(), record.raw().clone());
+        }
+    }
+    values.into()
+}
+
+fn sequence_values_with_writes(
+    base: &SharedFrontmatter,
+    prepared_writes: &darkmatter::markdown::FrontmatterMap,
+    mutations: darkmatter::markdown::FrontmatterMap,
+) -> SharedFrontmatter {
+    let mut values = base.clone();
+    values.extend(mutations.into_iter().filter(|(key, value)| prepared_writes.get(key) != Some(value)));
+    values
+}
+
+/// The sequence's document context and its values before `initialize`.
 struct OwnDocument<'s, 'c> {
     stack: &'s StackExecutionContext<'c>,
-    base: Option<SharedFrontmatter>,
-    called: Option<crate::composition::CallerInputLayers>,
+    base: SharedFrontmatter,
+    called: crate::composition::CallerInputLayers,
+    explicit: Map<String, Value>,
+    isolation: &'s IsolatedMutations<'c>,
 }

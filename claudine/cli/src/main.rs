@@ -918,16 +918,25 @@ mod composition_help {
             assert_eq!(rendered(command), rendered(command), "{command}");
             let compact = rendered(command);
             let long_manual = composition_help_command(command, true).render_long_help().to_string();
+            let long_only = "Reports findings on stderr and previews on stdout.";
             assert!(
-                long_manual.contains("Every problem found is reported"),
+                long_manual.contains(long_only),
                 "{command}: the long-help paragraph this check relies on moved: {long_manual}"
             );
             assert!(compact.contains("--json"), "{command}: {compact}");
             assert!(!compact.contains("--dry-run-shell"), "{command} lists the removed switch: {compact}");
             assert!(
-                !compact.contains("Every problem found is reported"),
+                !compact.contains(long_only),
                 "{command} renders the long help paragraph: {compact}"
             );
+            let words = compact.split_whitespace().collect::<Vec<_>>().join(" ");
+            for outcome in [
+                "Exits 0 for a clean or informational report",
+                "1 for warnings only",
+                "2 for errors or invalid CLI usage",
+            ] {
+                assert!(words.contains(outcome), "{command} is missing `{outcome}`: {compact}");
+            }
         }
     }
 

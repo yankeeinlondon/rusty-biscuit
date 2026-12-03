@@ -393,7 +393,7 @@ fn apply_operator_to_item(
     Ok(Value::Object(map))
 }
 
-fn missing_operator_field(field: &str, operator: &SourceOperator, index: usize) -> CompositionError {
+pub(super) fn missing_operator_field(field: &str, operator: &SourceOperator, index: usize) -> CompositionError {
     CompositionError::SequenceOperatorMissingField {
         operator: operator.verb().to_string(),
         index,

@@ -159,8 +159,8 @@ fn research_task_rosters_preserve_canonical_rows_and_templates() {
     }
 }
 
-/// Each shipped fleet builds its preflight graph and previews its rows with
-/// a hermetic CLI invocation. Each case names
+/// Each shipped fleet gets a full preflight graph test and bounded,
+/// hermetic CLI previews of its rows. Each case names
 /// its repository files as literals inside its own `#[test]` body, so an edit
 /// to one fleet schedules only its case in CI.
 mod shipped_fleet_graphs_resolve_per_row_prompt_lifecycles {
@@ -168,25 +168,30 @@ mod shipped_fleet_graphs_resolve_per_row_prompt_lifecycles {
 
     const LOCAL_FLEET: &str = "claudine/docs/research/local-ai/local_runners/_fleet.md";
 
+    const PREVIEW_BATCH_SIZE: usize = 3;
+    const PROVIDER_BATCHES: [usize; 4] = [0, 1, 2, 3];
+    const LOCAL_BATCHES: [usize; 2] = [0, 1];
+
     macro_rules! fleet_graph_tests {
         ($(#[test] fn $name:ident() { $fleet:literal, $research:literal, $roster:literal, $style:literal $(,)? })*) => {
             $(#[test]
             fn $name() {
                 let (fixture, source) = stage_shipped_fleet($fleet, $research, $roster, $style);
                 assert_fleet_graph(&fixture, &source);
-                stage_roster_rows(&fixture, $roster, ..5);
-                assert_fleet_preview(&fixture, &source, $roster);
             })*
 
-            // Preview the rest of each provider roster in its own invocation.
-            mod remaining_rows {
+            mod previews {
                 use super::*;
 
-                $(#[test]
-                fn $name() {
+                $(#[rstest::rstest]
+                #[case::first(PROVIDER_BATCHES[0])]
+                #[case::second(PROVIDER_BATCHES[1])]
+                #[case::third(PROVIDER_BATCHES[2])]
+                #[case::fourth(PROVIDER_BATCHES[3])]
+                fn $name(#[case] batch: usize) {
                     let (fixture, source) = stage_shipped_fleet($fleet, $research, $roster, $style);
-                    stage_roster_rows(&fixture, $roster, 5..);
-                    assert_fleet_preview(&fixture, &source, $roster);
+                    let expected = stage_roster_batch(&fixture, $roster, batch);
+                    assert_fleet_preview(&fixture, &source, &expected);
                 })*
             }
 
@@ -258,7 +263,7 @@ mod shipped_fleet_graphs_resolve_per_row_prompt_lifecycles {
         assert!(!graph.prompt_references.is_empty());
     }
 
-    fn assert_fleet_preview(fixture: &CliProcessFixture, source: &std::path::Path, roster: &str) {
+    fn assert_fleet_preview(fixture: &CliProcessFixture, source: &std::path::Path, expected_rows: &[String]) {
         let markdown = darkmatter::markdown::Markdown::try_from(source).unwrap();
         let fm = markdown.frontmatter().as_map();
         let research = fm.get("initialize").and_then(|stack| stack[0]["set"]["research_prompt"].as_str());
@@ -301,13 +306,11 @@ mod shipped_fleet_graphs_resolve_per_row_prompt_lifecycles {
             String::from_utf8_lossy(&output.stderr));
 
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        let roster = yaml_value(&std::fs::read_to_string(fixture.cwd().join(roster)).unwrap());
-        let rows = roster["sequence"].as_array().unwrap();
         let models = report["models"].as_array().unwrap();
-        assert_eq!(models.len(), rows.len(), "{report:#}");
+        assert_eq!(models.len(), expected_rows.len(), "{report:#}");
         let (provider, selection) = expected;
-        for (model, row) in models.iter().zip(rows) {
-            assert_eq!(model["task"], row["name"], "{model:#}");
+        for (model, name) in models.iter().zip(expected_rows) {
+            assert_eq!(model["task"], name.as_str(), "{model:#}");
             let provider = if provider == "opencode" { "open_code" } else { provider };
             assert_eq!(model["provider"], provider, "{model:#}");
             assert_eq!(model["model"], selection, "{model:#}");
@@ -316,8 +319,12 @@ mod shipped_fleet_graphs_resolve_per_row_prompt_lifecycles {
         assert!(!fixture.audio_spool().exists(), "dry run published audio");
     }
 
-    #[test]
-    fn coordinator_example_previews_the_model_config_roster() {
+    #[rstest::rstest]
+    #[case::first(PROVIDER_BATCHES[0])]
+    #[case::second(PROVIDER_BATCHES[1])]
+    #[case::third(PROVIDER_BATCHES[2])]
+    #[case::fourth(PROVIDER_BATCHES[3])]
+    fn coordinator_example_previews_the_model_config_roster(#[case] batch: usize) {
         let template = include_str!("../../../../claudine/docs/research/_TEMPLATE.md");
         let coordinator = template.split_once("```yaml\n").unwrap().1.split_once("```").unwrap().0
             .replace("<topic>", "providers/model-config");
@@ -329,7 +336,8 @@ mod shipped_fleet_graphs_resolve_per_row_prompt_lifecycles {
             roster,
             "tests/fixtures/frozen_prompts/prompts/make-it-markdown.md",
         );
-        assert_fleet_preview(&fixture, &source, roster);
+        let expected = stage_roster_batch(&fixture, roster, batch);
+        assert_fleet_preview(&fixture, &source, &expected);
     }
 
     #[test]
@@ -344,24 +352,72 @@ mod shipped_fleet_graphs_resolve_per_row_prompt_lifecycles {
             "tests/fixtures/frozen_prompts/prompts/make-it-markdown.md",
         );
         assert_fleet_graph(&fixture, &source);
-        assert_fleet_preview(&fixture, &source, roster);
     }
 
-    fn stage_roster_rows(fixture: &CliProcessFixture, roster: &str, selected: impl std::ops::RangeBounds<usize>) {
+    #[rstest::rstest]
+    #[case::first(LOCAL_BATCHES[0])]
+    #[case::second(LOCAL_BATCHES[1])]
+    fn local_runners_preview(#[case] batch: usize) {
+        let coordinator = include_str!("../../../../claudine/docs/research/local-ai/local_runners/_fleet.md");
+        let roster = "claudine/docs/research/_local-runner-tasks.yaml";
+        let (fixture, source) = stage_fleet(
+            LOCAL_FLEET,
+            coordinator,
+            Some("claudine/docs/research/local-ai/local_runners/_research.md"),
+            roster,
+            "tests/fixtures/frozen_prompts/prompts/make-it-markdown.md",
+        );
+        let expected = stage_roster_batch(&fixture, roster, batch);
+        assert_fleet_preview(&fixture, &source, &expected);
+    }
+
+    fn roster_batch(batch: usize) -> std::ops::Range<usize> {
+        let first = batch * PREVIEW_BATCH_SIZE;
+        first..first + PREVIEW_BATCH_SIZE
+    }
+
+    fn stage_roster_batch(fixture: &CliProcessFixture, roster: &str, batch: usize) -> Vec<String> {
         let path = fixture.cwd().join(roster);
         let mut data = yaml_value(&std::fs::read_to_string(&path).unwrap());
         let rows = data["sequence"].as_array_mut().unwrap();
+        let range = roster_batch(batch);
+        let expected: Vec<_> = rows.iter().skip(range.start).take(range.len())
+            .map(|row| row["name"].as_str().unwrap().to_owned()).collect();
+        assert!(!expected.is_empty(), "{roster} has no rows in preview batch {batch}");
         let mut index = 0;
         rows.retain(|_| {
-            let keep = selected.contains(&index);
+            let keep = range.contains(&index);
             index += 1;
             keep
         });
         std::fs::write(&path, serde_json::to_string_pretty(&data).unwrap()).unwrap();
+        expected
     }
 
     #[test]
-    fn sandboxing_coordinator_previews_its_own_body() {
+    fn preview_batches_cover_every_roster_row_exactly_once() {
+        for (text, batches) in [
+            (include_str!("../../../../claudine/docs/research/_provider-tasks.yaml"), PROVIDER_BATCHES.as_slice()),
+            (include_str!("../../../../claudine/docs/research/_local-runner-tasks.yaml"), LOCAL_BATCHES.as_slice()),
+            (include_str!("../../../../claudine/docs/providers.yaml"), PROVIDER_BATCHES.as_slice()),
+        ] {
+            let roster = yaml_value(text);
+            let row_count = roster["sequence"].as_array().unwrap().len();
+            let covered: Vec<_> = batches.iter().flat_map(|batch| {
+                let range = roster_batch(*batch);
+                assert!(range.start < row_count, "preview batch {batch} is empty");
+                range.filter(|index| *index < row_count)
+            }).collect();
+            assert_eq!(covered, (0..row_count).collect::<Vec<_>>());
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::first(PROVIDER_BATCHES[0])]
+    #[case::second(PROVIDER_BATCHES[1])]
+    #[case::third(PROVIDER_BATCHES[2])]
+    #[case::fourth(PROVIDER_BATCHES[3])]
+    fn sandboxing_coordinator_previews_its_own_body(#[case] batch: usize) {
         let fleet = "claudine/docs/research/providers/sandboxing/providers/_fleet.md";
         let coordinator = include_str!("../../../../claudine/docs/research/providers/sandboxing/providers/_fleet.md");
         let roster = "claudine/docs/providers.yaml";
@@ -372,7 +428,8 @@ mod shipped_fleet_graphs_resolve_per_row_prompt_lifecycles {
             roster,
             "tests/fixtures/frozen_prompts/prompts/make-it-markdown.md",
         );
-        assert_fleet_preview(&fixture, &source, roster);
+        let expected = stage_roster_batch(&fixture, roster, batch);
+        assert_fleet_preview(&fixture, &source, &expected);
     }
 
     fleet_graph_tests! {

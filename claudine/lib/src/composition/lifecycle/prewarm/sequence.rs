@@ -7,7 +7,7 @@
 //! action runs. What preflight cannot know yet is left late:
 //!
 //! - every key a sequence injects (the per-step overlay, the caller's
-//!   setters, and a prompt task's `with`, judged per task, so one document
+//!   setters, and a task's `with`, judged per task, so one document
 //!   reached by two tasks is classified against each task's inputs);
 //! - a frontmatter value still holding a template or shell expansion, since
 //!   resolving it would mean executing it;
@@ -59,19 +59,18 @@ pub fn submit_sequence_preflight(
         user: settings,
         task_playback: task_playback_settings(),
         graph,
-        sequence: Readable::new(authored_frontmatter(sequence)),
+        sequence: Readable::new(authored_frontmatter(sequence), caller_keys.into_iter().collect()),
         injected: ROOT_OVERLAY_KEYS
             .iter()
             .map(|key| (*key).to_string())
-            .chain(caller_keys)
             .collect(),
         context,
     };
     let mut queued = 0;
     if let Some(lifecycle) = &graph.root_lifecycle {
-        queued += walk.submit(settings, lifecycle_phrases(lifecycle), &walk.sequence, &walk.injected);
+        queued += walk.submit(settings, lifecycle_phrases(lifecycle), &walk.sequence);
     } else if graph.steps.iter().any(|step| step.task.is_none()) {
-        queued += walk.document(&walk.sequence, &sequence.resolved_path, &walk.injected);
+        queued += walk.document(authored_frontmatter(sequence), &sequence.resolved_path, &walk.sequence);
     }
     for task in graph.steps.iter().filter_map(|step| step.task.as_ref()) {
         queued += walk.task(task, &walk.sequence);
@@ -86,8 +85,7 @@ struct Walk<'a> {
     /// Playback settings for retained internal task stacks.
     task_playback: GlobalSettings,
     graph: &'a PreflightGraph,
-    /// The sequence document's authored frontmatter, as its root and nested
-    /// containers and internal task stacks read it.
+    /// The root sequence's authored frontmatter, with its caller setters late.
     sequence: Readable,
     injected: BTreeSet<String>,
     context: &'a ComposeContext,
@@ -101,46 +99,57 @@ impl Walk<'_> {
                 &self.task_playback,
                 stack_phrases(scope, &nodes),
                 frontmatter,
-                &self.injected,
             );
         }
         match &task.action {
             PreflightAction::Prompt { path, .. } => {
                 if let Some(document) = self.graph.prompt_document(path) {
-                    let mut injected = self.injected.clone();
-                    injected.extend(task.with.keys().cloned());
-                    let frontmatter: Map<String, Value> = document
+                    let authored: Map<String, Value> = document
                         .markdown
                         .frontmatter()
                         .as_map()
                         .iter()
                         .map(|(key, value)| (key.clone(), value.clone()))
                         .collect();
-                    queued += self.document(&Readable::new(frontmatter), &document.path, &injected);
+                    let mut values = authored.clone();
+                    if let Some(call) = task.prewarm_prompt_call
+                        .and_then(|index| self.graph.prompt_references.get(index))
+                        .and_then(|reference| reference.call.as_ref())
+                    {
+                        values.extend(call.overrides.values().clone());
+                        for (key, fallback) in &call.defaults {
+                            if values.get(key).is_none_or(Value::is_null) {
+                                values.insert(key.clone(), fallback.raw().clone());
+                            }
+                        }
+                    }
+                    let late = frontmatter.call_late(&task.isolated_call_keys, task.with.keys());
+                    queued += self.document(authored, &document.path, &Readable::new(values, late));
                 }
             }
             PreflightAction::Group(group) => {
-                queued += self.submit(self.user, lifecycle_phrases(&group.lifecycle), frontmatter, &self.injected);
+                queued += self.submit(self.user, lifecycle_phrases(&group.lifecycle), frontmatter);
                 queued += group.tasks.iter().map(|member| self.task(member, frontmatter)).sum::<usize>();
             }
             PreflightAction::Sequence(sequence) => {
-                // A referenced document's root properties replace the
-                // enclosing state; it is copied once, here, for its subtree.
-                let own = sequence.frontmatter.clone().map(Readable::new);
-                let frontmatter = own.as_ref().unwrap_or(frontmatter);
-                queued += self.submit(self.user, lifecycle_phrases(&sequence.lifecycle), frontmatter, &self.injected);
+                let mut late = frontmatter.call_late(&sequence.isolated_call_keys, task.with.keys());
+                late.extend(sequence.prewarm_late.iter().cloned());
+                late.extend(sequence.frontmatter.iter().flatten()
+                    .filter(|(_, value)| holds_expansion(value)).map(|(key, _)| key.clone()));
+                let frontmatter = Readable::from_view(sequence.prewarm_frontmatter.clone(), late);
+                queued += self.submit(self.user, lifecycle_phrases(&sequence.lifecycle), &frontmatter);
                 queued += sequence.steps.iter().filter_map(|step| step.task.as_ref())
-                    .map(|child| self.task(child, frontmatter)).sum::<usize>();
+                    .map(|child| self.task(child, &frontmatter)).sum::<usize>();
             }
             PreflightAction::Shell { .. } | PreflightAction::SideEffect { .. } | PreflightAction::Deferred(_) => {}
         }
         queued
     }
 
-    fn document(&self, frontmatter: &Readable, path: &Path, injected: &BTreeSet<String>) -> usize {
+    fn document(&self, authored: Map<String, Value>, path: &Path, frontmatter: &Readable) -> usize {
         // A lifecycle that does not parse is reported when its document runs.
-        match parse_lifecycle_config(&Value::Object(frontmatter.whole.as_ref().clone()), path) {
-            Ok(lifecycle) => self.submit(self.user, lifecycle_phrases(&lifecycle), frontmatter, injected),
+        match parse_lifecycle_config(&Value::Object(authored), path) {
+            Ok(lifecycle) => self.submit(self.user, lifecycle_phrases(&lifecycle), frontmatter),
             Err(_) => 0,
         }
     }
@@ -151,12 +160,11 @@ impl Walk<'_> {
         playback: &GlobalSettings,
         phrases: Vec<Phrase<'_>>,
         frontmatter: &Readable,
-        injected: &BTreeSet<String>,
     ) -> usize {
         if phrases.is_empty() {
             return 0;
         }
-        let mut late = injected.clone();
+        let mut late = self.injected.clone();
         late.extend(frontmatter.late.iter().cloned());
         let inputs = PrewarmInputs {
             frontmatter: frontmatter.view.clone(),
@@ -229,32 +237,34 @@ fn parsed_task_stacks(task: &PreflightTask) -> Vec<(LifecycleScope, Vec<Lifecycl
     .collect()
 }
 
-/// A frontmatter as preflight may read it, built once per document and
-/// shared by every container and task that reads it.
+/// A frontmatter as preflight may read it, shared by the tasks in its scope.
 struct Readable {
-    /// The whole authored mapping.
-    whole: std::sync::Arc<Map<String, Value>>,
-    /// `whole` without the values that still hold a template or a shell
-    /// expansion, sharing its allocation.
+    /// The folded values without late inputs, sharing the original allocation.
     view: SharedFrontmatter,
     /// The keys `view` hides: they stay late.
     late: BTreeSet<String>,
 }
 
 impl Readable {
-    fn new(frontmatter: Map<String, Value>) -> Self {
+    fn new(frontmatter: Map<String, Value>, late: BTreeSet<String>) -> Self {
         crate::note_work!(PrewarmStateNodes, crate::work_counters::value_nodes(&frontmatter));
-        let late: BTreeSet<String> = frontmatter
-            .iter()
-            .filter(|(_, value)| holds_expansion(value))
-            .map(|(key, _)| key.clone())
-            .collect();
-        let whole = std::sync::Arc::new(frontmatter);
-        let mut view = SharedFrontmatter::new(std::sync::Arc::clone(&whole));
+        Self::from_view(frontmatter.into(), late)
+    }
+
+    fn from_view(mut view: SharedFrontmatter, mut late: BTreeSet<String>) -> Self {
+        late.extend(view.iter().filter(|(_, value)| holds_expansion(value)).map(|(key, _)| key.clone()));
         for key in &late {
             view.remove(key);
         }
-        Self { whole, view, late }
+        Self { view, late }
+    }
+
+    fn call_late<'a>(
+        &'a self,
+        isolated: &BTreeSet<String>,
+        supplied: impl Iterator<Item = &'a String>,
+    ) -> BTreeSet<String> {
+        self.late.iter().filter(|key| !isolated.contains(*key)).chain(supplied).cloned().collect()
     }
 }
 

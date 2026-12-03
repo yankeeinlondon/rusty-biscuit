@@ -29,6 +29,18 @@ pub(super) fn isolated_keys(
     keys
 }
 
+/// An inline or selected sequence has no installed document schema. Its
+/// inline declaration can still isolate values at that container's edges.
+pub(super) fn inline_isolation(
+    check: Option<&super::declarations::PreparedSequenceSchema>,
+) -> std::sync::Arc<BTreeSet<String>> {
+    let mut keys = std::sync::Arc::clone(darkmatter::markdown::schemas::darkmatter_baseline_isolated_keys());
+    if let Some(check) = check {
+        std::sync::Arc::make_mut(&mut keys).extend(check.isolated_keys().cloned());
+    }
+    keys
+}
+
 /// The defined channel overlays the callee's authored state. Defaults reach
 /// preparation separately so a callee's authored value can still win.
 #[allow(clippy::too_many_arguments)]

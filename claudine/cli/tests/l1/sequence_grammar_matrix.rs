@@ -113,12 +113,6 @@ macro_rules! matrix {
     };
 }
 
-/// A nested sequence written into a row a data operator selects cannot be
-/// reread at its turn: a selection has no document of its own, so the reread
-/// resolves the task against the invoking Markdown file, which does not hold
-/// it. The loop is accepted; this existing reread limitation then fails the
-/// step before it runs anything.
-const NESTED_REREAD: &str = "nested sequence disappeared before preparation";
 /// The replacement a removed `loop.fail_fast` names.
 const FAIL_FAST: &str = "a loop has no `fail_fast`";
 /// Why a container loop refuses `on_rate_limit`.
@@ -462,7 +456,7 @@ macro_rules! line_delimited {
                 leg_when_false_skips_the_leg: record_1(LEG, "{\"name\": \"leg\", \"when\": \"false\",") => Expect::Runs(1);
                 leg_when_list_is_rejected: record_1(LEG, "{\"name\": \"leg\", \"when\": [],") => Expect::Rejects { file: $file, says: WHEN_NOT_STRING };
 
-                nested_loop_is_accepted: record_1(RECORD_1, "{\"label\": \"fan\", \"loop\": {\"until\": \"true\"}, \"sequence\": [{\"name\": \"inner\", \"side_effect\": {\"append_line\": [\"inner.trace\", \"ran\"]}}]}") => Expect::FailsAfter { effects: 0, says: NESTED_REREAD };
+                nested_loop_runs: record_1(RECORD_1, "{\"label\": \"fan\", \"loop\": {\"until\": \"true\"}, \"sequence\": [{\"name\": \"inner\", \"side_effect\": {\"append_line\": [\"inner.trace\", \"ran\"]}}]}") => Expect::Runs(2);
                 nested_loop_empty_is_rejected: record_1(RECORD_1, "{\"label\": \"fan\", \"loop\": {}, \"sequence\": [{\"name\": \"inner\", \"side_effect\": {\"append_line\": [\"inner.trace\", \"ran\"]}}]}") => Expect::Rejects { file: $file, says: LOOP_EMPTY };
             }
         }

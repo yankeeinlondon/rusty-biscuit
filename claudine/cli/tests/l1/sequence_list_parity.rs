@@ -22,8 +22,7 @@ use common::{CliProcessFixture, strip_ansi};
 fn install_goose(workspace: &CliProcessFixture) {
     let goose = workspace.bin_dir().join(format!("goose{}", std::env::consts::EXE_SUFFIX));
     if !goose.exists() {
-        fs::copy(biscuit_test_harness::bin_exe!("claudine-fake-goose"), &goose)
-            .expect("the fake provider is built with `test-fixtures`");
+        workspace.install_fake_provider("goose");
     }
 }
 
@@ -237,8 +236,10 @@ fn markdown_expression_row_refusal_reaches_blocked_after_initialize() {
     assert_eq!(events.lines().collect::<Vec<_>>(), ["initialized", "1 shell", "finalized"]);
 }
 
-#[test]
-fn inline_list_and_load_data_share_prepared_rows_and_live_results() {
+#[rstest::rstest]
+#[case::inline(true)]
+#[case::referenced_list(false)]
+fn inline_list_and_load_data_share_prepared_rows_and_live_results(#[case] inline: bool) {
     use serde_json::{Value, json};
 
     let declarations = r#"$state:
@@ -251,20 +252,18 @@ template:
   note: filled
 "#;
     let rows = "  - a\n  - name: a-2\n    rank: 8\n    note: null\n  - a\n";
-    let mut results = Vec::new();
-    for inline in [true, false] {
-        let workspace = CliProcessFixture::named("sequence-state-live-parity");
-        write(&workspace, "input.json", r#"{"who":"caller"}"#);
-        write(&workspace, "docs/input.json", r#"{"who":"owner"}"#);
-        write(&workspace, "docs/lists/input.json", r#"{"who":"list"}"#);
-        write(&workspace, "docs/lists/rows.yaml", &format!("kind: list\n{declarations}list:\n{rows}"));
-        write(&workspace, ".darkmatter.yaml", "permissions:\n  file-read: ['&**/*.json', '&**/*.yaml']\n");
-        let source = if inline {
-            format!("{declarations}sequence:\n{rows}")
-        } else {
-            "sequence: ./lists/rows.yaml\n".into()
-        };
-        let root = write(&workspace, "docs/flow.md", &format!(r#"---
+    let workspace = CliProcessFixture::named("sequence-state-live-parity");
+    write(&workspace, "input.json", r#"{"who":"caller"}"#);
+    write(&workspace, "docs/input.json", r#"{"who":"owner"}"#);
+    write(&workspace, "docs/lists/input.json", r#"{"who":"list"}"#);
+    write(&workspace, "docs/lists/rows.yaml", &format!("kind: list\n{declarations}list:\n{rows}"));
+    write(&workspace, ".darkmatter.yaml", "permissions:\n  file-read: ['&**/*.json', '&**/*.yaml']\n");
+    let source = if inline {
+        format!("{declarations}sequence:\n{rows}")
+    } else {
+        "sequence: ./lists/rows.yaml\n".into()
+    };
+    let root = write(&workspace, "docs/flow.md", &format!(r#"---
 $schema:
   input: file(required)
 team: authored
@@ -277,38 +276,36 @@ success:
 Step {{{{ as_json([seq]) }}}}.
 Data {{{{ as_json(load_data('./lists/rows.yaml')) }}}}.
 "#));
-        let (success, stderr, prompts) = run(&workspace, &root, &["team=core", "input=input.json"]);
-        assert!(success, "{stderr}");
-        assert_eq!(prompts.len(), 3, "{stderr}");
-        let mut rendered = Vec::new();
-        for (index, prompt) in prompts.iter().enumerate() {
-            let mut lines = prompt.lines().map(str::trim);
-            let row = lines.find_map(|line| line.strip_prefix("Step ")).unwrap_or_else(|| panic!("{prompt}"));
-            let mut wrapped: [Value; 1] = serde_json::from_str(row.strip_suffix('.').unwrap()).expect("serialized sequence state");
-            let row = &mut wrapped[0];
-            let map = row.as_object_mut().unwrap();
-            assert!(map.remove("run_id").unwrap().is_string());
-            for key in ["previous", "next", "outputs"] {
-                assert!(map.remove(key).is_some(), "{key}");
-            }
-            let data = lines.find_map(|line| line.strip_prefix("Data ")).unwrap_or_else(|| panic!("{prompt}"));
-            let data: Value = serde_json::from_str(data.strip_suffix('.').unwrap()).expect("serialized load_data rows");
-            assert_eq!(&data[index], row);
-            rendered.push(wrapped[0].take());
+    let (success, stderr, prompts) = run(&workspace, &root, &["team=core", "input=input.json"]);
+    assert!(success, "{stderr}");
+    assert_eq!(prompts.len(), 3, "{stderr}");
+    // Both sequence sources and load_data must produce this exact row contract.
+    let expected = json!([
+        {"name": "a", "id": "a", "index": 1, "count": 3, "is_first": true, "is_last": false,
+            "rank": "7", "crew": "core", "on_shift": "night", "origin": "caller", "note": "filled"},
+        {"name": "a-2", "id": "a-2", "index": 2, "count": 3, "is_first": false, "is_last": false,
+            "rank": 8, "crew": "core", "on_shift": "night", "origin": "caller", "note": null},
+        {"name": "a", "id": "a-3", "index": 3, "count": 3, "is_first": false, "is_last": true,
+            "rank": "7", "crew": "core", "on_shift": "night", "origin": "caller", "note": "filled"},
+    ]);
+    for (index, prompt) in prompts.iter().enumerate() {
+        let mut lines = prompt.lines().map(str::trim);
+        let row = lines.find_map(|line| line.strip_prefix("Step ")).unwrap_or_else(|| panic!("{prompt}"));
+        let mut wrapped: [Value; 1] = serde_json::from_str(row.strip_suffix('.').unwrap()).expect("serialized sequence state");
+        let row = &mut wrapped[0];
+        let map = row.as_object_mut().unwrap();
+        assert!(map.remove("run_id").unwrap().is_string());
+        for key in ["previous", "next", "outputs"] {
+            assert!(map.remove(key).is_some(), "{key}");
         }
-        assert_eq!(rendered.iter().map(|row| &row["id"]).collect::<Vec<_>>(), ["a", "a-2", "a-3"]);
-        assert_eq!(rendered[0]["rank"], "7", "coercion validates a copy");
-        assert_eq!(rendered[1]["rank"], 8);
-        assert_eq!(rendered[1]["note"], Value::Null);
-        for row in &rendered {
-            assert_eq!((&row["crew"], &row["on_shift"], &row["origin"]), (&json!("core"), &json!("night"), &json!("caller")));
-        }
-        let outputs: Value = serde_json::from_str(&fs::read_to_string(workspace.cwd().join("docs/outputs.json")).unwrap()).unwrap();
-        assert_eq!(outputs, json!(["", "", ""]));
-        assert_eq!(stderr.matches("via Goose").count(), prompts.len(), "{stderr}");
-        results.push((rendered, outputs));
+        let data = lines.find_map(|line| line.strip_prefix("Data ")).unwrap_or_else(|| panic!("{prompt}"));
+        let data: Value = serde_json::from_str(data.strip_suffix('.').unwrap()).expect("serialized load_data rows");
+        assert_eq!(row, &expected[index], "row {index}");
+        assert_eq!(data, expected, "{prompt}");
     }
-    assert_eq!(results[0], results[1]);
+    let outputs: Value = serde_json::from_str(&fs::read_to_string(workspace.cwd().join("docs/outputs.json")).unwrap()).unwrap();
+    assert_eq!(outputs, json!(["", "", ""]));
+    assert_eq!(stderr.matches("via Goose").count(), prompts.len(), "{stderr}");
 }
 
 #[test]
@@ -444,10 +441,7 @@ sequence:
 fn a_passive_or_unapproved_shell_source_never_launches_the_source() {
     let workspace = CliProcessFixture::named("sequence-state-shell-source");
     install_goose(&workspace);
-    fs::copy(
-        biscuit_test_harness::bin_exe!("claudine-fake-goose"),
-        workspace.bin_dir().join(format!("record-rows{}", std::env::consts::EXE_SUFFIX)),
-    ).unwrap();
+    workspace.install_fake_provider("record-rows");
     let root = write(&workspace, "run.md", r#"---
 agent: goose
 sequence: '$(record-rows)'

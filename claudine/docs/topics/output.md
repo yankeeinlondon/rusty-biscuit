@@ -101,9 +101,9 @@ when a row already says it). See
 
 | Status | Meaning |
 |---|---|
-| 0 | the run succeeded |
-| 1 | the run failed, including a failure before the provider started, and a provider that exited 0 without completing its work |
-| 2 | a usage error: Claudine refused the command line and ran nothing; or a `--dry-run` that found an error or warning (see [A dry run's report](#a-dry-runs-report)) |
+| 0 | the run succeeded or `--dry-run` found only informational findings or none |
+| 1 | the run failed, or `--dry-run` found warnings only. Run failures include a refusal before the provider starts and a provider that exits 0 without completing its work |
+| 2 | Claudine refused invalid CLI usage or `--dry-run` found an error (see [A dry run's report](#a-dry-runs-report)) |
 | 130 | interrupted with Ctrl-C |
 
 Exit 0 from the provider alone is not success; see

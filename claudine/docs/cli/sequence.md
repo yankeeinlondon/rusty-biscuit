@@ -489,14 +489,14 @@ its document on disk does not change the values that launch already loaded. See
 
 ## Environment of each step
 
-Each step's provider session gets these variables:
+A step that launches a provider sets these variables for its session:
 
 | Variable | Value |
 |---|---|
 | `AGENT` | the provider that launched, such as `codex` |
 | `MODEL` | the model forwarded on the provider command line, when present |
 | `YOLO` | `true` when `--yolo` is set |
-| `OPERATION` | the step's `operation`, or `--operation` |
+| `OPERATION` | the composition task's [operation](claudine/docs/topics/flow-control/sequences.md#operations), including a group default when applicable, or `--operation` |
 
 ### Supplying agent and model from the command line
 

@@ -80,8 +80,8 @@ pub struct RuntimeSnapshot {
 
 pub(crate) struct IsolatedMutations<'a> {
     runtime: &'a RuntimeState,
-    withheld: FrontmatterMap,
-    sources: BTreeMap<String, PathBuf>,
+    pub(crate) withheld: FrontmatterMap,
+    pub(crate) sources: BTreeMap<String, PathBuf>,
 }
 
 impl Drop for IsolatedMutations<'_> {
@@ -90,14 +90,13 @@ impl Drop for IsolatedMutations<'_> {
             return;
         }
         let mut inner = self.runtime.inner.lock().expect(POISONED);
-        for (key, value) in std::mem::take(&mut self.withheld) {
-            if !inner.mutations.contains_key(&key) {
-                if let Some(source) = self.sources.remove(&key) {
-                    inner.mutation_sources.insert(key.clone(), source);
-                }
-                inner.mutations.insert(key, value);
-            }
+        for key in inner.mutations.keys() {
+            self.sources.remove(key);
         }
+        self.sources.append(&mut inner.mutation_sources);
+        self.withheld.extend(std::mem::take(&mut inner.mutations));
+        inner.mutations = std::mem::take(&mut self.withheld);
+        inner.mutation_sources = std::mem::take(&mut self.sources);
     }
 }
 
@@ -181,15 +180,16 @@ impl RuntimeState {
         inner.outputs.truncate(outputs);
     }
 
-    /// Withhold inherited writes whose keys are isolated at a document call.
-    /// The caller's writes are restored unless the child writes that key.
-    pub(crate) fn isolate_mutations(&self, keys: &BTreeSet<String>) -> IsolatedMutations<'_> {
+    /// The caller's writes enter a sequence through its folded inputs. Track
+    /// the child's own writes separately so a reread can filter caller values
+    /// without hiding a write the child made to the same key.
+    pub(crate) fn isolate_mutations(&self) -> IsolatedMutations<'_> {
         let mut inner = self.inner.lock().expect(POISONED);
-        let withheld = keys.iter().filter_map(|key| {
-            inner.mutations.shift_remove(key).map(|value| (key.clone(), value))
-        }).collect();
-        let sources = keys.iter().filter_map(|key| inner.mutation_sources.remove(key).map(|path| (key.clone(), path))).collect();
-        IsolatedMutations { runtime: self, withheld, sources }
+        IsolatedMutations {
+            runtime: self,
+            withheld: std::mem::take(&mut inner.mutations),
+            sources: std::mem::take(&mut inner.mutation_sources),
+        }
     }
 
     /// Swap in a lexical accumulator without undoing child mutations, and

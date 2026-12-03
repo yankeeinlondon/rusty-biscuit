@@ -494,6 +494,7 @@ impl Fixture {
             graph: &self.graph,
             stack: &stack,
             state: &self.state,
+            owning_inputs: None,
             runtime: wiring.runtime,
             user_setters: wiring.user_setters,
             overlay: Some(&self.overlay),

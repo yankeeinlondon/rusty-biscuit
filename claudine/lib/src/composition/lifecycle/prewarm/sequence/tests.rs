@@ -225,14 +225,23 @@ fn a_disabled_handle_walks_nothing() {
 async fn container_events_are_collected_with_their_lexical_frontmatter() {
     let _dry_run = test_toolkit::EnvGuard::set_safe("PLAYA_DRY_RUN", "0");
     let dir = TempDir::new().unwrap();
-    write_source(dir.path(), "prompt.md", &json!({ "failure": [{ "say": "prompt" }] }), "Work.\n");
+    write_source(dir.path(), "prompt.md", &json!({
+        "failure": [{ "say": "prompt" }, { "say": "prompt title [{{ fm.title }}] topic [{{ fm.topic }}]" }],
+    }), "Work.\n");
     write_sequence(dir.path(), "nested.yaml", &json!({
         "title": "Child",
-        "failure": [{ "say": "referenced {{ fm.title }}" }],
+        "topic": "Child topic",
+        "failure": [{ "say": "referenced {{ fm.title }} topic [{{ fm.topic }}]" }],
         "sequence": [{ "name": "child", "prompt": "prompt.md" }],
     }));
+    write_source(dir.path(), "nested.md", &json!({
+        "title": "Markdown",
+        "failure": [{ "say": "markdown {{ fm.title }} topic [{{ fm.topic }}]" }],
+        "sequence": ["child"],
+    }), "Work.\n");
     let path = write_sequence(dir.path(), "seq.yaml", &json!({
         "title": "Root",
+        "topic": "Root topic",
         "initialize": [{ "say": "never prepare initialize" }],
         "failure": [{ "say": "root {{ fm.title }}" }],
         "sequence": [{
@@ -244,8 +253,9 @@ async fn container_events_are_collected_with_their_lexical_frontmatter() {
                 ],
                 "tasks": [
                     { "name": "inline", "sequence": [{ "name": "prompt", "prompt": "prompt.md" }],
-                      "failure": [{ "say": "inline {{ fm.title }}" }] },
+                      "failure": [{ "say": "inline title [{{ fm.title }}] topic [{{ fm.topic }}]" }] },
                     { "name": "referenced", "sequence": "nested.yaml" },
+                    { "name": "called", "prompt": "nested.md" },
                 ],
             },
         }],
@@ -254,11 +264,13 @@ async fn container_events_are_collected_with_their_lexical_frontmatter() {
     let fake = FakePreparer::recording();
     let worker = PrewarmWorker::deferred_with(false, Arc::new(fake.clone()));
 
-    assert_eq!(submit(&worker.handle(), &source, &graph), 5);
-    fake.wait_for_calls(5).await;
+    assert_eq!(submit(&worker.handle(), &source, &graph), 7);
+    fake.wait_for_calls(7).await;
     drop(worker);
     assert_eq!(sorted(fake.texts()), strings(&[
-        "root Root", "group Root", "inline Root", "referenced Child", "prompt",
+        "root Root", "group Root", "inline title [] topic [Root topic]",
+        "referenced Child topic [Root topic]", "markdown Markdown topic [Root topic]",
+        "prompt", "prompt title [] topic [Root topic]",
     ]));
 
     let fake = FakePreparer::recording();
@@ -266,10 +278,56 @@ async fn container_events_are_collected_with_their_lexical_frontmatter() {
     assert_eq!(submit_sequence_preflight(
         &worker.handle(), &GlobalSettings::default(), &graph, &source,
         ["title".to_string()], &ComposeContext::capture_minimal(),
-    ), 1, "caller-supplied keys stay late in every lexical container");
+    ), 5, "isolation stops both the caller value and its pending write at the call edge");
+    fake.wait_for_calls(5).await;
+    drop(worker);
+    assert_eq!(sorted(fake.texts()), strings(&[
+        "inline title [] topic [Root topic]", "prompt", "prompt title [] topic [Root topic]",
+        "referenced Child topic [Root topic]", "markdown Markdown topic [Root topic]",
+    ]));
+
+    let fake = FakePreparer::recording();
+    let worker = PrewarmWorker::deferred_with(false, Arc::new(fake.clone()));
+    assert_eq!(submit_sequence_preflight(
+        &worker.handle(), &GlobalSettings::default(), &graph, &source,
+        ["title".to_string(), "topic".to_string()], &ComposeContext::capture_minimal(),
+    ), 1, "ordinary caller-supplied keys stay late in the scopes that inherit them");
     fake.wait_for_calls(1).await;
     drop(worker);
     assert_eq!(fake.texts(), ["prompt"]);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn sequence_call_inputs_stay_late_through_descendant_preparation() {
+    let _dry_run = test_toolkit::EnvGuard::set_safe("PLAYA_DRY_RUN", "0");
+    let dir = TempDir::new().unwrap();
+    write_source(dir.path(), "prompt.md", &json!({
+        "topic": "prompt fallback",
+        "failure": [{ "say": "descendant {{ topic }}" }, { "say": "ordinary {{ subject }}" }],
+    }), "Work.\n");
+    write_sequence(dir.path(), "nested.yaml", &json!({
+        "topic": "referenced fallback",
+        "failure": [{ "say": "referenced {{ topic }}" }, { "say": "referenced literal" }],
+        "sequence": [{ "name": "prompt", "prompt": "prompt.md" }],
+    }));
+    let path = write_sequence(dir.path(), "seq.yaml", &json!({
+        "topic": "caller topic",
+        "subject": "inherited",
+        "sequence": [
+            { "name": "inline", "sequence": [{ "name": "prompt", "prompt": "prompt.md" }], "with": { "topic": "inline input" },
+              "failure": [{ "say": "inline {{ topic }}" }, { "say": "inline literal" }] },
+            { "name": "referenced", "sequence": "nested.yaml", "with": { "topic": "{{ env.TOPIC }}" } },
+        ],
+    }));
+    let (source, graph) = graph_for(&path);
+    let fake = FakePreparer::recording();
+    let worker = PrewarmWorker::deferred_with(false, Arc::new(fake.clone()));
+
+    assert_eq!(submit(&worker.handle(), &source, &graph), 3);
+    fake.wait_for_calls(3).await;
+    drop(worker);
+    assert_eq!(sorted(fake.texts()), strings(&["inline literal", "referenced literal", "ordinary inherited"]));
 }
 
 /// Under an explicit provider and voice, task `setup:`/`teardown:` stacks (a

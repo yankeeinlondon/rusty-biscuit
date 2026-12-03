@@ -725,6 +725,12 @@ correction is available. A template-supplied shell step takes no `with:`.
 The step still runs with its authored data. Claudine reports step-level
 `agent` and `model` separately.
 
+Schema key advice uses the task's authored executable and form. Claudine
+checks `prompt:` again after resolving its target. A prompt that calls a
+child sequence refuses explicit `operation` and `flow` with
+`composition.task_option_invalid`. See
+[Task options by executable](flow-control/sequences.md#task-options-by-executable).
+
 A whole-file reference gives the same key advice as an inline list. For
 example, moving a prompt step with `wth: {}` into `steps.yaml` and using
 `sequence: ./steps.yaml` points the warning at `wth` in that file. This
@@ -1431,8 +1437,9 @@ reads `false`, from the lifecycle parser. A few
 properties are declared only so the editor
 can describe them:
 
-- `operation` and `yolo` are set by a flag (or, for `operation`, a sequence
-  task), never read from a document.
+- `operation` and `yolo` are set by a flag, never read from a document.
+  The sequence task that runs a composition document can also supply its
+  [operation](flow-control/sequences.md#operations).
 - `seq`, `group`, and `loop` are lexical runtime roots, separate from the
   document's schema instance. Older injected names such as `state` and
   `outputs` are ordinary authored frontmatter properties; they are no longer

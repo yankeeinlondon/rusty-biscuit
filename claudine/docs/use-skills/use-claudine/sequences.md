@@ -76,7 +76,8 @@ Other task keys (each executable accepts only its own, and any other is
   subject to schema isolation, and defaults apply below authored values);
 - `$schema`, `$state`, `template` (inline nested sequences only; see below);
 - `timeout` (`shell` only);
-- `operation`, `flow` (`compose`, `inline-compose`, `prompt`).
+- `operation`, `flow` (on `compose:`, `inline-compose:`, and `prompt:` when
+  it targets a compose or inline-compose document).
 
 A `compose:` or `inline-compose:` target must be that class of document,
 or the task is `composition.operation_mismatch`. A `compose:`,
@@ -128,23 +129,24 @@ sequence:
 - Each sequence owns its declarations; nothing is inherited. A parent's
   `$state` judges a nested container step's own fields, never its children.
   An inline nested `sequence:` task may declare its own `$state` and
-  `template:`, plus a `$schema` that checks the values it sees at its turn
+  `template:`, plus a `$schema` that checks the child inputs at its turn
   (after earlier tasks' `set` writes, after its `when:`, before its
-  `initialize`), as its file reads then, so an earlier task's edit to the
-  declaration applies. A failed check is that task's failure, and it never asks
-  the caller.
+  `initialize`). An `isolated` property in that schema filters implicit
+  values at the child's call boundaries. The check reads the current file,
+  so an earlier task's edit to the declaration applies. A failed check is
+  that task's failure and asks for no input.
 - `$state`/`template:` belong beside an inline list. Beside a file reference
   or a dynamic source, or on a prompt/shell task, they are an error. No
   setter, `with:`, or `set` may write them.
-- A template, a root's or an inline container's, reads its document's
-  prepared values: `$schema` defaults (for an absent or `null` value),
-  derived properties, and converted values, never the raw file text.
+- A root template reads the document's prepared values, including schema
+  defaults and derived or converted values. An inline child's template reads
+  its folded inputs, including inherited prepared values and explicit `with:`.
 - Template defaults fill in the order written: a later default reads an
   earlier one (`file: "{{{ slug }}}.md"` after `slug`), a default reading its
   own key or a later one reads it unset, and a step's explicit `null` is
-  kept. A key the document's schema marks `isolated` never reaches a
-  template, and a template may not run `$( … )` or call a function with an
-  effect.
+  kept. A key the caller or child schema marks `isolated` can reach a child
+  template through explicit `with:`. A template may not run `$( … )` or
+  call a function with an effect.
 - Claudine refuses a bad step (null, wrong type, missing name, a reserved or
   removed key) with its own error before any template runs. After that the
   list renderer's codes apply: `dm.list.invalid_name` (blank name),
@@ -153,26 +155,26 @@ sequence:
   `dm.list.state` (a finished step `$state` refuses).
 - Templates are filled once, when the task graph is built. Writes from the
   root's `initialize` are seen, later writes and on-disk edits are not.
-- A referenced sequence document's `template:` reads its own properties,
-  setters, and the root's `initialize` writes, never the referring
-  document's properties. To parameterize a shared step list, write the value
-  in the referrer's `initialize` (`- set: { research_prompt: … }`). A dry
-  run fires no events, so preview it with the value as a setter.
+- For a child sequence call, `template:` reads the folded child inputs from
+  its authored values, inherited caller values subject to schema isolation,
+  and explicit `with:`. A root `sequence: child.yaml` roster uses its own
+  authored values, invocation setters, and root `initialize` writes. To
+  parameterize a root roster, write the value in `initialize`
+  (`- set: { research_prompt: … }`) or supply a setter for a dry run.
 - A referenced sequence document's events and steps read its prepared
-  values (`$schema` defaults and conversions, then setters, then runtime
-  writes), and its `$schema` judges them each time it runs: a nested task,
+  values, including schema defaults and conversions, supplied inputs, and
+  runtime writes. Its `$schema` judges them each time it runs: a nested task,
   group leg, or `kind: task` file when the container starts (after its own
   `initialize`; again each loop pass and retry), a root
   `sequence: child.yaml` at each root step. An earlier `set` that breaks the
   contract fails the document, naming the property and the file, before any
   of its rows run.
-- Direct, root-reference (`sequence: child.yaml`), nested, group-leg,
-  task-file, and container-`proxy` runs agree: a step authored in a document
-  reads that document's values (its `when:`, its pre-flight `shell` binding,
-  its run state), never the invoking root's. A directly run document's own
-  events read its prepared values too (`initialize` under the caller's
-  values, each `start` again with every write so far), and pre-flight binds
-  `shell: "echo {{{ who }}}"` under `who: string(default(ada))` as `echo ada`.
+- A step's `when:`, pre-flight `shell` binding, and run state use its owner's
+  effective inputs. Nested, group-leg, task-file, and container-`proxy` calls
+  use the child scope and its inherited values. A directly run document's
+  `initialize` reads its prepared inputs and each `start` prepares them
+  again with the writes so far. Pre-flight binds `shell: "echo {{{ who }}}"`
+  under `who: string(default(ada))` as `echo ada`.
 - An empty `sequence: []` still validates its `$schema` and `$state`.
 - A dry run judges inputs, `$schema`, and `$state`; an inline container's
   `$schema` is judged only at its turn in a real run. A value the run
@@ -215,6 +217,11 @@ its schema isolates. The list is data: it brings no lifecycle events and no
   rows.
 - An offset or operator (`./roster.yaml -> list`, `::map(…)`) reads the file
   as plain data. This also applies to a selection from a `sequence:` wrapper.
+- A YAML root can select executable rows, including nested sequences and
+  groups. In `sequence: ./data/steps.yaml -> items`, a row's
+  `sequence: ./child.yaml` resolves next to the YAML root. Claudine rereads
+  the row's declarations from the data file at execution. An expression
+  that supplies executable rows keeps its evaluated rows for the invocation.
 - `load_data('./roster.yaml')` returns a `kind: list` file's rendered rows.
   Under Claudine, `load_data` of a `kind: sequence` file always returns
   rendered rows (Claudine's compiled registration). In `md` and DMLS it

@@ -221,9 +221,10 @@ pub struct SharedComposeArgs {
 
     /// Check the document and preview what composes, without running
     /// anything: no provider, command, lifecycle event, prompt, or write.
+    /// Exits 0 for a clean or informational report, 1 for warnings only,
+    /// and 2 for errors or invalid CLI usage.
     ///
-    /// Every problem found is reported (stderr), then each preview that
-    /// composed (stdout). Exits 2 when any error or warning is found, else 0.
+    /// Reports findings on stderr and previews on stdout.
     #[arg(long)]
     pub dry_run: bool,
 

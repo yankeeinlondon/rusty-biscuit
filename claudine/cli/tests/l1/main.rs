@@ -476,6 +476,7 @@ mod sequence_containers;
 mod sequence_frozen_graph;
 mod sequence_grammar_matrix;
 mod sequence_referenced_state;
+mod sequence_selected_source;
 mod sequence_deep_cancelled;
 
 mod research_sequence_artifacts;

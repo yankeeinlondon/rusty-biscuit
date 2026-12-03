@@ -2168,6 +2168,7 @@ mod dynamic_sources {
 
         assert_eq!(names(&plan), vec!["one", "two"]);
         assert!(matches!(plan.source, SequenceSource::Shell));
+        assert!(plan.steps.iter().all(|step| step.executable.is_none()));
     }
 
     #[test]

@@ -354,6 +354,17 @@ impl PreparedSequenceSchema {
         property: &str,
         file_resolution_context: &biscuit_file::FileResolutionContext,
     ) -> Result<Self, CompositionError> {
+        Self::prepare_in_context(declaration, source_path, property, file_resolution_context.for_source(source_path))
+    }
+
+    /// Prepare within the supplied resolution scope, which can differ from
+    /// the diagnostic's source when a selection supplies the declaration.
+    pub(super) fn prepare_in_context(
+        declaration: &Value,
+        source_path: &Path,
+        property: &str,
+        file_resolution_context: biscuit_file::FileResolutionContext,
+    ) -> Result<Self, CompositionError> {
         let load = |source: simplified_schema::SchemaError| CompositionError::SequenceDeclarationLoad {
             source_path: source_path.to_path_buf(),
             property: property.to_string(),
@@ -371,7 +382,7 @@ impl PreparedSequenceSchema {
         })?;
         let view = darkmatter::markdown::Markdown::with_frontmatter(frontmatter, "");
         crate::note_work!(SequenceSchemaPrepare, 1);
-        let schema = DarkmatterSchemas::new(file_resolution_context.for_source(source_path))
+        let schema = DarkmatterSchemas::new(file_resolution_context)
             .effective_for(&view)
             .map_err(load)?;
         Ok(Self {
@@ -394,6 +405,10 @@ impl PreparedSequenceSchema {
     /// The schema files this declaration read; a change to one invalidates it.
     pub fn dependencies(&self) -> &[PathBuf] {
         self.schema.as_deref().map_or(&[], EffectiveSchema::dependencies)
+    }
+
+    pub(super) fn isolated_keys(&self) -> impl Iterator<Item = &String> {
+        self.schema.iter().flat_map(|schema| schema.isolated_keys())
     }
 
     /// Judge `instance` (an object) passively. `None` when the declaration

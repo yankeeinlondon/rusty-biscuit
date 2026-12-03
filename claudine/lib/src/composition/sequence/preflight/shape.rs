@@ -12,7 +12,7 @@ use darkmatter::markdown::compose::expression::{
 use darkmatter::markdown::compose::shell_expansion::template::{CommandTemplate, HoleTiming};
 use serde_json::{Map, Value};
 
-use crate::composition::authored_order::AuthoredOrder;
+use super::AuthoredTask;
 use crate::composition::sequence::task::TaskStage;
 
 /// One sequence step's preflight node.
@@ -42,15 +42,21 @@ pub struct PreflightTask {
     /// What the task executes.
     pub action: PreflightAction,
     /// The prompt task's `with:` inputs, unevaluated: they bind just in time
-    /// against the caller's effective state, from the file that authored them
+    /// against the caller's effective state in the task's reference scope
     /// (`origin_path`).
     pub with: Map<String, Value>,
+    /// Index of this occurrence's frozen prompt inputs in the preflight graph.
+    #[doc(hidden)]
+    pub prewarm_prompt_call: Option<usize>,
     /// Call-site and inherited defaults, with the origin of each winning key.
     pub data_defaults: darkmatter::markdown::compose::CallerInputRecords,
     /// Owner input origins carried through this task's call.
     pub caller_layers: Option<crate::composition::CallerInputLayers>,
     /// Schema isolation on implicit caller inputs at this call.
     pub isolated_call_keys: std::collections::BTreeSet<String>,
+    /// The owning sequence's isolation, retained when a task is reread from
+    /// another file or from an inline container in the same file.
+    pub caller_isolation: std::sync::Arc<std::collections::BTreeSet<String>>,
     /// Authored caller properties whose values must retain their defined rank.
     pub caller_defined: std::collections::BTreeSet<String>,
     /// The authored `timeout:` value, parsed as a duration at execution time.
@@ -69,17 +75,17 @@ pub struct PreflightTask {
     pub teardown: Option<Value>,
     /// The directory descendant references of this task resolve from.
     pub origin_dir: PathBuf,
-    /// The document that authored this task.
+    /// The document that supplies this task's reference resolution scope.
     pub origin_path: PathBuf,
     /// The sequence document whose live state supplies the call.
     pub caller_owner: PathBuf,
-    /// Authored mapping order of the owning document, positioned at this task.
+    /// Authored position of this task, including the data address for a selected row.
     ///
     /// `setup:`/`teardown:` are parsed at execution time from the raw values
     /// above, so the cursor that reaches their `set:` mappings has to be
     /// recorded here while preflight still knows where in the document the task
     /// came from. Default when the owning document records no key order.
-    pub authored: AuthoredOrder,
+    pub authored: AuthoredTask,
     /// Source location used when an executable reports an authored-property
     /// diagnostic. This is fixed during preflight because external groups and
     /// task files change both halves independently of the invoking sequence.
@@ -168,8 +174,21 @@ impl PreflightTask {
     /// task is the file as a whole.
     #[must_use]
     pub fn error_site(&self) -> crate::composition::SequenceSite {
-        crate::composition::SequenceSite::at(&self.diagnostic.source_path, &self.diagnostic.task_property)
+        let selected = self.authored.selected_location();
+        let (path, property) = selected.as_ref().map_or(
+            (self.diagnostic.source_path.as_path(), self.diagnostic.task_property.as_str()),
+            |(path, property)| (*path, property.as_str()),
+        );
+        crate::composition::SequenceSite::at(path, property)
             .in_task(self.name.clone().unwrap_or_else(|| self.label.clone()))
+    }
+
+    pub(super) fn executable_error_site(&self, field: &str) -> crate::composition::SequenceSite {
+        self.authored.child(field).selected_location().map_or_else(
+            || self.error_site(),
+            |(path, property)| crate::composition::SequenceSite::at(path, &property)
+                .in_task(self.name.clone().unwrap_or_else(|| self.label.clone())),
+        )
     }
 
     /// Every template site of this task whose placeholders include a late
@@ -424,16 +443,21 @@ pub struct PreflightSequence {
     /// When present, the authored properties form the base of this
     /// container's state. Its events and children read the document prepared
     /// with the folded caller inputs. Inline lists and selected data rows
-    /// use the enclosing document's properties as their base.
+    /// have only their folded inputs.
     pub frontmatter: Option<Map<String, Value>>,
+    /// Folded entry values before any child or lifecycle action runs.
+    pub(crate) prewarm_frontmatter: darkmatter::markdown::compose::SharedFrontmatter,
+    /// Values that the approval-time fold could only determine at runtime.
+    pub(crate) prewarm_late: std::collections::HashSet<String>,
     /// The authored action run for each Markdown state row.
     pub markdown_action: Option<crate::composition::CompositionMode>,
     /// The Markdown document captured when the call was classified.
     pub(crate) markdown_source: Option<crate::composition::ResolvedCompositionSource>,
     /// Keys isolated by either document at the call edge.
     pub(crate) isolated_call_keys: std::collections::BTreeSet<String>,
-    /// Whether this container establishes its own live state on entry.
-    pub(crate) scoped_values: bool,
+    /// Keys isolated by the child schema itself, including on later calls
+    /// from this child to its own tasks.
+    pub(crate) own_isolation: std::sync::Arc<std::collections::BTreeSet<String>>,
     /// Resolved coordinates of a dynamically selected file or slice.
     pub(crate) resolved_reference: Option<super::super::SequenceReference>,
     /// The sequence's `loop:` controls, when it repeats. Its gate is
@@ -442,9 +466,9 @@ pub struct PreflightSequence {
     /// An inline container's own `$schema`, prepared from its declaring file
     /// and located at its authored property (`sequence[1].$schema`).
     ///
-    /// It is a check on the values the container sees at its turn, never a
-    /// document schema: it types no placeholder, predicts no provider, asks
-    /// for no caller input, and does not reach its parent's state. A whole
+    /// It checks the folded inputs at the container's turn and contributes
+    /// isolation at its two call edges. It types no placeholder and asks
+    /// for no caller input. A whole
     /// referenced document has none; its own `$schema` is its document
     /// schema, judged through [`super::super::model::SequencePlan::document_scope`].
     pub inline_schema: Option<super::super::declarations::PreparedSequenceSchema>,

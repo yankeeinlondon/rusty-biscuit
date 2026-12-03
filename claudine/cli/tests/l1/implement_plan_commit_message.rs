@@ -9,7 +9,7 @@
 //! refuses the guarded command when only its empty-default bytes are approved.
 //! With a clean repository, neither commit route runs.
 //!
-//! `git` and `just` are the `claudine-argv-recorder` fixture copied into the
+//! `git` and `just` are the `claudine-argv-recorder` fixture installed in the
 //! fixture `bin`, so no test commits anything and every program the prompt
 //! started is in the recording. Claudine reads `ctx.dirty_files` and
 //! `ctx.repo_root` in process, not through `git`, so any `git` call of its own
@@ -65,19 +65,10 @@ impl ImplementPlan {
     fn new(name: &str, declared: Declared, tree: Tree, rules: &str) -> Self {
         let fixture = CliProcessFixture::named(name);
         fixture.initialize_repository();
-        let suffix = std::env::consts::EXE_SUFFIX;
         for program in ["git", "just"] {
-            fs::copy(
-                biscuit_test_harness::bin_exe!("claudine-argv-recorder"),
-                fixture.bin_dir().join(format!("{program}{suffix}")),
-            )
-            .expect("the recorder fixture binary is built with `test-fixtures`");
+            fixture.install_argv_recorder(program);
         }
-        fs::copy(
-            biscuit_test_harness::bin_exe!("claudine-fake-goose"),
-            fixture.bin_dir().join(format!("goose{suffix}")),
-        )
-        .expect("the fake provider is built with `test-fixtures`");
+        fixture.install_fake_provider("goose");
 
         stage_frozen_prompts(
             &fixture.cwd().join("prompts"),
