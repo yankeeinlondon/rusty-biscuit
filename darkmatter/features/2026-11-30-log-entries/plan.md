@@ -3,7 +3,7 @@ kind: plan
 total-phases: 8
 created: 2026-12-01
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1: []
@@ -12,7 +12,95 @@ docs_updated_during_phase_1:
 docs_created_during_phase_1:
 - darkmatter/features/2026-11-30-log-entries/implementation-log.md
 skills_files_updated_during_phase_1: []
-packages: []
+packages:
+- darkmatter
+- darkmatter-cli
+- claudine
+- claudine-cli
+- darkmatter-lsp
+source_files_during_phase_2:
+- claudine/cli/tests/l1/error_renderer_corpus.rs
+- claudine/lib/generated/shipped.json
+- darkmatter/cli/tests/l1/schema_validate_shipped_artifacts.rs
+- darkmatter/features/2026-11-30-one-error-renderer/corpus/13-inline-undeclared-property/doc.md
+- darkmatter/features/2026-11-30-one-error-renderer/corpus/gallery.py
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/src/lib.rs
+- darkmatter/lib/src/markdown/schemas/embedded.rs
+- darkmatter/lib/src/user_events/classification.rs
+- darkmatter/lib/src/user_events/classification_table.rs
+- darkmatter/lib/src/user_events/mod.rs
+- darkmatter/lib/src/user_events/record.rs
+- darkmatter/lib/tests/l1/main.rs
+- darkmatter/lib/tests/l1/user_event_records.rs
+- darkmatter/schemas/partials/classification.yaml
+- darkmatter/schemas/partials/user-event.yaml
+docs_updated_during_phase_2:
+- darkmatter/docs/use-skills/use-darkmatter/library.md
+- darkmatter/README.md
+- darkmatter/features/2026-11-30-log-entries/implementation-log.md
+- darkmatter/features/2026-11-30-log-entries/plan.md
+- darkmatter/features/2026-11-30-one-error-renderer/corpus/gallery.md
+docs_created_during_phase_2:
+- darkmatter/docs/errors/user-events.md
+skills_files_updated_during_phase_2:
+- darkmatter/docs/use-skills/use-darkmatter/library.md
+- .claude/skills/darkmatter/SKILL.md
+source_files_during_phase_3:
+- claudine/lib/generated/shipped.json
+- darkmatter/cli/src/commands/schema/validate.rs
+- darkmatter/cli/tests/l1/schema_validate_shipped_artifacts.rs
+- darkmatter/dmls/src/diagnostics/frontmatter.rs
+- darkmatter/dmls/src/overlay/mod.rs
+- darkmatter/dmls/src/overlay/schema.rs
+- darkmatter/dmls/src/providers/dsl.rs
+- darkmatter/dmls/src/providers/frontmatter.rs
+- darkmatter/dmls/src/providers/mod.rs
+- darkmatter/dmls/tests/l1/main.rs
+- darkmatter/dmls/tests/l1/user_event_templates.rs
+- darkmatter/justfile
+- darkmatter/lib/build.rs
+- darkmatter/lib/examples/user_event_catalog.rs
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/src/markdown/frontmatter.rs
+- darkmatter/lib/src/markdown/mod.rs
+- darkmatter/lib/src/markdown/schemas/embedded.rs
+- darkmatter/lib/src/markdown/schemas/mod.rs
+- darkmatter/lib/src/user_events/authoring.rs
+- darkmatter/lib/src/user_events/catalog.rs
+- darkmatter/lib/src/user_events/embedded_templates.rs
+- darkmatter/lib/src/user_events/inventory_check.rs
+- darkmatter/lib/src/user_events/mod.rs
+- darkmatter/lib/src/user_events/record.rs
+- darkmatter/lib/src/user_events/template/expressions.rs
+- darkmatter/lib/src/user_events/template/mod.rs
+- darkmatter/lib/src/user_events/template/schema.rs
+- darkmatter/lib/tests/l1/main.rs
+- darkmatter/lib/tests/l1/user_event_authoring.rs
+- darkmatter/lib/tests/l1/user_event_catalog.rs
+- darkmatter/lib/tests/l1/user_event_templates.rs
+- darkmatter/lib/tools/user_event_inventory.py
+- darkmatter/schemas/partials/user-event-template.yaml
+- darkmatter/schemas/user-event-template.trigger.yaml
+- darkmatter/user-events/agent/plan-capped/event.md
+- darkmatter/user-events/condition/undefined-untyped/event.md
+- darkmatter/user-events/internal/bug/event.md
+- darkmatter/user-events/interpolate/not-allowed/event.md
+- darkmatter/user-events/interpolate/undefined-untyped/event.md
+- darkmatter/lib/src/markdown/compose/tests/lookup_parity.rs
+- darkmatter/lib/tests/l1/shipped_schema_corpus.rs
+- darkmatter/dmls/tests/l1/type_scope_ownership_guard.rs
+docs_updated_during_phase_3:
+- darkmatter/README.md
+- darkmatter/docs/errors/user-events.md
+- darkmatter/features/2026-11-30-log-entries/plan.md
+- darkmatter/features/2026-11-30-log-entries/implementation-log.md
+- darkmatter/docs/use-skills/use-darkmatter/library.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+- .claude/skills/darkmatter/SKILL.md
+- darkmatter/docs/use-skills/use-darkmatter/library.md
+- .claude/skills/darkmatter/testing.md
 ---
 
 # Log entries implementation plan
@@ -72,34 +160,34 @@ Give Darkmatter, Claudine, and DMLS one shared classification and one prepared m
 
 ### Wave 4
 
-- [ ] Claudine projection
+- [x] Claudine projection
   - Move record construction for shared typed document errors into `claudine/lib/src/composition/findings.rs` from `claudine/cli/src/commands/document_check/mod.rs` and `preview.rs`. Keep each caller's task/site attribution, filters, preflight checks, and fallback-footer decision at the caller. Reuse Darkmatter `error_diagnostics` and `warning_diagnostics` for their types and the existing dropped-optional finding for Claudine's `DroppedOptional` payload.
   - Use this projector and the common renderer in `main.rs::render_top_level_error`, `output/error_walker.rs`, `commands/compose/loop_run.rs::emit_compose_warnings`, `commands/schema_interactive/mod.rs::emit_dropped_optional_warnings`, and `commands/document_check/mod.rs::{emit,render_preflight_report}`. The existing callers from `wrap/composition/{pipeline,preflight}.rs`, `wrap/harness_orch/loop_control/error_routing.rs`, `wrap/sequence/jit.rs`, and `commands/sequence.rs` continue to own dispatch timing and already-emitted suppression. Use `CompositionError::CheckFailed`'s collected findings once and retain the existing wrapped error for selection.
-- [ ] Registry and record
+- [x] Registry and record
   - Implement the shared registry and `EventFacts`/`UserEvent` shapes with a compiled `as_schema()` golden check and shared fact schemas. Keep this work in Darkmatter's new module and schema partials so it can run alongside Claudine projection. Test path syntax, all draft prefix/raise cases, the added list paths, segment boundaries, serde fields and omissions, one-level cause, and time normalization.
 
 ### Wave 5
 
-- [ ] Baseline gallery
+- [x] Baseline gallery
   - Run all twelve corpus cases through the documented routes, using the existing test fixture builders and fake provider. Update the existing slice 0 `corpus/gallery.py` and `corpus/gallery.md` with fixed-width plain entries, data probes, exact exit statuses, and stable path normalization. Cover `inline-compose`, real successful warnings, preflight once-only output, and unchanged lifecycle `err.*` in automated focused cases. Run `cd claudine && just test` and focused Darkmatter registry and frame tests. Record the slice 0 gallery as the comparison baseline for Phase 5.
 
 ## Phase 3 — Embedded templates and passive checks
 
 ### Wave 6
 
-- [ ] Catalog embedding
+- [x] Catalog embedding
   - Add the generated inventory, build checks and reproducible generator. Add templates for `interpolate/undefined-untyped`, `interpolate/not-allowed`, `condition/undefined-untyped`, `internal/bug`, and the `agent/plan-capped` gallery example. The parent cap template's own example raises `agent/plan-capped` and its gallery child raises `agent/plan-capped/weekly` using the parent. Leave the five-hour path and the rest of the provider migration to Phase 7. Start with explicit active registrations for interpolation and the condition proof. Enable the catalog coverage check against the active set after every migration group.
-- [ ] Restricted templates
+- [x] Restricted templates
   - Implement `PreparedTemplate::parse`, longest-match schema selection, and the restricted evaluator in `darkmatter/lib/src/user_events/template/`. Reuse the paths, schema, and evaluation rules above. Prove rejection in dead branches, direct and nested calls, active interpolation, known forbidden roots, unknown reads, URL slots, inline HTML, directives, and imported declarations. Prove triple-brace escapes stay literal. Prove a literal malicious name stays literal across Markdown, terminal, and browser. Prove examples with missing and populated optional facts, closed schemas, inheritance, fallback, and shared memoization.
 
 ### Wave 7
 
-- [ ] Authoring integration
+- [x] Authoring integration
   - After the catalog and parser interfaces exist, add the trigger and shared passive schema route through `DarkmatterSchemas::prepare_site_schema` and `darkmatter/cli/src/commands/schema/validate.rs`. Integrate syntax, template member checks, and completion in `darkmatter/dmls/src/{overlay/schema.rs,diagnostics/frontmatter.rs,providers/frontmatter.rs}` using the source map for located errors. A template's expressions see the facts schema only. Report an invalid declaration or example as `schema/malformed` with its field path and failure detail, a parse failure as `expression/malformed`, an unknown field as `expression/unknown`, and a forbidden operation as `expression/not-allowed`. Use the legacy diagnostic adapters until cutover. A lifecycle expression continues to see the legacy public `err` catalog through Phase 7. Use an in-process test of `PreparedTemplate::parse` plus one CLI and one DMLS round trip for authoring wiring. Check that parsing, editing, and ordinary schema validation do not execute template expressions or add to a compose read set.
 
 ### Wave 8
 
-- [ ] Required verifier
+- [x] Required verifier
   - Add embedded-catalog L1 verification and `just user-event-catalog --check` and `--write` entry points in `darkmatter/justfile`. Check every path, declaration, example, deepest-template selection, child inheritance, and the committed classification schema. Use a located failure listing from the catalog verifier. Run the existing shipped schema generation from the root with `just shipped-schemas` after registering the schema partials. Keep catalog semantics in required L1 without a new CI job.
 
 ### Input robustness matrix
