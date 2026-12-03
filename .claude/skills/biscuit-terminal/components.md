@@ -30,6 +30,7 @@ Every component owns a `Layout` for margins, alignment, word-wrap, and row-fill.
 | `Section` | `section.rs` | Yes | Heading (h1-h6) with content body |
 | `Spinner` | `spinner.rs` | No | Live stderr activity spinner; not a `TerminalRenderable` (see below) |
 | `Status` | `status.rs` | No | Status items with icons (success, failure, warning, info, active, not-started) |
+| `StatusBlock` | `status_block.rs` | Yes | Severity header over a body beside a thick colored bar (errors, warnings, log entries) |
 | `Table` | `table/` | Yes | Box-drawing table with auto-sized columns |
 | `TerminalImage` | `terminal_image.rs` | Yes | Inline images via Kitty/iTerm2 protocols |
 | `TextBlock` | `text_block.rs` | No | Uniform styling across text (bold, color, underline) |
@@ -198,6 +199,14 @@ spinner.finish();
 
 Test with `start_on(writer, is_terminal)` and the pure `frame(i, text, width)`
 and `CLEAR_LINE`; see [docs/components/spinner.md](../../../biscuit-terminal/docs/components/spinner.md).
+
+## StatusBlock
+
+A severity header above a body that sits beside a thick left bar in the severity color. Darkmatter's `BlockError` blocks and its `findings::DiagnosticEntry` log entries are both built on it. See [docs/components/status.md](biscuit-terminal/docs/components/status.md#status-blocks).
+
+- `.with_rectangle_marker()` opts into the log-entry header: a one-cell `■` in the severity color replaces the icon (icons vary in width across terminals and fonts, so the bar would not line up), the header text keeps the ordinary foreground, the marker and bar share one color (including a `.border_color(...)` override), and the body starts on the next line with no blank line. Callers that do not opt in keep the icon header and their layout.
+- `.body_nodes(Vec<RenderNode>)` takes prebuilt render-tree blocks and replaces any body set so far (as `.body(...)` replaces `body_nodes`). Text nodes stay literal, so a caller showing authored text builds them from `RenderNode::text` / `RenderNode::inline_code` and the text can never become styling, a link, or a control sequence. Blocks stack one blank line apart, like `.body(...)` items.
+- `.body(...)` / `.body_line(...)` take `Prose` (markup interpreted; escape user tokens), `.hint(...)` adds an italic hint.
 
 ## FileSystem
 
