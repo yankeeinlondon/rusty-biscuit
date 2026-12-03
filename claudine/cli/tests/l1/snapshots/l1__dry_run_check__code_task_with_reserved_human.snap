@@ -5,12 +5,16 @@ expression: human.stderr
 Dry run of seq.yaml (no commands run)
 
 task review (sequence[0])
-  ✗ `with.seq.index` in review targets a reserved key; generated step fields
-    and `seq`, `group`, and `loop` are executor-owned, and the sequence
-    declarations `$state`, `template`, and `default-values` cannot be assigned
-    here
-      at seq.yaml:6:28
-      hint: Rename `with.seq.index`; that key is the executor's.
+  ■ Error (composition.task_with_reserved)
+  ┃ `with.seq.index` in review targets a reserved key; generated step fields
+  ┃ and `seq`, `group`, and `loop` are executor-owned, and the sequence
+  ┃ declarations `$state`, `template`, and `default-values` cannot be assigned
+  ┃ here
+  ┃
+  ┃ seq.yaml:6:28
+  ┃
+  ┃ hint: Rename `with.seq.index`; that key is the executor's.
+
   ℹ not checked: provider, inputs (the task could not be read)
 
 Dry run found 1 error and 0 warnings; 2 checks not run. Previewed 0 of 1 task.

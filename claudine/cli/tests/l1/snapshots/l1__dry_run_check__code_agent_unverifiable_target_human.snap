@@ -5,9 +5,12 @@ expression: human.stderr
 Dry run of seq.yaml (no commands run)
 
 task run (sequence[0])
-  ⚠ The target is resolved at execution time and no upstream value supplies an
-    agent.
-      hint: Supply an agent in the caller or target document.
+  ■ Warning (composition.agent_unverifiable_target)
+  ┃ The target is resolved at execution time and no upstream value supplies an
+  ┃ agent.
+  ┃
+  ┃ hint: Supply an agent in the caller or target document.
+
   ℹ not checked: task (reads `{{ seq.outputs[0] }}`, which is not known until
     the document runs)
 

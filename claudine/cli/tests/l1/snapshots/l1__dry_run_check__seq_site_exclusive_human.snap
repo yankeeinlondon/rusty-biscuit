@@ -5,10 +5,14 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of seq.yaml (no commands run)
 
 task both (sequence[0])
-  ✗ this task names more than one executable: `prompt`, `sequence`
-      at seq.yaml:4:5
-      hint: keep exactly one executable per task, and move the others
-            into their own tasks
+  ■ Error (composition.multiple_executables)
+  ┃ this task names more than one executable: `prompt`, `sequence`
+  ┃
+  ┃ seq.yaml:4:5
+  ┃
+  ┃ hint: keep exactly one executable per task, and move the others into their
+  ┃ own tasks
+
   ℹ not checked: task (more than one executable)
 
 Dry run found 1 error and 0 warnings; 1 check not run. Previewed 0 of 1 task.

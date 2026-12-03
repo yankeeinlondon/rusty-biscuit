@@ -112,7 +112,7 @@ const COLLISION_HINT: &str = "Give the parallel legs distinct inline-compose tar
 
 fn assert_collision_guidance(stderr: &[u8]) {
     let text = String::from_utf8_lossy(stderr);
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = text.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
     assert!(words.contains(COLLISION_HINT), "{text}");
     assert!(!words.contains("run the group sequentially"), "{text}");
 }
@@ -1373,7 +1373,7 @@ fn a_referenced_prompt_uses_the_terminal_task_file_in_all_reports() {
     assert_eq!(unresolved.len(), 1, "{value:#}");
     assert_eq!(unresolved[0]["hint"], format!("move `agent:` and its value into {location}, or run with `--provider goose`"));
     let human = dry(&fixture, &[], 2);
-    let human = String::from_utf8_lossy(&human.stderr).split_whitespace().collect::<Vec<_>>().join(" ");
+    let human = String::from_utf8_lossy(&human.stderr).split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
     assert!(human.contains(location), "{human}");
     assert!(!human.contains("`--provider ["), "{human}");
 }
@@ -1389,7 +1389,7 @@ fn live_reference_fixture(name: &str, tail: &str) -> CliProcessFixture {
 
 fn assert_live_task_mapping(stderr: &[u8]) {
     let text = String::from_utf8_lossy(stderr);
-    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let normalized = text.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
     assert!(normalized.contains("`with:` beside `prompt:` in `terminal.yaml`"), "{text}");
 }
 

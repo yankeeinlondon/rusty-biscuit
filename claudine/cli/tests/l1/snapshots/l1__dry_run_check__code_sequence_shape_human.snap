@@ -5,11 +5,15 @@ expression: human.stderr
 Dry run of seq.yaml (no commands run)
 
 seq.yaml
-  ✗ invalid `sequence:` source: expected a list, a file reference, an
-    expression, or a shell expansion, got number
-      at seq.yaml:1:11
-      hint: Write `sequence:` as a list of tasks, or give it a reference,
-            expression, or shell expansion that produces a list.
+  ■ Error (composition.sequence_shape)
+  ┃ invalid `sequence:` source: expected a list, a file reference, an
+  ┃ expression, or a shell expansion, got number
+  ┃
+  ┃ seq.yaml:1:11
+  ┃
+  ┃ hint: Write `sequence:` as a list of tasks, or give it a reference,
+  ┃ expression, or shell expansion that produces a list.
+
   ℹ not checked: tasks (`sequence` could not be read)
 
 Dry run found 1 error and 0 warnings; 1 check not run. Previewed 0 of 0 tasks.

@@ -119,7 +119,7 @@ fn a_bare_compose_root_with_a_candidate_is_a_pending_choice() {
     assert_eq!(json.rows(), [pending()]);
     assert_eq!(json.row("composition.file_choice_pending")["notes"], serde_json::json!(["~/.claudine/prompts/spec.md"]));
     let human = run(&fixture, TERMINAL, &["compose", "spec.md", "--dry-run"]);
-    assert!(human.stderr.contains("⚠ `spec.md` names no file, so an interactive run asks which file to use"), "{}", human.stderr);
+    assert!(human.stderr.contains("■ Warning (composition.file_choice_pending)\n  ┃ `spec.md` names no file, so an interactive run asks which file to use"), "{}", human.stderr);
     assert!(human.stdout.is_empty(), "nothing is previewed or asked:\n{}", human.stdout);
 }
 

@@ -251,7 +251,7 @@ marked `[not evaluated in a dry run]`. The provider is chosen as a real run
 chooses it, so name one (`--claude`, `agent:`) for a clean report. Exit `2`
 for errors, `1` for warnings alone, and `0` for a clean or informational report.
 
-Each failed inclusion gets a row in the report. If a prompt includes the
+Each failed inclusion gets its own entry in the report. If a prompt includes the
 same child twice and that child has a missing inclusion, both occurrences
 appear.
 

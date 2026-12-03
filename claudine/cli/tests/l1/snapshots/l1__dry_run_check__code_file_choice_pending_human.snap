@@ -5,12 +5,16 @@ expression: human.stderr
 Dry run of doc.md (no commands run)
 
 doc.md
-  ⚠ `spec=spec` names no file, so an interactive run asks which file to use; 1
-    file matches
-      deep/spec.md
-      in doc.md
-      hint: pass the file's path, such as `spec=deep/spec.md`, to run
-            without the choice
+  ■ Warning (composition.file_choice_pending)
+  ┃ `spec=spec` names no file, so an interactive run asks which file to use; 1
+  ┃ file matches
+  ┃
+  ┃ deep/spec.md
+  ┃
+  ┃ doc.md
+  ┃
+  ┃ hint: pass the file's path, such as `spec=deep/spec.md`, to run without the
+  ┃ choice
 
 doc.md uses Claude model default (provider default)
 

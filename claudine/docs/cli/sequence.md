@@ -405,32 +405,40 @@ A run that stops at preflight (a missing `prompt:` or `sequence:` file, an
 invalid group, a task without a usable provider, a missing input) prints the
 same report a [dry run](#dry-run) prints, with every error and warning it can
 prove at that point, instead of a single error block. The last line names
-the error the run returned, unless a row already says it:
+the error the run returned, unless an entry already says it:
 
 ```text
 Sequence preflight found 2 errors and 0 warnings; no task ran
 
 task one (sequence[0])
-  ✗ `topic` (string) is required and has no value; a non-interactive run fails
-    here
-      in needs.md
-      hint: add `topic` to the task's `with:`, or pass `topic=<value>`
-            after the file
+  ■ Error (composition.missing_properties)
+  ┃ `topic` (string) is required and has no value; a non-interactive run fails
+  ┃ here
+  ┃
+  ┃ needs.md
+  ┃
+  ┃ hint: add `topic` to the task's `with:`, or pass `topic=<value>` after the
+  ┃ file
 
 task two (sequence[1])
-  ✗ the prompt file does not exist
-      prompt: ./missing.md
-      resolved to missing.md (relative to seq.yaml)
-      at seq.yaml:7:13
-      hint: create missing.md before a real run, or correct the
-            `prompt:` reference
+  ■ Error (dm.reference.missing_document)
+  ┃ the prompt file does not exist
+  ┃
+  ┃ prompt: ./missing.md
+  ┃ resolved to missing.md (relative to seq.yaml)
+  ┃ failure: no-match
+  ┃
+  ┃ seq.yaml:7:13
+  ┃
+  ┃ hint: create missing.md before a real run, or correct the `prompt:`
+  ┃ reference
 
-The run stopped at: <the error the run returned>
+The run stopped at: prompt file `./missing.md` could not be resolved: file not found
 ```
 
 The exit status is still `1`, and the root's `blocked`, `failure`, and
 `finalize` handlers see that returned error in `err.*`, not the report's
-first row. Here the run met task two's missing file while loading the task
+first entry. Here the run met task two's missing file while loading the task
 graph, before it collected inputs, so `err.*` describes the missing file.
 See [Pre-Flight Checks — When preflight stops a sequence](../topics/pre-flight-checks.md#when-preflight-stops-a-sequence).
 
@@ -579,31 +587,49 @@ a dry run, with stderr redirected, reports every problem of both tasks:
 Dry run of renderers/_fleet.yaml (no commands run)
 
 task find (sequence[0])
-  ⚠ `agent: opencode` is step data (read as `seq.agent`), not the task's
-    provider
-      at renderers/_fleet.yaml:5:7
-      hint: to choose the provider, set `agent:` in the task's `with:`
-  ⚠ `model: gemini/neon` is step data (read as `seq.model`), not the task's
-    model
-      at renderers/_fleet.yaml:6:7
-      hint: to choose the model, set `model:` in the task's `with:`
-  ✗ no provider for this task; a non-interactive run fails here
-      1. --provider flag             not given
-      2. agent= setter               not given
-      3. with.agent                  not set (see `agent:` above)
-      4. _find.md frontmatter agent  not set
-      5. _fleet.yaml agent           not set
-      hint: set `agent:` to an installed provider in the task's `with:`, or
-            run with `--provider <provider>`
+  ■ Warning (composition.selection_key_as_data)
+  ┃ `agent: opencode` is step data (read as `seq.agent`), not the task's
+  ┃ provider
+  ┃
+  ┃ renderers/_fleet.yaml:5:7
+  ┃
+  ┃ hint: to choose the provider, set `agent:` in the task's `with:` or provide
+  ┃ a fallback in `default-values:`
+
+  ■ Warning (composition.selection_key_as_data)
+  ┃ `model: gemini/neon` is step data (read as `seq.model`), not the task's
+  ┃ model
+  ┃
+  ┃ renderers/_fleet.yaml:6:7
+  ┃
+  ┃ hint: to choose the model, set `model:` in the task's `with:` or provide a
+  ┃ fallback in `default-values:`
+
+  ■ Error (composition.provider_unresolved)
+  ┃ no provider for this task; a non-interactive run fails here
+  ┃
+  ┃ 1. agent= setter                not given
+  ┃ 2. with.agent                   not set (see `agent:` above)
+  ┃ 3. _find.md frontmatter agent   not set
+  ┃ 4. enclosing frontmatter agent  not set
+  ┃ 5. _fleet.yaml agent            not set
+  ┃
+  ┃ hint: set `agent:` to an installed provider in the task's `with:`, or run
+  ┃ with `--provider <provider>`
+
   ℹ not checked: model requirement (no provider)
 
 task metadata (sequence[1])
-  ✗ this task has no executable, so it would compose the body of
-    renderers/_fleet.yaml, and a YAML file has no body
-      at renderers/_fleet.yaml:10:7
-      hint: add an executable that names a document: a compose file
-            (`compose: ./metadata.md`), an inline-compose file (`inline-
-            compose: ./metadata.md`), or a prompt file (`prompt: ./metadata.md`)
+  ■ Error (composition.no_executable)
+  ┃ this task has no executable, so it would compose the body of
+  ┃ renderers/_fleet.yaml, and a YAML file has no body
+  ┃
+  ┃ renderers/_fleet.yaml:10:7
+  ┃
+  ┃ hint: add an executable that names a document: a compose file (`compose:
+  ┃ ./metadata.md`), an inline-compose file (`inline-compose: ./metadata.md`),
+  ┃ or a prompt file (`prompt: ./metadata.md`)
+
   ℹ not checked: provider, inputs (no executable)
 
 Dry run found 2 errors and 2 warnings; 3 checks not run. Previewed 1 of 2 tasks.
@@ -611,23 +637,38 @@ Dry run found 2 errors and 2 warnings; 3 checks not run. Previewed 1 of 2 tasks.
 
 The exit status is `2`, and `find`'s composed prompt follows on stdout. Add
 `prompt: ./_frontmatter.md` to `metadata` before that file exists, and the
-`find` rows are unchanged while `metadata` reports the missing file:
+`find` entries are unchanged while `metadata` reports the missing file:
 
 ```text
 task metadata (sequence[1])
-  ✗ the prompt file does not exist
-      prompt: ./_frontmatter.md
-      resolved to renderers/_frontmatter.md (relative to renderers/_fleet.yaml)
-      at renderers/_fleet.yaml:12:15
-      hint: create renderers/_frontmatter.md before a real run, or
-            correct the reference
+  ■ Error (dm.reference.missing_document)
+  ┃ the prompt file does not exist
+  ┃
+  ┃ prompt: ./_frontmatter.md
+  ┃ resolved to renderers/_frontmatter.md (relative to renderers/_fleet.yaml)
+  ┃ failure: no-match
+  ┃
+  ┃ renderers/_fleet.yaml:12:15
+  ┃
+  ┃ hint: create renderers/_frontmatter.md before a real run, or correct the
+  ┃ `prompt:` reference
+
   ℹ not checked: provider, inputs (the prompt file could not be read)
 ```
 
-Each row has a severity (`✗` error, `⚠` warning, `ℹ` info), a message that
-names what failed and why, the place it was written when that is known, and
-a hint with the next step. A check that could not run is an `ℹ not checked`
-row that says what blocked it, instead of silence.
+Each finding is an entry headed by its severity and code
+(`■ Error (…)`, `■ Warning (…)`, `■ Info (…)`), the same entry `md`
+prints. Beside the `┃` bar come a message that names what failed and why,
+any evidence (the reference as written, `resolved to …`, `failure: <class>`,
+the sources a provider was looked for in), the place it was written when that
+is known, and a `hint:` with the next step, last. When the exact authored
+position is known, the location is followed by that numbered source line and
+a caret under the column; a value supplied from elsewhere, such as a task's
+`with:` or a `key=value` setter, shows its location alone. Entries under a
+heading are separated by one blank line, and on a terminal the severity is
+colored (red error, orange warning, blue info). A check that could not run
+is a one-line `ℹ not checked` row after the entries that says what blocked
+it, instead of silence.
 
 A missing prompt leaves the provider and input checks unchecked, including
 when `task: ./review.yaml` reads `prompt: ./review.md` from the task file.
@@ -655,7 +696,7 @@ What the check does:
   no approval is asked for, and no cache is read or written. No lifecycle
   event, `prep` target, or loop pass runs. A command the built-in blacklist
   refuses (a `shell:` task, a `::shell` line, or a lifecycle `shell` action)
-  is still an error row (`composition.shell_approval`), because the real run
+  is still an error entry (`composition.shell_approval`), because the real run
   refuses it before any task.
 - A remote read (`load_data`, a read-side function, `::file`, `::code`, a
   `prologue`, or a `$schema` slot given an `http`/`https` URL) follows
@@ -665,7 +706,7 @@ What the check does:
   | --- | --- |
   | `allow` | fetches it, without storing it |
   | `ask` | sends no request; the read is one `ℹ not checked` row, and what depends on it stays as written in the preview, marked `[not evaluated in a dry run]` |
-  | `deny` | sends no request; the real run's refusal is an error row |
+  | `deny` | sends no request; the real run's refusal is an error entry |
 
   ```text
   doc.md
@@ -680,12 +721,12 @@ What the check does:
 - Each file and URL is read once per dry run. The check looks at a prompt
   several times (its inputs, its inclusions, its preview, and a second
   preview past a missing inclusion), and a sequence may run the same prompt
-  in several tasks; all of them use the one read, so every row judges the
+  in several tasks; all of them use the one read, so every finding judges the
   same bytes. The same holds for the files a prompt reads (a `::file` or
   `::code` target, a `prologue`/`epilogue`, its `$schema` file) and for a
   referenced sequence, task, group, or catalog file. For example, two tasks running `./ask.md`, whose body calls
   `load_data('https://example.com/data.json')`, read `ask.md` once and send
-  one request, and each task still gets its own rows. A URL that one
+  one request, and each task still gets its own findings. A URL that one
   setting allowed is never served to a read whose `network` setting refuses
   it: that read gets its own refusal. A prompt's schema is likewise prepared
   once and reused by every check and task that uses it, while each task's
@@ -707,14 +748,17 @@ What the check does:
 
   ```text
   task find (sequence[0])
-    ✗ no provider for this task; a non-interactive run fails here
-        1. --provider flag             not given
-        2. agent= setter               not given
-        3. with.agent                  not set (see `agent:` above)
-        4. _find.md frontmatter agent  not set
-        5. _fleet.yaml agent           not set
-        hint: set `agent:` to an installed provider in the task's `with:`, or
-              run with `--provider <provider>`
+    ■ Error (composition.provider_unresolved)
+    ┃ no provider for this task; a non-interactive run fails here
+    ┃
+    ┃ 1. agent= setter                not given
+    ┃ 2. with.agent                   not set (see `agent:` above)
+    ┃ 3. _find.md frontmatter agent   not set
+    ┃ 4. enclosing frontmatter agent  not set
+    ┃ 5. _fleet.yaml agent            not set
+    ┃
+    ┃ hint: set `agent:` to an installed provider in the task's `with:`, or run
+    ┃ with `--provider <provider>`
   ```
 
   On a terminal the same finding is a warning, because a real run opens the
@@ -792,12 +836,12 @@ What the check does:
   A missing `::file`, `::code`, `::toc-linking`, `prologue:`, or
   `epilogue:` target in the document's body or inline `prompt`, a
   `{{ 10 / divisor }}` with `divisor: 0`, or an unterminated `::block` is
-  therefore an error row under the document, as it stops the real run
+  therefore an error entry under the document, as it stops the real run
   before any task. A target the root's `initialize` creates is
   `not checked`. Every root step's position is probed, even past one that
   refuses, which is where the real run stops: a step composing the
   document's body is probed by its own preview, and every other step's
-  position under the document, each row naming the step it was met at, so
+  position under the document, each entry naming the step it was met at, so
   a `{{ seq.index == 2 ? 10 / divisor : 1 }}` is still an error when step 2
   names an executable and step 1 composes the body. A missing `::file`
   beside the division is reported too: the composition leaves the missing
@@ -831,7 +875,7 @@ What the check does:
 - Approval discovery also refuses a document's shape, whatever its values:
   `::file ./{{ topic }}.md` beside its own `topic: "{{ has_alias('zz') }}"`
   names a file the walk cannot know, so a `prompt:` task or a root body
-  step built that way is an error row (`dm.shell.failure`, "dynamic
+  step built that way is an error entry (`dm.shell.failure`, "dynamic
   command shape") in the dry run and stops the real run; a division by
   zero beside it is still reported. The same probe in
   the task's `with:` is data the walk reads, so that inclusion is only
@@ -840,16 +884,19 @@ What the check does:
   property whose value fails its schema is dropped with a warning where the
   real command drops it (`compose`, `inline-compose`, the sequence
   document's own values, and a root step composing its body), so the dry run
-  reports the same warning as a `composition.optional_dropped` row and
+  reports the same warning as a `composition.optional_dropped` entry and
   previews without the value. Here `topic: missing` sits beside
   `$schema: { topic: enum(a) }`:
 
   ```text
   doc.md
-    ⚠ dropped optional schema property `topic` (from frontmatter, at pre-
-      validation): "missing" is not one of "a"
-        at doc.md:3:8
-        hint: give `topic` a value its schema accepts, or remove it
+    ■ Warning (composition.optional_dropped)
+    ┃ dropped optional schema property `topic` (from frontmatter, at pre-
+    ┃ validation): "missing" is not one of "a"
+    ┃
+    ┃ doc.md:3:8
+    ┃
+    ┃ hint: give `topic` a value its schema accepts, or remove it
   ```
 
   A sequence `prompt:` task's document, and a body step of a nested or
@@ -866,14 +913,20 @@ What the check does:
 
   ```text
   task first → inner (sequence[0])
-    ✗ the prompt file does not exist
-        prompt: ./gone.md
-        resolved to gone.md (relative to child.yaml)
-        at child.yaml:4:13
+    ■ Error (dm.reference.missing_document)
+    ┃ the prompt file does not exist
+    ┃
+    ┃ prompt: ./gone.md
+    ┃ resolved to gone.md (relative to child.yaml)
+    ┃ failure: no-match
+    ┃
+    ┃ child.yaml:4:13
+    ┃ …
 
   task again → inner (sequence[0])
-    ✗ the prompt file does not exist
-    ...
+    ■ Error (dm.reference.missing_document)
+    ┃ the prompt file does not exist
+    ┃ …
   ```
 
   This holds for every list whose rows can be told apart, wherever it comes
@@ -883,7 +936,7 @@ What the check does:
   and `prompt:`, is reported at its own position, and the rows before and
   after it are still checked and previewed. A row from a referenced
   sequence document or data file is located in that file, at the row's line
-  and column (`at rows.yaml:3:3`); a row computed by an expression is
+  and column (`rows.yaml:3:3`); a row computed by an expression is
   located only by the file that holds the expression.
 
   An invalid list value still leaves its document available for inspection.
@@ -911,10 +964,13 @@ What the check does:
 
   ```text
   task l (sequence[3])
-    ✗ sequence `…/bad.jsonl` has a record that is not valid JSON: line
-      2: EOF while parsing a value at line 1 column 8
-        at bad.jsonl:2:8
-        hint: Fix line 2 of `…/bad.jsonl`: each line holds one JSON value.
+    ■ Error (composition.failed)
+    ┃ sequence `…/bad.jsonl` has a record that is not valid JSON: line 2:
+    ┃ EOF while parsing a value at line 1 column 8
+    ┃
+    ┃ bad.jsonl:2:8
+    ┃
+    ┃ hint: Fix line 2 of `…/bad.jsonl`: each line holds one JSON value.
   ```
 
   A list built by `$( … )` is reported as not checked, since only running its
@@ -950,17 +1006,23 @@ What the check does:
 
   ```text
   task a → s (sequence[0])
-    ⚠ key `wth` is not a declared field, so it is kept as data
-        at child.yaml:5:5
-        hint: did you mean `with`?
+    ■ Warning (dm.schema.near_miss_key)
+    ┃ key `wth` is not a declared field, so it is kept as data
+    ┃
+    ┃ child.yaml:5:5
+    ┃
+    ┃ hint: did you mean `with`?
 
   task b → s (sequence[0])
-    ⚠ key `wth` is not a declared field, so it is kept as data
-        at child.yaml:5:5
-        hint: did you mean `with`?
+    ■ Warning (dm.schema.near_miss_key)
+    ┃ key `wth` is not a declared field, so it is kept as data
+    ┃
+    ┃ child.yaml:5:5
+    ┃
+    ┃ hint: did you mean `with`?
   ```
 
-  In `--json` output every row of a task, including its `not checked`
+  In `--json` output every finding of a task, including its `not checked`
   rows, carries the task's `trail`, so the two occurrences stay apart.
 - Each missing required input is one `composition.missing_properties` finding
   under its task: a warning when an interactive run could ask for every
@@ -995,12 +1057,26 @@ What the check does:
 
   ```text
   doc.md
-    ✗ file not found in `::file`
-        ::file ./gone.md
-        ...
-    ✗ `topic` (string) is required and has no value; a non-interactive run
-      fails here
-        hint: pass `topic=<value>` after the file, or give it a default
+    ■ Error (dm.reference.missing_transclusion)
+    ┃ file not found in `::file`
+    ┃
+    ┃ ::file ./gone.md
+    ┃ resolved to gone.md
+    ┃ failure: no-match
+    ┃
+    ┃ doc.md:9:1
+    ┃ 9 │ ::file ./gone.md
+    ┃   │ ^
+    ┃
+    ┃ hint: create gone.md, or correct the `::file` reference
+
+    ■ Error (composition.missing_properties)
+    ┃ `topic` (string) is required and has no value; a non-interactive run fails
+    ┃ here
+    ┃
+    ┃ doc.md
+    ┃
+    ┃ hint: pass `topic=<value>` after the file, or give it a default
   ```
 
   ```text
@@ -1041,12 +1117,16 @@ What the check does:
 
   ```text
   doc.md
-    ⚠ `spec=review` names no file, so an interactive run asks which file to
-      use; 1 file matches
-        specs/review.md
-        in doc.md
-        hint: pass the file's path, such as `spec=specs/review.md`, to run
-              without the choice
+    ■ Warning (composition.file_choice_pending)
+    ┃ `spec=review` names no file, so an interactive run asks which file to use;
+    ┃ 1 file matches
+    ┃
+    ┃ specs/review.md
+    ┃
+    ┃ doc.md
+    ┃
+    ┃ hint: pass the file's path, such as `spec=specs/review.md`, to run without
+    ┃ the choice
   ```
 
   The input stays absent in the preview (`[missing input]`). Where the real
@@ -1126,19 +1206,36 @@ What the check does:
 
   ```text
   doc.md
-    ✗ file not found in `::file`
-        ::file ./missing.md
-        ...
-    ✗ interpolation of `3 / 0` failed: division(): Division by zero
+    ■ Error (dm.reference.missing_transclusion)
+    ┃ file not found in `::file`
+    ┃
+    ┃ ::file ./missing.md
+    ┃ resolved to missing.md
+    ┃ failure: no-match
+    ┃
+    ┃ doc.md:3:1
+    ┃ 3 │ ::file ./missing.md
+    ┃   │ ^
+    ┃
+    ┃ hint: create missing.md, or correct the `::file` reference
+
+    ■ Error (dm.expression.evaluation_failure)
+    ┃ interpolation of `3 / 0` failed: division(): Division by zero
+    ┃
+    ┃ doc.md:5:7
+    ┃ 5 │ Value {{ 3 / 0 }}
+    ┃   │       ^
+    ┃
+    ┃ hint: review the expression and the values it references
   ```
 
-  Repairing either removes only its own row; a preview that stops at the
+  Repairing either removes only its own entry; a preview that stops at the
   broken inclusion itself is not reported a second time, nor is the
   approval check's refusal of a `::toc-linking` none of whose alternatives
   exists (the walk reports it at its first alternative), and neither is a
   failure that both the input check and the preview meet (an
   `inline-compose` `prompt:` is read as a frontmatter value first): it is
-  one row, at the line where it is written. A retired `{{ outputs }}`
+  one entry, at the line where it is written. A retired `{{ outputs }}`
   read in the invocation document is likewise one finding, even when several
   steps check that document. If the read appears on two lines, both lines are
   reported. A nested document used by two tasks keeps a finding for each
@@ -1164,17 +1261,30 @@ What the check does:
   ```
 
   If `child.md` writes nothing (or `ignore_invalid: false`), its broken
-  `::file` is an error; if it writes `ignore_invalid: true`, the row is the
-  real run's warning:
+  `::file` is an error; if it writes `ignore_invalid: true`, the entry is
+  the real run's warning:
 
   ```text
   doc.md
-    ✗ file not found in `::file`
+    ■ Error (dm.reference.missing_transclusion)
+    ┃ file not found in `::file`
+    ┃ …
   ```
 
   ```text
   doc.md
-    ⚠ Transclusion error: …/child.md:6:1: I/O error: File not found: ./missing.md
+    ■ Warning (dm.reference.missing_transclusion)
+    ┃ file not found in `::file`
+    ┃
+    ┃ ::file ./missing.md
+    ┃ resolved to missing.md
+    ┃ failure: no-match
+    ┃
+    ┃ child.md:6:1
+    ┃
+    ┃ included from doc.md:4
+    ┃
+    ┃ hint: create missing.md, or correct the `::file` reference
   ```
 
   The warning stays when another inclusion is broken too. If `doc.md`
@@ -1196,8 +1306,12 @@ What the check does:
 
   ```text
   doc.md
+    ■ Error (composition.missing_properties)
+    ┃ `topic` (string) is required and has no value; a non-interactive run fails
+    ┃ here
+    ┃ …
+
     ℹ not checked: transclusion (reads `topic`, which has no value)
-    ✗ `topic` (string) is required and has no value; …
   ```
 
   ```text
@@ -1225,15 +1339,19 @@ What the check does:
   points to is reported once, by Claudine's own configuration check.
 
   For example, with `network: aswk` in `~/.darkmatter.yaml`, a dry run of a
-  local prompt exits 2 with one row, although a real run of that prompt
+  local prompt exits 2 with one entry, although a real run of that prompt
   succeeds (it reads nothing remote):
 
   ```text
   doc.md
-    ✗ ~/.darkmatter.yaml:2:12 at `/permissions/network`: "aswk" is not one
-      of "allow", "ask" or "deny"
-        hint: fix the setting; a real run refuses every read and command
-              that needs the permission
+    ■ Error (dm.config.invalid)
+    ┃ ~/.darkmatter.yaml:2:12 at `/permissions/network`: "aswk" is not
+    ┃ one of "allow", "ask" or "deny"
+    ┃
+    ┃ ~/.darkmatter.yaml:2:12
+    ┃
+    ┃ hint: fix the setting; a real run refuses every read and command that needs
+    ┃ the permission
   ```
 - No configuration, cache, or other file is created, and nothing is
   migrated.

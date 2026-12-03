@@ -5,10 +5,13 @@ expression: human.stderr
 Dry run of seq.yaml (no commands run)
 
 task review (sequence[0])
-  ✗ invalid `default-values`: `default-values` must be a mapping, got number
-      at seq.yaml:6:21
-      hint: Write `default-values` as a mapping of property names to
-            values.
+  ■ Error (composition.default_values_invalid)
+  ┃ invalid `default-values`: `default-values` must be a mapping, got number
+  ┃
+  ┃ seq.yaml:6:21
+  ┃
+  ┃ hint: Write `default-values` as a mapping of property names to values.
+
   ℹ not checked: provider, inputs (the task could not be read)
 
 Dry run found 1 error and 0 warnings; 2 checks not run. Previewed 0 of 1 task.

@@ -5,10 +5,13 @@ expression: human.stderr
 Dry run of doc.md (no commands run)
 
 doc.md
-  ✗ OpenCode needs a model in a non-interactive run, and none was found
-      at doc.md:2:1
-      hint: pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to
-            the prompt's frontmatter
+  ■ Error (composition.model_required)
+  ┃ OpenCode needs a model in a non-interactive run, and none was found
+  ┃
+  ┃ doc.md:2:1
+  ┃
+  ┃ hint: pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to the
+  ┃ prompt's frontmatter
 
 doc.md uses OpenCode model default (provider default)
 

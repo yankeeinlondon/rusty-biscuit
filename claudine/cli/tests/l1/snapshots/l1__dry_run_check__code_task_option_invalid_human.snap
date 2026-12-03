@@ -5,11 +5,15 @@ expression: human.stderr
 Dry run of seq.yaml (no commands run)
 
 task review (sequence[0])
-  ✗ `timeout` is not accepted on a `compose:` task: this executable does not
-    read it; move it to a task whose executable does
-      at seq.yaml:6:14
-      hint: Remove `timeout`; a `compose:` task takes `name`, `with`,
-            `default-values`, `operation`, `flow`, `when`.
+  ■ Error (composition.task_option_invalid)
+  ┃ `timeout` is not accepted on a `compose:` task: this executable does not
+  ┃ read it; move it to a task whose executable does
+  ┃
+  ┃ seq.yaml:6:14
+  ┃
+  ┃ hint: Remove `timeout`; a `compose:` task takes `name`, `with`, `default-
+  ┃ values`, `operation`, `flow`, `when`.
+
   ℹ not checked: provider, inputs (the task could not be read)
 
 Dry run found 1 error and 0 warnings; 2 checks not run. Previewed 0 of 1 task.

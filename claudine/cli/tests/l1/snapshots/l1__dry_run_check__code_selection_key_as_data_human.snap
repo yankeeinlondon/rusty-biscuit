@@ -5,10 +5,13 @@ expression: human.stderr
 Dry run of seq.yaml (no commands run)
 
 task ask (sequence[0])
-  ⚠ `agent: claude` is step data (read as `seq.agent`), not the task's provider
-      at seq.yaml:3:5
-      hint: to choose the provider, set `agent:` in the task's `with:` or
-            provide a fallback in `default-values:`
+  ■ Warning (composition.selection_key_as_data)
+  ┃ `agent: claude` is step data (read as `seq.agent`), not the task's provider
+  ┃
+  ┃ seq.yaml:3:5
+  ┃
+  ┃ hint: to choose the provider, set `agent:` in the task's `with:` or provide
+  ┃ a fallback in `default-values:`
 
 ask uses Claude model default (provider default)
 

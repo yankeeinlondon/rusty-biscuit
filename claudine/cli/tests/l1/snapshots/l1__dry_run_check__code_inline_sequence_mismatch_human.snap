@@ -5,9 +5,13 @@ expression: human.stderr
 Dry run of doc.md (no commands run)
 
 doc.md
-  ✗ `inline-compose` cannot run a document configured as a sequence
-      at doc.md:4:11
-      hint: run the document with `claudine sequence <file>`
+  ■ Error (composition.inline_sequence_mismatch)
+  ┃ `inline-compose` cannot run a document configured as a sequence
+  ┃
+  ┃ doc.md:4:11
+  ┃
+  ┃ hint: run the document with `claudine sequence <file>`
+
   ℹ not checked: preview (the invocation's prompt declaration was refused)
 
 doc.md uses Claude model default (provider default)

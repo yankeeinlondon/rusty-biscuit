@@ -5,13 +5,18 @@ expression: human.stderr
 Dry run of review.md (no commands run)
 
 task draft (sequence[0])
-  ℹ this task has no executable, so it composes the body of review.md
+  ■ Info (composition.no_executable)
+  ┃ this task has no executable, so it composes the body of review.md
 
 task test (sequence[1])
-  ✗ Markdown sequence declares a `shell` action on row 2 (test)
-      at review.md:6:5
-      hint: Move the action to a YAML sequence task and use a prompt task
-            to call this Markdown document.
+  ■ Error (composition.markdown_row_action)
+  ┃ Markdown sequence declares a `shell` action on row 2 (test)
+  ┃
+  ┃ review.md:6:5
+  ┃
+  ┃ hint: Move the action to a YAML sequence task and use a prompt task to call
+  ┃ this Markdown document.
+
   ℹ not checked: command (the task could not be read)
 
 draft uses Claude model default (provider default)

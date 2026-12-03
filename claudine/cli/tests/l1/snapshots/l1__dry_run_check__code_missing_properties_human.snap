@@ -5,10 +5,13 @@ expression: human.stderr
 Dry run of doc.md (no commands run)
 
 doc.md
-  ✗ `topic` (string) is required and has no value; a non-interactive run fails
-    here
-      in doc.md
-      hint: pass `topic=<value>` after the file, or give it a default
+  ■ Error (composition.missing_properties)
+  ┃ `topic` (string) is required and has no value; a non-interactive run fails
+  ┃ here
+  ┃
+  ┃ doc.md
+  ┃
+  ┃ hint: pass `topic=<value>` after the file, or give it a default
 
 doc.md uses Claude model default (provider default)
 

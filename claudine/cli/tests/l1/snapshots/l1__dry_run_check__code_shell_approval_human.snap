@@ -5,11 +5,14 @@ expression: human.stderr
 Dry run of doc.md (no commands run)
 
 doc.md
-  ✗ shell command `dd if=doc.md of=ran.txt` is refused by the built-in
-    blacklist: 'dd' is a dangerous command
-      in doc.md
-      hint: remove the command or run another; no approval or `--yolo`
-            runs a blacklisted command
+  ■ Error (composition.shell_approval)
+  ┃ shell command `dd if=doc.md of=ran.txt` is refused by the built-in
+  ┃ blacklist: 'dd' is a dangerous command
+  ┃
+  ┃ doc.md
+  ┃
+  ┃ hint: remove the command or run another; no approval or `--yolo` runs a
+  ┃ blacklisted command
 
 doc.md uses Claude model default (provider default)
 

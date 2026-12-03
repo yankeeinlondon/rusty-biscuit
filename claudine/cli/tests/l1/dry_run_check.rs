@@ -29,8 +29,10 @@ fn run(fixture: &CliProcessFixture, args: &[&str]) -> Run {
 
 /// `text` with each run of whitespace as one space, so a wrapped row reads as
 /// one line.
+/// The report's words on one line, without the entry gutter (`┃`), so an
+/// expectation reads across wrapped and evidence lines alike.
 fn prose(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ")
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -104,7 +106,7 @@ fn fleet_run1_reports_every_problem_and_previews_the_composable_task() {
     assert_eq!(run.status.code(), Some(2), "stderr:\n{}", run.stderr);
     insta::assert_snapshot!(run.stderr);
     assert!(run.stdout.contains("write a short overview to ./overview.md"), "stdout:\n{}", run.stdout);
-    assert!(!run.stderr.contains('┃'), "a dry run never prints the standard error report:\n{}", run.stderr);
+    assert!(!has_standard_report(&run.stderr), "a dry run never prints the standard error report:\n{}", run.stderr);
 }
 
 /// Run 2: the missing prompt file no longer hides `find`'s findings, and the
@@ -415,13 +417,13 @@ fn malformed_sources_leave_the_healthy_task_previewable() {
     // Each parser's coordinate is the row's location, in the file's frame
     // (`child.md`'s frontmatter starts on line 2).
     for expected in [
-        "is not valid YAML: YAML parse error: sequence[0]: duplicate entry with key \"name\" at line 3 column 5 at child.yaml:3:5",
+        "is not valid YAML: YAML parse error: sequence[0]: duplicate entry with key \"name\" at line 3 column 5 child.yaml:3:5",
         "is not valid JSON: JSON5 parse error",
-        "line 1 column 15 (char 14) at rows.json5:1:15",
+        "line 1 column 15 (char 14) rows.json5:1:15",
         "repeats a key: line 3: duplicate key `name`",
-        "at rows.jsonl:3:23",
+        "rows.jsonl:3:23",
         "child.md: Failed to parse frontmatter",
-        "at child.md:4:5",
+        "child.md:4:5",
         "Previewed 1 of 2 tasks.",
     ] {
         assert!(stderr.contains(expected), "{expected:?} in stderr:\n{}", human.stderr);
@@ -499,20 +501,20 @@ mod a_bad_row_in_a_root_source_leaves_its_siblings_previewed {
 
     #[test]
     fn formal() {
-        assert_route("formal", "sequence: ./child.yaml\n", "sequence[1]", Some("at child.yaml:5:5"));
+        assert_route("formal", "sequence: ./child.yaml\n", "sequence[1]", Some("`prompt` child.yaml:5:5 hint:"));
     }
 
     // A selected data row resolves from the root, and is located in the
     // data file that wrote it.
     #[test]
     fn data() {
-        assert_route("data", "sequence: ./rows.yaml\n", "[1]", Some("at rows.yaml:3:3"));
+        assert_route("data", "sequence: ./rows.yaml\n", "[1]", Some("`prompt` rows.yaml:3:3 hint:"));
     }
 
     // Rows an expression computed have no proven place of their own.
     #[test]
     fn expression() {
-        assert_route("expression", &format!("sequence: \"{{{{ rows }}}}\"\n{}", under("rows")), "sequence", Some("in seq.yaml"));
+        assert_route("expression", &format!("sequence: \"{{{{ rows }}}}\"\n{}", under("rows")), "sequence", Some("`prompt` seq.yaml hint:"));
     }
 
     fn assert_route(route: &str, root: &str, property: &str, at: Option<&str>) {
@@ -783,8 +785,12 @@ fn run_without_model_env(fixture: &CliProcessFixture, args: &[&str]) -> Run {
     }
 }
 
-/// The standard error report's gutter: a dry run never prints it.
-const STATUS_BLOCK_GUTTER: char = '┃';
+/// Whether `stderr` holds the standard error report, which a dry run never
+/// prints: its `┃` gutter starts a line, where the check's entries indent
+/// theirs under the subject.
+fn has_standard_report(stderr: &str) -> bool {
+    stderr.lines().any(|line| line.starts_with('┃'))
+}
 
 /// The check's own code `composition.<code>` is in the report of
 /// `tests/fixtures/check/codes/<code>/finding/` and absent from the clean
@@ -1071,7 +1077,7 @@ fn assert_streams_apart(name: &str) {
     assert_eq!(human.status.code(), Some(code), "{name}: {}", human.stderr);
     assert!(human.stderr.starts_with("Dry run"), "{name}: {}", human.stderr);
     assert!(human.stderr.trim_end().lines().last().unwrap().starts_with("Dry run found"), "{name}: {}", human.stderr);
-    assert!(!human.stderr.contains(STATUS_BLOCK_GUTTER), "{name} printed the standard error report: {}", human.stderr);
+    assert!(!has_standard_report(&human.stderr), "{name} printed the standard error report: {}", human.stderr);
     assert!(!human.stdout.contains("Dry run"), "{name}: {}", human.stdout);
 
     let mut json_args = human_args.clone();
@@ -1573,8 +1579,8 @@ fn a_task_file_yaml_error_names_the_file_and_the_parse_stage() {
     // The row holds the absolute path, so its wrapping varies by host: the
     // JSON snapshot pins the text, and the human report its shape.
     let stderr = prose(&human.stderr);
-    assert!(stderr.contains("task t (sequence[0]) ✗ task file `"), "{}", human.stderr);
-    assert!(stderr.contains("at bad.yaml:3:1 hint: Fix the YAML syntax of `"), "{}", human.stderr);
+    assert!(stderr.contains("task t (sequence[0]) ■ Error (composition.failed) task file `"), "{}", human.stderr);
+    assert!(stderr.contains("bad.yaml:3:1 hint: Fix the YAML syntax of `"), "{}", human.stderr);
     insta::assert_json_snapshot!("seq_site_yaml_json", envelope);
     let rows = error_rows(&envelope);
     assert_eq!(rows.len(), 1, "{rows:?}");

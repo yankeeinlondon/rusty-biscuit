@@ -5,10 +5,13 @@ expression: human.stderr
 Dry run of doc.md (no commands run)
 
 doc.md
-  ⚠ dropped optional schema property `topic` (from frontmatter, at pre-
-    validation): "python" is not one of "rust" or "go"
-      at doc.md:5:8
-      hint: give `topic` a value its schema accepts, or remove it
+  ■ Warning (composition.optional_dropped)
+  ┃ dropped optional schema property `topic` (from frontmatter, at pre-
+  ┃ validation): "python" is not one of "rust" or "go"
+  ┃
+  ┃ doc.md:5:8
+  ┃
+  ┃ hint: give `topic` a value its schema accepts, or remove it
 
 doc.md uses Claude model default (provider default)
 

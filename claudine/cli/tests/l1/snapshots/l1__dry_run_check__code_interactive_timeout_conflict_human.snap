@@ -5,9 +5,11 @@ expression: human.stderr
 Dry run of doc.md (no commands run)
 
 doc.md
-  ✗ interactive mode (from frontmatter) cannot be used with --timeout
-      hint: drop the timeout, or run it non-interactively (`--no-
-            interactive`, or `interactive: false`)
+  ■ Error (composition.interactive_timeout_conflict)
+  ┃ interactive mode (from frontmatter) cannot be used with --timeout
+  ┃
+  ┃ hint: drop the timeout, or run it non-interactively (`--no-interactive`, or
+  ┃ `interactive: false`)
 
 doc.md uses Claude model default (provider default)
 

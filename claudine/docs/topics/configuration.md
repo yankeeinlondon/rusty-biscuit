@@ -250,7 +250,7 @@ and the composition reuses that result:
 | --- | --- | --- |
 | `allow` | fetches, then launches | fetches |
 | `ask` | asks on a terminal; with none, fails with `dm.schema.slot_approval_required` | sends nothing; a `not checked` row |
-| `deny` | fails with `dm.schema.slot_network_denied`, sending nothing | the same refusal as an error row |
+| `deny` | fails with `dm.schema.slot_network_denied`, sending nothing | the same refusal as an error entry |
 
 An invalid `network` value (`aswk`, `""`, a list) is not one of these three:
 a real run still runs a prompt that reads nothing remote, refuses every remote

@@ -1,17 +1,22 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-assertion_line: 1465
 expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of seq.yaml (no commands run)
 
 task find (sequence[0])
-  ✗ the prompt file does not exist
-      prompt: ./missing.md
-      resolved to missing.md (relative to seq.yaml)
-      at seq.yaml:5:13
-      hint: create missing.md before a real run, or correct the `prompt:`
-            reference
+  ■ Error (dm.reference.missing_document)
+  ┃ the prompt file does not exist
+  ┃
+  ┃ prompt: ./missing.md
+  ┃ resolved to missing.md (relative to seq.yaml)
+  ┃ failure: no-match
+  ┃
+  ┃ seq.yaml:5:13
+  ┃
+  ┃ hint: create missing.md before a real run, or correct the `prompt:`
+  ┃ reference
+
   ℹ not checked: provider, inputs (the prompt file could not be read)
 
 Dry run found 1 error and 0 warnings; 2 checks not run. Previewed 0 of 1 task.

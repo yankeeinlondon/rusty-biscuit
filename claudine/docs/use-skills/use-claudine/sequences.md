@@ -352,10 +352,15 @@ report. In `--json`, match findings by `code`, never by message text.
 
 A real run checks the same things at preflight. If one stops it before the
 first task, it prints the same report under `Sequence preflight found …; no
-task ran`, ends with `The run stopped at: …` (unless a row already says
+task ran`, ends with `The run stopped at: …` (unless an entry already says
 it), and exits `1`; lifecycle `err.*` describes that returned error, not the
-report's first row. If preflight passes, new warnings (a step's own
+report's first entry. If preflight passes, new warnings (a step's own
 `agent:`/`model:`, a near-miss key) print once before task one.
+
+In the human report each finding is an entry, the same one `md` prints: a
+`■ Error (<code>)` (or `Warning`, `Info`) header, then the message, its
+evidence, the location, and `hint:` last, beside a `┃` bar. A check that
+could not run is a one-line `ℹ not checked` row after the entries.
 
 Follow the hint at the named task. A `task:` reference can supply prompt
 inputs inside the referenced file beside its `prompt:`. Set a body step's

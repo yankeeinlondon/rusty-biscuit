@@ -414,13 +414,17 @@ $ claudine sequence review.yaml --dry-run
 Dry run of review.yaml (no commands run)
 
 task review (sequence[0])
-  ✗ `compose:` cannot run `./notes.md`: it is an inline-compose document
-      at review.yaml:5:16
-      hint: Run it with `inline-compose:`, or `prompt:` to dispatch by
-            class.
+  ■ Error (composition.operation_mismatch)
+  ┃ `compose:` cannot run `./notes.md`: it is an inline-compose document
+  ┃
+  ┃ review.yaml:5:16
+  ┃
+  ┃ hint: Run it with `inline-compose:`, or `prompt:` to dispatch by class.
+
+  ℹ not checked: provider, inputs (the task could not be read)
 ```
 
-The `--json` report names the row's code, `composition.operation_mismatch`,
+The `--json` report names the finding's code, `composition.operation_mismatch`,
 and the error's `detail.class` names the class it found (`compose`,
 `inline-compose`, `compose-sequence`, `inline-sequence`, `data-sequence`, or
 `null` for an unsupported format).
@@ -2203,10 +2207,10 @@ Nothing runs, even with `--yolo`:
 
 | Element | In a dry run |
 |---|---|
-| `shell:` task | Not run. Reported as not checked; its command is not approved. A command the built-in blacklist refuses, exact or templated, is an error row under the task (`composition.shell_approval`), as the real run refuses it before any task starts. |
+| `shell:` task | Not run. Reported as not checked; its command is not approved. A command the built-in blacklist refuses, exact or templated, is an error entry under the task (`composition.shell_approval`), as the real run refuses it before any task starts. |
 | `side_effect:` task | Not run. Reported as not checked; no file is written and no runtime `set` is applied. |
-| `$( … )` value, `::shell` line, `::shell-block` | Not run. Left as written in the preview, marked `[not evaluated in a dry run]`, and reported as not checked, together with anything that reads its value. A `::shell` line or lifecycle `shell` action the built-in blacklist refuses is an error row (`composition.shell_approval`); a frontmatter `$( … )` value it refuses is reported as `dm.shell.failure`. |
-| A list built by `$( … )` | Not run, so its tasks are reported as not checked. A command the built-in blacklist refuses is an error row at the root (`composition.shell_approval`), as the real run refuses it before any task starts. |
+| `$( … )` value, `::shell` line, `::shell-block` | Not run. Left as written in the preview, marked `[not evaluated in a dry run]`, and reported as not checked, together with anything that reads its value. A `::shell` line or lifecycle `shell` action the built-in blacklist refuses is an error entry (`composition.shell_approval`); a frontmatter `$( … )` value it refuses is reported as `dm.shell.failure`. |
+| A list built by `$( … )` | Not run, so its tasks are reported as not checked. A command the built-in blacklist refuses is an error entry at the root (`composition.shell_approval`), as the real run refuses it before any task starts. |
 | `loop:` | No pass runs and no gate, condition, or action is evaluated. The pre-run probe of a looping root binds no `loop`, so there `loop.count` reads as `null` and `loop.count + 1` is the error the real run stops at. |
 | Task `when:` | Not evaluated; the task is checked as if it runs. |
 | Inline container `$schema` | Its syntax is checked; the values it judges at its turn are not, and it is reported as not checked. The root's and referenced documents' `$schema`, every `$state`, and missing inputs are judged as in a live run. |
@@ -2214,7 +2218,7 @@ Nothing runs, even with `--yolo`:
 | Lifecycle events | None fire. A value an event would `set` is known only at launch: what reads it is not checked (see below). A required input the root's `initialize` writes with a literal `set` is reported as not checked, not missing. A file the root's `initialize` creates is not checked, not missing (see [Files the root's `initialize` creates](#files-the-roots-initialize-creates)). A schema check of a property the root's `initialize` assigns is `not checked` even when the value held before that stack passes. |
 | `prep` | Targets do not run. |
 | Remote `::file` or `::code` | Fetched when the configured `network` permission allows the host, with nothing cached; a denied host is the same refusal a real run reports. |
-| Provider arguments | A provider switch written before `--` that the chosen provider cannot take, such as `-c x=y` for `claude`, are an error row under the task (`composition.provider_tail_mismatch`), as the real run refuses them before launch. Arguments after `--` are forwarded as written and never checked. |
+| Provider arguments | A provider switch written before `--` that the chosen provider cannot take, such as `-c x=y` for `claude`, are an error entry under the task (`composition.provider_tail_mismatch`), as the real run refuses them before launch. Arguments after `--` are forwarded as written and never checked. |
 | Provider | Chosen by the same rules as a real run, and never launched. The finding lists each source it read; see [claudine sequence — Choosing providers](claudine/docs/cli/sequence.md#choosing-providers). |
 | Launch environment | `env.AGENT` and `ctx.agent` name the chosen provider. `ctx.model` names the predicted model or displays `default`. The preview supplies `env.MODEL` for a predicted model from Tiers 1–5 and `env.YOLO` for `--yolo`. These bindings are available in passes whose real stage has a chosen provider: the pre-run probe of each root step (that step's provider), a root body step and a `prompt:` task at their turn, and a task's input check. The inclusion walk and a `prompt:` document's shell approval discovery run before any provider is chosen and bind none. |
 | Files | Nothing is written: no configuration, cache, approval record, or `inline-compose` write-back. |
@@ -2489,7 +2493,7 @@ The rules that decide what counts:
 
 Two more passes of a real run compose a task's prompt before any task
 starts, and the dry run makes each with the state the run has then. What
-either refuses is an error row, the failure the real run stops at; the
+either refuses is an error entry, the failure the real run stops at; the
 preview of the later composition still leaves the launch-time value
 unchecked, so the exit status `2` never comes from a verdict on it:
 
@@ -2499,7 +2503,7 @@ unchecked, so the exit status `2` never comes from a verdict on it:
 | The pre-run probe of each root step | the invocation document, for every root step: its body (or its inline `prompt`), `prologue:`, and `epilogue:`; a step that names its own executable accepts an empty body | the step's position, no outputs yet, the root `initialize` writes, and nothing a task writes; no `loop`, so `loop.*` reads as `null` | a body wholly guarded by `::block when="length(seq.outputs) > 0"`, or by a key a prompt task's `success` writes: the empty body (`dm.compose.empty_body`) |
 
 The probe composes the invocation document even when every task names its
-own `prompt:`, so what it proves there is an error row under the document,
+own `prompt:`, so what it proves there is an error entry under the document,
 located at the directive or the `prologue:`/`epilogue:` value, and the run
 stops before any task. A step without an executable can compose a section
 as its entire prompt. For example, a sequence with `prologue: ./intro.md`
@@ -2533,7 +2537,7 @@ reports the composition at each position as
 `ℹ not checked: composition (seq.md failed its own checks)`. Its
 inclusions do not depend on that verdict, and a real run's pre-flight walks
 them first, so a missing `::file` in the inline `prompt`, or in a task's own
-prompt, is still an error row beside it.
+prompt, is still an error entry beside it.
 
 An unavailable task list also leaves the invocation document's known
 inclusions available to check. For example, a command-backed list is

@@ -38,6 +38,11 @@ const FINALIZE: &str = "finalize:\n  - append_line: [\"events.log\", \"{{ err.co
 
 /// The heading of the report a real run prints when preflight stops it.
 const REPORT_HEADING: &str = "Sequence preflight found";
+/// Whether `stderr` holds an error block: its `┃` gutter starts a line,
+/// where the report's entries indent theirs under the subject.
+fn has_error_block(stderr: &str) -> bool {
+    stderr.lines().any(|line| line.starts_with('┃'))
+}
 
 /// Runs the sequence entry in `files` with a recording `goose`
 /// provider on `PATH`.
@@ -90,7 +95,7 @@ fn assert_baseline(outcome: &Outcome, code: i32, facets: &str, cause: &str, rows
         assert!(stopped.contains(cause), "the report names the failure that stopped the run, `{cause}`; stderr:\n{}", outcome.stderr);
     }
     assert_eq!(outcome.stderr.matches(REPORT_HEADING).count(), 1, "the report renders once; stderr:\n{}", outcome.stderr);
-    assert!(!outcome.stderr.contains('┃'), "the report replaces the error block; stderr:\n{}", outcome.stderr);
+    assert!(!has_error_block(&outcome.stderr), "the report replaces the error block; stderr:\n{}", outcome.stderr);
     let mut rest = stderr.as_str();
     for row in rows {
         let at = rest.find(row).unwrap_or_else(|| panic!("the report shows `{row}` after the rows before it; stderr:\n{}", outcome.stderr));
@@ -101,7 +106,7 @@ fn assert_baseline(outcome: &Outcome, code: i32, facets: &str, cause: &str, rows
 
 /// `text` with its whitespace runs collapsed to single spaces.
 fn flat(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ")
 }
 
 /// One case per preflight boundary a real run can stop at, each pinning the
@@ -143,7 +148,7 @@ mod boundaries {
         )],
         facets = "composition.failed composition correctable author",
         cause = "prompt file `./missing.md` could not be resolved: file not found",
-        rows = &["task find (sequence[0])", "the prompt file does not exist", "at seq.yaml:5:13", "hint: create missing.md before a real run"];
+        rows = &["task find (sequence[0])", "the prompt file does not exist", "seq.yaml:5:13", "hint: create missing.md before a real run"];
 
         /// A `sequence:` task names a sequence document that does not exist.
         sequence_resolution: files = &[(
@@ -152,7 +157,7 @@ mod boundaries {
         )],
         facets = "composition.failed composition correctable author",
         cause = "sequence `./child.md` could not be resolved: file not found",
-        rows = &["task nested (sequence[0])", "the sequence file does not exist", "at seq.yaml:5:15"];
+        rows = &["task nested (sequence[0])", "the sequence file does not exist", "seq.yaml:5:15"];
 
         /// A prompt document includes a file that does not exist.
         transclusion: files = &[
@@ -161,7 +166,7 @@ mod boundaries {
         ],
         facets = "composition.failed composition correctable author",
         cause = "pre-flight discovery failed: Transclusion error:",
-        rows = &["task ask (sequence[0])", "file not found in `::file`", "at ask.md:3:1"];
+        rows = &["task ask (sequence[0])", "file not found in `::file`", "ask.md:3:1"];
 
         /// A task's `with.agent` names no provider.
         provider: files = &[
@@ -261,7 +266,7 @@ fn a_retry_that_stops_at_preflight_reports_once() {
     assert_eq!(outcome.stderr.matches(REPORT_HEADING).count(), 1, "stderr:\n{}", outcome.stderr);
     let stderr = flat(&outcome.stderr);
     assert!(stderr.contains("task nested (sequence[0])"), "stderr:\n{}", outcome.stderr);
-    assert!(!outcome.stderr.contains('┃'), "stderr:\n{}", outcome.stderr);
+    assert!(!has_error_block(&outcome.stderr), "stderr:\n{}", outcome.stderr);
     assert!(!outcome.launched);
 }
 
@@ -347,7 +352,7 @@ fn an_all_invalid_list_keeps_its_primary_failure_and_each_authored_item() {
     let outcome = run(&[("seq.yaml", &source)]);
     assert_baseline(&outcome, 1, "composition.failed composition correctable author",
         "sequence item 1 is null",
-        &["/mode:", "at seq.yaml:3:7", "sequence item 1 is null", "at seq.yaml:5:5", "sequence item 2 is null", "at seq.yaml:6:5"]);
+        &["/mode:", "seq.yaml:3:7", "sequence item 1 is null", "seq.yaml:5:5", "sequence item 2 is null", "seq.yaml:6:5"]);
     let stderr = flat(&outcome.stderr);
     assert!(stderr.contains("Sequence preflight found 3 errors and 0 warnings; no task ran"), "{stderr}");
     assert!(!stderr.contains("/sequence/"), "{stderr}");

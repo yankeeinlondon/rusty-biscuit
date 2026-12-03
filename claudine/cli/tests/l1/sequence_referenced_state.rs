@@ -545,10 +545,10 @@ fn assert_combined_report(root: &str, owner: &str) {
     let flat = stderr.replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     // One row per missing input (the spec's one finding per input), no aggregate copy.
     assert!(flat.contains("Sequence preflight found 2 errors and 0 warnings; no task ran"), "{flat}");
-    assert!(flat.contains("root.yaml ✗ `topic` (string — what is reviewed) is required and has no value"), "{flat}");
+    assert!(flat.contains("root.yaml ■ Error (composition.missing_properties) `topic` (string — what is reviewed) is required and has no value"), "{flat}");
     let child = flat.find(owner).map(|at| &flat[at..]).unwrap_or_else(|| panic!("no `{owner}` subject: {flat}"));
     assert!(child.contains("`reviewer` (string — who signs off) is required and has no value"), "{flat}");
-    assert!(child.contains("here in lists/child.yaml"), "{flat}");
+    assert!(child.contains("here lists/child.yaml hint:"), "{flat}");
     for log in ["events.log", "lists/events.log"] {
         assert!(!fixture.cwd().join(log).exists(), "collection ran a lifecycle event ({log}): {flat}");
     }
@@ -557,7 +557,7 @@ fn assert_combined_report(root: &str, owner: &str) {
 
 #[test]
 fn a_root_references_missing_input_joins_the_roots_in_one_report_and_runs_no_event() {
-    assert_combined_report("sequence: lists/child.yaml\n", "root.yaml ✗ `topic`");
+    assert_combined_report("sequence: lists/child.yaml\n", "root.yaml ■ Error (composition.missing_properties) `topic`");
 }
 
 #[test]

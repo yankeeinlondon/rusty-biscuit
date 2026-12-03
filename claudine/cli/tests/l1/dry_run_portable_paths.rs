@@ -62,7 +62,7 @@ fn run(fixture: &CliProcessFixture, json: bool) -> (Option<i32>, String, String)
 /// `text` with each run of whitespace as one space, so a wrapped row reads as
 /// one line.
 fn prose(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ")
 }
 
 fn missing_documents(envelope: &Value) -> Vec<&Value> {
@@ -132,7 +132,7 @@ fn the_human_report_shows_nested_relative_paths_with_forward_slashes() {
     for expected in [
         "Dry run of renderers/_fleet.yaml",
         "resolved to renderers/parts/_frontmatter.md (relative to renderers/_fleet.yaml)",
-        "at renderers/_fleet.yaml:12:15",
+        "renderers/_fleet.yaml:12:15 hint:",
         "hint: create renderers/parts/_frontmatter.md before a real run",
     ] {
         assert!(report.contains(expected), "missing `{expected}` in:\n{stderr}");

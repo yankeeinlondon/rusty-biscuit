@@ -5,11 +5,14 @@ expression: human.stderr
 Dry run of doc.md (no commands run)
 
 doc.md
-  ✗ inline-compose in interactive mode (from frontmatter) is not supported for
-    OpenCode; the provider cannot capture the final assistant message
-      at doc.md:4:1
-      hint: run it non-interactively (`--no-interactive`, or
-            `interactive: false`), or choose another provider
+  ■ Error (composition.inline_interactive_unsupported)
+  ┃ inline-compose in interactive mode (from frontmatter) is not supported for
+  ┃ OpenCode; the provider cannot capture the final assistant message
+  ┃
+  ┃ doc.md:4:1
+  ┃
+  ┃ hint: run it non-interactively (`--no-interactive`, or `interactive:
+  ┃ false`), or choose another provider
 
 doc.md uses OpenCode model opencode/big-pickle (Tier 4, frontmatter)
 

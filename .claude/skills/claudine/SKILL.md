@@ -555,7 +555,11 @@ help) right after the `--output` refusal, before tracing, telemetry,
 `request::darkmatter_config()`, migration, registration refresh, and
 `ensure_config_exists`; `--json` (`SharedComposeArgs`, clap `requires =
 "dry_run"`) selects one envelope on stdout, else the human report on stderr
-then previews on stdout. The check exits `0` for a clean or informational
+then previews on stdout. The human report is Darkmatter's
+`FindingReport::render_human` (`document_check/outcome.rs`): each finding is a
+`DiagnosticEntry` log entry, the one `md` uses (see the `darkmatter` skill's
+`errors.md`), under its subject heading, and `not checked` stays a grouped
+one-line row after the entries. The check exits `0` for a clean or informational
 report, `1` for warnings only, and `2` for errors or invalid CLI usage.
 Configuration is read with `dispatch::loader::load_claudine_config_passive` (YAML, else the
 legacy `config.json` projected by `json_conversion::project_legacy`, else
@@ -1137,8 +1141,9 @@ finds anything. The wrapper is `Semantic` and every facet, `Display`, severity,
 (the cause's own selection), so `err.*`, snapshots, and `finalize` see exactly
 the old failure; `error_walker::try_render_block_report` prints the report once
 in place of the block (`render_preflight_report`, last line "The run stopped
-at: …", left out when a row's message already is the cause's or its suffix
-after `…: `). Rows must say what the replaced block said: a missing input
+at: …", left out when an entry's message already is the cause's or its suffix
+after `…: `; the same `render_human` entries as the dry run). Entries must say
+what the replaced block said: a missing input
 carries its schema description, and a selection failure the typed
 `SequenceTaskProviderProblem::remedy()` the block also shows. On the first attempt whose preflight passes, `preflight_advisories`
 (`Purpose::Advisory`: walk and schema-key checks only; no selection, inputs, or

@@ -5,8 +5,10 @@ expression: human.stderr
 Dry run of doc.md (no commands run)
 
 doc.md
-  ℹ Claude default model: skipped .claude/settings.json (`model` is not text)
-      in .claude/settings.json
+  ■ Info (config.provider_default_unreadable)
+  ┃ Claude default model: skipped .claude/settings.json (`model` is not text)
+  ┃
+  ┃ .claude/settings.json
 
 doc.md uses Claude model default (provider default)
 

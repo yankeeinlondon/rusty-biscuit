@@ -5,10 +5,14 @@ expression: human.stderr
 Dry run of rows.yaml (no commands run)
 
 rows.yaml
-  ✗ a whole `kind: list` document cannot run as an executable
-      at rows.yaml:1:1
-      hint: Read the list as states with `sequence: ./list.yaml` in a
-            Markdown document with a prompt source.
+  ■ Error (composition.list_not_runnable)
+  ┃ a whole `kind: list` document cannot run as an executable
+  ┃
+  ┃ rows.yaml:1:1
+  ┃
+  ┃ hint: Read the list as states with `sequence: ./list.yaml` in a Markdown
+  ┃ document with a prompt source.
+
   ℹ not checked: tasks (the file has no `sequence`)
 
 Dry run found 1 error and 0 warnings; 1 check not run. Previewed 0 of 0 tasks.

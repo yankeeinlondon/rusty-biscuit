@@ -178,7 +178,7 @@ setter's value. Every refusal of this kind, at the first launch or at a later
 `composition.provider_tail_mismatch`, with `err.detail.provider`,
 `err.detail.switch`, and `err.detail.reason` (`missing_value`,
 `extra_value`, `too_few_values`, or `attached_only`). `--dry-run` reports it
-as an error row under the task, because the real run stops there before any
+as an error entry under the task, because the real run stops there before any
 agent starts:
 
 ```sh
@@ -1309,7 +1309,7 @@ stored in no cache; under `network: deny` it is the same refusal a real run
 reports; under `network: ask` no request is sent and the read is a
 not-checked row ("needs network approval"), since a dry run asks nothing.
 Each file and URL is read once per dry run, however many of its checks
-(inputs, inclusions, preview) and tasks read it, so every row judges the
+(inputs, inclusions, preview) and tasks read it, so every finding judges the
 same bytes: a prompt, an included file, a `$schema` file, and a referenced
 sequence file are each opened once; see [`claudine sequence` → Dry run](../cli/sequence.md#dry-run).
 
@@ -1365,11 +1365,13 @@ and its finding lists each source it read, in order:
 
 ```text
 release.md
-  ✗ no provider for this document; a non-interactive run fails here
-      1. --provider flag   not given
-      2. release.md agent  not set
-      hint: add `agent: <provider>` to release.md, or run with `--provider
-            <provider>`
+  ■ Error (composition.provider_unresolved)
+  ┃ no provider for this document; a non-interactive run fails here
+  ┃
+  ┃ 1. release.md agent  not set
+  ┃
+  ┃ hint: add `agent: <provider>` to release.md, or run with `--provider
+  ┃ <provider>`
 ```
 
 The chosen provider is also what the document composes with, as in a
@@ -1384,7 +1386,7 @@ Before it composes, a real run walks the document to approve its
 commands, and the dry run makes the same walk. That walk refuses a
 command or inclusion whose shape depends on a value it cannot evaluate as
 composition will, whatever the value is: here `topic` holds a shell
-probe, so `::file ./{{ topic }}.md` is an error row (`dm.shell.failure`,
+probe, so `::file ./{{ topic }}.md` is an error entry (`dm.shell.failure`,
 "dynamic command shape") in the dry run and stops the real run with exit
 `1`. A literal `topic`, or one supplied with `--set`, is not refused.
 
@@ -1742,9 +1744,9 @@ route that composes the document:
 | a sequence `prompt:` task's document, and a body step of a nested or referenced sequence | refused: the task fails before it launches |
 
 A `--dry-run` grades the value the way its route does: a value the run would
-drop is a `composition.optional_dropped` warning row with the same message
+drop is a `composition.optional_dropped` warning entry with the same message
 (exit 1 when no error is present). A value the run would refuse appears as
-the schema's error row.
+the schema's error entry.
 
 An invalid **required** value stops the run before anything is dropped, so
 its error lists that value alone. A dry run shows the same error and, beside
@@ -1762,8 +1764,26 @@ $schema:
 ```
 
 ```text
-⚠ dropped optional schema property `topic` (from frontmatter, at composition): "missing" is not one of "a"
-✗ "many" is not of type "number"
+doc.md
+  ■ Warning (composition.optional_dropped)
+  ┃ dropped optional schema property `topic` (from frontmatter, at
+  ┃ composition): "missing" is not one of "a"
+  ┃
+  ┃ doc.md:2:8
+  ┃
+  ┃ hint: give `topic` a value its schema accepts, or remove it
+
+  ■ Error (dm.schema.type_mismatch)
+  ┃ "many" is not of type "number"
+  ┃
+  ┃ property: count
+  ┃
+  ┃ doc.md:3:8
+  ┃ 3 │ count: many                # required number
+  ┃   │        ^
+  ┃
+  ┃ hint: correct the frontmatter so it satisfies the declared `$schema` (or
+  ┃ baseline schema)
 ```
 
 `Missing` means a top-level property is absent. A field missing *inside* a

@@ -155,7 +155,7 @@ problem it can prove at the same point, so you can fix them all in one edit.
 The wrapper is `Semantic`, so it wins selection, and its identity is its
 cause's. Only the CLI's top-level renderer looks at the report: it prints the
 report once, in place of the cause's error block, and names the failure that
-stopped the run on the last line, unless a row already states it (the
+stopped the run on the last line, unless an entry already states it (the
 cause's own message, alone or after a wrapper's `…: ` prefix). Any other
 surface renders the cause's block.
 
@@ -163,24 +163,32 @@ surface renders the cause's block.
 Sequence preflight found 2 errors and 0 warnings; no task ran
 
 task one (sequence[0])
-  ✗ `topic` (string) is required and has no value; a non-interactive run fails
-    here
-      in needs.md
-      hint: add `topic` to the task's `with:`, or pass `topic=<value>`
-            after the file
+  ■ Error (composition.missing_properties)
+  ┃ `topic` (string) is required and has no value; a non-interactive run fails
+  ┃ here
+  ┃
+  ┃ needs.md
+  ┃
+  ┃ hint: add `topic` to the task's `with:`, or pass `topic=<value>` after the
+  ┃ file
 
 task two (sequence[1])
-  ✗ the prompt file does not exist
-      prompt: ./missing.md
-      resolved to missing.md (relative to seq.md)
-      at seq.md:7:13
-      hint: create missing.md before a real run, or correct the
-            `prompt:` reference
+  ■ Error (dm.reference.missing_document)
+  ┃ the prompt file does not exist
+  ┃
+  ┃ prompt: ./missing.md
+  ┃ resolved to missing.md (relative to seq.yaml)
+  ┃ failure: no-match
+  ┃
+  ┃ seq.yaml:7:13
+  ┃
+  ┃ hint: create missing.md before a real run, or correct the `prompt:`
+  ┃ reference
 
 The run stopped at: <the message of the error the run returned>
 ```
 
-The first row need not be the failure: here a dry run groups task one's
+The first entry need not be the failure: here a dry run groups task one's
 missing input first, but a real run meets task two's missing file in graph
 loading, before it collects inputs, and `err.code` is the file's.
 
