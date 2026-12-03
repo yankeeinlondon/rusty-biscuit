@@ -7345,7 +7345,7 @@
         },
         "model": {
           "type": "string",
-          "description": "Active model identifier, trimmed from the MODEL env var; defaults to \"default\".",
+          "description": "Active model identifier. A composing host can set its resolved model on `ComposeContext`. Otherwise the value comes from the trimmed `MODEL` environment variable, with `default` as the fallback.",
           "x-darkmatter-generated": true
         }
       }
