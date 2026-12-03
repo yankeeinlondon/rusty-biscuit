@@ -322,12 +322,6 @@ pub(crate) struct LaunchPlanInputs {
     /// Codex implements it and Goose does not, so the request is
     /// invocation-fixed and the rendering is per-rebuild.
     pub(crate) sandbox_requested: bool,
-    /// Whether the caller's original env plan carried nonempty model text
-    /// in `MODEL` before the model stage installed any value it resolved.
-    pub(crate) has_model_env: bool,
-    /// The launching document's captured environment, which the model stage's
-    /// provider-variable fallback reads.
-    pub(crate) environment: claudine::invocation_context::DocumentEnvironment,
     /// MCP inputs, `None` when MCP is not in play for this invocation.
     pub(crate) mcp: Option<McpRebuildInputs>,
     /// `OPENCODE_CONFIG_CONTENT` as it stood *before* the MCP, YOLO, and
@@ -409,9 +403,7 @@ impl LaunchPlanInputs {
             system_prompt_cwd: PathBuf::new(),
             system_prompt_scoped_tmp: PathBuf::new(),
             sandbox_requested: false,
-            has_model_env: false,
             // Never read: a recorded-only plan refuses every replay.
-            environment: claudine::invocation_context::DocumentEnvironment::default(),
             mcp: None,
             opencode_config_base: None,
             kilo_config_base: None,
@@ -541,6 +533,7 @@ pub(crate) struct DocumentLaunchFacets {
     pub(crate) yolo_requested: bool,
     pub(crate) is_inline: bool,
     pub(crate) model: Option<String>,
+    pub(crate) configured_model_source: Option<claudine::provider::DefaultModelSource>,
     /// `#tag`s the document body selects MCP servers with, sorted and deduped.
     /// Empty when MCP is not in play.
     pub(crate) mcp_body_tags: Vec<String>,
@@ -760,26 +753,17 @@ fn replay(
     }
 
     // -- model --------------------------------------------------------------
-    let mut model_env: Vec<(String, String)> = Vec::new();
-    crate::commands::exec_prep::resolve_model_and_validate(
-        facets.provider,
-        profile,
-        &mut args,
-        facets.model.as_deref(),
-        facets.non_interactive,
-        inputs.has_model_env,
-        &inputs.environment,
-        &mut |key, value| model_env.push((key, value)),
-        &mut |warning| {
-            warnings.push(LaunchWarning {
-                source: LaunchWarningSource::Model,
-                message: warning,
-            });
-        },
+    use claudine::composition::ModelResolutionReason;
+    let model_reason = facets.configured_model_source.clone()
+        .map_or(ModelResolutionReason::ExplicitCli, ModelResolutionReason::ConfiguredDefault);
+    let forwarded_model = crate::commands::exec_prep::resolve_model_and_validate(
+        profile, &mut args, facets.model.as_deref(), &model_reason,
+        facets.non_interactive, overlay.as_ref(),
+        &mut |message| warnings.push(LaunchWarning { source: LaunchWarningSource::Model, message }),
     )
     .map_err(|e| LaunchPlanError::producer_report("model replay failed", e.into_report()))?;
-    for (key, value) in model_env {
-        env_overlay.push((key.into(), value.into()));
+    if let Some(model) = forwarded_model {
+        env_overlay.push(("MODEL".into(), model.into()));
     }
 
     // System-prompt delivery: replayed verbatim while the provider holds still,

@@ -77,9 +77,21 @@ pub(super) fn called_layers<'a>(
             overrides.insert(OverrideOrigin::Data, key.clone(), value.clone());
         }
     }
+    // A runtime write can change fm.model without displacing a pinned model.
+    if !isolated.contains("model") && let Some(parent) = parent {
+        let pinned = match parent.caller_input_records.get("model") {
+            Some(model) => model.is_explicit().then(|| model.clone()),
+            None => parent_overrides.as_ref().and_then(|overrides| overrides.values().get("model"))
+                .filter(|_| !parent.data_override_keys.contains("model"))
+                .map(|model| CallerInputRecord::new(model.clone(), parent.file_resolution_context.clone()).explicit()),
+        };
+        if let Some(model) = pinned {
+            layers.caller_input_records.insert("model".into(), model);
+        }
+    }
     overrides.extend(&LayeredOverrides::task_with(explicit));
     for (key, value) in explicit {
-        layers.caller_input_records.insert(key.clone(), CallerInputRecord::new(value.clone(), origin.clone()));
+        layers.caller_input_records.insert(key.clone(), CallerInputRecord::new(value.clone(), origin.clone()).explicit());
     }
     layers.data_defaults = defaults.into_iter().filter(|(key, _)| !isolated.contains(key)).collect();
     layers.set_layered_overrides(overrides);

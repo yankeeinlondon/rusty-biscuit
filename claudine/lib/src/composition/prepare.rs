@@ -1453,16 +1453,34 @@ pub(super) fn prepare_direct_with_prompt_selecting(
 ///
 /// Called once per compose, after every frontmatter value is resolved (a
 /// frontmatter `$( … )` included) and before the body renders. It returns the
-/// composition environment overrides that replace
-/// [`PrepareOptions::env_overrides`] for the body (`env.*`, and the
-/// `AGENT`/`MODEL` behind `ctx.agent`/`ctx.model`) and for every later
-/// re-preparation of the document (a retry, a resume, a loop refresh); see
-/// [`replace_env_overrides`]. Frontmatter values that read
+/// context identity and environment overrides for the body and later
+/// re-preparations. The model identity supplies `ctx.model` without
+/// modifying the captured model environment. Frontmatter values that read
 /// `env.AGENT`/`env.MODEL` have already resolved. Hints the frontmatter cannot
 /// parse skip the call; the preparation then reports them. An error ends the
 /// preparation before the body renders.
-pub type ResolvedIdentitySelector<'s> = dyn Fn(&EffectiveSelectionHints) -> Result<BTreeMap<String, String>, CompositionError>
+pub type ResolvedIdentitySelector<'s> = dyn Fn(&EffectiveSelectionHints) -> Result<ResolvedIdentity, CompositionError>
     + 's;
+
+/// The context identity and environment overrides selected for a document.
+pub struct ResolvedIdentity {
+    /// Values exposed through the composition environment.
+    pub env: BTreeMap<String, String>,
+    /// The display identity of the resolved model.
+    pub model: Option<String>,
+}
+
+impl ResolvedIdentity {
+    /// Install only this identity's overrides, restoring removed environment
+    /// keys from the document's capture.
+    pub fn install(
+        &self, context: &mut ComposeContext, prior: &BTreeMap<String, String>,
+        captured: Option<&crate::invocation_context::DocumentEnvironment>,
+    ) {
+        replace_env_overrides(context.env_mut(), prior, &self.env, captured);
+        context.set_model_identity(self.model.clone());
+    }
+}
 
 /// Replace the `installed` composition overrides in `env` with `overrides`: a
 /// key only `installed` set returns to its `captured` value, or is unset.
@@ -1488,7 +1506,7 @@ pub fn replace_env_overrides(
 /// What [`ResolvedIdentitySelector`] chose inside one compose: the
 /// environment the body rendered with and the overrides that produced it.
 struct SelectedIdentity {
-    env: std::collections::HashMap<String, String>,
+    context: ComposeContext,
     overrides: BTreeMap<String, String>,
 }
 
@@ -1511,14 +1529,18 @@ fn compose_selecting(
         .map(crate::invocation_context::InvocationContext::document_environment);
     let mut failure = None;
     let mut selected = None;
-    let result = markdown.compose_with_frontmatter_hook(request, &mut |frontmatter, env| {
-        let Ok(hints) = super::parse_selection_hints_from_frontmatter(frontmatter) else {
+    let result = markdown.compose_with_context_hook(request, &mut |frontmatter, context| {
+        let Ok(mut hints) = super::parse_selection_hints_from_frontmatter(frontmatter) else {
             return Ok(());
         };
+        if let Err(error) = apply_model_input(&mut hints, markdown.frontmatter(), options) {
+            failure = Some(error);
+            return Err(MarkdownError::Transform("launch model selection failed".to_string()));
+        }
         match select(&hints) {
-            Ok(overrides) => {
-                replace_env_overrides(env, &options.env_overrides, &overrides, captured);
-                selected = Some(SelectedIdentity { env: env.clone(), overrides });
+            Ok(identity) => {
+                identity.install(context, &options.env_overrides, captured);
+                selected = Some(SelectedIdentity { context: context.clone(), overrides: identity.env });
                 Ok(())
             }
             Err(error) => {
@@ -1670,7 +1692,9 @@ pub fn read_selection_hints(
     if shell_dependent {
         return None;
     }
-    super::parse_selection_hints_from_frontmatter(frontmatter).ok()
+    let mut hints = super::parse_selection_hints_from_frontmatter(frontmatter).ok()?;
+    apply_model_input(&mut hints, source.markdown.frontmatter(), options).ok()?;
+    Some(hints)
 }
 
 /// Compose `source`'s document values alone, for a sequence document's
@@ -1827,7 +1851,7 @@ fn prepare_direct_on(
     let (composed, report, selected) =
         compose_selecting(&source.markdown, &compose_request, &source.resolved_path, &options, select)?;
     if let Some(selected) = selected {
-        *ctx.env_mut() = selected.env;
+        ctx = selected.context;
         input_layers.env_overrides = selected.overrides;
     }
 
@@ -1994,7 +2018,7 @@ fn prepare_inline_on(
         compose_selecting(&temp_md, &compose_request, &source.resolved_path, &options, select)
             .map_err(|error| prompt_origin.composition_error(error))?;
     if let Some(selected) = selected {
-        *ctx.env_mut() = selected.env;
+        ctx = selected.context;
         input_layers.env_overrides = selected.overrides;
     }
 
@@ -2124,6 +2148,32 @@ fn prepare_inline_on(
     })
 }
 
+fn apply_model_input(
+    hints: &mut EffectiveSelectionHints,
+    authored: &darkmatter::markdown::Frontmatter,
+    options: &PrepareOptions,
+) -> Result<(), CompositionError> {
+    use super::ModelInput;
+    let defined = options.set_overrides.as_ref().and_then(|values| values.get("model"));
+    if let Some(record) = options.caller_input_records.get("model")
+        .filter(|record| record.is_explicit() && !record.raw().is_null())
+    {
+        if defined != Some(record.raw()) {
+            hints.model = parse_model_hint(record.raw())?;
+        }
+        if hints.model.is_some() {
+            hints.model_input = if record.origin().source_path().is_some() { ModelInput::With } else { ModelInput::Caller };
+            return Ok(());
+        }
+    }
+    if defined.or_else(|| options.proxy_overlay.values().get("model"))
+        .or_else(|| authored.as_map().get("model")).is_none_or(serde_json::Value::is_null)
+    {
+        hints.model_input = ModelInput::Default;
+    }
+    Ok(())
+}
+
 /// The selection hints and C3-resolved lifecycle surface of one composed
 /// frontmatter — the post-compose steps every canonical read shares, so a
 /// bootstrap read and a full read of the same frontmatter agree on both.
@@ -2159,14 +2209,16 @@ fn effective_surface(
         .as_map()
         .get("interactive")
         .map_or(Ok(None), parse_interactive_hint)?;
-    let selection_hints = EffectiveSelectionHints {
+    let mut selection_hints = EffectiveSelectionHints {
         agent: agent_hint,
         model: model_hint,
+        model_input: super::ModelInput::Defined,
         interactive: interactive_hint,
         yolo: composed.frontmatter().as_map().get("yolo").map_or(Ok(None), parse_yolo_hint)?,
         agent_invalid: agent_full.invalid,
         agent_was_list: agent_full.is_list,
     };
+    apply_model_input(&mut selection_hints, source.markdown.frontmatter(), options)?;
     // The schema completed `effective_frontmatter` (a `loop:` block's
     // `no_error` defaults); its authored values tell the parser which flags
     // were written.

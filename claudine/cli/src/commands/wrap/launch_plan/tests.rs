@@ -16,6 +16,7 @@ fn inputs_for(provider: Provider) -> LaunchPlanInputs {
         yolo_requested: false,
         is_inline: false,
         model: None,
+        configured_model_source: None,
         mcp_body_tags: Vec::new(),
         writable_document: None,
     };
@@ -27,8 +28,6 @@ fn inputs_for(provider: Provider) -> LaunchPlanInputs {
         system_prompt_cwd: PathBuf::new(),
         system_prompt_scoped_tmp: PathBuf::new(),
         sandbox_requested: false,
-        has_model_env: false,
-        environment: claudine::invocation_context::DocumentEnvironment::default(),
         mcp: None,
         opencode_config_base: None,
         kilo_config_base: None,
@@ -637,8 +636,6 @@ fn replay_uses_the_recorded_environment_model_verdict() {
         Some(claudine::composition::CompositionError::ModelRequired { .. })
     ));
 
-    inputs.has_model_env = true;
-    assert!(build_launch_plan(&inputs, &facets).is_ok());
 }
 
 /// `--yolo` is a request; the plan records what the provider actually achieved,
@@ -955,6 +952,7 @@ fn recorded_only_inputs_refuse_a_moved_facet() {
         yolo_requested: false,
         is_inline: false,
         model: None,
+        configured_model_source: None,
         mcp_body_tags: Vec::new(),
         writable_document: None,
     };

@@ -44,7 +44,7 @@ use super::loop_run::{
     build_loop_iteration_output, downgraded_loop_iteration_output, emit_compose_warnings,
     emit_rate_limit_halt, record_prep_substage, run_loop_with_overrides,
 };
-use super::setters::{merge_set_overrides, parse_composition_positionals};
+use super::setters::{parse_composition_positionals, project_caller_flags};
 use super::{CompositionKind, SharedComposeArgs};
 use crate::commands::schema_interactive::{
     collect_missing_values, emit_dropped_optional_warnings,
@@ -239,7 +239,7 @@ pub(crate) fn run_composition_inner(
     let _trigger_warnings =
         super::loop_run::TriggerWarningDrain::new(invocation.trigger_findings(), shared.silent);
     let provisional_context = invocation.launch_file_resolution_context().clone();
-    let source = resolve_composition_source(&file, kind, &shared, &provisional_context)?;
+    let mut source = resolve_composition_source(&file, kind, &shared, &provisional_context)?;
     // Derive the definitive source bundle from the same owner so a
     // top-level document selected from a different repository keeps that
     // repository's nested references (D2/D10, AC12). The launch projection is
@@ -258,11 +258,7 @@ pub(crate) fn run_composition_inner(
         Some(invocation.launch_cwd()),
     )?;
     let parsed = parse_composition_positionals(&[args, owned_tokens].concat())?;
-    let mut set_overrides = merge_set_overrides(
-        shared.set.as_deref(),
-        parsed.shorthand_setters,
-        parsed.positionals,
-    )?;
+    let mut set_overrides = project_caller_flags(&shared, parsed, &mut source, false)?;
     let mut caller_input_records =
         super::caller_input_records(&shared, set_overrides.clone(), provisional_context.clone());
     record_prep_substage(
@@ -281,7 +277,7 @@ pub(crate) fn run_composition_inner(
             info_span!(
                 "inline_compose",
                 file = %source.resolved_path.display(),
-                provider = ?shared.explicit_provider(),
+                provider = ?shared.provider,
                 interactive = shared.interactive,
             )
             .entered(),
@@ -337,7 +333,7 @@ pub(crate) fn run_composition_inner(
             &term,
             launch_area_fallback.as_deref(),
             &file_resolution_context,
-            !caller_input_records.is_empty(),
+            super::setters::has_setters_beyond_selection_flags(&shared, caller_input_records.keys()),
             kind.mode(),
             invocation.trigger_findings(),
             Some(&session),
@@ -378,7 +374,7 @@ pub(crate) fn run_composition_inner(
             info_span!(
                 "compose",
                 file = %source.resolved_path.display(),
-                provider = ?shared.explicit_provider(),
+                provider = ?shared.provider,
                 interactive = shared.interactive,
             )
             .entered(),
@@ -651,12 +647,44 @@ pub(crate) fn prepare_and_run_active_document(
     // -- Eager target resolution -------------------------------------------
     // Resolve the execution target *before* composing templates so that
     // `{{env.AGENT}}` in the body resolves to the chosen provider's slug.
-    // Hints come from the raw frontmatter (no compose). For a proxied target
-    // this reads the *target's* hints, so provider/model launch state is
-    // rebuilt per document (R6) under the caller's explicit-CLI precedence.
-    let raw_hints = claudine::composition::parse_selection_hints_from_frontmatter(
-        source.markdown.frontmatter(),
-    )?;
+    // A handoff reads the target's selection under the inherited overlays
+    // and defaults. The frontmatter-only read never runs a shell or body.
+    let authored_frontmatter = source.markdown.frontmatter();
+    let mut raw_hints = claudine::composition::parse_selection_hints_from_frontmatter(authored_frontmatter)?;
+    let selection_keys = ["agent", "model", "interactive", "yolo"];
+    let mut selection_frontmatter = None;
+    for key in selection_keys {
+        if let Some(value) = set_overrides.as_ref().and_then(|values| values.get(key))
+            .or_else(|| current_overlay.values().get(key))
+        {
+            let _ = selection_frontmatter.get_or_insert_with(|| authored_frontmatter.clone())
+                .insert(key, value.clone());
+        }
+    }
+    if let Some(frontmatter) = selection_frontmatter {
+        raw_hints = claudine::composition::parse_selection_hints_from_frontmatter(&frontmatter)?;
+    }
+    if set_overrides.as_ref().is_some_and(|values| values.get("model").is_some()) {
+        raw_hints.model_input = claudine::composition::ModelInput::Caller;
+    }
+    let local_defaults = (raw_hints.agent.is_none() || raw_hints.model.is_none())
+        && ["$schema", "default-values"].iter().any(|key| source.markdown.frontmatter().as_map().contains_key(*key));
+    let inherited_selection = selection_keys.iter().any(|key| current_overlay.values().contains_key(*key)
+        || step_scope.is_some_and(|scope| scope.data_defaults.contains_key(*key)));
+    if local_defaults || inherited_selection {
+        let mut options = PrepareOptions::new(file_resolution_context.clone());
+        options.invocation_context = Some(invocation.clone());
+        options.caller_input_records.clone_from(&caller_input_records);
+        options.set_overrides.clone_from(&set_overrides);
+        options.proxy_overlay = current_overlay.clone();
+        options.data_override_keys = caller_data_keys(step_scope);
+        if let Some(scope) = step_scope {
+            options.data_defaults.clone_from(&scope.data_defaults);
+        }
+        if let Some(prepared) = claudine::composition::read_selection_hints(&source, &options, kind.mode()) {
+            raw_hints = prepared;
+        }
+    }
     let resolved_target = {
         let _span = info_span!("compose_prep.eager_target").entered();
         // Before the document's run: a failure fires no lifecycle event.
@@ -664,10 +692,9 @@ pub(crate) fn prepare_and_run_active_document(
             eagerly_resolve_target(
                 &prep_context,
                 &raw_hints,
-                shared.explicit_provider(),
-                shared.model.as_deref(),
-                shared.silent,
+                shared,
                 &source.resolved_path,
+                schema_stage == claudine::composition::SchemaStage::Validate,
             )
         })
         .map_err(|e| enrich_report(e, &source, &layered_keys(set_overrides.as_ref(), Some(current_overlay)), stderr_is_tty))?
@@ -746,6 +773,9 @@ pub(crate) fn prepare_and_run_active_document(
         let mut ctx = document_epoch.capture_launch_context(&requirements);
         for (key, value) in &env_overrides {
             ctx.env_mut().insert(key.clone(), value.clone());
+        }
+        if let Some(target) = &resolved_target {
+            ctx.set_model_identity(Some(target.model.clone().unwrap_or_else(|| "default".into())));
         }
         ctx
     };
@@ -1572,11 +1602,9 @@ fn build_execution_request(
         file_ref,
         prepared,
         resolved_target,
-        explicit_provider: shared.explicit_provider(),
         excluded: shared.excluded(),
         yolo: shared.yolo,
         include: shared.include.clone(),
-        model: shared.model.clone(),
         system_prompt_args: system_prompt_args.clone(),
         timeout: shared.timeout.clone(),
         step_timeout: shared.step_timeout.clone(),

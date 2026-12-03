@@ -36,6 +36,7 @@ fn step_options(
     let caller_input_records = BTreeMap::new();
     let child_cwd = source.resolved_path.parent().unwrap().to_path_buf();
     let context = StepComposeContext {
+        model_identity: None,
         lifecycle_group: None,
         prepared_context: None,
         document_epoch: None,
@@ -83,6 +84,7 @@ fn sequence_step_preparation_is_one_exact_document_epoch() {
         ),
     )]);
     let context = StepComposeContext {
+        model_identity: None,
         lifecycle_group: None,
         prepared_context: None,
         document_epoch: None,

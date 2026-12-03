@@ -193,7 +193,7 @@ fn check_repeated_inclusions(shape: &str, tolerates: bool) {
     };
     let code = if matches!(shape, "unsupported" | "expression") { "dm.transclusion.failure" } else { REFERENCE };
     let (exit, report) = check();
-    assert_eq!(exit, Some(2), "{report:#?}");
+    assert_eq!(exit, Some(if tolerates { 1 } else { 2 }), "{report:#?}");
     let rows = report["diagnostics"].as_array().unwrap();
     let cases: Vec<_> = rows.iter().filter(|row| row["code"] == code).collect();
     assert_eq!(cases.len(), names.len(), "{report:#?}");

@@ -189,7 +189,7 @@ fn twice(name: &str, child: Option<(&str, &str)>) -> Vec<Row> {
     }
     let fixture = fixture(name, &files);
     let (code, envelope) = check_json(&fixture, "seq.yaml");
-    assert_eq!(code, Some(2), "{envelope:#}");
+    assert_eq!(code, Some(1), "{envelope:#}");
     findings(&envelope)
 }
 
@@ -468,7 +468,7 @@ fn a_template_supplied_prompt_accepts_the_overlay_key_advice() {
         ("ask.md", "ask\n"),
     ]);
     let (code, envelope) = check_json(&fixture, "sequence.yaml");
-    assert_eq!(code, Some(2), "{envelope:#}");
+    assert_eq!(code, Some(1), "{envelope:#}");
     assert_eq!(findings(&envelope), vec![wth(at("sequence.yaml", 6, 5), &["ask@sequence[0].wth"])]);
 
     fs::write(fixture.cwd().join("sequence.yaml"), source("with")).unwrap();
@@ -512,7 +512,7 @@ fn an_existing_companion_option_suppresses_an_incompatible_executable_rename() {
 
     fs::write(fixture.cwd().join("sequence.yaml"), source("")).unwrap();
     let (code, envelope) = check_json(&fixture, "sequence.yaml");
-    assert_eq!(code, Some(2), "{envelope:#}");
+    assert_eq!(code, Some(1), "{envelope:#}");
     let rows = findings(&envelope);
     assert_eq!(rows.len(), 1, "{envelope:#}");
     assert_eq!(rows[0].code, "dm.schema.near_miss_key");
@@ -547,7 +547,7 @@ macro_rules! referenced_key_case {
             #[test]
             fn typo_at_its_authored_key() {
                 let (code, envelope) = check("wth");
-                assert_eq!(code, Some(2), "{envelope:#}");
+                assert_eq!(code, Some(1), "{envelope:#}");
                 assert_eq!(findings(&envelope), vec![wth(at($file, $line, $column), $trail)]);
             }
 
@@ -682,7 +682,7 @@ macro_rules! operator_key_case {
             ]);
             for root in ["root.yaml", "nested.yaml"] {
                 let (code, envelope) = check_json(&fixture, root);
-                assert_eq!(code, Some(2), "{envelope:#}");
+                assert_eq!(code, Some(1), "{envelope:#}");
                 let key_rows = findings(&envelope);
                 assert_eq!(key_rows.len(), 1, "{envelope:#}");
                 assert_eq!(key_rows[0].code, "dm.schema.near_miss_key");
@@ -1062,7 +1062,7 @@ fn whole_file_root_advice_reaches_human_dry_run_and_live_reports() {
     };
     let dry = run(&["--dry-run"]);
     let dry_text = String::from_utf8_lossy(&dry.stderr);
-    assert_eq!(dry.status.code(), Some(2), "{dry_text}");
+    assert_eq!(dry.status.code(), Some(1), "{dry_text}");
     assert!(dry_text.contains(WTH_MESSAGE), "{dry_text}");
     assert!(!marker.exists());
 
@@ -1222,14 +1222,14 @@ referenced_key_case!(expression_operator_may_read_an_existing_step_option, "step
     "./steps.yaml -> sequence::template(name)", root_reference, 5, 5, &["s@sequence[0].wth"]);
 
 #[cfg(feature = "test-fixtures")]
-fn indexed_report(fixture: &CliProcessFixture) -> (Vec<Row>, Vec<String>) {
+fn indexed_report(fixture: &CliProcessFixture, expected_exit: i32) -> (Vec<Row>, Vec<String>) {
     let preparations = fixture.cwd().join("position-preparations");
     let output = fixture.command()
         .env("CLAUDINE_TEST_POSITION_PREPARATIONS", &preparations)
         .args(["sequence", "seq.yaml", "--dry-run", "--json"])
         .output().unwrap();
     let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(output.status.code(), Some(2), "{envelope:#}");
+    assert_eq!(output.status.code(), Some(expected_exit), "{envelope:#}");
     let prepared = fs::read_to_string(preparations).unwrap().lines().map(|path| {
         std::path::Path::new(path).file_name().unwrap().to_string_lossy().into_owned()
     }).collect();
@@ -1247,7 +1247,7 @@ fn selected_json5_reuses_a_position_index_across_rows_and_occurrences() {
         ("x.md", "x\n"),
     ];
     let fixture = fixture("batched-json5-diagnostic-positions", &files);
-    let (rows, prepared) = indexed_report(&fixture);
+    let (rows, prepared) = indexed_report(&fixture, 1);
     assert_eq!(rows, [
         wth(at("rows.json5", 3, 35), &["first@sequence[0]", "one@[0].wth"]),
         wth(at("rows.json5", 4, 35), &["first@sequence[0]", "two@[1].wth"]),
@@ -1266,7 +1266,7 @@ fn formal_and_selected_yaml_share_authored_positions() {
     let root = "kind: sequence\nagent: goose\nsequence:\n  - {name: formal, sequence: './child.yaml'}\n  - {name: selected, sequence: './child.yaml -> rows'}\n";
     let child = "kind: sequence\nsequence:\n  - name: one\n    prompt: ./x.md\n    wth: {}\nrows:\n  - name: two\n    prompt: ./x.md\n    wth: {}\n";
     let fixture = fixture("batched-yaml-diagnostic-positions", &[("seq.yaml", root), ("child.yaml", child), ("x.md", "x\n")]);
-    let (rows, prepared) = indexed_report(&fixture);
+    let (rows, prepared) = indexed_report(&fixture, 1);
     assert_eq!(rows, [
         wth(at("child.yaml", 5, 5), &["formal@sequence[0]", "one@sequence[0].wth"]),
         wth(at("child.yaml", 9, 5), &["selected@sequence[1]", "two@rows[0].wth"]),
@@ -1284,7 +1284,7 @@ fn state_and_selected_markdown_share_authored_positions() {
     let root = "kind: sequence\nagent: goose\nsequence:\n  - {name: formal, sequence: './child.md'}\n  - {name: selected, sequence: './child.md -> rows'}\n";
     let child = "---\nkind: sequence\nsequence:\n  - name: one\n    prompt: ./x.md\n    wth: {}\nrows:\n  - name: two\n    prompt: ./x.md\n    wth: {}\n---\nState body.\n";
     let fixture = fixture("batched-markdown-diagnostic-positions", &[("seq.yaml", root), ("child.md", child), ("x.md", "x\n")]);
-    let (rows, prepared) = indexed_report(&fixture);
+    let (rows, prepared) = indexed_report(&fixture, 2);
     assert_eq!(rows.len(), 2, "{rows:#?}");
     assert_eq!(rows[0].code, "composition.markdown_row_action");
     assert_eq!(rows[0].at, at("child.md", 5, 5));
@@ -1301,7 +1301,7 @@ fn direct_yaml_uses_one_observation_for_its_root_and_positions() {
     let output = fixture.command().env("CLAUDINE_TEST_SOURCE_OPENS", &log)
         .args(["sequence", "seq.yaml", "--dry-run", "--json"]).output().unwrap();
     let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(output.status.code(), Some(2), "{envelope:#}");
+    assert_eq!(output.status.code(), Some(1), "{envelope:#}");
     assert_eq!(findings(&envelope), [wth(at("seq.yaml", 6, 5), &["one@sequence[0].wth"])]);
     let opens = fs::read_to_string(log).unwrap();
     assert_eq!(opens.lines().filter(|path| std::path::Path::new(path).ends_with("seq.yaml")).count(), 1, "{opens}");
@@ -1360,7 +1360,7 @@ fn selected_sequence_child_keeps_its_authored_advice(#[case] field: &str, #[case
     ]);
     let trail = format!("leg@[0].{field}[0].wth");
     let (code, report) = check_json(&fixture, "root.yaml");
-    assert_eq!(code, Some(2), "{report:#}");
+    assert_eq!(code, Some(1), "{report:#}");
     assert_eq!(findings(&report), [wth(at("rows", 6, 7), &["outer@[0]", &trail])]);
 
     fs::write(fixture.cwd().join("rows"), source.replace("wth", "with")).unwrap();
@@ -1497,7 +1497,7 @@ fn selected_template_advice_depends_on_which_key_is_read(
     let (code, report) = check_json(&fixture, "root.yaml");
     if warn {
         let parent = format!("{name}@[0]");
-        assert_eq!(code, Some(2), "{report:#}");
+        assert_eq!(code, Some(1), "{report:#}");
         assert_eq!(findings(&report), [wth(at("rows", 6, 7), &[&parent, "leg@[0].sequence[0].wth"])]);
     } else {
         assert_eq!(code, Some(0), "{report:#}");
@@ -1523,7 +1523,7 @@ fn a_template_may_read_an_unrelated_absent_reserved_field() {
         ("root.yaml", &root_reference("./rows::template(when || alias)")), ("rows", source), ("ok.md", "Okay."),
     ]);
     let (code, report) = check_json(&fixture, "root.yaml");
-    assert_eq!(code, Some(2), "{report:#}");
+    assert_eq!(code, Some(1), "{report:#}");
     assert_eq!(findings(&report), [wth(at("rows", 3, 3), &["parent@[0].wth"])]);
 
     fs::write(fixture.cwd().join("rows"), source.replace("wth", "with")).unwrap();
@@ -1568,7 +1568,7 @@ fn selected_key_advice_cannot_replace_the_consumed_map_operand() {
     fs::write(fixture.cwd().join("root.yaml"), root_reference("./rows::map(alternate, alias)")).unwrap();
     fs::write(fixture.cwd().join("rows"), source.replace("  with:", "  alternate:")).unwrap();
     let (code, report) = check_json(&fixture, "root.yaml");
-    assert_eq!(code, Some(2), "{report:#}");
+    assert_eq!(code, Some(1), "{report:#}");
     assert_eq!(findings(&report), [wth(at("rows", 4, 3), &["outer@[0].wth"])]);
 }
 
@@ -1578,7 +1578,7 @@ fn selected_numeric_supplier_keys_preserve_the_authored_path_per_occurrence() {
     let source = "rows[1]:\n  - name: outer\n    '01':\n      - name: leg\n        prompt: ./ok.md\n        wth: {}\n";
     let fixture = fixture("selected-numeric-supplier-key", &[("root.yaml", root), ("rows", source), ("ok.md", "Okay.")]);
     let (code, report) = check_json(&fixture, "root.yaml");
-    assert_eq!(code, Some(2), "{report:#}");
+    assert_eq!(code, Some(1), "{report:#}");
     assert_eq!(findings(&report), [
         wth(at("rows", 6, 9), &["first@sequence[0]", "outer@rows[1][0]", "leg@rows[1][0].01[0].wth"]),
         wth(at("rows", 6, 9), &["again@sequence[1]", "outer@rows[1][0]", "leg@rows[1][0].01[0].wth"]),

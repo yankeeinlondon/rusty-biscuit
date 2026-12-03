@@ -101,7 +101,7 @@ impl OwnHints {
 /// How a task's provider is decided.
 #[derive(Debug, Clone)]
 pub(crate) enum TaskTarget {
-    /// The task's own provider, or the one `--<provider>` pins.
+    /// The provider selected from the task's effective hint.
     Own(ResolvedExecutionTarget),
     /// No provider of its own: an enclosing document's, or the review choice.
     /// The task's composed `agent`, if one appears at launch, still wins.
@@ -173,6 +173,22 @@ impl TaskSelections {
             .find(|selection| matches!(selection.target, TaskTarget::Unresolved { .. }))
     }
 
+    pub(super) fn complete_models(
+        &mut self,
+        prep: &super::super::composition::CompositionPrepContext,
+        shared: &crate::commands::compose::SharedComposeArgs,
+    ) {
+        for selection in &mut self.selections {
+            if let TaskTarget::Own(target) | TaskTarget::Fallback(target) = &mut selection.target {
+                super::super::composition::report_model_config(
+                    target, &prep.invocation, &prep.launch_workspace,
+                    !shared.resolve_session_interactivity(selection.hints.interactive).value,
+                    shared.provider_tail.launch_args(), shared.silent,
+                );
+            }
+        }
+    }
+
     /// Replace each reviewed site's target with the choice made for it: a
     /// fallback, never an authored `agent`.
     pub(crate) fn apply_review(&mut self, reviewed: Vec<(TaskIdentity, ResolvedExecutionTarget)>) {
@@ -197,7 +213,6 @@ pub(crate) struct SelectionInputs<'a> {
     pub(crate) snapshot: &'a InstalledProviderSnapshot,
     pub(crate) catalog: &'a ModelCatalogService,
     pub(crate) cli_model: Option<&'a str>,
-    pub(crate) explicit_provider: Option<Provider>,
     pub(crate) favorite: Option<Provider>,
     pub(crate) environment: &'a DocumentEnvironment,
     pub(crate) silent: bool,
@@ -340,11 +355,9 @@ fn visit(
 /// hint, an evaluation failure, an `agent: []`, or a hint that reads its own
 /// identity. A task whose `when:` will be false is checked like any other.
 ///
-/// A provider flag makes every `agent` hint's provider irrelevant, and
-/// `--model`, a provider-specific model variable, or `MODEL` every `model`
-/// hint's model, so a hint reading its own identity fails only when no such
-/// source decides its key. The other failures stand under any override: the
-/// task's prompt still evaluates the hint when it composes.
+/// The graph folds defined caller inputs and defaults into each task's hints.
+/// A remaining model hint that reads its own identity can use a provider or
+/// generic environment value that takes precedence over it.
 #[allow(clippy::result_large_err)]
 pub(crate) fn select(
     sites: Vec<SelectionSite>,
@@ -382,9 +395,7 @@ fn select_one(
     let mut own = own_hints(site)?;
     // Provider and model precedence apply separately: a circular hint blocks
     // only when nothing above it decides its key.
-    if inputs.explicit_provider.is_none()
-        && let Some(circular) = own.circular_agent.take()
-    {
+    if let Some(circular) = own.circular_agent.take() {
         return Err(circular.error(site));
     }
     let circular_model = own.circular_model.take();
@@ -405,6 +416,7 @@ fn model_decided_above_hints(target: &TaskTarget, inputs: &SelectionInputs<'_>) 
         TaskTarget::Own(target) | TaskTarget::Fallback(target) => matches!(
             target.model_reason,
             ModelResolutionReason::ExplicitCli
+                | ModelResolutionReason::TaskWith
                 | ModelResolutionReason::ProviderEnv(_)
                 | ModelResolutionReason::GenericEnv
         ),
@@ -423,12 +435,6 @@ fn select_target(
     warned: &mut BTreeSet<Provider>,
     trace: &mut SelectionTrace,
 ) -> Result<(TaskTarget, EffectiveSelectionHints), CompositionError> {
-    if let Some(provider) = inputs.explicit_provider {
-        trace.push("--provider flag", LinkState::Chose(provider.as_slug().to_string()));
-        let target = target_for(provider, ProviderResolutionReason::ExplicitFlag, &own.hints, inputs, warned);
-        return Ok((TaskTarget::Own(target), own.hints));
-    }
-    trace.push("--provider flag", LinkState::NotGiven);
     let decisive = trace_own_layers(site, trace);
     match own.class {
         TaskProviderClass::Predicted => {
@@ -496,11 +502,17 @@ fn trace_own_layers(site: &SelectionSite, trace: &mut SelectionTrace) -> Option<
         OwnHints::Task(prediction) => {
             use providers::HintLayer;
             let winner = state_source(&prediction.agent).map(|(source, value)| (source.layer, value));
+            if let Some((source, value)) = state_source(&prediction.agent)
+                && source.property == "default-values.agent"
+            {
+                return Some((format!("{} default-values.agent", file(&source.source_path)), value));
+            }
             let prompt = site.prompt.as_deref().map_or_else(|| "prompt".to_string(), file);
             let layers = [
                 (HintLayer::CallerSetter, "agent= setter".to_string(), LinkState::NotGiven),
                 (HintLayer::With, "with.agent".to_string(), LinkState::NotSet),
                 (HintLayer::Document, format!("{prompt} frontmatter agent"), LinkState::NotSet),
+                (HintLayer::Defined, "enclosing frontmatter agent".to_string(), LinkState::NotSet),
             ];
             for (layer, source, unset) in layers {
                 match &winner {
@@ -540,10 +552,9 @@ struct OwnSelection {
     /// Where the `agent` (or failing hint) was written.
     hint_path: PathBuf,
     property: String,
-    /// An `agent` reading the identity it selects, which fails only when no
-    /// provider flag replaces it.
+    /// An effective `agent` reading the identity it selects.
     circular_agent: Option<CircularHint>,
-    /// The same for `model`, replaced by `--model` or a model variable.
+    /// An effective `model` reading the identity it selects.
     circular_model: Option<CircularHint>,
 }
 
@@ -614,7 +625,7 @@ fn own_hints(site: &SelectionSite) -> Result<OwnSelection, CompositionError> {
                 let (hint_path, property) = state_location(state).unwrap_or((hint_path, property));
                 return Err(task_error(site, hint_path, property, problem));
             }
-            let hints = hints_from_map(&prediction.static_hints()).map_err(|error| {
+            let mut hints = hints_from_map(&prediction.static_hints()).map_err(|error| {
                 let (key, found) = match error {
                     CompositionError::AgentHintWrongType(found) => ("agent", found),
                     CompositionError::ModelHintWrongType(found) => ("model", found),
@@ -624,6 +635,16 @@ fn own_hints(site: &SelectionSite) -> Result<OwnSelection, CompositionError> {
                 let (path, property) = state_location(state).unwrap_or_else(|| (hint_path.clone(), property.clone()));
                 task_error(site, path, property, SequenceTaskProviderProblem::WrongType { key, found })
             })?;
+            if let HintState::Static { source, .. } = &prediction.model {
+                use claudine::composition::ModelInput;
+                use providers::HintLayer;
+                hints.model_input = match source.layer {
+                    HintLayer::With => ModelInput::With,
+                    HintLayer::CallerSetter => ModelInput::Caller,
+                    _ if source.property == "default-values.model" => ModelInput::Default,
+                    _ => ModelInput::Defined,
+                };
+            }
             Ok(OwnSelection {
                 class: prediction.class(),
                 hints,
@@ -744,6 +765,7 @@ fn enclosing_target(
         let provider = auto_selected(&state)?;
         let hints = EffectiveSelectionHints {
             model: own.model.clone().or_else(|| document.model.clone()),
+            model_input: if own.model.is_some() { own.model_input } else { document.model_input },
             ..document.clone()
         };
         let target = target_for(provider, provider_reason(document), &hints, inputs, warned);

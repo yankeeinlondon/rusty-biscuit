@@ -381,8 +381,7 @@ mod inline_item_binding {
             .filter(|(code, _, _)| code == UNDECLARED)
             .map(|(_, _, message)| message)
             .collect();
-        // A warning is a problem for the dry run's exit status.
-        assert_eq!(code, Some(if undeclared.is_empty() { 0 } else { 2 }), "{envelope:#}");
+        assert_eq!(code, Some(i32::from(!undeclared.is_empty())), "{envelope:#}");
         if !real {
             return (undeclared, String::new());
         }

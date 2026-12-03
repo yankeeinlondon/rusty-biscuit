@@ -230,9 +230,9 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_report_codes_are_the_checks_own_and_the_reused_missing_input() {
+    fn dry_run_report_codes_include_the_reused_model_and_input_findings() {
         let scoped: Vec<&str> = CODES.iter().filter(|spec| spec.dry_run_report).map(|spec| spec.code).collect();
-        assert!(scoped.iter().all(|code| code.starts_with("composition.")), "{scoped:?}");
+        assert!(scoped.iter().all(|code| code.starts_with("composition.") || *code == "config.provider_default_unreadable"), "{scoped:?}");
         assert!(scoped.contains(&"composition.missing_properties"), "{scoped:?}");
         // A launch-only refusal: the dry run reports a slot by its own code.
         assert!(!code_spec("composition.schema_slot_failed").unwrap().dry_run_report);
@@ -243,10 +243,11 @@ mod tests {
             "composition.list_not_runnable",
             "composition.agent_conditional_set",
             "composition.agent_unverifiable_target",
+            "config.provider_default_unreadable",
         ] {
             assert!(scoped.contains(&code), "{scoped:?}");
         }
-        assert_eq!(scoped.len(), 27, "{scoped:?}");
+        assert_eq!(scoped.len(), 28, "{scoped:?}");
     }
 
     #[test]

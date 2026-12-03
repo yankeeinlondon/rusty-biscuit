@@ -33,7 +33,7 @@ fn the_summary_line_counts_findings_checks_and_previews() {
     let subject = sink.register_subject(Subject::document("doc.md", None));
     sink.push(subject, Diagnostic::actionable("x.error", Severity::Error, "bad", "fix it"));
     sink.not_checked(subject, "provider", "no executable", None);
-    let outcome = Outcome { file: None, report: sink.finish(), previews: vec!["text".into()], tasks: 2 };
+    let outcome = Outcome { file: None, report: sink.finish(), previews: vec!["text".into()], tasks: 2, models: Vec::new() };
     assert_eq!(
         outcome.summary_line(),
         "Dry run found 1 error and 0 warnings; 1 check not run. Previewed 1 of 2 tasks."

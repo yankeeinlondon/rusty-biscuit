@@ -5,6 +5,7 @@ use darkmatter::lifecycle::preflight::CheckStage;
 use darkmatter::lifecycle::run::EntryReason;
 use claudine::composition::LifecycleRunGuardExt;
 use claudine::composition::LifecycleErrorInfoExt;
+use biscuit_terminal::components::prose::Prose;
 use color_eyre::eyre::WrapErr;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -812,23 +813,13 @@ fn construct_argv_and_system_prompt(
         // shared prep stage (see `commands::exec_prep`). Unlike the direct
         // wrapper, composition propagates every failure (including OpenCode
         // no-model) as an error.
-        let has_model_env = env_plan
-            .env
-            .get(std::ffi::OsStr::new("MODEL"))
-            .and_then(|model| model.to_str())
-            .is_some_and(|model| !model.is_empty());
-        let _model_source: Option<super::super::profile::ModelSource> =
-            crate::commands::exec_prep::resolve_model_and_validate(
-                provider,
+        let forwarded_model = crate::commands::exec_prep::resolve_model_and_validate(
                 profile,
                 &mut child_args,
                 target.model.as_deref(),
+                &target.model_reason,
                 effective_non_interactive,
-                has_model_env,
-                &super::target::request_environment(request),
-                &mut |key, value| {
-                    env_plan.env.insert(key.into(), value.into());
-                },
+                env_plan.overlay.as_ref(),
                 &mut |warn| {
                     if !silent && !quiet {
                         log::warn(&warn);
@@ -851,6 +842,15 @@ fn construct_argv_and_system_prompt(
                 }
                 other => other.into_report(),
             })?;
+        env_plan.env.remove(std::ffi::OsStr::new("MODEL"));
+        if let Some(model) = forwarded_model {
+            env_plan.env.insert("MODEL".into(), model.into());
+        }
+        if !silent && !quiet {
+            let model = target.model.as_deref().unwrap_or("default");
+            let label = format!("Model {model} ({})", target.model_reason.provenance());
+            log::message(&Prose::new(Prose::escape_text(&label)).render(term));
+        }
 
         // R8 — from here to the MCP fold, no document surface moves the system
         // prompt or `--sandbox`. What a per-attempt rebuild records is the
@@ -1091,8 +1091,6 @@ fn construct_argv_and_system_prompt(
                             .map(|value| (std::ffi::OsString::from(key), value.clone()))
                     })
                     .collect(),
-                has_model_env,
-                environment: super::target::request_environment(request),
                 mcp: mcp_rebuild.clone(),
                 opencode_config_base: opencode_config_base.clone(),
                 kilo_config_base: kilo_config_base.clone(),
@@ -1112,6 +1110,7 @@ fn construct_argv_and_system_prompt(
                         yolo_requested: request.provider_yolo(),
                         is_inline,
                         model: target.model.clone(),
+                        configured_model_source: target.model_reason.configured_source().cloned(),
                         mcp_body_tags,
                         writable_document: is_inline
                             .then(|| request.prepared.resolved_path.clone()),

@@ -69,7 +69,7 @@ use wrapper_stages::{
 
 use biscuit_terminal::terminal::Terminal;
 use claudine::composition::InstalledProviderSnapshot;
-use claudine::provider::Provider;
+use claudine::provider::{Provider, provider_info};
 use claudine::stream::stderr::Verbosity;
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use profile::WrapperProfile;
@@ -454,35 +454,6 @@ fn run_provider_wrapper_inner(
         profile.apply_non_interactive_flags(&mut child_args)?;
     }
 
-    // Model resolution, universal --model, and non-interactive validation —
-    // shared prep stage (see `commands::exec_prep`). Only the no-model
-    // presentation stays wrapper-specific: render the agent error report and
-    // end with exit `1` instead of propagating.
-    let has_model_env = env_overrides.iter().rev().find(|(key, _)| key == "MODEL")
-        .is_some_and(|(_, model)| !model.is_empty());
-    let model_source: Option<profile::ModelSource> =
-        match crate::commands::exec_prep::resolve_model_and_validate(
-            provider,
-            profile,
-            &mut child_args,
-            args.model.as_deref(),
-            non_interactive_requested,
-            has_model_env,
-            invocation.document_environment(),
-            &mut |key, value| env_overrides.push((key, value)),
-            &mut |warn| deferred_warnings.push(warn),
-        ) {
-            Ok(source) => source,
-            Err(crate::commands::exec_prep::ModelStageError::NoModel(_)) => {
-                let term = wrap_terminal();
-                let report =
-                    crate::output::error_report::AgentErrorReport::no_model_provided(provider);
-                report.render(&term);
-                return Ok(WrapperOutcome::NoModel);
-            }
-            Err(err) => return Err(err.into_report()),
-        };
-
     let prompt_display = prompt_source.as_inline().map(|s| s.to_string());
     let interactive_override = interactive_requested && has_prompt;
     let effective_operation = args.operation.clone();
@@ -492,14 +463,17 @@ fn run_provider_wrapper_inner(
     }
 
     // ------------------------------------------------------------------
-    // Stage 7: Emit wrapper header
+    // Stage 7: Emit wrapper header once the required model gate has passed
     // ------------------------------------------------------------------
-    if !silent_requested {
-        let header_env_plan = env::EnvPlan {
-            package_context: launch_workspace.package_context.clone(),
-            ..Default::default()
-        };
-
+    let model_required = non_interactive_requested && provider_info(provider).model_required_in_non_tty;
+    let header_env_plan = env::EnvPlan {
+        package_context: launch_workspace.package_context.clone(),
+        ..Default::default()
+    };
+    let emit_header = || {
+        if silent_requested {
+            return;
+        }
         crate::output::log_wrapper_header(
             profile,
             yolo_enabled,
@@ -515,6 +489,9 @@ fn run_provider_wrapper_inner(
             &header_env_plan,
             &term,
         );
+    };
+    if !model_required {
+        emit_header();
     }
 
     // ------------------------------------------------------------------
@@ -615,6 +592,58 @@ fn run_provider_wrapper_inner(
         );
     }
     let mut env_plan = env_plan_result?;
+
+    // Model resolution, universal --model, and non-interactive validation —
+    // shared prep stage (see `commands::exec_prep`). Only the no-model
+    // presentation stays wrapper-specific: render the agent error report and
+    // end with exit `1` instead of propagating.
+    let has_model_env = env_overrides.iter().rev().find(|(key, _)| key == "MODEL")
+        .is_some_and(|(_, model)| !model.is_empty());
+    let native_model_args = child_args.clone();
+    let hides_native_config = env_plan.overlay.as_ref().is_some_and(claudine::provider_overlay::OverlayPlan::hides_native_config);
+    let model_cwd = env_plan.child_cwd.clone();
+    let model_repo_root = env_plan.repo_root.clone();
+    let model_source: Option<profile::ModelSource> =
+        match crate::commands::exec_prep::resolve_wrapper_model_and_validate(
+            provider,
+            profile,
+            &mut child_args,
+            args.model.as_deref(),
+            non_interactive_requested,
+            has_model_env,
+            hides_native_config,
+            invocation.document_environment(),
+            || {
+                let context = claudine::provider::DefaultModelContext::new(invocation.home_baseline(), invocation.document_environment())
+                    .with_project(Some(&model_cwd), model_repo_root.as_deref())
+                    .with_project_config(claudine::provider::project_config_included(provider, &native_model_args));
+                let lookup = invocation.default_model(provider, &context);
+                for issue in invocation.default_models().take_unreported(&lookup) {
+                    tracing::info!(diagnostic = "config.provider_default_unreadable", "{}", issue.message());
+                }
+                match &lookup.outcome {
+                    claudine::provider::DefaultModelOutcome::Found { model, source } =>
+                        Some(profile::ConfiguredModel { model: model.clone(), source: source.clone() }),
+                    _ => None,
+                }
+            },
+            &mut |key, value| { env_plan.env.insert(key.into(), value.into()); },
+            &mut |warn| deferred_warnings.push(warn),
+        ) {
+            Ok(source) => source,
+            Err(crate::commands::exec_prep::ModelStageError::NoModel(_)) => {
+                let term = wrap_terminal();
+                let report =
+                    crate::output::error_report::AgentErrorReport::no_model_provided(provider);
+                report.render(&term);
+                return Ok(WrapperOutcome::NoModel);
+            }
+            Err(err) => return Err(err.into_report()),
+        };
+
+    if model_required {
+        emit_header();
+    }
 
     if !silent_requested && !quiet_requested {
         use biscuit_terminal::components::status::{Status, StatusState, StatusTheme};

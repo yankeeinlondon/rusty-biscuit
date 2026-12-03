@@ -142,8 +142,12 @@ macro_rules! cases {
             let (code, rows) = check(&fixture, &args);
 
             let expected = expected(Route::$route, State::$state);
-            let problems = expected.iter().any(|(_, severity)| severity != "info");
-            assert_eq!(code, Some(if problems { 2 } else { 0 }), "{rows:?}");
+            let status = match State::$state {
+                State::BothMissing => 2,
+                State::FirstCreated => 1,
+                State::AllCreated => 0,
+            };
+            assert_eq!(code, Some(status), "{rows:?}");
             assert_eq!(rows, expected);
         }
     )*};
@@ -182,7 +186,7 @@ fn supplied_section(policy: &str, severity: &str, key: &str) {
 
         let (code, rows) = check(&fixture, &["sequence", "seq.yaml"]);
 
-        assert_eq!(code, Some(2), "{key} {with}: {rows:?}");
+        assert_eq!(code, Some(if severity == "warning" { 1 } else { 2 }), "{key} {with}: {rows:?}");
         assert_eq!(rows, vec![(REFERENCE.to_string(), severity.to_string()); entries.len()], "{key} {with}");
     }
 }

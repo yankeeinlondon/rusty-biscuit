@@ -119,7 +119,7 @@ pub(crate) fn dry_run_request(command: &Commands) -> Option<(Mode, &SharedCompos
 }
 
 /// Runs the dry run and writes its output; returns the exit status: `2` when
-/// any finding is an error or a warning, else `0`.
+/// any finding is an error, `1` for warnings alone, and `0` otherwise.
 pub(crate) fn run(mode: Mode, shared: &SharedComposeArgs, args: &[String]) -> i32 {
     let format = if shared.json { Format::Json } else { Format::Human };
     let stderr_is_tty = std::io::stderr().is_terminal();
@@ -178,7 +178,12 @@ fn emit(check: Check, format: Format, stderr_is_tty: bool) -> i32 {
             }
         }
     }
-    if outcome.report.has_problems() { crate::args::EXIT_USAGE } else { 0 }
+    let counts = outcome.report.counts();
+    if counts.errors > 0 {
+        crate::args::EXIT_USAGE
+    } else {
+        i32::from(counts.warnings > 0)
+    }
 }
 
 /// A prompt task the check composes: its document and the values it is
@@ -849,9 +854,21 @@ impl Check {
     }
 
     fn finish(self) -> Outcome {
+        let report = self.sink.finish();
+        let models = self.identities.into_iter().collect::<std::collections::BTreeMap<_, _>>()
+            .into_iter().filter_map(|(subject, identity)| {
+                let LaunchIdentity::Known(target) = identity else { return None };
+                Some(outcome::ModelPreview {
+                    task: report.subject(subject)?.label.clone(),
+                    provider: target.provider,
+                    model: target.model.unwrap_or_else(|| "default".into()),
+                    source: target.model_reason.provenance(),
+                })
+            }).collect();
         Outcome {
             file: self.root.as_ref().map(|root| root.resolved_path.clone()),
-            report: self.sink.finish(),
+            report,
+            models,
             previews: self.previews,
             tasks: self.tasks,
         }
@@ -873,9 +890,12 @@ impl Check {
     /// Records the caller's arguments as unreadable and every document
     /// check as `not checked`, since each one reads the caller's values.
     fn invalid_arguments(&mut self, message: String, hint: &str) {
+        self.refuse_arguments(Diagnostic::actionable(INVALID_ARGUMENTS, Severity::Error, message, hint));
+    }
+
+    fn refuse_arguments(&mut self, finding: Diagnostic) {
         let subject = self.root_subject();
-        let blocker =
-            self.sink.push(subject, Diagnostic::actionable(INVALID_ARGUMENTS, Severity::Error, message, hint));
+        let blocker = self.sink.push(subject, finding);
         self.not_checked(subject, "document", "the caller's arguments could not be read", Some(blocker));
     }
 
@@ -912,7 +932,7 @@ impl Check {
         self.launch_dir = Some(invocation.launch_cwd().to_path_buf());
         self.read_config(&invocation);
         self.invocation = Some(invocation);
-        let Some(root) = self.load_root(&file, &context) else {
+        let Some(mut root) = self.load_root(&file, &context) else {
             self.report_configuration();
             return;
         };
@@ -928,7 +948,7 @@ impl Check {
             Some(Err(error)) => Err(error.into()),
             None => Ok(Vec::new()),
         };
-        self.root = Some(root);
+        self.root = Some(root.clone());
         self.report_configuration();
         let parsed = match owned
             .and_then(|owned| super::compose::parse_composition_positionals(&[args, owned.as_slice()].concat()))
@@ -939,18 +959,25 @@ impl Check {
                 return;
             }
         };
-        match super::compose::merge_set_overrides(
-            self.shared.set.as_deref(),
-            parsed.shorthand_setters.clone(),
-            parsed.positionals.clone(),
-        ) {
+        match super::compose::project_caller_flags(&self.shared, parsed, &mut root, self.mode == Mode::Sequence) {
             Ok(Some(Value::Object(values))) => self.setters = values,
             Ok(_) => {}
             Err(error) => {
-                self.invalid_arguments(error.to_string(), "pass `--set` a JSON object, and write setters as `key=value`");
+                if let Some(conflict) = error.downcast_ref::<claudine::diagnostics::RestoredDiagnostic>() {
+                    let snapshot = conflict.snapshot();
+                    let mut finding = Diagnostic::actionable(
+                        "usage.invalid_argument", Severity::Error, snapshot.message.clone(),
+                        "choose a flag or a setter for each selection input",
+                    );
+                    finding.detail = Some(snapshot.detail.clone());
+                    self.refuse_arguments(finding);
+                } else {
+                    self.invalid_arguments(error.to_string(), "pass a JSON object to --set and write setters as key=value");
+                }
                 return;
             }
         }
+        self.root = Some(root);
         // Templated destinations read the caller's setters too.
         self.declare_initialized_files();
         match self.mode {

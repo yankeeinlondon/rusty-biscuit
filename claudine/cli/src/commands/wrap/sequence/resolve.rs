@@ -35,7 +35,7 @@ impl StepSelection<'_> {
 
         if matches!(
             planned.model_reason,
-            ModelResolutionReason::ExplicitCli | ModelResolutionReason::SequenceReview
+            ModelResolutionReason::SequenceReview
         ) {
             return planned;
         }

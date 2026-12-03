@@ -8,17 +8,19 @@ task find (sequence[0])
   ⚠ `agent: opencode` is step data (read as `seq.agent`), not the task's
     provider
       at renderers/_fleet.yaml:5:7
-      hint: to choose the provider, set `agent:` in the task's `with:`
+      hint: to choose the provider, set `agent:` in the task's `with:` or
+            provide a fallback in `default-values:`
   ⚠ `model: gemini/neon` is step data (read as `seq.model`), not the task's
     model
       at renderers/_fleet.yaml:6:7
-      hint: to choose the model, set `model:` in the task's `with:`
+      hint: to choose the model, set `model:` in the task's `with:` or
+            provide a fallback in `default-values:`
   ✗ no provider for this task; a non-interactive run fails here
-      1. --provider flag             not given
-      2. agent= setter               not given
-      3. with.agent                  not set (see `agent:` above)
-      4. _find.md frontmatter agent  not set
-      5. _fleet.yaml agent           not set
+      1. agent= setter                not given
+      2. with.agent                   not set (see `agent:` above)
+      3. _find.md frontmatter agent   not set
+      4. enclosing frontmatter agent  not set
+      5. _fleet.yaml agent            not set
       hint: set `agent:` to an installed provider in the task's `with:`,
             or run with `--provider <provider>`
   ℹ not checked: model requirement (no provider)

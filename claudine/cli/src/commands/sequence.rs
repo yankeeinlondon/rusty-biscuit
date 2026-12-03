@@ -247,7 +247,7 @@ fn run_sequence_inner(
     let _trigger_warnings =
         super::compose::TriggerWarningDrain::new(invocation.trigger_findings(), shared.silent);
     let file_resolution_context = invocation.launch_file_resolution_context().clone();
-    let SequenceSource { document: source, yaml } = match resolve_sequence_source(&file, &file_resolution_context) {
+    let SequenceSource { document: mut source, yaml } = match resolve_sequence_source(&file, &file_resolution_context) {
         Ok(source) => source,
         Err(no_match @ CompositionError::FileReferenceNoMatch { .. }) => {
             match crate::completion::operation_file::recover_operation_file(&file, no_match) {
@@ -312,12 +312,7 @@ fn run_sequence_inner(
     )
     .entered();
 
-    let set_overrides =
-        super::compose::merge_set_overrides(
-            shared.set.as_deref(),
-            parsed.shorthand_setters,
-            parsed.positionals,
-        )?;
+    let set_overrides = super::compose::project_caller_flags(&shared, parsed, &mut source, true)?;
     // A setter supplies a value; the sequence's `$state`/`template` are its
     // plan, so a setter (or `--set` key) naming one, or a path under one, is
     // refused before anything reads it.

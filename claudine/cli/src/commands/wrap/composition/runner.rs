@@ -490,13 +490,14 @@ pub(super) fn run_composition_body(
         request.timeout.clone(),
         request.step_timeout.clone(),
         request.stall_timeout.clone(),
-        request.model.clone(),
+        None,
         // R8 — the immutable half of every per-attempt launch rebuild. The
-        // caller's own decisions (explicit provider, `--yolo`, whether MCP is in
+        // caller's own decisions (`--yolo`, whether MCP is in
         // play) stay authoritative at every retry and resume; the document half
         // is what a canonical refresh is allowed to move.
         crate::commands::wrap::harness_orch::LaunchRebuildIntent {
-            explicit_provider: request.explicit_provider,
+            fixed_provider: None,
+            invocation: request.invocation_context.clone(),
             fallback_provider: provider,
             fallback_binary: binary_path.as_path().to_path_buf(),
             installed_snapshot: request.installed_snapshot.clone(),

@@ -101,6 +101,8 @@ pub enum HintLayer {
     With,
     /// A caller `key=value` / `--set` setter.
     CallerSetter,
+    /// A defined value inherited from the enclosing document.
+    Defined,
 }
 
 /// Where a hint was written.
@@ -294,7 +296,8 @@ impl ProviderPrediction {
                     && (scope.entry == *key || scope.entry.strip_prefix("\0with.") == Some(*key))
                     && scope.reaches(marked)
             }));
-            let explicit = matches!(state, HintState::Static { source, .. } if source.layer == HintLayer::With);
+            let explicit = matches!(state, HintState::Static { source, .. }
+                if source.layer == HintLayer::With || (*key == "model" && source.layer == HintLayer::CallerSetter));
             if !(reads_written || (written.contains(*key) && !explicit)) {
                 continue;
             }

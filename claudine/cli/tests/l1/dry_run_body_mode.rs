@@ -1172,7 +1172,7 @@ fn selection_data_locates_template_keys_and_row_overrides() {
         ("seq.yaml", "# Selection data\ntemplate:\n  shell: echo ok\n  agent: goose\n  model: custom\nsequence:\n  - name: supplied\n  - name: authored\n    agent: opencode\n    model: row-model\n".into()),
     ]);
     crate::common::write_shell_permissions(fixture.home(), "exact echo ok");
-    let value = report(&fixture, 2);
+    let value = report(&fixture, 1);
     assert!(errors(&value).is_empty(), "{value:#}");
     assert_eq!(selection_data_sites(&value), [
         ("supplied", "template.agent", 4, 3),
@@ -1188,7 +1188,7 @@ fn selection_data_uses_the_nested_lists_own_template() {
         ("seq.yaml", "# Selection data\ntemplate:\n  model: root-model\nsequence:\n  - name: outer\n    template:\n      shell: echo ok\n      agent: goose\n    sequence:\n      - name: inner\n        model: row-model\n".into()),
     ]);
     crate::common::write_shell_permissions(fixture.home(), "exact echo ok");
-    let value = report(&fixture, 2);
+    let value = report(&fixture, 1);
     assert!(errors(&value).is_empty(), "{value:#}");
     assert_eq!(selection_data_sites(&value), [
         ("outer", "template.model", 3, 3),
@@ -1205,7 +1205,7 @@ fn selection_data_locates_the_referenced_formal_yaml_template() {
         ("child.yaml", "kind: sequence\ntemplate:\n  shell: echo ok\n  model: custom\nsequence: [{name: effect}]\n".into()),
     ]);
     crate::common::write_shell_permissions(fixture.home(), "exact echo ok");
-    let value = report(&fixture, 2);
+    let value = report(&fixture, 1);
     assert!(errors(&value).is_empty(), "{value:#}");
     assert_eq!(selection_data_sites(&value), [("effect", "template.model", 4, 3)]);
     assert!(findings_with_code(&value, STEP_DATA)[0]["source"]["file"].as_str().unwrap().ends_with("child.yaml"), "{value:#}");
@@ -1247,12 +1247,12 @@ fn selection_data_on_a_prompt_uses_its_own_mapping_and_preserves_a_quoted_model(
     ]);
     for agent in ["goose", "'goose'"] {
         fs::write(fixture.cwd().join("seq.yaml"), source(&format!("    agent: {agent}\n    model: 'vendor: custom'\n"))).unwrap();
-        let value = report(&fixture, 2);
+        let value = report(&fixture, 1);
         assert!(errors(&value).is_empty(), "{value:#}");
         let hints: Vec<_> = findings_with_code(&value, STEP_DATA).into_iter().map(|row| row["hint"].as_str().unwrap()).collect();
         assert_eq!(hints, [
-            "to choose the provider, set `agent:` in the task's `with:`",
-            "to choose the model, set `model:` in the task's `with:`",
+            "to choose the provider, set `agent:` in the task's `with:` or provide a fallback in `default-values:`",
+            "to choose the model, set `model:` in the task's `with:` or provide a fallback in `default-values:`",
         ]);
     }
     fs::write(fixture.cwd().join("seq.yaml"), source("    with: {agent: goose, model: 'vendor: custom'}\n")).unwrap();
@@ -1286,7 +1286,7 @@ fn selection_data_on_an_effect_can_be_removed_when_unused() {
     ));
     let fixture = stage("effect-selection-data", &[("seq.yaml", source("    agent: 'goose'\n    model: 'custom'\n"))]);
     crate::common::write_shell_permissions(fixture.home(), "exact echo ok");
-    let value = report(&fixture, 2);
+    let value = report(&fixture, 1);
     let rows = findings_with_code(&value, STEP_DATA);
     assert_eq!(rows.len(), 4, "{value:#}");
     for (index, label) in ["shell", "effect"].into_iter().enumerate() {
@@ -1328,7 +1328,7 @@ fn selection_data_on_containers_points_to_the_child_prompt() {
     initial.push(("prompt.md", "Hi.\n".into()));
     initial.push(("seq.yaml", source("    agent: goose\n    model: custom\n", "")));
     let fixture = stage("container-selection-data", &initial);
-    let value = report(&fixture, 2);
+    let value = report(&fixture, 1);
     assert!(errors(&value).is_empty(), "{value:#}");
     let rows = findings_with_code(&value, STEP_DATA);
     let labels = ["inline-group", "group-file", "catalog", "inline-sequence", "sequence-file", "task-container"];
@@ -1438,7 +1438,7 @@ fn a_prompt_file_accepts_the_suggested_provider_flag_or_its_own_mapping() {
     let unresolved = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(unresolved.len(), 1, "{value:#}");
     assert!(unresolved[0]["hint"].as_str().unwrap().ends_with("`--provider goose`"), "{value:#}");
-    let explicit = dry(&fixture, &["--json", "--provider", "goose"], 2);
+    let explicit = dry(&fixture, &["--json", "--provider", "goose"], 1);
     let explicit: Value = serde_json::from_slice(&explicit.stdout).unwrap();
     assert!(errors(&explicit).is_empty(), "{explicit:#}");
     fs::write(fixture.cwd().join("seq.yaml"), "sequence: [{name: ask, task: ./review.yaml}]\n").unwrap();
@@ -1453,7 +1453,7 @@ fn a_referenced_effect_has_no_prompt_mapping() {
         ("review.yaml", "kind: task\nshell: echo ok\n".into()),
     ]);
     crate::common::write_shell_permissions(fixture.home(), "exact echo ok");
-    let value = report(&fixture, 2);
+    let value = report(&fixture, 1);
     let rows = findings_with_code(&value, STEP_DATA);
     assert_eq!(rows.len(), 2, "{value:#}");
     assert_eq!(rows[0]["hint"], "remove `agent:` if the sequence does not read `seq.agent`");
@@ -1481,7 +1481,7 @@ fn a_provider_repair_does_not_recommend_moving_an_invalid_value() {
 }
 
 #[test]
-fn an_ambiguous_task_provider_list_offers_a_choice_at_the_cli() {
+fn an_ambiguous_task_provider_list_must_be_resolved_at_its_source() {
     let fixture = stage("ambiguous-provider-list", &[
         ("seq.yaml", "# Selection data\nsequence: [{name: ask, prompt: ./prompt.md, with: {agent: [goose, opencode]}}]\n".into()),
         ("prompt.md", "---\nagent: goose\n---\nHi.\n".into()),
@@ -1490,10 +1490,12 @@ fn an_ambiguous_task_provider_list_offers_a_choice_at_the_cli() {
     let value = report(&fixture, 2);
     let rows = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(rows.len(), 1, "{value:#}");
-    assert_eq!(rows[0]["hint"], "run with `--provider <provider>` to choose one installed provider");
-    let output = dry(&fixture, &["--json", "--provider", "goose"], 0);
-    let fixed: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(findings_with_code(&fixed, UNRESOLVED_PROVIDER).is_empty());
+    assert_eq!(rows[0]["hint"], "set with.agent to one installed provider");
+    let output = dry(&fixture, &["--json", "--provider", "goose"], 2);
+    let with_fallback: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(findings_with_code(&with_fallback, UNRESOLVED_PROVIDER).len(), 1);
+    fs::write(fixture.cwd().join("seq.yaml"), "sequence: [{name: ask, prompt: ./prompt.md, with: {agent: goose}}]\n").unwrap();
+    assert!(findings_with_code(&report(&fixture, 0), UNRESOLVED_PROVIDER).is_empty());
 }
 
 #[test]
@@ -1521,7 +1523,7 @@ macro_rules! selection_data_file_cases {
                 ("seq.yaml", workflow(&format!("sequence: [{{name: outer, sequence: {}}}]\n", $reference))),
                 ($file, $text.into()),
             ]);
-            let value = report(&fixture, 2);
+            let value = report(&fixture, 1);
             let rows = findings_with_code(&value, STEP_DATA);
             assert_eq!(rows.len(), 1, "{value:#}");
             let row = rows[0];
@@ -1550,7 +1552,7 @@ fn a_step_provider_hint_only_names_a_runnable_provider() {
     let rows = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(rows.len(), 1, "{value:#}");
     assert_eq!(rows[0]["hint"], "set `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`");
-    let output = dry(&fixture, &["--json", "--provider", "goose"], 2);
+    let output = dry(&fixture, &["--json", "--provider", "goose"], 1);
     let fixed: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(errors(&fixed).is_empty(), "{fixed:#}");
 }

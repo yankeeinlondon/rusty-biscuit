@@ -78,8 +78,6 @@ fn plan_inputs() -> launch_plan::LaunchPlanInputs {
         system_prompt_cwd: PathBuf::new(),
         system_prompt_scoped_tmp: PathBuf::new(),
         sandbox_requested: false,
-        has_model_env: false,
-        environment: claudine::invocation_context::DocumentEnvironment::default(),
         mcp: None,
         opencode_config_base: None,
         kilo_config_base: None,
@@ -114,6 +112,7 @@ fn plan_inputs() -> launch_plan::LaunchPlanInputs {
                 yolo_requested: false,
                 is_inline: false,
                 model: None,
+                configured_model_source: None,
                 mcp_body_tags: Vec::new(),
                 writable_document: None,
             },
@@ -172,7 +171,8 @@ fn no_ambient_env() -> claudine::invocation_context::DocumentEnvironment {
 /// non-interactive, nothing explicit, MCP in play so a body tag counts.
 pub(in crate::commands::wrap::harness_orch) fn intent() -> LaunchRebuildIntent {
     LaunchRebuildIntent {
-        explicit_provider: None,
+        fixed_provider: None,
+        invocation: None,
         fallback_provider: Provider::Goose,
         fallback_binary: PathBuf::from("/usr/bin/goose"),
         installed_snapshot: Some(all_installed()),
@@ -781,7 +781,7 @@ fn frontmatter_agent_moves_the_provider_and_its_binary() {
 #[test]
 fn an_explicit_cli_provider_pins_the_rebuilt_provider() {
     let pinned = LaunchRebuildIntent {
-        explicit_provider: Some(Provider::Goose),
+        fixed_provider: Some(Provider::Goose),
         ..intent()
     };
     let rebuilt = rebuild_launch_identity(&pinned, None, None, &with_hints(

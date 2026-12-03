@@ -176,10 +176,12 @@ impl NestedCompose {
         Some(nested)
     }
 
-    /// Makes `env` the environment content composed through this handle
-    /// sees from now on, as the calling document's body does.
-    pub(crate) fn align_environment(&self, env: &std::collections::HashMap<String, String>) {
-        *lock(&self.scope.options).context_mut().env_mut() = env.clone();
+    /// Nested composition sees the same launch identity as the document body.
+    pub(crate) fn align_launch_identity(&self, source: &super::ComposeContext) {
+        let mut options = lock(&self.scope.options);
+        let context = options.context_mut();
+        *context.env_mut() = source.env().clone();
+        context.set_model_identity(source.model_identity().map(str::to_owned));
     }
 
     /// Makes `state`, the calling document's effective state, the state

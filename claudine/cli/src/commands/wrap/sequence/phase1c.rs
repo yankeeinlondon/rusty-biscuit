@@ -230,7 +230,9 @@ impl RootPlanRequest<'_> {
             // A write is data the run supplied, as at a task's turn, so no
             // finding about it names the caller or the document.
             for key in self.runtime_writes.keys() {
-                layers.caller_input_records.remove(key);
+                if key != "model" {
+                    layers.caller_input_records.remove(key);
+                }
                 layers.data_override_keys.insert(key.clone());
                 layers.value_suppliers.insert(key.clone(), claudine::composition::runtime_set_supplier());
             }
@@ -397,6 +399,7 @@ fn run_phase_1c_attempt(
         // Share execution's option builder while keeping document shell stages
         // passive until the step reaches its turn.
         let step_context = StepComposeContext {
+            model_identity: target.as_ref().map(|target| target.model.clone().unwrap_or_else(|| "default".into())),
             lifecycle_group: None,
             loop_values: None,
             validation_probe: true,

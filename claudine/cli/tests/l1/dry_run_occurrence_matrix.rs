@@ -101,7 +101,8 @@ fn rows(route: Route, tolerates: bool, (frontmatter, body): (&str, &str), fixed:
     let count = report["diagnostics"].as_array().unwrap().iter()
         .filter(|row| row["code"].as_str().is_some_and(|code| code.starts_with("dm.reference.")))
         .count();
-    assert_eq!(output.status.code(), Some(if count > 0 { 2 } else { 0 }), "{report:#}");
+    let status = if count == 0 { 0 } else if tolerates { 1 } else { 2 };
+    assert_eq!(output.status.code(), Some(status), "{report:#}");
     count
 }
 

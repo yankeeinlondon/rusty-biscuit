@@ -283,9 +283,8 @@ fn passthrough_launch_intent_mcp_tracks_wrapper_switches() {
             &args,
             &[],
             None,
-            None,
+            &env::EnvPlan::default(),
             claudine::invocation_context::DocumentEnvironment::default(),
-            None,
         );
         assert_eq!(
             intent.mcp_enabled, expected,
@@ -294,21 +293,15 @@ fn passthrough_launch_intent_mcp_tracks_wrapper_switches() {
     }
 }
 
-/// The recorded model facet is the one each attempt's rebuild resolves for
-/// the hintless memory file, so an environment-supplied model never reads as
-/// a moved facet (which the recorded-only plan would refuse).
+/// The recorded-only path retains the model the final child environment carries.
 #[test]
-fn passthrough_launch_intent_records_the_model_the_rebuild_resolves() {
-    let environment = claudine::invocation_context::DocumentEnvironment::new(
-        [("MODEL".to_string(), "ambient-model".to_string())].into(),
-    );
-    let cases: [(&[&str], claudine::invocation_context::DocumentEnvironment, Option<&str>); 3] = [
-        (&[], claudine::invocation_context::DocumentEnvironment::default(), None),
-        (&[], environment.clone(), Some("ambient-model")),
-        (&["--model", "switch-model"], environment, Some("switch-model")),
-    ];
-    for (switches, environment, expected) in cases {
-        let args = wrapper_args_from(switches);
+fn passthrough_launch_intent_records_the_child_model() {
+    for model in [None, Some("ambient-model"), Some("configured-model")] {
+        let args = wrapper_args_from(&[]);
+        let mut env_plan = env::EnvPlan::default();
+        if let Some(model) = model {
+            env_plan.env.insert("MODEL".into(), model.into());
+        }
         let intent = passthrough_launch_intent(
             Provider::Goose,
             Path::new("/usr/local/bin/goose"),
@@ -316,17 +309,10 @@ fn passthrough_launch_intent_records_the_model_the_rebuild_resolves() {
             &args,
             &[],
             None,
-            None,
-            environment,
-            None,
+            &env_plan,
+            claudine::invocation_context::DocumentEnvironment::default(),
         );
-        let recorded = intent.launch_plan_inputs.invocation.facets.model.clone();
-        assert_eq!(recorded.as_deref(), expected, "{switches:?}");
-        assert_eq!(
-            recorded,
-            harness_orch::hintless_launch_model(&intent, args.model.as_deref(), None),
-            "{switches:?}"
-        );
+        assert_eq!(intent.launch_plan_inputs.invocation.facets.model.as_deref(), model);
     }
 }
 

@@ -390,7 +390,7 @@ fn run_one_step(
                 .chain(set_overrides.values().keys().cloned()),
         );
     // The planned target as this step's own map selects its model.
-    let target = run
+    let mut target = run
         .resolved_targets
         .get(step_index)
         .cloned()
@@ -401,6 +401,12 @@ fn run_one_step(
             run.selection
                 .for_document(planned, hints, step_invocation.document_environment())
         });
+    if let Some(target) = &mut target {
+        super::super::composition::report_model_config(
+            target, &step_invocation, &run.prep_context.launch_workspace, true,
+            run.shared.provider_tail.launch_args(), run.silent,
+        );
+    }
     let env_overrides =
         jit::step_env_overrides(run.effective_fail_fast, run.shared, target.as_ref());
     let step_source_context = match step_invocation.derive_composition_source(run.source) {
@@ -421,6 +427,7 @@ fn run_one_step(
     let step_run = claudine::invocation_context::RunEvidence::default();
     let deferred = super::jit::sequence_shell_roots(step_index);
     let step_compose = StepComposeContext {
+        model_identity: target.as_ref().map(|target| target.model.clone().unwrap_or_else(|| "default".into())),
         lifecycle_group: None,
         prepared_context: None,
         document_epoch: None,
@@ -719,12 +726,10 @@ fn build_body_request(
         file_ref: live.original_ref.clone(),
         prepared,
         resolved_target,
-        explicit_provider: shared.explicit_provider(),
         excluded: shared.excluded(),
         sequence: true,
         yolo: shared.yolo,
         include: shared.include.clone(),
-        model: shared.model.clone(),
         system_prompt_args: SystemPromptArgs {
             append_file: shared.append_system_prompt.clone(),
             replace_file: shared.replace_system_prompt.clone(),

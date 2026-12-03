@@ -595,10 +595,8 @@ fn a_task_agent_read_from_a_key_only_a_runtime_write_creates_is_decided_at_launc
 //
 // A hint reading the identity it selects (`env.AGENT` for `agent`, `env.MODEL`
 // for `model`) cannot decide a launch, but it only has to when nothing above
-// it does. Provider and model precedence apply separately: `--<provider>` /
-// `--provider` replaces any `agent` hint; `--model`, a provider-specific model
-// variable, or `MODEL` replaces any `model` hint. The composed prompt still
-// reads `env.AGENT`/`env.MODEL`, which then name the launched identity.
+// it does. A data sequence flag is a fallback. A defined caller input or a
+// model environment variable can still settle a hint at higher precedence.
 
 /// Run `seq.yaml` with `args` and the extra environment `envs` set on the child.
 fn run_with_env(fixture: &CliProcessFixture, record: &Path, args: &[&str], envs: &[(&str, &str)]) -> Run {
@@ -663,31 +661,43 @@ fn assert_explicit_model(run: &Run) {
 
 /// R2-F2.1: a document `agent` reading `env.AGENT` under `--claude`.
 #[test]
-fn a_provider_flag_replaces_a_circular_document_agent() {
+fn a_data_provider_flag_preserves_a_circular_document_agent() {
     let (fixture, record) = stage_circular("doc-agent-flag", "", "agent: '{{ env.AGENT }}'\n", "");
-    assert_one_claude(&run(&fixture, &record, &["--claude"]));
+    let result = run(&fixture, &record, &["--claude"]);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.launches.is_empty());
+    assert!(result.stderr.contains("env.AGENT"), "{}", result.stderr);
 }
 
 /// R2-F2.1, the other flag spelling.
 #[test]
-fn a_provider_option_replaces_a_circular_document_agent() {
+fn a_data_provider_option_preserves_a_circular_document_agent() {
     let (fixture, record) = stage_circular("doc-agent-provider", "", "agent: '{{ env.AGENT }}'\n", "");
-    assert_one_claude(&run(&fixture, &record, &["--provider", "claude"]));
+    let result = run(&fixture, &record, &["--provider", "claude"]);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.launches.is_empty());
+    assert!(result.stderr.contains("env.AGENT"), "{}", result.stderr);
 }
 
 /// R2-F2.2: the same expression in the task's `with.agent`.
 #[test]
-fn a_provider_flag_replaces_a_circular_with_agent() {
+fn a_data_provider_flag_preserves_a_circular_with_agent() {
     let (fixture, record) = stage_circular("with-agent-flag", "", "", "{ agent: '{{ env.AGENT }}' }");
-    assert_one_claude(&run(&fixture, &record, &["--claude"]));
+    let result = run(&fixture, &record, &["--claude"]);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.launches.is_empty());
+    assert!(result.stderr.contains("env.AGENT"), "{}", result.stderr);
 }
 
 /// R2-F2.3: a document `model` reading `env.MODEL` under `--model`, with a
 /// static Claude agent.
 #[test]
-fn an_explicit_model_replaces_a_circular_document_model() {
+fn a_data_model_flag_preserves_a_circular_document_model() {
     let (fixture, record) = stage_circular("doc-model-flag", "agent: claude\n", "model: '{{ env.MODEL }}'\n", "");
-    assert_explicit_model(&run(&fixture, &record, &["--model", "explicit-model"]));
+    let result = run(&fixture, &record, &["--model", "explicit-model"]);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.launches.is_empty());
+    assert!(result.stderr.contains("env.MODEL"), "{}", result.stderr);
 }
 
 /// R2-F2.4 (control): a caller setter `agent` replaces the circular hint.
@@ -706,7 +716,7 @@ fn a_caller_model_replaces_a_circular_document_model() {
 
 /// R2-F2.6 (control): a noncircular dynamic `agent` under `--claude`.
 #[test]
-fn a_provider_flag_replaces_an_agent_decided_at_launch() {
+fn a_data_provider_flag_yields_to_an_agent_decided_at_launch() {
     let (fixture, record) = stage(
         "seq-task-providers-override-dynamic-flag",
         &[
@@ -718,14 +728,19 @@ fn a_provider_flag_replaces_an_agent_decided_at_launch() {
         ],
         &["claude", "goose"],
     );
-    assert_one_claude(&run(&fixture, &record, &["--claude"]));
+    let result = run(&fixture, &record, &["--claude"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(binaries(&result), ["goose"]);
 }
 
 /// R2-F2.8: the task's `with.model` reading `env.MODEL` under `--model`.
 #[test]
-fn an_explicit_model_replaces_a_circular_with_model() {
+fn a_data_model_flag_preserves_a_circular_with_model() {
     let (fixture, record) = stage_circular("with-model-flag", "agent: claude\n", "", "{ model: '{{ env.MODEL }}' }");
-    assert_explicit_model(&run(&fixture, &record, &["--model", "explicit-model"]));
+    let result = run(&fixture, &record, &["--model", "explicit-model"]);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.launches.is_empty());
+    assert!(result.stderr.contains("env.MODEL"), "{}", result.stderr);
 }
 
 /// R2-F2.9: a captured generic `MODEL` outranks the document's circular
@@ -743,9 +758,9 @@ fn a_captured_provider_model_variable_replaces_a_circular_document_model() {
     assert_explicit_model(&run_with_env(&fixture, &record, &[], &[("CLAUDE_MODEL", "explicit-model")]));
 }
 
-/// A group leg and a nested sequence's task take the flag the same way.
+/// A defined caller agent reaches group legs and nested sequence calls.
 #[test]
-fn a_provider_flag_replaces_circular_agents_in_legs_and_nested_tasks() {
+fn a_caller_agent_replaces_circular_document_agents_in_legs_and_nested_tasks() {
     let (fixture, record) = stage(
         "seq-task-providers-override-containers",
         &[
@@ -753,14 +768,18 @@ fn a_provider_flag_replaces_circular_agents_in_legs_and_nested_tasks() {
             ("nested/inner.yaml", "kind: sequence\nsequence:\n  - name: deep\n    prompt: ../self.md\n"),
             (
                 "seq.yaml",
-                "kind: sequence\nsequence:\n  - name: batch\n    group:\n      tasks:\n        - name: leg\n          prompt: self.md\n        - name: other\n          prompt: self.md\n          with:\n            agent: '{{ env.AGENT }}'\n  - name: inner\n    sequence: nested/inner.yaml\n",
+                "kind: sequence\nsequence:\n  - name: batch\n    group:\n      tasks:\n        - name: leg\n          prompt: self.md\n        - name: other\n          prompt: self.md\n          with:\n            agent: goose\n  - name: inner\n    sequence: nested/inner.yaml\n",
             ),
         ],
         &["claude", "goose"],
     );
-    let run = run(&fixture, &record, &["--claude"]);
+    let run = run(&fixture, &record, &["agent=claude"]);
     assert_eq!(run.code, Some(0), "stderr:\n{}", run.stderr);
-    assert_eq!(binaries(&run), ["claude", "claude", "claude"], "stderr:\n{}", run.stderr);
+    let launched = binaries(&run);
+    let mut legs = launched[..2].to_vec();
+    legs.sort_unstable();
+    assert_eq!(legs, ["claude", "goose"], "stderr:\n{}", run.stderr);
+    assert_eq!(launched[2..], ["claude"], "stderr:\n{}", run.stderr);
 }
 
 /// A provider flag decides only the provider: a circular `model` with no
@@ -1165,13 +1184,13 @@ fn identity_shell_document_agent_under_a_provider_flag() {
     assert!(run.launches[0].2.contains("BODY_AGENT=claude"), "prompt: {}", run.launches[0].2);
 }
 
-/// R3-F1.12 (control): `--model` outranks the document's model command for
+/// R3-F1.12 (control): A defined caller model outranks the document's model command for
 /// the body and the child alike.
 #[test]
 fn identity_shell_document_model_under_an_explicit_model() {
     let (fixture, record) =
         stage_identity_model("shell-model-explicit", "model: '$(echo fresh-model)'\n", "");
-    let run = run(&fixture, &record, &["--model", "explicit-model"]);
+    let run = run(&fixture, &record, &["model=explicit-model"]);
     assert_explicit_model(&run);
     assert!(run.launches[0].2.contains("BODY_MODEL=explicit-model"), "prompt: {}", run.launches[0].2);
 }
@@ -1328,3 +1347,23 @@ fn a_rewritten_prompt_drops_its_predicted_model_before_first_launch() {
     assert!(!run.launches[0].2.contains("opening-model"), "{}", run.launches[0].2);
 }
 
+
+#[test]
+fn a_markdown_flag_defines_the_agent_while_a_data_flag_supplies_a_fallback() {
+    let (fixture, record) = stage(
+        "seq-flag-agent-shape",
+        &[
+            ("plain.md", "Token PLAIN.\n"),
+            ("own.md", "---\nagent: goose\n---\nToken OWN.\n"),
+            ("seq.yaml", "kind: sequence\nsequence:\n  - {name: plain, prompt: plain.md}\n  - {name: own, prompt: own.md}\n  - {name: explicit, prompt: plain.md, with: {agent: goose}}\n"),
+            ("seq.md", "---\nsequence: ./seq.yaml\n---\nBody.\n"),
+        ],
+        &["claude", "goose"],
+    );
+    let data = run_document(&fixture, &record, "seq.yaml", &["--provider=claude"]);
+    assert_eq!(data.code, Some(0), "{}", data.stderr);
+    assert_eq!(binaries(&data), ["claude", "goose", "goose"]);
+    let markdown = run_document(&fixture, &record, "seq.md", &["--claude"]);
+    assert_eq!(markdown.code, Some(0), "{}", markdown.stderr);
+    assert_eq!(&binaries(&markdown)[3..], ["claude", "claude", "goose"]);
+}

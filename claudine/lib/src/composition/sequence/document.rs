@@ -26,6 +26,24 @@ use super::super::error::{CompositionError, DroppedOptional};
 use super::super::prepare::PrepareOptions;
 use super::super::types::{CallerInputLayers, CompositionMode, LaunchSchema, ResolvedCompositionSource};
 
+/// Carry a sequence document's data defaults into a lifecycle handoff.
+/// The caller and the target can both isolate a property from inheritance.
+pub fn handoff_data_defaults(
+    source: &ResolvedCompositionSource,
+    target: &ResolvedCompositionSource,
+    resolution: &biscuit_file::FileResolutionContext,
+) -> darkmatter::markdown::compose::CallerInputRecords {
+    let isolated = super::caller_values::isolated_keys(&source.resolved_path, Some(target), resolution);
+    let origin = resolution.for_source(&source.resolved_path);
+    let mut defaults = super::caller_values::defaults_at(source.markdown.frontmatter().as_map().get("default-values"), &origin);
+    defaults.retain(|key, _| !isolated.contains(key));
+    defaults.extend(super::caller_values::defaults_at(
+        target.markdown.frontmatter().as_map().get("default-values"),
+        &resolution.for_source(&target.resolved_path),
+    ));
+    defaults
+}
+
 /// The whole sequence document that declared a plan's step list.
 ///
 /// Carried on [`SequencePlan::document_scope`](super::SequencePlan::document_scope)

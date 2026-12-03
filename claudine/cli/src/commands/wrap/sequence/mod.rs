@@ -405,7 +405,7 @@ pub(crate) fn execute_sequence(
                 return Err(task.failures.swap_remove(index).error.into());
             }
         }
-        if shared.explicit_provider().is_none() && (shared.silent || !std::io::stderr().is_terminal()) {
+        if shared.silent || !std::io::stderr().is_terminal() {
             let prep = super::composition::CompositionPrepContext::from_invocation(
                 invocation.clone(), source_context.clone(), &shared.excluded(),
             )?;
@@ -648,7 +648,10 @@ fn execute_sequence_inner(
     if let Some(setters) = user_set_overrides.as_ref().and_then(serde_json::Value::as_object) {
         hint_values.extend(setters.clone());
     }
-    let raw_hints = providers::hints_from_map(&hint_values)?;
+    let mut raw_hints = providers::hints_from_map(&hint_values)?;
+    if caller_input_records.get("model").is_some_and(|record| record.is_explicit()) {
+        raw_hints.model_input = composition::ModelInput::Caller;
+    }
 
     // Phase 2 (2026-05-09-slow-prep): build the per-invocation prep context
     // once. Later phases (per-step compose, harness preflight, execution
@@ -790,7 +793,7 @@ fn execute_sequence_inner(
         let runtime = root.runtime.snapshot();
         let records = caller_input_records
             .iter()
-            .filter(|(key, _)| !runtime.mutations.contains_key(*key))
+            .filter(|(key, _)| key.as_str() == "model" || !runtime.mutations.contains_key(*key))
             .map(|(key, record)| (key.clone(), record.clone()))
             .collect();
         ApprovalValues { overrides: composition::layered_set_overrides(setters, Some(&runtime), None), records }
@@ -836,8 +839,7 @@ fn execute_sequence_inner(
         .as_ref()
         .and_then(|c| c.favorite);
 
-    let explicit_provider = shared.explicit_provider();
-    let cli_model = shared.model.as_deref();
+    let cli_model = None;
     // Agent-resolution TTY gate keys off `stderr` only — the prompting and
     // status channel — exactly like direct compose's
     // `decide_target`. A redirected stdout (`sequence doc.md >
@@ -883,18 +885,18 @@ fn execute_sequence_inner(
     let sites = providers::collect_sites(&graph, &plan, &source.resolved_path, &raw_hints, caller_sets_agent);
     let mut selections = preflight
         .check(AGENT_RESOLUTION, CheckStage::InRun, || -> Result<_> {
-            let selections = providers::select(
+            let mut selections = providers::select(
                 sites,
                 &providers::SelectionInputs {
                     snapshot,
                     catalog: &catalog,
                     cli_model,
-                    explicit_provider,
                     favorite,
                     environment: prep_context.invocation.document_environment(),
                     silent,
                 },
             )?;
+            selections.complete_models(&prep_context, shared);
             if !is_tty && let Some(unresolved) = selections.first_unresolved() {
                 let providers::TaskTarget::Unresolved { state, own_hint, .. } = &unresolved.target else {
                     unreachable!("first_unresolved returns an unresolved target");
@@ -976,6 +978,7 @@ fn execute_sequence_inner(
     // No composition is *retained* here — execution re-composes each step at
     // its turn, and this context is what makes the two passes identical.
     let compose_ctx = StepComposeContext {
+        model_identity: None,
         lifecycle_group: None,
         prepared_context: None,
         document_epoch: None,

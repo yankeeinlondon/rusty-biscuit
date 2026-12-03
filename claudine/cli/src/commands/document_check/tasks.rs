@@ -1124,7 +1124,6 @@ impl Check {
         let trail = site_trail(site);
         self.subject_trails.insert(subject, trail.clone());
         if let Some(advisory) = task.agent_advisory
-            && self.shared.explicit_provider().is_none()
         {
             let mut finding = Diagnostic::actionable(advisory.code(), Severity::Warning, advisory.message(),
                 "Supply an agent in the caller or target document.").with_trail(trail.clone());
@@ -1163,7 +1162,7 @@ impl Check {
                         format!("`{key}: {written}` is step data (read as `seq.{key}`), not the task's {noun}"),
                         match (executables.as_slice(), task.referenced_task.as_ref()) {
                             ([], _) => format!("to choose the {noun}, set `{key}:` in the frontmatter of the document this step composes"),
-                            ([ExecutableField::Compose | ExecutableField::InlineCompose | ExecutableField::Prompt], _) => format!("to choose the {noun}, set `{key}:` in the task's `with:`"),
+                            ([ExecutableField::Compose | ExecutableField::InlineCompose | ExecutableField::Prompt], _) => format!("to choose the {noun}, set `{key}:` in the task's `with:` or provide a fallback in `default-values:`"),
                             ([ExecutableField::Task], Some((ExecutableField::Compose | ExecutableField::InlineCompose | ExecutableField::Prompt, _))) => {
                                 let location = prompt_inputs_location(referenced_prompt, self.launch_dir.as_deref());
                                 format!("to choose the {noun}, set `{key}:` in {location}")

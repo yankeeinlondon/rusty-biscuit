@@ -775,7 +775,7 @@ pub const CODES: &[CodeSpec] = &[
         category: Category::Config,
         disposition: Disposition::Correctable,
         origin: Origin::Environment,
-        dry_run_report: false,
+        dry_run_report: true,
         severity_override: Some(Severity::Info),
         detail: &["provider", "path", "kind", "reason"],
     },

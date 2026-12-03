@@ -14,4 +14,6 @@ task test (sequence[1])
             to call this Markdown document.
   ℹ not checked: command (the task could not be read)
 
+draft uses Claude model default (provider default)
+
 Dry run found 1 error and 0 warnings; 1 check not run. Previewed 1 of 2 tasks.

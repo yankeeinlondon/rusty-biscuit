@@ -20,7 +20,7 @@ expression: envelope
       "actual_type": null,
       "span": null,
       "iteration_path": [],
-      "hint": "to choose the provider, set `agent:` in the task's `with:`",
+      "hint": "to choose the provider, set `agent:` in the task's `with:` or provide a fallback in `default-values:`",
       "trail": [
         {
           "kind": "host",
@@ -35,5 +35,13 @@ expression: envelope
     "errors": 0,
     "warnings": 1,
     "info": 0
-  }
+  },
+  "models": [
+    {
+      "task": "ask",
+      "provider": "claude",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
 }

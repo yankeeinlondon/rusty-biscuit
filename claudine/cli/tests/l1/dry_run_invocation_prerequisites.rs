@@ -259,7 +259,7 @@ fn a_skipped_schema_trigger_is_one_warning_for_the_invocation() {
     for (command, file) in [("compose", "p.md"), ("sequence", "s.yaml")] {
         let (exit, envelope) = dry_run(&fixture, command, file);
         let triggers: Vec<_> = rows(&envelope).into_iter().filter(|row| code(row) == "dm.schema.invalid_trigger").collect();
-        assert_eq!((exit, triggers.len()), (Some(2), 1), "{command}: {envelope:#}");
+        assert_eq!((exit, triggers.len()), (Some(1), 1), "{command}: {envelope:#}");
         assert_eq!(located(&triggers[0]).0, "memory.yaml");
         assert!(under_root(&triggers[0]), "{command}: {envelope:#}");
     }
@@ -283,7 +283,7 @@ fn retired_guardrails_are_one_warning_at_the_guardrails_file() {
         .into_iter()
         .filter(|row| row["message"].as_str().is_some_and(|message| message.contains("retired response-harvesting")))
         .collect();
-    assert_eq!((exit, retired.len()), (Some(2), 1), "{envelope:#}");
+    assert_eq!((exit, retired.len()), (Some(1), 1), "{envelope:#}");
     assert_eq!(located(&retired[0]).0, "inline-compose.md", "{envelope:#}");
     assert!(under_root(&retired[0]), "{envelope:#}");
 }

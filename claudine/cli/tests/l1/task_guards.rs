@@ -218,11 +218,11 @@ const CALLER_VALUES: &str = r#"kind: sequence
 greeting: hello
 sequence:
   - name: first
-    shell: "echo first {{ agent }}"
+    shell: "echo first {{ caller }}"
   - name: second
-    shell: "echo second {{ agent }} {{ greeting }}"
+    shell: "echo second {{ caller }} {{ greeting }}"
   - name: third
-    side_effect: { append_line: [trace.log, "{{ seq.outputs[0] }}|{{ seq.outputs[1] }}|third {{ agent }} {{ greeting }}"] }
+    side_effect: { append_line: [trace.log, "{{ seq.outputs[0] }}|{{ seq.outputs[1] }}|third {{ caller }} {{ greeting }}"] }
 "#;
 
 /// A caller setter is a plain name to a `shell:` task, in the first task
@@ -232,7 +232,7 @@ sequence:
 #[cfg(unix)]
 #[test]
 fn a_caller_setter_is_read_by_shell_tasks_and_step_data() {
-    let run = run(&[("seq.yaml", CALLER_VALUES)], &["agent=bob"]);
+    let run = run(&[("seq.yaml", CALLER_VALUES)], &["caller=bob"]);
     assert!(run.output.status.success(), "status {:?}; stderr:\n{}", run.output.status, run.stderr);
     let trace: Vec<String> = run.trace.iter().map(|line| line.replace(" |", "|")).collect();
     assert_eq!(trace, ["first bob|second bob hello|third bob hello"], "stderr:\n{}", run.stderr);
@@ -246,7 +246,7 @@ fn a_missing_caller_value_fails_preflight() {
     assert!(!run.output.status.success(), "a missing value must fail; stderr:\n{}", run.stderr);
     assert!(run.trace.is_empty(), "stderr:\n{}", run.stderr);
     let flat: String = run.stderr.replace('┃', "").split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(flat.contains("agent") && flat.contains("which is missing"), "stderr:\n{}", run.stderr);
+    assert!(flat.contains("caller") && flat.contains("which is missing"), "stderr:\n{}", run.stderr);
 }
 
 /// A first task's command is approved as its resolved bytes. On a later outer

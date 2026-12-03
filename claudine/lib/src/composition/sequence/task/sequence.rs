@@ -723,8 +723,11 @@ fn overlay_runtime_writes(
 ) {
     let (writes, sources) = runtime.mutations_with_sources();
     for (key, value) in writes {
-        records.remove(&key);
-        if let Some(path) = sources.get(&key) {
+        let pinned_model = key == "model" && records.get(&key).is_some_and(|record| record.is_explicit());
+        if !pinned_model {
+            records.remove(&key);
+        }
+        if !pinned_model && let Some(path) = sources.get(&key) {
             records.insert(key.clone(), darkmatter::markdown::compose::CallerInputRecord::new(value.clone(), resolution.for_source(path)));
         }
         overrides.insert_supplied(darkmatter::markdown::compose::OverrideOrigin::Data, key, value, crate::composition::runtime_set_supplier());

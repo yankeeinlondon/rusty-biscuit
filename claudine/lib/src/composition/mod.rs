@@ -143,7 +143,7 @@ pub use prepare::{
     LoopOwnership, PreparationStages, PrepareOptions, PromptSource, SchemaStage, SourceBasis,
     approve_document_shell, discover_document_shell, document_shell_blacklist, unresolved_inclusions, validate_document_shell_late_values, bind_agent_workspace, preflight_bootstrap_shell, preflight_document_shell,
     prepare_bootstrap, prepare_direct, prepare_document, prepare_document_selecting, prepare_inline, prepare_loop_seed, prepare_sequence_probe,
-    read_selection_hints, replace_env_overrides, ResolvedIdentitySelector,
+    read_selection_hints, replace_env_overrides, ResolvedIdentity, ResolvedIdentitySelector,
 };
 #[cfg(test)]
 pub(crate) use resolve::resolve_fixture_source;
@@ -174,7 +174,7 @@ pub use schema::{
 pub use select::{
     build_candidate_set, build_installed_snapshot, build_picker_plan, prepared_environment,
     build_picker_plan_with_hints, classify_agent_resolution, detect_installed_providers,
-    resolve_model, resolve_model_with_catalog, resolve_model_with_hints,
+    resolve_configured_model, resolve_model, resolve_model_with_catalog, resolve_model_with_hints,
     resolve_model_with_hints_from, resolve_target_non_tty, resolve_target_non_tty_with_catalog,
     resolve_target_non_tty_with_hints, select_provider,
 };
@@ -204,7 +204,7 @@ pub use types::{
     AgentHint, AnchoredOverlay, AgentResolutionState, AmbientVariable, CallerInputLayers, CompositionClosurePlan,
     CompositionExecutionRequest, CompositionMode, EffectiveSelectionHints, InlineClosurePlan, LaunchLog,
     InstalledProviderSnapshot, LaunchSchema, LoopAction, LoopCondition, LoopConfig, LoopLocation,
-    LoopOwner, ModelHint,
+    LoopOwner, ModelHint, ModelInput,
     ModelResolutionReason, OnRateLimit, PickerInfluence, PreparedComposition,
     ProviderPickerOption, ProviderPickerPlan, ProviderResolutionReason, ResolutionMode,
     ResolvedCompositionSource, ResolvedExecutionTarget, ResolvedSessionInteractivity,

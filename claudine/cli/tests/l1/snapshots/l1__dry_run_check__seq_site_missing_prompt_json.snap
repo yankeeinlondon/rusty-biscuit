@@ -1,6 +1,5 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-assertion_line: 1492
 expression: envelope
 ---
 {
@@ -101,5 +100,6 @@ expression: envelope
     "errors": 1,
     "warnings": 0,
     "info": 2
-  }
+  },
+  "models": []
 }

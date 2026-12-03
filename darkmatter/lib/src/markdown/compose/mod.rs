@@ -235,11 +235,18 @@ use tracing::instrument;
 pub use super::normalize::HeadingLevel;
 
 /// The host callback of [`Markdown::compose_with_frontmatter_hook`]: the
-/// root document's resolved frontmatter and the environment its body will
+/// root document's resolved frontmatter and the context its body will
 /// render with, which the callback may change.
 pub type ResolvedFrontmatterHook<'h> = dyn FnMut(
         &crate::markdown::Frontmatter,
         &mut std::collections::HashMap<String, String>,
+    ) -> MarkdownResult<()>
+    + 'h;
+
+/// The resolved frontmatter and runtime context before the body renders.
+pub type ResolvedContextHook<'h> = dyn FnMut(
+        &crate::markdown::Frontmatter,
+        &mut ComposeContext,
     ) -> MarkdownResult<()>
     + 'h;
 
@@ -325,6 +332,17 @@ impl Markdown {
         &self,
         request: &ComposeRequest,
         hook: &mut ResolvedFrontmatterHook<'_>,
+    ) -> MarkdownResult<(Markdown, ComposeReport)> {
+        self.compose_with_context_hook(request, &mut |frontmatter, context| hook(frontmatter, context.env_mut()))
+    }
+
+    /// Compose with a host callback that can also set `ctx.model` independently
+    /// from the environment. The timing and error contract match
+    /// [`compose_with_frontmatter_hook`](Self::compose_with_frontmatter_hook).
+    pub fn compose_with_context_hook(
+        &self,
+        request: &ComposeRequest,
+        hook: &mut ResolvedContextHook<'_>,
     ) -> MarkdownResult<(Markdown, ComposeReport)> {
         let mut result = request.admitted_document(self).into_owned();
         let report = result.run_root_pipeline_hooked(request.clone(), Some(hook))?;

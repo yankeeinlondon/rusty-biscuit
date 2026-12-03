@@ -93,10 +93,16 @@ fn write_doc(fixture: &CliProcessFixture, name: &str, content: &str) -> PathBuf 
 }
 
 fn run(fixture: &CliProcessFixture, subcommand: &str, doc: &Path, extra: &[&str]) -> Run {
+    run_with_provider_flag(fixture, subcommand, doc, Some("--goose"), extra)
+}
+
+fn run_with_provider_flag(fixture: &CliProcessFixture, subcommand: &str, doc: &Path, provider_flag: Option<&str>, extra: &[&str]) -> Run {
     let output = fixture
         .command()
         .env("PROVIDER_MARKER", marker_path(fixture))
-        .args([subcommand, "--goose", doc.to_str().unwrap()])
+        .arg(subcommand)
+        .args(provider_flag)
+        .arg(doc)
         .args(extra)
         .output()
         .unwrap();
@@ -216,7 +222,8 @@ fn assert_row_blocks_launch(row_name: &str, subcommand: &str) {
         &format!("---\nprompt: review the diff\n{}---\nBody\n", row.frontmatter),
     );
 
-    let result = run(&fixture, subcommand, &doc, &[]);
+    let provider_flag = (row_name != "empty_agent_list").then_some("--goose");
+    let result = run_with_provider_flag(&fixture, subcommand, &doc, provider_flag, &[]);
 
     assert_schema_rejection(&result, row.needles, &format!("`{subcommand}`/`{row_name}`"));
     assert!(
@@ -283,7 +290,7 @@ launch_verdict_cases! {
 
 fn authored_property_case(supplied: bool) {
     let (fixture, marker) = marker_fixture("launch-trigger-schemas-authored");
-    let control = if supplied { "agent: []\n" } else { "start:\n    - info: hi\n" };
+    let control = if supplied { "timeout: [1]\n" } else { "start:\n    - info: hi\n" };
     let doc = write_doc(
         &fixture,
         "prompt.md",
@@ -292,7 +299,7 @@ fn authored_property_case(supplied: bool) {
     let setters = if supplied { &["topic=diffs"][..] } else { &[] };
     let result = run(&fixture, "compose", &doc, setters);
     if supplied {
-        assert_schema_rejection(&result, &["/agent"], "the supplied run");
+        assert_schema_rejection(&result, &["/timeout"], "the supplied run");
         assert!(!result.stderr.contains("missing properties"), "{}", result.stderr);
     } else {
         assert_eq!(result.code, Some(1), "{}", result.stderr);
@@ -456,13 +463,12 @@ fn an_invalid_authored_optional_application_value_is_still_dropped() {
 // `initialize` precedes the verdict; `start` never follows a failed one
 // ---------------------------------------------------------------------------
 
-/// `agent: []` rather than a malformed `start` action: the lifecycle parser
-/// reads every stack before `initialize` runs, so a malformed action fails
-/// there and `initialize` never runs.
+/// An invalid control outside the lifecycle stack reaches the schema verdict
+/// after `initialize`. The stack itself must be readable before it can run.
 const INITIALIZE_FRONTMATTER: &str = concat!(
     "initialize:\n    - append_line: [\"events.log\", \"initialize\"]\n",
     "start:\n    - append_line: [\"events.log\", \"start\"]\n",
-    "agent: []\n",
+    "timeout: [1]\n",
 );
 
 fn assert_initialize_precedes_the_verdict(subcommand: &str, own_frontmatter: &str) {
@@ -471,7 +477,7 @@ fn assert_initialize_precedes_the_verdict(subcommand: &str, own_frontmatter: &st
 
     let result = run(&fixture, subcommand, &doc, &[]);
 
-    assert_schema_rejection(&result, &["/agent"], subcommand);
+    assert_schema_rejection(&result, &["/timeout"], subcommand);
     assert_eq!(events(&fixture), ["initialize"], "{}", result.stderr);
     assert!(!marker.exists(), "{}", result.stderr);
 }
@@ -519,7 +525,7 @@ fn a_proxy_target_with_an_invalid_control_fails_before_its_provider() {
     write_doc(
         &fixture,
         "target.md",
-        "---\ninitialize:\n    - append_line: [\"events.log\", \"target initialize\"]\nagent: []\n---\ntarget body\n",
+        "---\ninitialize:\n    - append_line: [\"events.log\", \"target initialize\"]\ntimeout: [1]\n---\ntarget body\n",
     );
     let source = write_doc(
         &fixture,
@@ -529,7 +535,7 @@ fn a_proxy_target_with_an_invalid_control_fails_before_its_provider() {
 
     let result = run(&fixture, "compose", &source, &[]);
 
-    assert_schema_rejection(&result, &["/agent", "target.md"], "the proxy target");
+    assert_schema_rejection(&result, &["/timeout", "target.md"], "the proxy target");
     assert_eq!(events(&fixture), ["source start", "target initialize"], "{}", result.stderr);
     assert!(!marker.exists(), "{}", result.stderr);
 }
@@ -617,7 +623,7 @@ fn an_executable_sequence_rejects_a_task_operation_of_the_wrong_type() {
 fn a_retried_attempt_rereads_the_document_through_the_verdict() {
     let fixture = CliProcessFixture::named("launch-trigger-schemas-retry");
     let doc = fixture.cwd().join("prompt.md");
-    let edited = "---\nagent: []\nfailure:\n    - retry: 1\n---\nretry body\n";
+    let edited = "---\ntimeout: [1]\nfailure:\n    - retry: 1\n---\nretry body\n";
     let launches = launch_recorder::install(
         &fixture,
         "goose",
@@ -631,7 +637,7 @@ fn a_retried_attempt_rereads_the_document_through_the_verdict() {
 
     let result = run(&fixture, "compose", &doc, &[]);
 
-    assert_schema_rejection(&result, &["/agent"], "the retried attempt");
+    assert_schema_rejection(&result, &["/timeout"], "the retried attempt");
     assert_eq!(launch_recorder::launches(&launches).len(), 1, "{}", result.stderr);
 }
 
@@ -822,8 +828,7 @@ fn every_split_launch_verdict_has_its_positive_and_negative_case() {
 #[test]
 fn a_templated_model_and_a_lifecycle_span_launch() {
     let fixture = CliProcessFixture::named("launch-trigger-schemas-spans");
-    // Claudine hands goose its model through `GOOSE_MODEL`.
-    let launches = launch_recorder::install(&fixture, "goose", "printf '%s' \"$GOOSE_MODEL\" > \"$dir/model\"\nexit 0");
+    let launches = launch_recorder::install(&fixture, "goose", "printf '%s' \"$MODEL\" > \"$dir/model\"\nexit 0");
     let doc = write_doc(
         &fixture,
         "prompt.md",

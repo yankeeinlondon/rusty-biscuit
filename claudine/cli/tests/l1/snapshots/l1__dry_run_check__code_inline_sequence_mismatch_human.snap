@@ -10,4 +10,6 @@ doc.md
       hint: run the document with `claudine sequence <file>`
   ℹ not checked: preview (the invocation's prompt declaration was refused)
 
+doc.md uses Claude model default (provider default)
+
 Dry run found 1 error and 0 warnings; 1 check not run. Previewed 0 of 1 task.

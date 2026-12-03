@@ -17,8 +17,7 @@ expression: envelope
       "iteration_path": [],
       "hint": "add `agent: <provider>` to doc.md, or run with `--provider <provider>`",
       "notes": [
-        "1. --provider flag  not given",
-        "2. doc.md agent     not set"
+        "1. doc.md agent  not set"
       ]
     },
     {
@@ -36,5 +35,6 @@ expression: envelope
     "errors": 1,
     "warnings": 0,
     "info": 1
-  }
+  },
+  "models": []
 }

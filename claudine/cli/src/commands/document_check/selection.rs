@@ -115,12 +115,11 @@ impl Check {
         let inputs = TargetInputs {
             hints: &hints,
             snapshot: &env.snapshot,
-            explicit_provider: self.shared.explicit_provider(),
             favorite: env.favorite,
-            cli_model: self.shared.model.as_deref(),
+            cli_model: None,
             catalog: &env.catalog,
             source_path: &task.prompt.resolved_path,
-            is_tty: self.stderr_is_tty,
+            is_tty: self.stderr_is_tty && !self.shared.silent,
             mode: ModelResolveMode::PASSIVE,
             environment: &environment,
         };
@@ -188,8 +187,7 @@ impl Check {
         let inputs = SelectionInputs {
             snapshot: &env.snapshot,
             catalog: &env.catalog,
-            cli_model: self.shared.model.as_deref(),
-            explicit_provider: self.shared.explicit_provider(),
+            cli_model: None,
             favorite: env.favorite,
             environment: &environment,
             silent: true,
@@ -206,7 +204,7 @@ impl Check {
             Ok(TaskTarget::Unresolved { state, .. }) => {
                 // A sequence reviews every unresolved task on a terminal
                 // (`review::needs_review`) and fails without one.
-                if self.stderr_is_tty {
+                if self.stderr_is_tty && !self.shared.silent {
                     self.push_unresolved(task, &state, &trace, Severity::Warning, "an interactive run asks you to choose", None);
                 } else {
                     self.push_unresolved(task, &state, &trace, Severity::Error, "a non-interactive run fails here", None);
@@ -281,12 +279,45 @@ impl Check {
         }
     }
 
-    /// `target` when its program is on `PATH`. A provider flag names a
-    /// provider without classifying it, so a real run finds it missing only
-    /// when it launches; the check reports it here, as an error.
-    fn installed(&mut self, task: &PromptTask<'_>, target: ResolvedExecutionTarget, trace: &SelectionTrace) -> Selected {
+    /// Complete a chosen target using the same passive config lookup as launch.
+    fn installed(&mut self, task: &PromptTask<'_>, mut target: ResolvedExecutionTarget, trace: &SelectionTrace) -> Selected {
         let runnable = self.selection_env.as_ref().is_some_and(|env| env.snapshot.runnable.contains(&target.provider));
         if runnable {
+            if target.model.is_none()
+                && launch_reason(task, "model").is_none()
+                && ["$schema", "default-values"].iter().any(|key| task.prompt.markdown.frontmatter().as_map().contains_key(*key))
+                && let Some(options) = self.passive_prepare_options(task, self.session(), false)
+                && let Some(hints) = composition::read_selection_hints(task.prompt, &options, task.mode)
+            {
+                let env = self.selection_env.as_ref().expect("provider was selected");
+                (target.model, target.model_reason) = crate::commands::wrap::composition::resolve_document_model(
+                    &env.catalog, target.provider, &hints, None, ModelResolveMode::PASSIVE, &self.environment(),
+                );
+            }
+            if let Some(invocation) = &self.invocation {
+                let source = invocation.derive_composition_source(task.prompt).ok();
+                let workspace = invocation.launch_workspace_context(source.as_ref().and_then(|source| source.repository_root()));
+                let interactive = task.with_evaluated.get("interactive")
+                    .or_else(|| task.prompt.markdown.frontmatter().as_map().get("interactive"))
+                    .and_then(Value::as_bool);
+                let non_interactive = !self.shared.resolve_session_interactivity(interactive).value;
+                for issue in crate::commands::wrap::composition::complete_model(
+                    &mut target, invocation, &workspace, non_interactive, self.shared.provider_tail.launch_args(),
+                ) {
+                    let location = match &issue.source {
+                        claudine::provider::DefaultModelSource::File(path) => shown(path, self.launch_dir.as_deref()),
+                        source => source.display_location(),
+                    };
+                    let message = format!("{} default model: skipped {location} ({})", issue.provider, issue.reason);
+                    let mut finding = Diagnostic::projected("config.provider_default_unreadable", Severity::Info, message, None)
+                        .with_trail(task.trail.clone());
+                    finding.detail = Some(issue.detail());
+                    if let claudine::provider::DefaultModelSource::File(path) = issue.source {
+                        finding = finding.with_source(DiagnosticSource::file_only(Some(path)));
+                    }
+                    self.sink.push(task.subject, finding);
+                }
+            }
             return Selected::Provider(target);
         }
         let provider = target.provider;
@@ -362,7 +393,7 @@ impl Check {
             (AgentResolutionState::ListMultipleInstalled { .. }, Some((source, _))) => (
                 PROVIDER_UNRESOLVED,
                 format!("more than one provider listed in {source} is installed; {consequence}"),
-                "run with `--provider <provider>` to choose one installed provider".to_string(),
+                format!("set {source} to one installed provider"),
             ),
             _ => {
                 let hint = match task.step_agent {
@@ -410,16 +441,9 @@ impl Check {
         if matches!(session, SessionMode::Known(resolved) if resolved.value) {
             return;
         }
-        let environment = self.environment();
         let found = target.model.is_some()
             || crate::commands::wrap::profile::profile_for_provider(provider).is_some_and(|profile| {
-                crate::commands::wrap::profile::resolve_model_source(
-                    info.model_env_vars,
-                    |var| environment.lookup(var),
-                    || profile.configured_default_model(),
-                )
-                .is_some()
-                    || crate::commands::wrap::flags::has_forwarded_model(profile, self.shared.provider_tail.launch_args())
+                crate::commands::wrap::flags::has_forwarded_model(profile, self.shared.provider_tail.launch_args())
             });
         if found {
             return;
@@ -646,7 +670,12 @@ impl Check {
             }
         }
         match composition::parse_selection_hints_from_frontmatter(&frontmatter) {
-            Ok(hints) => Some(hints),
+            Ok(mut hints) => {
+                if self.setters.contains_key("model") {
+                    hints.model_input = composition::ModelInput::Caller;
+                }
+                Some(hints)
+            }
             Err(error) => {
                 self.push_error(task.subject, &error, task.trail.clone());
                 None
@@ -700,7 +729,9 @@ impl Check {
     fn launch_schema_refusal(&mut self, task: &PromptTask<'_>, key: &str) -> Option<CompositionError> {
         match task.launch {
             LaunchStage::Direct => {
-                if crate::commands::wrap::composition::staged_boot::authors_initialize(task.prompt) || !self.setters.is_empty() {
+                if crate::commands::wrap::composition::staged_boot::authors_initialize(task.prompt)
+                    || crate::commands::compose::has_setters_beyond_selection_flags(&self.shared, self.setters.keys())
+                {
                     return None;
                 }
             }

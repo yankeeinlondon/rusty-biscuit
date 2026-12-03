@@ -297,7 +297,7 @@ fn classify_model_not_found_from_env_and_config_sources() {
 
     let source = ModelSource::ConfigDefault(ConfiguredModel {
         model: "bad".to_string(),
-        path: std::path::PathBuf::from("/home/u/.config/opencode/opencode.jsonc"),
+        source: claudine::provider::DefaultModelSource::File(std::path::PathBuf::from("/home/u/.config/opencode/opencode.jsonc")),
     });
     let report = opencode_report("invalid model specified", Some(&source));
     assert_eq!(

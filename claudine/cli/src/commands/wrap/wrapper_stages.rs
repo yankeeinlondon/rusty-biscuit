@@ -474,13 +474,13 @@ fn passthrough_launch_intent(
     // recorded — see [`launch_plan::LaunchPlanInputs::recorded_only`].
     harness_base_args: &[String],
     codex_last_message: Option<PathBuf>,
-    overlay: Option<claudine::provider_overlay::OverlayPlan>,
+    env_plan: &env::EnvPlan,
     // The passthrough's one document environment, captured at launch.
     environment: claudine::invocation_context::DocumentEnvironment,
-    repo_root: Option<&Path>,
 ) -> harness_orch::LaunchRebuildIntent {
-    let mut intent = harness_orch::LaunchRebuildIntent {
-        explicit_provider: Some(provider),
+    harness_orch::LaunchRebuildIntent {
+        fixed_provider: Some(provider),
+        invocation: None,
         fallback_provider: provider,
         fallback_binary: binary_path.to_path_buf(),
         installed_snapshot: None,
@@ -492,8 +492,7 @@ fn passthrough_launch_intent(
         // rebuilt fallback would republish — though the empty dispatch context
         // below means the passthrough publishes no selection metadata at all.
         fallback_provider_reason: claudine::composition::ProviderResolutionReason::ExplicitFlag,
-        // The passthrough's only model source is `--model`, which every rebuild
-        // receives as `cli_model`; there is no planned model to fall back to.
+        // The recorded launch already carries the model the child received.
         fallback_model: None,
         dispatch_context: std::collections::HashMap::new(),
         launch_plan_inputs: crate::commands::wrap::launch_plan::LaunchPlanInputs::recorded_only(
@@ -502,24 +501,18 @@ fn passthrough_launch_intent(
                 non_interactive: effective_non_interactive,
                 yolo_requested: args.yolo,
                 is_inline: false,
-                // Replaced below by the model every rebuild resolves.
-                model: None,
+                model: env_plan.env.get(std::ffi::OsStr::new("MODEL"))
+                    .and_then(|model| model.to_str()).filter(|model| !model.is_empty()).map(str::to_owned),
+                configured_model_source: None,
                 mcp_body_tags: Vec::new(),
                 writable_document: None,
             },
             harness_base_args.to_vec(),
             codex_last_message,
-            overlay,
+            env_plan.overlay.clone(),
         ),
         environment,
-    };
-    // The facet is compared with each attempt's rebuild, which reads `--model`
-    // and then the captured environment (`MODEL`, the provider's variables).
-    // Recording `--model` alone made an ambient `MODEL` look like a moved
-    // facet, and this recorded-only plan refuses every move.
-    intent.launch_plan_inputs.invocation.facets.model =
-        harness_orch::hintless_launch_model(&intent, args.model.as_deref(), repo_root);
-    intent
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -634,9 +627,8 @@ pub(crate) fn run_execution_stage(
                     args,
                     &harness_base_args,
                     structured_codex_output.map(|output| output.last_message_path.clone()),
-                    env_plan.overlay.clone(),
+                    env_plan,
                     invocation.document_environment().clone(),
-                    env_plan.repo_root.as_deref(),
                 ),
                 &env_plan.env,
                 &mut prompt_state,

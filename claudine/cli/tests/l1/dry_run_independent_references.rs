@@ -338,7 +338,7 @@ fn a_childs_own_ignore_invalid_tolerates_its_inclusion() {
     fs::write(fixture.cwd().join("child.md"), child("ignore_invalid: true\n")).unwrap();
 
     let (code, rows) = check_rows(&fixture, &["compose", "doc.md"]);
-    assert_eq!(code, Some(2), "{rows:?}");
+    assert_eq!(code, Some(1), "{rows:?}");
     assert_eq!(summary(&rows), pairs(&[(REFERENCE, "warning")]));
 
     fs::write(fixture.cwd().join("child.md"), child("")).unwrap();
@@ -368,6 +368,6 @@ fn a_child_decides_its_own_ignore_invalid_under_a_tolerant_parent() {
 
     fs::write(fixture.cwd().join("child.md"), child("ignore_invalid: true\n")).unwrap();
     let (code, rows) = check_rows(&fixture, &["compose", "doc.md"]);
-    assert_eq!(code, Some(2), "{rows:?}");
+    assert_eq!(code, Some(1), "{rows:?}");
     assert_eq!(summary(&rows), pairs(&[(REFERENCE, "warning")]));
 }

@@ -242,7 +242,7 @@ fn direct_inline_wrong_type_preserves_an_independent_section_refusal() {
 #[test]
 fn sequence_root_string_dropped_by_a_local_schema_uses_the_chained_body() {
     let fixture = fixture("root.md", &markdown("prompt: Continue.\n$schema: {prompt: 'enum(confirm)'}\nsequence: [{name: body}]\n"));
-    let report = dry(&fixture, "sequence", "root.md", &[], 2);
+    let report = dry(&fixture, "sequence", "root.md", &[], 1);
     let rows = problems(&report);
     assert_eq!(rows.len(), 1, "{report:#}");
     assert_eq!(rows[0]["code"], "composition.optional_dropped", "{report:#}");

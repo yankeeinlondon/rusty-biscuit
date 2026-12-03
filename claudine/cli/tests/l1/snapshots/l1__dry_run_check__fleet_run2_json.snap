@@ -1,6 +1,5 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-assertion_line: 125
 expression: envelope
 ---
 {
@@ -21,7 +20,7 @@ expression: envelope
       "actual_type": null,
       "span": null,
       "iteration_path": [],
-      "hint": "to choose the provider, set `agent:` in the task's `with:`",
+      "hint": "to choose the provider, set `agent:` in the task's `with:` or provide a fallback in `default-values:`",
       "trail": [
         {
           "kind": "host",
@@ -45,7 +44,7 @@ expression: envelope
       "actual_type": null,
       "span": null,
       "iteration_path": [],
-      "hint": "to choose the model, set `model:` in the task's `with:`",
+      "hint": "to choose the model, set `model:` in the task's `with:` or provide a fallback in `default-values:`",
       "trail": [
         {
           "kind": "host",
@@ -66,11 +65,11 @@ expression: envelope
       "iteration_path": [],
       "hint": "set `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`",
       "notes": [
-        "1. --provider flag             not given",
-        "2. agent= setter               not given",
-        "3. with.agent                  not set (see `agent:` above)",
-        "4. _find.md frontmatter agent  not set",
-        "5. _fleet.yaml agent           not set"
+        "1. agent= setter                not given",
+        "2. with.agent                   not set (see `agent:` above)",
+        "3. _find.md frontmatter agent   not set",
+        "4. enclosing frontmatter agent  not set",
+        "5. _fleet.yaml agent            not set"
       ],
       "trail": [
         {
@@ -193,5 +192,6 @@ expression: envelope
     "errors": 2,
     "warnings": 2,
     "info": 3
-  }
+  },
+  "models": []
 }

@@ -89,5 +89,13 @@ expression: envelope
     "errors": 1,
     "warnings": 0,
     "info": 2
-  }
+  },
+  "models": [
+    {
+      "task": "draft",
+      "provider": "claude",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
 }

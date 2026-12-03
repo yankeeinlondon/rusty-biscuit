@@ -68,7 +68,7 @@ fn sequence_load_data() {
     let labels = task_labels(&envelope, "missing_value");
     assert!(labels.contains(&"first".to_string()) && labels.contains(&"second".to_string()), "{labels:?} {:#?}", rows(&envelope));
     let rows = rows(&envelope);
-    assert!(code == Some(0) || code == Some(2), "{rows:#?}");
+    assert_eq!(code, Some(1), "{rows:#?}");
     assert_eq!(server.hits("/data.json"), 1, "{rows:#?}");
     assert_eq!(server.requests(), 1, "{rows:#?}");
 }

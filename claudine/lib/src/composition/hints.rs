@@ -37,6 +37,7 @@ pub fn parse_selection_hints_from_frontmatter(
     Ok(EffectiveSelectionHints {
         agent,
         model,
+        model_input: super::types::ModelInput::Defined,
         interactive,
         yolo: map.get("yolo").map_or(Ok(None), parse_yolo_hint)?,
         agent_invalid: agent_full.invalid,

@@ -3938,7 +3938,11 @@ impl<'a> Loader<'a> {
             .prompt_document(document)
             .map_or(&no_frontmatter, |loaded| loaded.markdown.frontmatter().as_map());
         let context = &self.context;
-        let inherited = call.set_overrides.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
+        let mut inherited = call.set_overrides.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
+        let explicit_model = call.caller_input_records.get("model").filter(|model| model.is_explicit());
+        if let Some(model) = explicit_model {
+            inherited.insert("model".into(), model.raw().clone());
+        }
         let layers = providers::HintLayers {
             document: frontmatter,
             document_path: document,
@@ -3984,6 +3988,12 @@ impl<'a> Loader<'a> {
                     };
                 }
             }
+        }
+        if explicit_model.is_none()
+            && let providers::HintState::Static { source, .. } = &mut prediction.model
+            && source.layer == providers::HintLayer::CallerSetter
+        {
+            source.layer = providers::HintLayer::Defined;
         }
         prediction.defer_runtime_written(&self.target_writes);
         Ok(prediction)

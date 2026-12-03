@@ -763,11 +763,18 @@ impl Check {
         for key in self.assigned_at_run.iter().filter(|key| {
             !task.with_evaluated.contains_key(*key) && !task.with_late.contains(key)
         }) {
-            options.caller_input_records.remove(key);
+            if key != "model" {
+                options.caller_input_records.remove(key);
+            }
             options.data_override_keys.insert(key.clone());
             options.value_suppliers.insert(key.clone(), composition::runtime_set_supplier());
         }
         options.sequence_binding = task.seq.clone();
+        // Shell approval uses the task's graph reference to identify which
+        // values become available only when the task runs.
+        if let EarlierCheck::Discovery(reference) = &task.earlier {
+            options.deferred_shell_roots = reference.deferred_shell_roots();
+        }
         // A looping container's pass binds `loop`; its values are declared
         // written at launch (`preview_session`), so this placeholder is never
         // read.
@@ -783,6 +790,13 @@ impl Check {
         }
         let mut prepared_context = epoch.capture_launch_context(&ContextRequirements::for_document(&task.prompt.markdown));
         if launch {
+            let identity = match &task.launch {
+                LaunchStage::Probe(identity) => Some(identity),
+                _ => self.identities.get(&task.subject),
+            };
+            if let Some(LaunchIdentity::Known(target)) = identity {
+                prepared_context.set_model_identity(Some(target.model.clone().unwrap_or_else(|| "default".into())));
+            }
             for (key, value) in self.launch_env(task, &session) {
                 prepared_context.env_mut().insert(key, value);
             }

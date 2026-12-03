@@ -127,7 +127,7 @@ fn a_selection_advisory_names_its_authored_key(
     #[case] selector: &str, #[case] rows: &str, #[case] line: u64, #[case] column: u64, #[case] key: &str, #[case] expected: &[&str],
 ) {
     let fixture = fixture(&root(selector), &[("rows", rows)]);
-    let result = report(&fixture, 2);
+    let result = report(&fixture, 1);
     let row = problem(&result, "composition.selection_key_as_data");
     located(row, "rows", line, column);
     assert_eq!(properties(row), expected, "{row:#}");
@@ -195,7 +195,7 @@ fn a_template_reference_points_to_its_value(#[case] fm: &str, #[case] rows: &str
 fn a_mapped_child_can_read_template_selection_data_from_its_authored_parent() {
     let source = "- name: outer\n  template: {agent: goose}\n  incoming: [{name: leaf, prompt: ./ok.md}]\n";
     let fixture = fixture(&root("./rows::map(incoming, sequence)"), &[("rows", source)]);
-    let result = report(&fixture, 2);
+    let result = report(&fixture, 1);
     let row = problem(&result, "composition.selection_key_as_data");
     located(row, "rows", 2, 14);
     assert_eq!(properties(row), ["[0]", "[0].template.agent"], "{row:#}");

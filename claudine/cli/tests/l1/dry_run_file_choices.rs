@@ -115,7 +115,7 @@ fn pending() -> (String, String) {
 fn a_bare_compose_root_with_a_candidate_is_a_pending_choice() {
     let fixture = fixture("dry-run-choice-compose");
     let json = run(&fixture, TERMINAL, &["compose", "spec.md", "--dry-run", "--json"]);
-    assert_eq!(json.code, Some(2), "{}", json.stderr);
+    assert_eq!(json.code, Some(1), "{}", json.stderr);
     assert_eq!(json.rows(), [pending()]);
     assert_eq!(json.row("composition.file_choice_pending")["notes"], serde_json::json!(["~/.claudine/prompts/spec.md"]));
     let human = run(&fixture, TERMINAL, &["compose", "spec.md", "--dry-run"]);
@@ -127,7 +127,7 @@ fn a_bare_compose_root_with_a_candidate_is_a_pending_choice() {
 fn a_bare_inline_compose_root_with_a_candidate_is_a_pending_choice() {
     let fixture = fixture("dry-run-choice-inline");
     let json = run(&fixture, TERMINAL, &["inline-compose", "brief.md", "--dry-run", "--json"]);
-    assert_eq!(json.code, Some(2), "{}", json.stderr);
+    assert_eq!(json.code, Some(1), "{}", json.stderr);
     assert_eq!(json.rows(), [pending()]);
     assert_eq!(json.row("composition.file_choice_pending")["notes"], serde_json::json!(["~/.claudine/prompts/brief.md"]));
 }
@@ -136,7 +136,7 @@ fn a_bare_inline_compose_root_with_a_candidate_is_a_pending_choice() {
 fn a_bare_sequence_root_with_a_candidate_is_a_pending_choice() {
     let fixture = fixture("dry-run-choice-sequence");
     let json = run(&fixture, TERMINAL, &["sequence", "flow.md", "--dry-run", "--json"]);
-    assert_eq!(json.code, Some(2), "{}", json.stderr);
+    assert_eq!(json.code, Some(1), "{}", json.stderr);
     assert_eq!(json.rows(), [pending(), ("dm.check.not_checked".into(), "info".into())]);
     assert_eq!(json.row("composition.file_choice_pending")["notes"], serde_json::json!(["~/.claudine/prompts/flow.md"]));
     let unchecked = json.row("dm.check.not_checked");
@@ -191,7 +191,7 @@ fn anchored_misses_and_bare_names_without_a_candidate_stay_errors() {
 fn a_supplied_eager_partial_is_a_pending_choice_on_compose() {
     let fixture = fixture("dry-run-choice-eager-compose");
     let json = run(&fixture, TERMINAL, &["compose", "eager.md", "spec=spec", "--dry-run", "--json"]);
-    assert_eq!(json.code, Some(2), "{}", json.stderr);
+    assert_eq!(json.code, Some(1), "{}", json.stderr);
     assert_eq!(json.rows(), [pending()]);
     assert_eq!(json.row("composition.file_choice_pending")["notes"], serde_json::json!(["deep/spec.md"]));
     let human = run(&fixture, TERMINAL, &["compose", "eager.md", "spec=spec", "--dry-run"]);
@@ -202,7 +202,7 @@ fn a_supplied_eager_partial_is_a_pending_choice_on_compose() {
 fn a_supplied_eager_partial_is_a_pending_choice_on_inline_compose() {
     let fixture = fixture("dry-run-choice-eager-inline");
     let json = run(&fixture, TERMINAL, &["inline-compose", "inline.md", "spec=spec", "--dry-run", "--json"]);
-    assert_eq!(json.code, Some(2), "{}", json.stderr);
+    assert_eq!(json.code, Some(1), "{}", json.stderr);
     assert_eq!(json.rows(), [pending()]);
 }
 

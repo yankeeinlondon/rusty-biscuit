@@ -2653,7 +2653,7 @@ fn selecting_preparation_renders_the_body_with_the_selected_identity() {
     let seen = std::cell::RefCell::new(Vec::new());
     let select = |hints: &crate::composition::EffectiveSelectionHints| {
         seen.borrow_mut().push(hints.agent.clone());
-        Ok(BTreeMap::from([("AGENT".to_string(), "goose".to_string())]))
+        Ok(crate::composition::ResolvedIdentity { env: BTreeMap::from([("AGENT".into(), "goose".into())]), model: None })
     };
 
     let prepared = prepare_direct_with_schema_selecting(&source, options, &select).unwrap();
@@ -2684,7 +2684,7 @@ fn selecting_preparation_passes_a_command_looking_caller_model_as_data() {
     let select = |hints: &crate::composition::EffectiveSelectionHints| {
         let model = hints.model.as_ref().map(|model| format!("{model:?}")).unwrap_or_default();
         assert!(model.contains("$(echo x)"), "{model}");
-        Ok(BTreeMap::from([("MODEL".to_string(), "$(echo x)".to_string())]))
+        Ok(crate::composition::ResolvedIdentity { env: BTreeMap::from([("MODEL".into(), "$(echo x)".into())]), model: Some("$(echo x)".into()) })
     };
 
     let prepared = prepare_direct_with_schema_selecting(&source, options, &select).unwrap();

@@ -50,9 +50,9 @@ fn select_in(
     steps: Value,
     extra: &str,
     installed: &[Provider],
-    explicit: Option<Provider>,
+    fallback: Option<Provider>,
 ) -> Result<TaskSelections, CompositionError> {
-    select_with_model(dir, steps, extra, installed, explicit, None, &DocumentEnvironment::default())
+    select_with_model(dir, steps, extra, installed, fallback, None, &DocumentEnvironment::default())
 }
 
 /// [`select_in`] under `--model` `cli_model` and the captured `environment`.
@@ -62,14 +62,15 @@ fn select_with_model(
     steps: Value,
     extra: &str,
     installed: &[Provider],
-    explicit: Option<Provider>,
+    fallback: Option<Provider>,
     cli_model: Option<&str>,
     environment: &DocumentEnvironment,
 ) -> Result<TaskSelections, CompositionError> {
+    let fallback = fallback.map_or_else(String::new, |provider| format!("default-values: {{agent: {}}}\n", provider.as_slug()));
     write(
         dir,
         "seq.yaml",
-        &format!("{extra}sequence: {}\n", serde_json::to_string(&steps).unwrap()),
+        &format!("{extra}{fallback}sequence: {}\n", serde_json::to_string(&steps).unwrap()),
     );
     let context = crate::request::test_context_at(dir);
     let path = dir.join("seq.yaml").display().to_string();
@@ -86,7 +87,6 @@ fn select_with_model(
             snapshot: &snapshot,
             catalog: &catalog,
             cli_model,
-            explicit_provider: explicit,
             favorite: None,
             environment,
             silent: true,
@@ -211,7 +211,7 @@ fn a_late_explicit_agent_defers_selection_over_a_defined_caller_agent() {
 }
 
 #[test]
-fn an_explicit_provider_flag_decides_every_task() {
+fn a_data_provider_fallback_yields_to_a_document_agent() {
     let dir = TempDir::new().unwrap();
     write(dir.path(), "review.md", "---\nagent: opencode\n---\n\nReview.\n");
     write(dir.path(), "plain.md", "---\ntitle: p\n---\n\nPlain.\n");
@@ -223,12 +223,8 @@ fn an_explicit_provider_flag_decides_every_task() {
         Some(Provider::Gemini),
     )
     .unwrap();
-    for at in ["tasks[0]", "tasks[1]"] {
-        assert!(matches!(
-            target(&selections, at),
-            TaskTarget::Own(t) if t.provider == Provider::Gemini && t.provider_reason == ProviderResolutionReason::ExplicitFlag
-        ));
-    }
+    assert!(matches!(target(&selections, "tasks[0]"), TaskTarget::Own(t) if t.provider == Provider::OpenCode));
+    assert!(matches!(target(&selections, "tasks[1]"), TaskTarget::Own(t) if t.provider == Provider::Gemini));
 }
 
 #[test]
@@ -334,21 +330,15 @@ fn a_hint_reading_its_own_identity_fails_as_circular() {
     assert_eq!(problem, SequenceTaskProviderProblem::Circular("env.AGENT".into()));
 }
 
-/// A provider flag decides the provider above every `agent` hint, so a
-/// circular one, in the document or in `with`, no longer blocks.
 #[test]
-fn a_provider_flag_makes_a_circular_agent_irrelevant() {
+fn a_data_provider_fallback_leaves_a_circular_with_agent_visible() {
     let dir = TempDir::new().unwrap();
-    write(dir.path(), "self.md", "---\nagent: \"{{ env.AGENT }}\"\n---\n\nSelf.\n");
     write(dir.path(), "plain.md", "Plain.\n");
-    let steps = json!([
-        { "name": "a", "prompt": "self.md" },
-        { "name": "b", "prompt": "plain.md", "with": { "agent": "{{ ctx.agent }}" } },
-    ]);
-    let selections = select_in(dir.path(), steps, "", ALL, Some(Provider::Claude)).unwrap();
-    for at in ["tasks[0]", "tasks[1]"] {
-        assert!(matches!(target(&selections, at), TaskTarget::Own(t) if t.provider == Provider::Claude), "{at}");
-    }
+    let steps = json!([{ "name": "a", "prompt": "plain.md", "with": { "agent": "{{ ctx.agent }}" } }]);
+    let error = select_in(dir.path(), steps, "", ALL, Some(Provider::Claude)).unwrap_err();
+    let (_, property, _, problem) = selection_failure(error);
+    assert!(property.ends_with("with.agent"), "{property}");
+    assert_eq!(problem, SequenceTaskProviderProblem::Circular("ctx.agent".into()));
 }
 
 /// A circular `model` is irrelevant once `--model`, a provider-specific model

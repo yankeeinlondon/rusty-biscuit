@@ -371,8 +371,10 @@ pub enum ProviderResolutionReason {
 /// Why a model was chosen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelResolutionReason {
-    /// Explicit `--model` CLI flag.
+    /// A model explicitly supplied by the caller.
     ExplicitCli,
+    /// A task's explicit `with.model`.
+    TaskWith,
     /// Provider-specific environment variable (e.g. `OPENCODE_MODEL`).
     ProviderEnv(&'static str),
     /// Generic `MODEL` environment variable.
@@ -382,10 +384,39 @@ pub enum ModelResolutionReason {
     /// Frontmatter `model` list resolved to its first catalog-recognized
     /// entry, else its first entry.
     FrontmatterList,
+    /// A data fallback or a schema default.
+    DefaultValue,
+    /// The provider's configured default and its native source.
+    ConfiguredDefault(crate::provider::DefaultModelSource),
     /// Provider's built-in default (no explicit model chosen).
     ProviderDefault,
     /// User confirmed via sequence review screen.
     SequenceReview,
+}
+
+impl ModelResolutionReason {
+    /// The native configuration source, when the provider's default was selected.
+    pub fn configured_source(&self) -> Option<&crate::provider::DefaultModelSource> {
+        match self {
+            Self::ConfiguredDefault(source) => Some(source),
+            _ => None,
+        }
+    }
+
+    /// Human-readable selection provenance.
+    pub fn provenance(&self) -> String {
+        match self {
+            Self::ExplicitCli => "Tier 1, caller input".into(),
+            Self::TaskWith => "Tier 1, with.model".into(),
+            Self::ProviderEnv(var) => format!("Tier 2, ${var}"),
+            Self::GenericEnv => "Tier 3, $MODEL".into(),
+            Self::FrontmatterSingle | Self::FrontmatterList => "Tier 4, frontmatter".into(),
+            Self::DefaultValue => "Tier 5, default value".into(),
+            Self::ConfiguredDefault(source) => format!("Tier 6, {source}"),
+            Self::ProviderDefault => "provider default".into(),
+            Self::SequenceReview => "sequence review".into(),
+        }
+    }
 }
 
 /// Fully resolved provider and model for a composition run.
@@ -531,6 +562,20 @@ pub enum ModelHint {
     List(Vec<String>),
 }
 
+/// The source of a model hint in effective frontmatter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ModelInput {
+    /// A CLI input or a caller's explicit value.
+    Caller,
+    /// An explicit task input.
+    With,
+    /// A defined document or runtime value.
+    #[default]
+    Defined,
+    /// A data or schema fallback.
+    Default,
+}
+
 /// Typed selection hints parsed from effective frontmatter.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EffectiveSelectionHints {
@@ -538,6 +583,8 @@ pub struct EffectiveSelectionHints {
     pub agent: Option<AgentHint>,
     /// Parsed `model` frontmatter property.
     pub model: Option<ModelHint>,
+    /// Provenance of a model when it came from outside the document.
+    pub model_input: ModelInput,
     /// Parsed `interactive` frontmatter property.
     ///
     /// `None` means absent or explicitly `null`, preserving today's default
@@ -728,9 +775,9 @@ pub struct CallerInputLayers {
     /// the [`ComposeContext`][darkmatter::markdown::compose::ComposeContext] for
     /// the run.
     ///
-    /// These back `ctx.agent`/`ctx.model`; without them a re-preparation's
-    /// context resolves both to the `"unknown"`/`"default"` fallbacks even
-    /// though the run has a resolved provider.
+    /// The environment also provides the legacy defaults for `ctx.agent`
+    /// and `ctx.model`. Preparation can supply an explicit model identity
+    /// through its context.
     pub env_overrides: BTreeMap<String, String>,
     /// The `loop` global of the loop iteration these layers prepare
     /// ([`PrepareOptions::loop_values`][super::PrepareOptions]).
@@ -778,7 +825,7 @@ impl CallerInputLayers {
                             darkmatter::markdown::compose::CallerInputRecord::new(
                                 raw.clone(),
                                 origin.clone(),
-                            ),
+                            ).explicit(),
                         )
                     })
                     .collect()
@@ -1046,16 +1093,12 @@ pub struct CompositionExecutionRequest {
     /// review or non-TTY resolution). When `Some`, the executor skips
     /// resolution and uses this target directly.
     pub resolved_target: Option<ResolvedExecutionTarget>,
-    /// Explicitly chosen provider (from `--claude`, `--codex`, etc.).
-    pub explicit_provider: Option<Provider>,
     /// Providers to exclude from automatic selection.
     pub excluded: BTreeSet<Provider>,
     /// CLI/environment YOLO intent; document defaults are resolved separately.
     pub yolo: bool,
     /// Preserve these env vars even when they match sensitive-name filters.
     pub include: Vec<String>,
-    /// Override the model used by the provider.
-    pub model: Option<String>,
     /// Parsed system prompt CLI args for the session.
     pub system_prompt_args: crate::system_prompt::SystemPromptArgs,
     /// Wall-clock timeout as a duration string (e.g. `30s`, `5m`, `2h`).

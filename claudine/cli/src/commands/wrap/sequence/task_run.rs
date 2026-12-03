@@ -719,7 +719,7 @@ impl<'a> WrapperPromptRunner<'a> {
     /// [`CompositionError::SequenceTaskProviderSelection`] when the hint
     /// selects no installed provider, before the task spawns.
     #[allow(clippy::result_large_err)]
-    fn launch_target(
+    fn select_launch_target(
         &self,
         request: &PromptTaskRequest,
         planned: Option<ResolvedExecutionTarget>,
@@ -729,20 +729,8 @@ impl<'a> WrapperPromptRunner<'a> {
         let selection = self.task_selection(&request.task_identity);
         let selection = selection.as_deref();
         let at_launch = selection.is_none_or(|selection| matches!(selection.target, super::providers::TaskTarget::AtLaunch(_)));
-        let forced = self.run.shared.explicit_provider();
-        if selection.is_none() && let Some(provider) = forced {
-            let (model, model_reason) = crate::commands::wrap::composition::resolve_document_model(
-                self.run.selection.catalog, provider, composed, self.run.selection.cli_model,
-                crate::commands::wrap::composition::ModelResolveMode::REBUILD, document.document_environment(),
-            );
-            return Ok(Some(ResolvedExecutionTarget {
-                provider, provider_reason: composition::ProviderResolutionReason::ExplicitFlag, model, model_reason,
-            }));
-        }
-        let explicit = self.run.shared.explicit_provider().is_some();
         let keeps_provider = |planned: &ResolvedExecutionTarget| {
-            explicit
-                || !composed.names_agent()
+            !composed.names_agent()
                 || (!at_launch
                     && composed.agent_invalid.is_empty()
                     && match &composed.agent {
@@ -762,7 +750,7 @@ impl<'a> WrapperPromptRunner<'a> {
                 Some(super::providers::OwnHints::Body(Some((_, hints)))) => hints.model.is_some(),
                 _ => false,
             };
-            if composed.model.is_none() && !document_model {
+            if composed.model.is_none() && !document_model && !matches!(planned.model_reason, composition::ModelResolutionReason::ExplicitCli | composition::ModelResolutionReason::TaskWith) {
                 return Ok(Some(planned.clone()));
             }
             return Ok(Some(self.run.selection.for_document(
@@ -772,7 +760,7 @@ impl<'a> WrapperPromptRunner<'a> {
             )));
         }
         // A predicted task with no planned target stays without one until its document names an `agent`.
-        if explicit || (!at_launch && !composed.names_agent()) {
+        if !at_launch && !composed.names_agent() {
             return Ok(planned);
         }
         let snapshot = &self.run.prep_context.installed_snapshot;
@@ -814,6 +802,26 @@ impl<'a> WrapperPromptRunner<'a> {
 }
 
 impl WrapperPromptRunner<'_> {
+    #[allow(clippy::result_large_err)]
+    fn launch_target(
+        &self,
+        request: &PromptTaskRequest,
+        planned: Option<ResolvedExecutionTarget>,
+        hints: &composition::EffectiveSelectionHints,
+        invocation: &InvocationContext,
+    ) -> Result<Option<ResolvedExecutionTarget>, CompositionError> {
+        let mut target = self.select_launch_target(request, planned, hints, invocation)?;
+        if let Some(target) = &mut target {
+            let shared = self.run.shared;
+            let workspace = &self.run.prep_context.launch_workspace;
+            let non_interactive = !shared.resolve_session_interactivity(hints.interactive).value;
+            crate::commands::wrap::composition::report_model_config(
+                target, invocation, workspace, non_interactive, shared.provider_tail.launch_args(), shared.silent,
+            );
+        }
+        Ok(target)
+    }
+
     /// The caller records a prompt task's document composes under: its
     /// `with` values, supplied from the file that authored them, below the
     /// step's own caller records. A key a runtime write or the reserved
@@ -839,7 +847,9 @@ impl WrapperPromptRunner<'_> {
         caller_input_records.extend(self.run.compose.caller_input_records.clone());
         if let Some(runtime) = &request.runtime {
             for key in runtime.mutation_keys() {
-                caller_input_records.remove(&key);
+                if key != "model" {
+                    caller_input_records.remove(&key);
+                }
             }
         }
         for key in claudine::composition::sequence::reserved::ROOT_OVERLAY_KEYS {
@@ -858,8 +868,9 @@ pub(super) fn identity_env(
         Some(target) => {
             env.insert("AGENT".to_string(), target.provider.as_slug().to_string());
             match &target.model {
-                Some(model) => env.insert("MODEL".to_string(), model.clone()),
-                None => env.remove("MODEL"),
+                Some(model) if !matches!(target.model_reason, composition::ModelResolutionReason::ConfiguredDefault(_)) =>
+                    env.insert("MODEL".to_string(), model.clone()),
+                _ => env.remove("MODEL"),
             };
         }
         None => {
@@ -901,7 +912,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         let snapshot = &self.run.prep_context.installed_snapshot;
         let selections = super::providers::select(super::providers::collect_deferred_sites(task), &super::providers::SelectionInputs {
             snapshot, catalog: self.run.selection.catalog, cli_model: self.run.selection.cli_model,
-            explicit_provider: self.run.shared.explicit_provider(), favorite: None,
+            favorite: None,
             environment: invocation.document_environment(), silent: self.run.silent,
         })?;
         if let Some(unresolved) = selections.first_unresolved()
@@ -1152,7 +1163,10 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         #[allow(clippy::result_large_err)]
         let select_identity = |hints: &claudine::composition::EffectiveSelectionHints| {
             let target = self.launch_target(request, planned_target.clone(), hints, &document)?;
-            Ok(identity_env(document_env_overrides.clone(), target.as_ref()))
+            Ok(composition::ResolvedIdentity {
+                env: identity_env(document_env_overrides.clone(), target.as_ref()),
+                model: target.map(|target| target.model.unwrap_or_else(|| "default".into())),
+            })
         };
         let composed = super::jit::compose_step_selecting(
             &source,
@@ -1208,12 +1222,10 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             file_ref: request.reference.clone(),
             prepared: composed.prepared,
             resolved_target: document_target,
-            explicit_provider: shared.explicit_provider(),
             excluded: shared.excluded(),
             sequence: true,
             yolo: shared.yolo,
             include: shared.include.clone(),
-            model: shared.model.clone(),
             system_prompt_args: SystemPromptArgs {
                 append_file: shared.append_system_prompt.clone(),
                 replace_file: shared.replace_system_prompt.clone(),

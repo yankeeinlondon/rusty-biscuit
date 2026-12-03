@@ -798,7 +798,7 @@ const STATUS_BLOCK_GUTTER: char = '┃';
 /// control's carries no such row and exits 0.
 fn assert_code_fixture(code: &str, kind: &str) {
     let root = biscuit_test_harness::manifest_dir!().join("tests/fixtures/check/codes").join(code);
-    let full = format!("composition.{code}");
+    let full = if code.contains('.') { code.to_string() } else { format!("composition.{code}") };
     let expected = kind == "finding";
     let fixture = CliProcessFixture::named("dry-run-code");
     copy_tree(&root.join(kind), fixture.cwd());
@@ -918,6 +918,12 @@ mod codes {
         agent_unverifiable_target,
     );
 
+    #[test]
+    fn provider_default_unreadable() { super::assert_code_fixture("config.provider_default_unreadable", "finding"); }
+
+    #[test]
+    fn provider_default_readable() { super::assert_code_fixture("config.provider_default_unreadable", "control"); }
+
     /// The scope comes from the registry: every code it marks
     /// `dry_run_report` has its two tests here, so a new scoped declaration
     /// without its fixture fails.
@@ -929,7 +935,7 @@ mod codes {
             .map(|spec| spec.code.strip_prefix("composition.").unwrap_or(spec.code).to_string())
             .collect();
         scoped.sort();
-        let mut declared: Vec<String> = CODES.iter().map(|code| code.to_string()).collect();
+        let mut declared: Vec<String> = CODES.iter().copied().chain(["config.provider_default_unreadable"]).map(str::to_string).collect();
         declared.sort();
         assert_eq!(declared, scoped);
     }
@@ -942,7 +948,7 @@ mod codes {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         found.sort();
-        let mut declared: Vec<String> = CODES.iter().map(|code| code.to_string()).collect();
+        let mut declared: Vec<String> = CODES.iter().copied().chain(["config.provider_default_unreadable"]).map(str::to_string).collect();
         declared.sort();
         assert_eq!(found, declared);
     }
@@ -962,7 +968,7 @@ mod codes {
             .collect();
         snapshots.sort();
         let mut expected: Vec<String> =
-            CODES.iter().flat_map(|code| [format!("{code}_human"), format!("{code}_json")]).collect();
+            CODES.iter().copied().chain(["config.provider_default_unreadable"]).flat_map(|code| [format!("{code}_human"), format!("{code}_json")]).collect();
         expected.sort();
         assert_eq!(snapshots, expected);
     }
@@ -1010,14 +1016,13 @@ fn json_after_the_file_is_claudines_and_after_double_dash_is_the_providers() {
     assert!(forwarded.stderr.starts_with("Dry run of doc.md"), "{}", forwarded.stderr);
 }
 
-/// A warning alone exits 2, as an error does; only `info` findings (or none)
-/// exit 0.
+/// A warning alone exits 1.
 #[test]
-fn a_warning_alone_exits_two() {
+fn a_warning_alone_exits_one() {
     let fixture = check_fixture("codes/selection_key_as_data/finding");
     install_provider_binary(&fixture, "claude");
     let run = run(&fixture, &["sequence", "seq.yaml", "--dry-run", "--json"]);
-    assert_eq!(run.status.code(), Some(2), "{}", run.stdout);
+    assert_eq!(run.status.code(), Some(1), "{}", run.stdout);
     let envelope: Value = serde_json::from_str(&run.stdout).unwrap();
     assert_eq!(envelope["summary"]["errors"], 0, "{}", run.stdout);
     assert_eq!(envelope["summary"]["warnings"], 1, "{}", run.stdout);
@@ -1832,4 +1837,84 @@ fn whole_list_state_actions_keep_their_typed_sites_in_the_passive_report() {
     }
     assert!(diagnostics.iter().all(|d| d["code"] != "dm.list.template"), "{report:#}");
     assert!(!fixture.cwd().join("effects.log").exists());
+}
+
+macro_rules! selection_conflict {
+    ($name:ident, $mode:literal, $file:literal, $body:literal, $($arg:literal),+) => {
+        #[test]
+        fn $name() {
+            let fixture = CliProcessFixture::named(stringify!($name));
+            fs::write(fixture.cwd().join($file), $body).unwrap();
+            let result = run(&fixture, &[$mode, $file, $($arg),+, "--dry-run", "--json"]);
+            assert_eq!(result.status.code(), Some(2), "{}", result.stdout);
+            let envelope: Value = serde_json::from_str(&result.stdout).unwrap();
+            assert_eq!(envelope["diagnostics"][0]["code"], "usage.invalid_argument", "{envelope:#}");
+            let real = run(&fixture, &[$mode, $file, $($arg),+]);
+            assert_eq!(real.status.code(), Some(2), "{}", real.stderr);
+            assert!(!fixture.cwd().join("started").exists());
+        }
+    };
+}
+
+selection_conflict!(caller_shorthand_agent_conflicts_with_shorthand_flag,
+    "compose", "doc.md", "Hello", "--claude", "agent=null");
+selection_conflict!(caller_json_agent_conflicts_with_shorthand_flag,
+    "inline-compose", "doc.md", "---\nprompt: Hello\n---\n", "--set", "{agent:null}", "--claude");
+selection_conflict!(caller_shorthand_agent_conflicts_with_named_flag,
+    "sequence", "seq.yaml", "kind: sequence\nsequence: []\n", "agent=goose", "--provider", "claude");
+selection_conflict!(caller_json_agent_conflicts_with_named_flag,
+    "compose", "doc.md", "Hello", "--provider=claude", "--set", "{agent:'goose'}");
+selection_conflict!(caller_shorthand_model_conflicts_with_model_flag,
+    "inline-compose", "doc.md", "---\nprompt: Hello\n---\n", "model=null", "-m", "sonnet");
+selection_conflict!(caller_json_model_conflicts_with_model_flag,
+    "sequence", "seq.yaml", "kind: sequence\nsequence: []\n", "--model", "sonnet", "--set", "{model:null}");
+
+#[test]
+fn configured_model_info_is_deduplicated_without_affecting_exit_status() {
+    let fixture = CliProcessFixture::named("dry-run-model-info");
+    install_provider_binary(&fixture, "claude");
+    crate::common::write(&fixture.cwd().join(".claude/settings.json"), r#"{"model":12,"secret":"hidden-token"}"#);
+    crate::common::write(&fixture.home().join(".claude/settings.json"), r#"{"model":"configured-model"}"#);
+    fs::write(fixture.cwd().join("ask.md"), "Use {{ ctx.model }}.\n").unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), "kind: sequence\nagent: claude\nsequence:\n  - {name: first, prompt: ask.md}\n  - {name: second, prompt: ask.md}\n").unwrap();
+    let args = ["sequence", "seq.yaml", "--dry-run", "--json"];
+    let result = run(&fixture, &args);
+    assert_eq!(result.status.code(), Some(0), "{}", result.stdout);
+    assert!(!result.stdout.contains("hidden-token"), "{}", result.stdout);
+    let envelope: Value = serde_json::from_str(&result.stdout).unwrap();
+    let rows: Vec<_> = envelope["diagnostics"].as_array().unwrap().iter()
+        .filter(|row| row["code"] == "config.provider_default_unreadable").collect();
+    assert_eq!(rows.len(), 1, "{envelope:#}");
+    assert_eq!(rows[0]["detail"]["kind"], "invalid_type", "{envelope:#}");
+    let models = envelope["models"].as_array().unwrap();
+    assert_eq!(models.len(), 2, "{envelope:#}");
+    assert!(models.iter().all(|row| row["model"] == "configured-model"
+        && row["source"].as_str().unwrap().starts_with("Tier 6,")), "{envelope:#}");
+    let result = run(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
+    assert_eq!(result.status.code(), Some(0), "{}", result.stderr);
+    assert_eq!(result.stdout.matches("Use configured-model.").count(), 2, "{}", result.stdout);
+}
+
+#[test]
+fn a_schema_model_default_is_a_tier_five_input() {
+    let fixture = CliProcessFixture::named("dry-run-schema-model");
+    install_provider_binary(&fixture, "opencode");
+    fs::write(fixture.cwd().join("doc.md"), "---\nagent: opencode\n$schema:\n  model: string(default('fixture/model'))\n---\nUse {{ ctx.model }}.\n").unwrap();
+    let result = run(&fixture, &["compose", "doc.md", "--dry-run", "--json"]);
+    assert_eq!(result.status.code(), Some(0), "{}", result.stdout);
+    let envelope: Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(envelope["models"][0]["model"], "fixture/model", "{envelope:#}");
+    assert!(envelope["models"][0]["source"].as_str().unwrap().starts_with("Tier 5"), "{envelope:#}");
+}
+
+#[test]
+fn silent_dry_run_refuses_a_missing_agent_even_when_stderr_is_a_terminal() {
+    let fixture = CliProcessFixture::named("dry-run-silent-no-agent");
+    fs::write(fixture.cwd().join("doc.md"), "Hello.\n").unwrap();
+    let result = fixture.command().env("CLAUDINE_TEST_DRY_RUN_TERMINAL", "stderr")
+        .args(["compose", "doc.md", "--silent", "--dry-run", "--json"]).output().unwrap();
+    assert_eq!(result.status.code(), Some(2), "{}", String::from_utf8_lossy(&result.stdout));
+    let envelope: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(envelope["diagnostics"][0]["code"], "composition.provider_unresolved", "{envelope:#}");
+    assert_eq!(envelope["diagnostics"][0]["severity"], "error", "{envelope:#}");
 }

@@ -38,7 +38,9 @@ pub(crate) mod ownership;
 pub(crate) mod prep;
 mod setters;
 
-pub(crate) use setters::{json_type_name, merge_set_overrides, parse_composition_positionals};
+#[cfg(test)]
+pub(crate) use setters::merge_set_overrides;
+pub(crate) use setters::{has_setters_beyond_selection_flags, json_type_name, parse_composition_positionals, project_caller_flags};
 pub(crate) use loop_run::{TriggerWarningDrain, emit_trigger_warnings};
 
 /// The invocation document's declaration, before optional schema cleanup or
@@ -90,8 +92,7 @@ pub(crate) use composition_help_footer;
 /// provider catalog and rewrites each `--<provider>` token to the canonical
 /// `--provider <slug>` pair before clap ever sees it. The struct fields and
 /// clap `#[arg(...)]` declarations are retained as user-facing help entries
-/// only — their parsed boolean values are never read at runtime (see
-/// [`Self::explicit_provider`]).
+/// only. Runtime argument ownership reads the canonical `provider` field.
 ///
 /// Retiring these fields is tracked in the
 /// `2026-04-17-cli-pre-processing` spec follow-ups.
@@ -332,17 +333,6 @@ impl From<OnRateLimitArg> for claudine::composition::OnRateLimit {
 }
 
 impl SharedComposeArgs {
-    /// Explicit provider selected on the command line.
-    ///
-    /// After [`crate::argv::normalize`], provider boolean flags (`--claude`,
-    /// `--gemini`, …) have already been rewritten to `--provider <slug>`,
-    /// so runtime selection only needs to read the canonical `provider`
-    /// field. The boolean fields remain on the struct as user-facing help
-    /// entries but are never set in practice.
-    pub(crate) fn explicit_provider(&self) -> Option<Provider> {
-        self.provider
-    }
-
     pub(crate) fn excluded(&self) -> BTreeSet<Provider> {
         self.exclude.iter().copied().collect()
     }

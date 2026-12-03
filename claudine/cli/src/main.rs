@@ -494,7 +494,13 @@ async fn async_main(
         Ok(code) => code,
         Err(report) => {
             render_top_level_error(&report);
-            1
+            if report.downcast_ref::<claudine::diagnostics::RestoredDiagnostic>()
+                .is_some_and(|diagnostic| diagnostic.snapshot().code == "usage.invalid_argument")
+            {
+                args::EXIT_USAGE
+            } else {
+                1
+            }
         }
     };
     shutdown::finish(code).await

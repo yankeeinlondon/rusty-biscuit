@@ -175,7 +175,7 @@ fn no_env(_: &str) -> Option<String> {
 fn configured(model: &str) -> ConfiguredModel {
     ConfiguredModel {
         model: model.to_string(),
-        path: std::path::PathBuf::from("/cfg/opencode.jsonc"),
+        source: claudine::provider::DefaultModelSource::File(std::path::PathBuf::from("/cfg/opencode.jsonc")),
     }
 }
 

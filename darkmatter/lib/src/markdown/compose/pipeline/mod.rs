@@ -44,7 +44,7 @@ impl Markdown {
     pub(crate) fn run_root_pipeline_hooked(
         &mut self,
         options: crate::markdown::compose::ComposeRequest,
-        hook: Option<&mut super::ResolvedFrontmatterHook<'_>>,
+        hook: Option<&mut super::ResolvedContextHook<'_>>,
     ) -> MarkdownResult<ComposeReport> {
         self.run_root_pipeline_collecting(options, hook).0
     }
@@ -54,7 +54,7 @@ impl Markdown {
     pub(crate) fn run_root_pipeline_collecting(
         &mut self,
         mut options: crate::markdown::compose::ComposeRequest,
-        hook: Option<&mut super::ResolvedFrontmatterHook<'_>>,
+        hook: Option<&mut super::ResolvedContextHook<'_>>,
     ) -> (MarkdownResult<ComposeReport>, Vec<ComposeWarning>) {
         if let std::borrow::Cow::Owned(rooted) = options.root_document(self) {
             *self = rooted;
@@ -240,7 +240,7 @@ impl Markdown {
         mut options: crate::markdown::compose::ComposeRequest,
         runtime: &mut shell_expansion::types::PipelineRuntime,
         node: Option<(String, std::path::PathBuf)>,
-        mut hook: Option<&mut super::ResolvedFrontmatterHook<'_>>,
+        mut hook: Option<&mut super::ResolvedContextHook<'_>>,
     ) -> MarkdownResult<ComposeReport> {
         let entered = node.is_some();
         // A dry run's schema files, and every other source this node reads
@@ -439,7 +439,7 @@ impl Markdown {
         options: &mut crate::markdown::compose::ComposeRequest,
         runtime: &mut shell_expansion::types::PipelineRuntime,
         report: &mut ComposeReport,
-        hook: &mut Option<&mut super::ResolvedFrontmatterHook<'_>>,
+        hook: &mut Option<&mut super::ResolvedContextHook<'_>>,
         nested: Option<&super::nested::NestedCompose>,
     ) -> MarkdownResult<Box<PreparedDocument>> {
         let mut perf = perf::PerfCollector::new(options.perf_enabled);
@@ -833,13 +833,9 @@ impl Markdown {
         // has resolved, and may change the environment the body then
         // renders with (a launch identity chosen from that frontmatter).
         if let Some(hook) = hook.as_mut() {
-            let mut env = options.context().env().clone();
-            hook(self.frontmatter(), &mut env)?;
-            if &env != options.context().env() {
-                *options.context_mut().env_mut() = env;
-                if let Some(nested) = &nested {
-                    nested.align_environment(options.context().env());
-                }
+            hook(self.frontmatter(), options.context_mut())?;
+            if let Some(nested) = &nested {
+                nested.align_launch_identity(options.context());
             }
         }
 

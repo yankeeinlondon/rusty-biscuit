@@ -61,7 +61,7 @@ pub(crate) use selection::{
 };
 pub(crate) use target::{
     ModelResolveMode, TargetDecision, TargetInputs, agent_prompt_message, decide_target, composition_dispatch_context,
-    eagerly_resolve_target, install_agent_env_for_composition, provider_for_state_non_tty,
+    complete_model, report_model_config, eagerly_resolve_target, install_agent_env_for_composition, provider_for_state_non_tty,
     refresh_for_model_validation, resolve_document_model,
     resolve_execution_target, scoped_picker_plan_for_state,
 };

@@ -6,8 +6,7 @@ Dry run of doc.md (no commands run)
 
 doc.md
   ✗ no provider for this document; a non-interactive run fails here
-      1. --provider flag  not given
-      2. doc.md agent     not set
+      1. doc.md agent  not set
       hint: add `agent: <provider>` to doc.md, or run with `--provider
             <provider>`
   ℹ not checked: model requirement (no provider)

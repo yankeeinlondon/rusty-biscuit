@@ -3,7 +3,7 @@
 //! property whose value fails its schema, with a warning, and run without it;
 //! a sequence's prompt task (and a nested body step) is composed by the
 //! task's pre-launch barrier, which refuses it. So the dry run's row is a
-//! `composition.optional_dropped` warning (exit 2, as for every warning) on
+//! `composition.optional_dropped` warning (exit 1 when there are no errors) on
 //! the first routes and the schema's own error on the others, and a required
 //! property's invalid or missing value is an error everywhere.
 //!
@@ -22,7 +22,7 @@ const DROPPED: &str = "composition.optional_dropped";
 
 /// What the dry run concludes.
 enum Dry {
-    /// Exit 2 with no error and a `composition.optional_dropped` warning
+    /// Exit 1 with no error and a `composition.optional_dropped` warning
     /// naming each property.
     Dropped(&'static [&'static str]),
     /// Exit 2 with an error row of this code, and a
@@ -141,7 +141,7 @@ fn assert_dry(code: Option<i32>, envelope: &Value, expected: &Dry) {
     let rows = rows(envelope);
     let errors: Vec<&str> = rows.iter().filter(|row| row.1 == "error").map(|row| row.0.as_str()).collect();
     let dropped: Vec<&(String, String, String)> = rows.iter().filter(|row| row.0 == DROPPED).collect();
-    assert_eq!(code, Some(2), "{rows:#?}");
+    assert_eq!(code, Some(if matches!(expected, Dry::Dropped(_)) { 1 } else { 2 }), "{rows:#?}");
     assert!(dropped.iter().all(|row| row.1 == "warning"), "{rows:#?}");
     let (expected_dropped, refused) = match expected {
         Dry::Dropped(properties) => (*properties, None),

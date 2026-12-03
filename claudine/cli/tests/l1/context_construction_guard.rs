@@ -173,8 +173,6 @@ const ALLOWLIST: &[Allowance] = &[
         1,
         "`CLAUDINE_TEST_SPAWN_FAULTS` injects provider spawn faults (`test-fixtures` only)",
     ),
-    ambient("commands/wrap/profile/opencode.rs", "biscuit_file::home_dir", 1, "locates OpenCode's configuration for its overlay"),
-    ambient("commands/wrap/profile/opencode.rs", "std::env::var_os", 1, "`XDG_CONFIG_HOME` locates OpenCode's configuration"),
     ambient("commands/wrap/runaway_guard.rs", "std::env::var_os", 1, "the automatic-steering switch"),
     ambient("commands/wrap/session_report.rs", "std::env::var", 1, "the session-report switch"),
     ambient("log.rs", "std::env::var", 2, "`TERM_WIDTH` and terminal sizing (rendering)"),

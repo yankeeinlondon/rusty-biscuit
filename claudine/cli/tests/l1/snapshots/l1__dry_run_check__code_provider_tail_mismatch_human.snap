@@ -12,4 +12,6 @@ doc.md
       hint: pass the provider arguments after `--` to forward them as
             written
 
+doc.md uses Claude model default (provider default)
+
 Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 1 of 1 task.

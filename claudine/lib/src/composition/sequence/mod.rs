@@ -334,7 +334,7 @@ pub(crate) fn bare_data_root(source: &ResolvedCompositionSource) -> bool {
     !source.original_text.is_empty()
         && super::classify_document(&source.resolved_path, None) == Some(super::DocumentClass::DataSequence)
         && source.markdown.frontmatter().mapping_orders().get("").is_none()
-        && source.markdown.frontmatter().as_map().len() == 1
+        && source.markdown.frontmatter().as_map().keys().all(|key| matches!(key.as_str(), "sequence" | "default-values"))
 }
 
 fn bare_data_source(path: &Path) -> Source {

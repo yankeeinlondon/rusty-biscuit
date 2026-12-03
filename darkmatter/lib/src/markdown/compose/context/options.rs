@@ -27,6 +27,7 @@ const FRONTMATTER_SURFACE_OPERATIONS: [ComposeOperation; 2] = [
 pub struct CallerInputRecord {
     raw: serde_json::Value,
     origin: biscuit_file::FileResolutionContext,
+    explicit: bool,
 }
 
 impl CallerInputRecord {
@@ -35,7 +36,19 @@ impl CallerInputRecord {
         raw: serde_json::Value,
         origin: biscuit_file::FileResolutionContext,
     ) -> Self {
-        Self { raw, origin }
+        Self { raw, origin, explicit: false }
+    }
+
+    /// Marks a value supplied explicitly for this call, independent of the
+    /// effective value a later runtime write places in frontmatter.
+    pub fn explicit(mut self) -> Self {
+        self.explicit = true;
+        self
+    }
+
+    /// Whether the caller explicitly set this input.
+    pub fn is_explicit(&self) -> bool {
+        self.explicit
     }
 
     /// The unmodified value supplied by the caller.
@@ -3292,6 +3305,9 @@ fn graph_context_fingerprint(ctx: &ComposeContext) -> u64 {
 
     let values_canonical = crate::markdown::compose::cache::hashing::ordered_canonical(&Value::Object(ctx.values().clone()));
     let mut parts = vec![GRAPH_CONTEXT_DOMAIN.to_string(), values_canonical];
+    if let Some(model) = ctx.model_identity() {
+        parts.push(serde_json::json!({"model_identity": model}).to_string());
+    }
 
     let mut env_pairs: Vec<_> = ctx.env().iter().collect();
     env_pairs.sort_by_key(|(k, _)| *k);
@@ -4359,6 +4375,10 @@ impl ComposeOptions {
         //    are preserved (equal options still share a key); only the encoding
         //    and value changed.
         let mut cenc = GraphIdentityEncoder::new(CACHE_OPTIONS_DOMAIN);
+        if let Some(model) = context.model_identity() {
+            cenc.field("model_identity");
+            cenc.str(model);
+        }
 
         cenc.field("enabled_operations");
         let cache_op_indices: Vec<usize> = enabled_operations.iter().map(|op| op.index()).collect();

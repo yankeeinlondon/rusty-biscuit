@@ -9,9 +9,9 @@
 //! and carrying a note that tells the author to create the file first — and
 //! pin that a sequence whose include already exists runs unchanged.
 //!
-//! The failure rows need no provider: preflight aborts before a target is
-//! resolved. The success rows use a `#!/bin/sh` fake provider and are
-//! `unix`-only.
+//! Sequence preflight aborts before resolving a target. The direct compose
+//! control needs an installed provider to reach its document check. The
+//! success rows use a `#!/bin/sh` fake provider and are `unix`-only.
 
 use crate::common;
 
@@ -180,6 +180,7 @@ fn a_dry_run_reports_the_same_preflight_failure_without_side_effects() {
 #[test]
 fn a_direct_compose_missing_include_carries_no_sequence_note() {
     let case = Case::new("sequence-generated-include-direct");
+    case.fixture.install_fake_provider("claude");
     let document = case.path("plain.md");
     write(&document, "---\ntitle: plain\n---\nBODY\n\n::file generated/notes.md\n");
 

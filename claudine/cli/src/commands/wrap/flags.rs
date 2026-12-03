@@ -218,13 +218,19 @@ pub(crate) fn has_explicit_native_output_request(provider: Provider, args: &[Str
 /// Only switch spellings and attachments established for its entrypoint
 /// count. A literal provider-side `--` ends option recognition.
 pub(crate) fn has_forwarded_model(profile: &dyn super::profile::WrapperProfile, args: &[String]) -> bool {
+    forwarded_model(profile, args, true).is_some()
+}
+
+/// The last effective native model switch on provider argv.
+pub(crate) fn forwarded_model<'a>(
+    profile: &dyn super::profile::WrapperProfile, args: &'a [String], non_interactive: bool,
+) -> Option<&'a str> {
     let provider = profile.provider();
-    let Some(model_flag) = provider_info(provider).model_cli_flag else { return false };
-    let context = super::provider_tail_report::SwitchContext::for_launch(profile, true);
+    let model_flag = provider_info(provider).model_cli_flag?;
+    let context = super::provider_tail_report::SwitchContext::for_launch(profile, non_interactive);
     let path: Vec<_> = context.command_path.iter().map(String::as_str).collect();
-    args.iter().take_while(|arg| arg.as_str() != "--").enumerate().any(|(index, arg)| {
-        let Some(token) = match_switch_token(provider, &path, arg).filter(|token| token.switch.flag == model_flag)
-        else { return false };
+    args.iter().take_while(|arg| arg.as_str() != "--").enumerate().filter_map(|(index, arg)| {
+        let token = match_switch_token(provider, &path, arg).filter(|token| token.switch.flag == model_flag)?;
         let value = match token.attached {
             Some((_, value)) => Some(value),
             None if token.switch.accepts(SwitchAttachment::Space) => {
@@ -232,8 +238,8 @@ pub(crate) fn has_forwarded_model(profile: &dyn super::profile::WrapperProfile, 
             }
             None => None,
         };
-        value.is_some_and(|value| !value.is_empty())
-    })
+        value.filter(|value| !value.is_empty())
+    }).last()
 }
 
 pub(crate) fn print_wrapper_help(provider: Provider) {

@@ -40,6 +40,7 @@ pub(super) struct StepComposeContext<'a> {
     pub(super) prepared_context: Option<darkmatter::markdown::compose::ComposeContext>,
     /// A prompt task reuses the epoch its passive entry barrier captured.
     pub(super) document_epoch: Option<claudine::invocation_context::DocumentEpoch>,
+    pub(super) model_identity: Option<String>,
     /// Repo root of the document being composed.
     pub(super) source_repo_root: Option<&'a Path>,
     /// Working directory `::shell` expansions run in.
@@ -89,6 +90,7 @@ impl<'ctx> StepComposeContext<'ctx> {
     {
         StepComposeContext {
             inline_mode,
+            model_identity: None,
             source_repo_root: source_context.repository_root(),
             file_resolution_context: source_context.file_resolution_context(),
             ..self.clone()
@@ -141,7 +143,9 @@ pub(super) fn step_env_overrides(
     // resolves empty.
     if let Some(target) = target {
         env.insert("AGENT".to_string(), target.provider.as_slug().to_string());
-        if let Some(model) = &target.model {
+        if let Some(model) = &target.model
+            && !matches!(target.model_reason, composition::ModelResolutionReason::ConfiguredDefault(_))
+        {
             env.insert("MODEL".to_string(), model.clone());
         }
     }
@@ -187,7 +191,7 @@ pub(super) fn compose_step(
 /// document's effective selection hints; see [`compose_step_selecting`].
 pub(super) type IdentitySelector<'s> = dyn Fn(
         &composition::EffectiveSelectionHints,
-    ) -> Result<BTreeMap<String, String>, CompositionError>
+    ) -> Result<composition::ResolvedIdentity, CompositionError>
     + 's;
 
 /// [`compose_step`], with the identity the document launches under resolved
@@ -270,7 +274,10 @@ pub(super) fn compose_step_selecting(
         && let Some(hints) = composition::read_selection_hints(&step_source, &prepare_options, mode)
     {
         let selected = select(&hints)?;
-        replace_identity_env(&mut prepare_options, selected, ctx.invocation.document_environment());
+        if let Some(context) = prepare_options.prepared_context.as_mut() {
+            selected.install(context, &prepare_options.env_overrides, Some(ctx.invocation.document_environment()));
+        }
+        prepare_options.env_overrides = selected.env;
     }
     let mut approved = approved;
     if ctx.validation_probe {
@@ -318,21 +325,6 @@ pub(super) fn compose_step_selecting(
     Ok(StepComposition { prepared, approved })
 }
 
-/// Install `env` as the composition's environment overrides, in the options
-/// and in the launch context they carry. A key the previous overrides set that
-/// `env` drops (a `MODEL` the selected target has none of) returns to the
-/// document's captured value, or is unset.
-fn replace_identity_env(
-    options: &mut PrepareOptions,
-    env: BTreeMap<String, String>,
-    captured: &claudine::invocation_context::DocumentEnvironment,
-) {
-    if let Some(context) = options.prepared_context.as_mut() {
-        composition::replace_env_overrides(context.env_mut(), &options.env_overrides, &env, Some(captured));
-    }
-    options.env_overrides = env;
-}
-
 /// The options one step both discovers its template shell commands with and
 /// prepares with.
 ///
@@ -361,6 +353,9 @@ pub(super) fn step_prepare_options(
         .unwrap_or_else(|| document_epoch.capture_launch_context(&requirements));
     for (key, value) in env_overrides {
         prepared_context.env_mut().insert(key.clone(), value.clone());
+    }
+    if ctx.model_identity.is_some() {
+        prepared_context.set_model_identity(ctx.model_identity.clone());
     }
     PrepareOptions {
         lifecycle_group: ctx.lifecycle_group.clone(),

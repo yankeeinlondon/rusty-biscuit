@@ -1573,6 +1573,9 @@ impl TaskExecution<'_> {
         if let Some(runtime) = self.runtime {
             let (writes, sources) = runtime.mutations_with_sources();
             for (key, value) in &writes {
+                if key == "model" && parent.caller_input_records.get(key).is_some_and(|model| model.is_explicit()) {
+                    continue;
+                }
                 parent.caller_input_records.remove(key);
                 parent.value_suppliers.insert(key.clone(), crate::composition::runtime_set_supplier());
                 if let Some(path) = sources.get(key) {

@@ -170,7 +170,7 @@ mod boundaries {
         ],
         facets = "composition.failed composition correctable author",
         cause = "cannot select a provider from `tasks[0].with.agent`",
-        rows = &["task ask (sequence[0])", "`nosuch` (with.agent) is not a known provider", "3. with.agent `nosuch`: not a known provider"];
+        rows = &["task ask (sequence[0])", "`nosuch` (with.agent) is not a known provider", "2. with.agent `nosuch`: not a known provider"];
 
         /// The root's required input, missing in a non-interactive run.
         inputs: files = &[(
