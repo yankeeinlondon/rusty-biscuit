@@ -180,6 +180,10 @@ typed error blocks built from `StatusBlock`) is in
 [Error Rendering Conventions](./README.md). An excerpt's line number counts
 lines of the file as written.
 
+A message is plain text. Write a path or value as it is, with no Markdown
+escapes: every report prints the message literally, so `prompts/_add.md`
+written as `prompts/\_add.md` would show its backslash.
+
 ## How the standard is enforced
 
 Rules that only live in a document decay, so each one has a test that fails

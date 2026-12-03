@@ -171,17 +171,9 @@ pub(crate) fn unique_authored_line(loaded: &str, text: &str) -> Option<usize> {
 }
 
 /// The advisory text. The CLI renders only a warning's message, so the
-/// location is part of it. Messages are Prose markup (both `md` and Claudine
-/// render them through `Prose`), so every author-controlled part outside a code
-/// span is escaped: a path such as `prompts/_add/_workflow.md` would otherwise
-/// lose its underscores to emphasis. The root is an identifier, which a code
-/// span shows verbatim.
+/// location is part of it. Messages are plain text that every report prints
+/// literally, so a path such as `prompts/_add/_workflow.md` is written as is.
 fn message(root: &str, document: Option<&str>, line: Option<usize>, key: Option<&str>) -> String {
-    use biscuit_terminal::components::prose::Prose;
-    let document = document.map(Prose::escape_text);
-    let document = document.as_deref();
-    let key = key.map(Prose::escape_text);
-    let key = key.as_deref();
     let mut location = match (document, line) {
         (Some(document), Some(line)) => format!(" at {document}:{line}"),
         (Some(document), None) => format!(" in {document}"),
@@ -226,9 +218,11 @@ mod tests {
     }
 
     #[test]
-    fn message_escapes_author_controlled_markup() {
+    fn message_keeps_author_text_verbatim() {
         let text = message("a_b", Some("prompts/_add/_workflow.md"), Some(2), Some("k_y"));
-        assert!(text.starts_with(r"`a_b` at prompts/\_add/\_workflow.md:2"), "{text}");
-        assert!(text.contains(r"(frontmatter key 'k\_y')"), "{text}");
+        assert!(text.starts_with("`a_b` at prompts/_add/_workflow.md:2"), "{text}");
+        assert!(text.contains("(frontmatter key 'k_y')"), "{text}");
+        let windows = message("x", Some(r"C:\Temp\doc.md"), Some(5), None);
+        assert!(windows.starts_with(r"`x` at C:\Temp\doc.md:5"), "{windows}");
     }
 }

@@ -546,8 +546,9 @@ mod tests {
     }
 
     fn fence_mismatch() -> Report {
+        // Absolute on every OS: a context naming a relative path is no file.
         let ctx = biscuit_terminal::errors::SourceContext::new(
-            "/work/doc.md".into(),
+            std::env::temp_dir().join("doc.md"),
             "doc.md".into(),
             "----\nname: x\n---\nbody\n",
         );
