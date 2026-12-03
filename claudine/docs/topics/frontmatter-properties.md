@@ -29,6 +29,21 @@ authored application schema can impose its own restrictions on that data.
 | `title` | A user-facing document title referenced in schema validation error reporting. Not interpreted for execution control. | [composition.md](composition.md) | — |
 | `description` | A human-readable summary of the document's purpose, carried through `MissingProperties` and `SequenceMissingPropertiesEntry` errors for identification. | [composition.md](composition.md) | [`MissingProperty.description`](../../lib/src/composition/error/mod.rs) |
 
+## Sequence call inputs
+
+`default-values:` maps keys to fallback values. For example,
+`default-values: {agent: claude}` supplies an agent to prompt tasks
+whose effective frontmatter leaves it unset. A task can use its own
+`default-values` or pin the agent with `with: {agent: codex}`. The
+declaration stays local while eligible entries travel as fallbacks.
+
+A called document starts with its authored values. Live caller
+frontmatter, including CLI setters and runtime `set` writes, can
+replace them. A key marked `isolated` by the baseline or either
+document's schema stays local, except when explicitly supplied in
+`with:`. See [task inputs](flow-control/sequences.md#task-inputs-with)
+for all layers and examples.
+
 ## Run Controls
 
 These properties bound or end the run. A document value is one layer of each control's precedence chain; the linked topics give the full chain (CLI flags, environment variables, and user and repository configuration).
@@ -109,7 +124,7 @@ success:
 > handlers are forbidden regardless of approval. Use `start` or a later event
 > for shell actions after successful preflight. See [lifecycle.md](flow-control/lifecycle.md).
 
-> **Event-time interpolation.** The seven lifecycle event keys (`initialize`, `start`, `success`, `blocked`, `failure`, `finalize`, `loop`) are deferred from compose-time resolution: their `{{ … }}` spans survive raw in `effective_frontmatter` and interpolate **when the event fires**, against the live document state plus the runtime globals (`err`, `timing`, `current`). This is what lets `failure: [{message: "{{err.code}}"}]` report the real error. Resolution fails closed before any side effect dispatches. The single exception is shell commands (the short-form `shell: "…"` action and the long-form `command:` parameter), resolved against early-binding surfaces (`fm.*`/`ctx.*`/`env.*`/read-side functions) at pre-flight so the approved command is byte-identical to the executed one — a late-binding reference there is rejected at prepare time. See [lifecycle.md — When Lifecycle Properties Interpolate](flow-control/lifecycle.md#when-lifecycle-properties-interpolate).
+> **Event-time interpolation.** The seven lifecycle event keys (`initialize`, `start`, `success`, `blocked`, `failure`, `finalize`, `loop`) are deferred from compose-time resolution: their `{{ … }}` spans survive raw in `effective_frontmatter` and interpolate **when the event fires**, against the live document state plus the runtime globals (`err`, `timing`, `current`). This is what lets `failure: [{message: "{{err.code}}"}]` report the real error. Resolution fails closed before any side effect dispatches. The single exception is shell commands (the short-form `shell: "…"` action and the long-form `command:` parameter), resolved against early-binding surfaces (`fm.*`/`ctx.*`/`env.*`/read-side functions) at pre-flight so the approved command is byte-identical to the executed one — a late-binding reference there requires a supported late input and an approved shell template shape in a sequence. See [lifecycle.md — When Lifecycle Properties Interpolate](flow-control/lifecycle.md#when-lifecycle-properties-interpolate).
 
 | Property | Description | Details | Symbols |
 |----------|-------------|---------|---------|

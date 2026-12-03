@@ -83,28 +83,29 @@ Go deep: read every caller.
   is optional.
 - **`::map` / `::filter`** sources need a type declared in `$schema`, for
   example `items: "{ name: string }[]"`.
-- **A `::file` child** sees the parent's frontmatter except isolated keys.
-  Every Claudine control is isolated apart from `agent` and `model` (so a
-  parent's `title`, `max_turns`, `prompt`, or lifecycle events stay with the
-  parent), as are Darkmatter's own controls such as `prologue` and
-  `ignore_invalid`. Your own keys pass down.
+- **A `::file` child** sees eligible parent frontmatter. A parent's
+  `title`, `max_turns`, `prompt`, `prologue` and lifecycle events stay
+  local. Your own keys, `agent` and `model` pass down unless the schema
+  marks them `isolated`.
 - **`claudine context --expressions`** lists every function.
 
 ## Choosing the provider and model
 
-- **Provider:**
-  - An explicit `--provider P`, `--claude`, `--codex`, and so on, always
-    wins.
-  - **On a terminal**, a picker always opens. Frontmatter `agent` and your
-    favorite agent only set its default.
-  - **Without a terminal**, the order is: frontmatter `agent` (one value,
-    or a list where the first installed wins), then the configured favorite
-    agent, then an error.
-  - `--exclude P` drops a provider from automatic choice.
-- **Model:** `--model`, then `<PROVIDER>_MODEL`, then `MODEL`, then
-  frontmatter `model` (a list picks the first known entry), then the
-  provider's default. An unknown model is passed through with a warning.
-  OpenCode needs a model when non-interactive.
+- **Provider.** `--provider claude` and `--claude` both supply `fm.agent` on
+  Markdown. A single installed match is selected automatically. An
+  unresolved choice opens a picker on a terminal, with the configured
+  favorite as its default. A headless or silent run reports the unresolved
+  choice. `--exclude` removes a provider from provider selection.
+- **Model.** The order is an explicit caller model, the provider's model
+  environment variable, `MODEL`, effective frontmatter, data or schema
+  defaults, then native provider configuration. `ctx.model` and the report
+  show the selected model. A task's `with.model` takes precedence over
+  a CLI model, which otherwise keeps its tier in each eligible nested
+  call. `with: {model: null}` clears that pin for one call. The child
+  receives `MODEL` only when the launch forwards a model. OpenCode
+  needs a model when non-interactive.
+- **Conflicts.** Supply each selection key once. `--claude agent=goose` and
+  `--model sonnet model=opus` are usage errors.
 
 ## Claudine's frontmatter keys
 
@@ -241,14 +242,14 @@ both render through Darkmatter's list renderer (see
 
 ```bash
 claudine compose @review.md target=lib --dry-run > composed.md   # composed prompt on stdout; report on stderr
-claudine compose @review.md --dry-run --json                     # one JSON report: file, outcome, diagnostics, summary
+claudine compose @review.md --dry-run --json                     # one JSON report: file, outcome, diagnostics, summary, models
 ```
 
 Nothing runs: no agent, lifecycle event, `$(…)` expansion, `::shell`, or
 question, and nothing is written. What needs a command stays as written,
 marked `[not evaluated in a dry run]`. The provider is chosen as a real run
 chooses it, so name one (`--claude`, `agent:`) for a clean report. Exit `2`
-when any finding is an error or warning, else `0`.
+for errors, `1` for warnings alone, and `0` for a clean or informational report.
 
 Each failed inclusion gets a row in the report. If a prompt includes the
 same child twice and that child has a missing inclusion, both occurrences

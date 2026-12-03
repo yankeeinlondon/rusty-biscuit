@@ -1031,68 +1031,78 @@ schema checks discover it again, and also suppressed by `--silent`. See
 
 ## Provider Selection
 
-Provider selection behaves differently in **TTY** (interactive terminal) and **non-TTY** (piped or CI) modes. In both modes, explicit `--<provider>` flags always win unconditionally.
+Use `--provider claude` or its shorthand `--claude` to supply `agent` to a Markdown document. `--model sonnet` supplies `model` the same way. The document sees these values in `fm`, and `--set` or a positional setter for the same key produces an argument error.
 
-### TTY Mode
+```sh
+claudine compose review.md --claude --model sonnet
+claudine compose review.md agent=claude model=sonnet
+```
 
-When stdout is a terminal and no explicit `--<provider>` flag is given:
+Both commands give the document the same caller values. In a data sequence, the selection flags supply root fallbacks instead. See [Choosing a provider for each step](../cli/sequence.md#choosing-providers).
 
-1. **Interactive picker** — a `biscuit-tui` one-shot picker shows all installed providers. Frontmatter `agent` and the config's favorite agent (`preferred_agent`) only influence the **default index** and **row ordering**; they do not bypass the picker.
-
-The picker renders **inline**, directly below the cursor, sized to its rows (at most 8 terminal rows), like the schema choosers. It never switches to the alternate screen, so earlier output stays in scrollback. `Esc` keeps the initial selection; `Ctrl-C` cancels.
-
-The picker is the **last** question before launch. Caller file completion ([Provided Partial File References](#provided-partial-file-references)) runs first, and an input failure that is already decidable is reported before the picker opens. For example, `spec=nomatch` with no matching file prints `no existing file matched reference` and exits; the picker never renders.
-
-### Non-TTY Mode
-
-When stdout is not a terminal (e.g., CI, scripts), resolution follows a strict chain with no interactive fallback:
-
-1. **Explicit flag** (`--provider <slug>`, or the catalog-derived shorthand booleans `--claude`, `--codex`, `--gemini`, `--opencode`, `--qwen`, `--goose`, `--kimi`, `--kilo`, `--pi`, `--antigravity`) — highest priority
-2. **Singular frontmatter `agent`** — a single provider name in the effective (composed) frontmatter, fuzzy-matched against known providers
-3. **List-valued frontmatter `agent`** — an ordered list of provider names; the first installed provider in the list is chosen
-4. **Config favorite** — `preferred_agent` from `~/.claudine/config.yaml` (the older key `favorite_agent` is still read; set it with `claudine config set favorite-agent <slug>`)
-5. **Hard error** — if none of the above resolve, the command fails with a structured error
-
-The old "single installed" auto-selection shortcut has been removed. Even when only one provider is installed, non-TTY sessions still require an explicit signal (flag, frontmatter, or favorite).
+A single installed match in the effective `agent` value resolves automatically.
+When the value leaves a choice, an interactive terminal opens an inline picker.
+The configured `preferred_agent` seeds the picker. A headless invocation or
+`--silent` returns the diagnostic for the unresolved agent.
 
 ### Frontmatter `agent` and `model`
 
-Both `agent` and `model` frontmatter properties accept either a single string or an ordered list of strings:
+Both `agent` and `model` accept a single string or an ordered list:
 
 ```yaml
-agent: codex
 agent: [gemini, codex, claude]
-model: gpt-4o
-model: [gpt-4o, o3-mini]
+model: gemini-2.5-pro
 ```
 
 With an `agent` list, Claudine chooses the first installed provider. Claudine forwards a selected frontmatter `model` to the provider, which decides which IDs it accepts. A list-valued `model` resolves to the first nonempty entry the catalog recognizes, or the first nonempty entry if it recognizes none. When the resolved frontmatter model is outside the provider's expected offerings (for OpenCode that baseline is the `opencode/*` aggregator ids, so any provider configured in `opencode.jsonc`, such as `minimax/…` or `zai-coding-plan/…`, qualifies), composition prints one `warning: [model] …` naming the value and the provider, suppressed by `--silent`, and launches with the value unchanged. `--dry-run` resolves the same way without printing the warning.
 
 ### Model Resolution
 
-Model selection follows a single chain independent of TTY mode:
+Claudine checks these tiers for the selected provider, in order.
 
-1. **CLI `--model`**
-2. **Provider-specific env var** (`CODEX_MODEL`, `CLAUDE_MODEL`, `OPENCODE_MODEL`, etc.)
-3. **Generic `MODEL` env var**
-4. **Frontmatter `model`** (the catalog orders list hints and warns on an unrecognized value)
-5. **Provider default** (`None` — let the provider choose)
+| Tier | Inputs |
+| --- | --- |
+| 1 | Explicit caller model. `with.model` takes precedence over `model=…` and a Markdown `--model`. A CLI model keeps Tier 1 in every call it reaches, including called sequences, and outranks a runtime `set: {model: …}`. |
+| 2 | The selected provider's declared model environment variables, in [catalog order](./provider-metadata.md#what-we-capture). |
+| 3 | The generic `MODEL` environment variable. |
+| 4 | Effective authored or runtime `model`. Live caller state takes precedence over a child document's authored model. |
+| 5 | `default-values.model`, including `--model` on data sequences, then the schema default if still unset. A task's defaults come before its owning sequence's defaults. |
+| 6 | The provider's [configured default model](./default-models.md), read passively. |
 
-Empty strings and environment values that cannot be read as text
-contribute no model. For example, `MODEL=` lets the lookup
-continue to the document's hint, and `model: ["", "opencode/model"]` offers
-only `opencode/model`. For non-interactive OpenCode, both dry run and live
-launch require a model. A native option such as
-`claudine compose plan.md -- --model=opencode/model` meets the requirement
-when it names a value.
+For example, with `CLAUDE_MODEL=sonnet`, `claudine sequence jobs.yaml
+--model opus` supplies a Tier 5 fallback, so Claude uses `sonnet`.
+`claudine sequence jobs.yaml model=opus` supplies Tier 1, so Claude
+uses `opus` unless the task sets its own `with.model`. A
+`with: {model: null}` clears the pinned model for that call and lets
+resolution start at the environment tiers.
+
+`ctx.model` holds the resolved name, or `default` when no source
+supplies one. Dry runs show the tier and source, including each task's
+prediction in the JSON `models` array. Launch logs preserve the
+selection and its source even when the provider supplies its own default.
+
+Claudine forwards Tiers 1–5 through the provider’s model flag when it
+has one. It decides
+whether to forward a Tier 6 model after the launch's overlay has been
+materialized. It forwards Tier 6 when the provider requires a model in
+non-interactive mode or the overlay redirects the provider away from its
+native configuration. For example, a Codex composition with MCP can
+require forwarding even without `--repo`. An explicit provider model
+argument after `--` owns the native value, suppresses duplicate argv,
+and is identified in the redacted forwarding notice. Claudine exports
+generic child `MODEL` only for a forwarded model and uses the value
+forwarded to the provider. The display label `default` stays in
+`ctx.model` and the report.
 
 ### Providers That Require a Model in Non-Interactive Mode
 
-A provider whose catalog sets `model_required_in_non_tty` (OpenCode today) cannot launch non-interactively without a model. When nothing in the chain above resolves one, the shared prep stage (`exec_prep::resolve_model_and_validate`, the same function for every provider and for the direct wrapper) looks for one on the provider's behalf through two data sources: the catalog's `model_env_vars` (`OPENCODE_MODEL`), applied exactly like an explicit `--model`, then the provider's own configured default through the `WrapperProfile::configured_default_model` hook. For OpenCode that is the `model` key of `opencode.jsonc` / `opencode.json` (then the legacy `config.json`) under `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`, parsed JSONC-tolerant. A discovered default is delivered exactly like an explicit `--model` — pushed on argv and exported as `MODEL` — and reported in the preflight preamble: Claudine reads the file in its own environment but launches the child in a rewritten one, so a provider left to rediscover its default can run a model Claudine did not report. Only when neither names a model does Claudine fail before launch:
-
-```
-No model specified! OpenCode requires a model in non-interactive mode.
-```
+OpenCode requires a model for non-interactive launches. Claudine also checks
+OpenCode's local configuration through `get_default_model`, for example the `model` key
+in `~/.config/opencode/opencode.jsonc`. A malformed candidate produces
+`config.provider_default_unreadable` once per source while lookup continues.
+When the lookup and the other sources yield no model, including a native
+option such as `-- --model=opencode/model`, the run reports
+`composition.model_required`.
 
 Its block (`OpenCode needs a model`) keeps those methods and, when the
 document's `agent` chose the provider, names that key at its line and
@@ -1114,7 +1124,13 @@ with the same code, so a `failure` handler can react to it; see
 
 ### Shorthand Flags
 
-The shorthand booleans and the `--provider` value both accept fuzzy input (`cl` → `claude`, `gem` → `gemini`, `oc` → `opencode`). The [argv normalizer](argv-normalization.md) rewrites every shorthand into a canonical `--provider <slug>` pair before clap runs, so runtime provider selection only ever reads the single `--provider` field.
+The [argv normalizer](./argv-normalization.md) turns shorthand such as
+`--cl` into `--provider claude`. On `compose` and `inline-compose`,
+provider and model flags supply `fm.agent` and `fm.model` as caller
+values. A Markdown sequence uses the same rule. A data sequence puts
+the flags in its root `default-values`. Combining a selection flag
+and a setter for the same key (including a null setter) reports
+`usage.invalid_argument` and exits 2.
 
 ### Provider auto-approval with `yolo`
 
@@ -1423,14 +1439,11 @@ each kind of task.
   stderr. Each diagnostic carries its `code`, `severity`, `message`, and
   `source` location, so a script can tell findings apart without reading
   message text.
-- The exit status is `2` when any finding is an error or a warning, else
-  `0`. A dry run never exits `1`: every failure it meets, even a document
-  that cannot be read, is a finding in the report rather than the standard
-  error block.
+- The exit status is `2` for errors, `1` for warnings alone, and `0` for a clean or informational report. Each failure appears in the report as a finding.
 - A refused command line, such as `--json` without `--dry-run`, also exits
   `2`, with its usage message on stderr and no report or JSON.
 
-`--quiet`, `--silent`, and `--perf` do not change a dry run.
+`--silent` grades unresolved provider choices as errors even on a terminal, as a silent run would fail there.
 
 `--dry-run-shell` was removed; it is a usage error with or without
 `--dry-run`:
@@ -1725,8 +1738,8 @@ route that composes the document:
 
 A `--dry-run` grades the value the way its route does: a value the run would
 drop is a `composition.optional_dropped` warning row with the same message
-(and, like every warning, exits 2), and one the run would refuse is the
-schema's error row.
+(exit 1 when no error is present). A value the run would refuse appears as
+the schema's error row.
 
 An invalid **required** value stops the run before anything is dropped, so
 its error lists that value alone. A dry run shows the same error and, beside

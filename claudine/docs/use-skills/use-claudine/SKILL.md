@@ -113,13 +113,12 @@ You are in {{ ctx.repo }} on branch {{ ctx.branch }}.
   settings (run it or `claudine doctor --fix` when `md` warns about an older
   format 1 or format 2 `darkmatter-host` manifest). Change settings later with
   `claudine config`.
-- **On a terminal, `compose` always opens a provider picker** unless you
-  pass `--provider`/`--claude`/…. Frontmatter `agent:` only sets its
-  default. Without a terminal, `agent:` decides.
-- **`--dry-run` on `compose`/`inline-compose`/`sequence` runs nothing** —
-  no `$(…)`, `::shell`, lifecycle event, provider, or task — and exits `2`
-  when it finds any error or warning (including "no provider" without a
-  terminal). `--dry-run-shell` was removed.
+- **A known installed agent can resolve automatically.** A terminal
+  offers review for unresolved choices. With `--silent` or a headless
+  invocation, supply an agent through the document or caller inputs.
+- **A dry run checks without launching anything.** It exits `0` for a
+  clean or info-only report, `1` for warnings only, and `2` for errors.
+  Use `--json` for diagnostics and predicted models.
 - **Frontmatter `yolo: true` turns on the provider's permission bypass**, but
   doesn't approve shell commands. Only `--yolo` or `CLAUDINE_YOLO` does
   that.

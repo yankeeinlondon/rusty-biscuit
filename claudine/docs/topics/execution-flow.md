@@ -293,7 +293,7 @@ Constructs a `CompositionExecutionRequest` with `mode: ChainedDocument`, the pre
     - **TTY mode**: explicit `--provider` flag wins unconditionally; otherwise shows interactive picker via `biscuit-tui::ChooseOne`
     - **Non-TTY mode**: `resolve_target_non_tty_with_catalog()` applies strict chain: explicit flag → frontmatter `agent` (single or first-installed-from-list) → config favorite → hard error
 
-6. Resolves model through the shared `resolve_document_model` helper (the one CLI seam every route uses): CLI `--model` → provider-specific env vars → generic `MODEL` → frontmatter `model` (always forwarded; the catalog only orders list hints) → provider default. When the frontmatter `model` hint is the only source, the selected provider's listing is refreshed asynchronously as drift-channel input, and a value the catalog does not recognize is announced with a `[model]` warning; CLI/env model wins skip the refresh entirely.
+6. Resolves the model and its provenance using the [model tiers](./composition.md#model-resolution). The shared passive config reader supplies Tier 6. The forwarding decision follows the final provider overlay.
 
 **Affected by:**
 
@@ -388,7 +388,7 @@ Applies provider-specific flags to child args:
 - YOLO/auto-approval mode via `profile.apply_yolo_for_mode()`
 - Entrypoint via `profile.apply_entrypoint()`
 - Non-interactive flags via `profile.apply_non_interactive_flags()`
-- Model discovery for providers that require one non-interactively (catalog `model_required_in_non_tty`: env vars, then the profile's configured default)
+- Model validation for providers that require a model non-interactively (catalog `model_required_in_non_tty`). Selection includes native config before this check.
 - Model flag via `profile.apply_model()`
 - Sandbox via `profile.apply_sandbox()`
 
@@ -655,7 +655,7 @@ failing step so the user can fix the entire sequence in one edit pass.
 1. Detects installed providers and builds the snapshot; loads the selection config and model catalog
 2. Collects one site per provider-launching task from the preflight graph (`prompt:` tasks at any depth, and body steps), keyed by its graph identity (`tasks[2].group.tasks[1]`). `shell` and `side_effect` tasks have none, so a graph of only those needs no provider
 3. Classifies each site from preflight's read-only prediction of its own `agent` (prompt frontmatter < `with` < caller setters):
-    - **predicted** — resolved now by the canonical non-interactive rule; an unknown, uninstalled, wrong-typed, self-referential (`env.AGENT`; irrelevant under a provider flag, and a self-referential `model` under `--model`, a provider-specific model variable, or `MODEL`), or failing-expression hint (including one that reads a failing `with` entry), or an `agent: []` in prompt frontmatter or `with` (the launch schema needs at least one entry), is `SequenceTaskProviderSelection`, naming the task, the property, and the enclosing containers, before any task starts (a false `when:` included). A body step composing a referenced sequence file whose `agent` is `[]` fails the same way unless a caller setter replaces it
+    - **predicted** — resolved now by the canonical non-interactive rule; an unknown, uninstalled, wrong-typed, self-referential (`env.AGENT`; irrelevant when a higher-precedence value selects the provider, and a self-referential `model` under a higher selection tier), or failing-expression hint (including one that reads a failing `with` entry), or an `agent: []` in prompt frontmatter or `with` (the launch schema needs at least one entry), is `SequenceTaskProviderSelection`, naming the task, the property, and the enclosing containers, before any task starts (a false `when:` included). A body step composing a referenced sequence file whose `agent` is `[]` fails the same way unless a caller setter replaces it
     - **decided at launch** — the hint reads a later value; it is resolved at the task's turn, before its body renders (see below)
     - **missing a provider** — no hint of its own (absent, or `null` in the deciding layer, or a caller setter's `[]`); the nearest enclosing sequence document's `agent` (nested file first, then outward) is its fallback
 4. Resolves each target's model with the shared resolver, without refreshing any catalog
@@ -766,60 +766,22 @@ empty inner accumulator never falls back to outer results.
 
 ## Provider Selection
 
-Provider selection behaves differently in **TTY** (interactive terminal) and **non-TTY** (piped or CI) modes. In both modes, explicit `--<provider>` flags always win unconditionally.
+Flags and setters are applied before provider selection. On Markdown,
+`--claude` defines `agent` and `--model sonnet` defines `model`.
+On a YAML or other data sequence the same flags replace
+`default-values.agent` and `default-values.model`. Ordinary setters
+define caller values on either route. A single call can supply `with:`
+to take precedence over the resulting inherited values.
 
-### TTY Mode
+The resolved `agent` supplies the provider candidates. Review can
+resolve a remaining choice on a terminal, with `preferred_agent`
+seeding the selection. A headless or silent invocation needs a
+resolvable agent before it launches. See [choosing sequence providers](claudine/docs/cli/sequence.md#choosing-providers).
 
-When stdout is a terminal and no explicit `--<provider>` flag is given:
-
-1. **Interactive picker** — a `biscuit-tui` one-shot picker shows all installed providers. Frontmatter `agent` and the config's favorite agent (`preferred_agent`) only influence the **default index** and **row ordering**; they do not bypass the picker.
-
-### Non-TTY Mode
-
-When stdout is not a terminal (e.g., CI, scripts), resolution follows a strict chain with no interactive fallback:
-
-1. **Explicit flag** (`--provider <slug>`, or its catalog-derived `--<provider>` shorthand boolean) — highest priority
-2. **Singular frontmatter `agent`** — a single provider name in the effective (composed) frontmatter, fuzzy-matched against known providers
-3. **List-valued frontmatter `agent`** — an ordered list of provider names; the first installed provider in the list is chosen
-4. **Config favorite** — `preferred_agent` from `~/.claudine/config.yaml` (the older key `favorite_agent` is still read; set it with `claudine config set favorite-agent <slug>`)
-5. **Hard error** — if none of the above resolve, the command fails with a structured error
-
-The old "single installed" auto-selection shortcut has been removed. Even when only one provider is installed, non-TTY sessions still require an explicit signal (flag, frontmatter, or favorite).
-
-### Frontmatter `agent` and `model`
-
-Both `agent` and `model` frontmatter properties accept either a single string or an ordered list of strings:
-
-```yaml
-agent: codex
-agent: [gemini, codex, claude]
-model: gpt-4o
-model: [gpt-4o, o3-mini]
-```
-
-List-valued `agent` is treated as author preference order: the first installed provider wins. A frontmatter `model` is always forwarded to the provider: the provider is the authority on which ids it accepts, and Claudine's compiled model catalog is a drift signal, not a gate. A list-valued `model` resolves to the first entry the catalog recognizes, else to its first entry. When the resolved frontmatter model is outside the provider's expected offerings (for OpenCode that baseline is the `opencode/*` aggregator ids, so any provider configured in `opencode.jsonc`, such as `minimax/…` or `zai-coding-plan/…`, qualifies), composition prints one `warning: [model] …` naming the value and the provider, suppressed by `--silent`, and launches with the value unchanged. `--dry-run` resolves the same way without printing the warning.
-
-### Model Resolution
-
-Model selection follows a single chain independent of TTY mode:
-
-1. **CLI `--model`**
-2. **Provider-specific env var** (`CODEX_MODEL`, `CLAUDE_MODEL`, `OPENCODE_MODEL`, etc.)
-3. **Generic `MODEL` env var**
-4. **Frontmatter `model`** (always forwarded; the catalog orders list hints and warns on an unrecognized value)
-5. **Provider default** (`None` — let the provider choose)
-
-### Providers That Require a Model in Non-Interactive Mode
-
-A provider whose catalog sets `model_required_in_non_tty` (OpenCode today) cannot launch non-interactively without a model. When nothing in the chain above resolves one, the shared prep stage (`exec_prep::resolve_model_and_validate`, the same function for every provider and for the direct wrapper) looks for one on the provider's behalf through two data sources: the catalog's `model_env_vars` (`OPENCODE_MODEL`), applied exactly like an explicit `--model`, then the provider's own configured default through the `WrapperProfile::configured_default_model` hook. For OpenCode that is the `model` key of `opencode.jsonc` / `opencode.json` (then the legacy `config.json`) under `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`, parsed JSONC-tolerant. A discovered default is delivered exactly like an explicit `--model` — pushed on argv and exported as `MODEL` — and reported in the preflight preamble: Claudine reads the file in its own environment but launches the child in a rewritten one, so a provider left to rediscover its default can run a model Claudine did not report. Only when neither names a model does Claudine fail before launch:
-
-```
-No model specified! OpenCode requires a model in non-interactive mode.
-```
-
-### Shorthand Flags
-
-The shorthand booleans and the `--provider` value both accept fuzzy input (`cl` → `claude`, `gem` → `gemini`, `oc` → `opencode`). The [argv normalizer](argv-normalization.md) rewrites every shorthand into a canonical `--provider <slug>` pair before clap runs, so runtime provider selection only ever reads the single `--provider` field.
+Model selection keeps the origin of caller inputs, frontmatter,
+environment values, fallbacks and native config. See the
+[six tiers and forwarding rules](./composition.md#model-resolution)
+for how model identity reaches the prompt, report and child process.
 
 ### The `--interactive` and `--no-interactive` Flags
 

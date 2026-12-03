@@ -283,16 +283,22 @@ its schema isolates. The list is data: it brings no lifecycle events and no
 
 A sequence has no single provider. For each prompt task, the provider comes
 from the highest of these that sets one:
-1. the CLI provider flag;
-2. the task's `with.agent`;
-3. the caller's live `agent`, including an `agent=` setter or a runtime write;
-4. the target document's `agent`;
-5. `default-values.agent`, with the nearest fallback first;
-6. a review screen, on a terminal only.
+1. the task's `with.agent`;
+2. the caller's live `agent`, including an `agent=` setter or a runtime write;
+3. the target document's `agent`;
+4. `default-values.agent`, with the nearest fallback first;
+5. a review screen, on a terminal only.
+
+`--claude` and `--model sonnet` define root values on Markdown sequences
+and set root fallbacks on data sequences. Setters define root values in both
+formats. Choose one form for each key.
 
 Use `with: {agent: null}` to clear a defined agent and use a fallback.
 When the graph knows an agent is missing or invalid, it refuses the run
-before the first task in headless or `--silent` mode.
+before the first task in headless or `--silent` mode. If selection
+relies on an earlier conditional agent write or a path that resolves
+only at launch, the dry run can report `composition.agent_conditional_set`
+or `composition.agent_unverifiable_target`.
 
 ## Previewing
 
@@ -309,7 +315,7 @@ file with no `sequence` key (`composition.sequence_undefined`, which a real run
 refuses too), provider switches before `--` the chosen provider cannot take
 (`composition.provider_tail_mismatch`), a command the built-in blacklist
 refuses (`composition.shell_approval`), …),
-then exits `2` if any is an error or warning, else `0`. On a terminal a
+then exits `2` for errors, `1` for warnings alone, or `0` for a clean or informational report. On a terminal a
 choice the run would ask about is a warning; without one it is an error.
 When the task list is unavailable, the dry run reports the walk as unchecked
 and still checks known root inclusions and independent settings such as `mode`.
@@ -330,7 +336,8 @@ An optional `$schema` value that fails its schema is graded as the run
 treats it: the sequence's own values and a root body step drop it with a
 warning (`composition.optional_dropped`), while a `prompt:` task's document
 refuses it (the schema's error).
-A dry run never exits `1`; a refused command line (`--json` without
+The JSON `models` array reports each predicted task name, provider,
+model and selection source. A refused command line (`--json` without
 `--dry-run`, `--dry-run-shell`) exits `2` with a usage message and no
 report. In `--json`, match findings by `code`, never by message text.
 

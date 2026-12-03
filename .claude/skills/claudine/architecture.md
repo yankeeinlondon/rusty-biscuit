@@ -773,6 +773,15 @@ and primitive execution; `cli/src/commands/wrap/sequence/` owns orchestration.
   Data files load through `biscuit_file` and resolve with the request-scoped
   `FileReference::resolve_in_context`. A task chooses one executable, including
   inline or referenced `sequence:` containers.
+- `composition::document_class` classifies authored Markdown and data
+  before caller inputs. `sequence/caller_values.rs` folds caller
+  values, `with` and origin-preserving fallbacks for inline and
+  referenced calls. Both sides' schema isolation and the baseline
+  filter the implicit layers.
+- `provider/default_model/` plans, reads and caches passive native config
+  lookup through the invocation. It supplies model provenance to
+  preflight and launch. Final overlay materialization controls Tier 6
+  argv forwarding.
 - `sequence/preflight/` recursively loads inline tasks, task/group/catalog
   files, nested sequences, and referenced prompt lifecycle stacks. Ancestry
   includes a selected catalog entry, allowing different entries in one catalog.

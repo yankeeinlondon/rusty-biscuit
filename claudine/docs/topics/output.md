@@ -127,9 +127,10 @@ split:
   # composition.provider_unresolved
   ```
 
-The exit status is `2` when the report holds any error or warning, and `0`
-when it holds none; a dry run never exits `1`. A script can therefore treat
-any non-zero status as "fix the document first".
+The exit status is `2` if the report contains an error and `1` if its most
+severe finding is a warning. A clean report or one with only informational
+findings exits `0`. The JSON `models` array records the selected provider,
+model, and selection source for each preview with a resolved provider.
 
 Every finding carries a specific `code` that a script can match. A problem
 the check cannot classify is reported as `internal.bug`: that is a defect in

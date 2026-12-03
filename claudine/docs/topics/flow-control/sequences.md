@@ -130,58 +130,49 @@ sequence:
 
 ### What a referenced sequence reads
 
-An executable YAML sequence referenced by file reads its own authored
-frontmatter, followed by invocation setters and runtime writes. Its events,
-guards, shell commands, and steps all use those prepared values.
+A child starts with the state it authors. Its caller supplies its live
+frontmatter, the call's `with:` values, and scoped defaults. The same
+[precedence](#task-inputs-with) applies to an inline child, a `sequence:`
+file call, or a `prompt:` call into a sequence. The child passes its
+resulting state on to its own tasks.
+
+Start with a nested sequence:
 
 ```yaml
-# sub/child.yaml
+# plan.yaml
 kind: sequence
-rank: 1
+rank: 2
+sequence:
+    - name: inspect
+      sequence:
+          - name: show
+            shell: "echo {{ rank }}"
+```
+
+To move the list out, keep the call's name and change its executable to
+`sequence: ./inspect.yaml`. Put the same list in the new file:
+
+```yaml
+# inspect.yaml
+kind: sequence
 sequence:
     - name: show
       shell: "echo {{ rank }}"
 ```
 
-Invoke `claudine sequence sub/child.yaml` or call it from a YAML task with
-`sequence: ./sub/child.yaml`. Both print `1` unless a setter or runtime write
-changes `rank`. The same rule applies when a Markdown owner names this
-whole executable YAML file in its root `sequence:`.
+Both calls print `2`. An authored `rank: 1` in `inspect.yaml` is
+overridden by the inherited `2`. If the child also declares
+`$schema: {rank: number(isolated)}`, it keeps its `1`. To explicitly
+supply `3` to that child, write `with: {rank: 3}` beside the file call.
 
-A referenced document's `$schema` describes that document: its required
-properties are caller inputs, collected with the root's (see
-[Requiring caller input](#requiring-caller-input)), and its values are
-converted before its `template:` reads them. Its `template:` reads the same
-three layers and nothing else, so a key none of them defines stays undefined
-and the template's own fallback applies. Given `sub/child.yaml`:
-
-```yaml
-kind: sequence
-template:
-    who: "{{ reviewer || 'none' }}"
-sequence:
-    - name: work
-      shell: "echo {{ seq.who }}"
-```
-
-a root that writes `reviewer: leaked` and references `sub/child.yaml` prints
-`none`, exactly as running the child directly does. To parameterize a shared
-step list from the document that references it, write the value in the root's
-`initialize`, a runtime write the referenced template reads:
-
-```yaml
----
-sequence: "@claudine/docs/research/_provider-tasks.yaml"
-initialize:
-    - set:
-          research_prompt: "@claudine/docs/research/hooks/_research.md"
----
-```
-
-A dry run fires no lifecycle events, so under `--dry-run` that write is not
-made and the template reads nothing for it. Supply the value as a setter to
-preview such a sequence (`research_prompt=…`); in a real run the
-`initialize` write, the higher layer, still wins.
+An informal list referenced from a Markdown root supplies state rows to
+that Markdown document's action. For example, `sequence: ./names.yaml`
+with `[{name: Anne}]` renders `{{ seq.name }}` as `Anne` in the owning
+Markdown body. A whole `kind: sequence` file, or an unkinded mapping
+with `sequence:`, has its own executable sequence scope. Its templates
+read its effective frontmatter. A research fleet can supply a template
+input such as `research_prompt` through its root `initialize`; to
+preview without firing the hook, pass `research_prompt=…` as a setter.
 
 A referenced document is prepared, and judged by its own `$schema`, each time
 it runs, not only when the sequence launches. Its events and steps read its
@@ -195,7 +186,7 @@ property an `initialize` write feeds reads the new value from `start` on.
 Pre-flight binds a `shell` command to the same prepared values, so
 `shell: "echo {{ who }}"` under `$schema: { who: string(default(ada)) }` is
 approved, and runs, as `echo ada` on every route. The schema
-then judges the three layers as they stand at that moment, so a value an
+then judges the effective inputs as they stand at that moment, so a value an
 earlier task wrote is checked too. Given `sub/check.yaml`:
 
 ```yaml
@@ -334,7 +325,10 @@ executable is written:
 | `task: <file-ref>` | yes | yes | no | no | no | no | no |
 | no executable (runs the document body) | yes | no | no | no | no | no | no |
 
-A group leg follows the row of its own executable. A `task:` reference is
+A group leg follows the row of its own executable, with the same call
+precedence over the group's start snapshot. When `prompt:` resolves to a
+sequence, omit `operation` and `flow` as you would for a `sequence:` call.
+A `task:` reference is
 fixed where it is written: put `with:`, `default-values:`, and the other
 options inside the `kind: task` file, beside its executable.
 
@@ -385,16 +379,17 @@ names. Claudine reads the class from the target's file format and its own
 authored frontmatter, never from values a caller passes; a key holding
 `null` counts as absent.
 
-| Class | How it is recognized | `compose:` | `inline-compose:` | `prompt:` |
-| --- | --- | --- | --- | --- |
-| Compose document | Markdown with neither `sequence` nor `prompt` | runs it | refused | composes it |
-| Inline-compose document | Markdown with `prompt` and no `sequence` | refused | runs it inline | runs it inline |
-| Compose sequence | Markdown with `sequence` and no `prompt` | refused | refused | calls the sequence |
-| Inline sequence | Markdown with `sequence` and `prompt` | refused | refused | calls the sequence |
-| Whole list document | YAML with `kind: list` | `composition.list_not_runnable` | `composition.list_not_runnable` | `composition.list_not_runnable` |
-| Data sequence | YAML (`.yaml`, `.yml`, or no extension), JSON, JSON5, JSONL, NDJSON | refused | refused | calls the sequence |
+| Runnable class or list source | How it is recognized | `compose:` | `inline-compose:` | `prompt:` | `sequence:` |
+| --- | --- | --- | --- | --- | --- |
+| Compose document | Markdown with neither `sequence` nor `prompt` | runs it | refused | composes it | refused |
+| Inline-compose document | Markdown with `prompt` and no `sequence` | refused | runs it inline | runs it inline | refused |
+| Compose sequence | Markdown with `sequence` and no `prompt` | refused | refused | calls the sequence | calls the sequence |
+| Inline sequence | Markdown with `sequence` and `prompt` | refused | refused | calls the sequence | calls the sequence |
+| Whole list document | YAML with `kind: list` | `composition.list_not_runnable` | `composition.list_not_runnable` | `composition.list_not_runnable` | `composition.list_not_runnable` |
+| Data sequence | YAML (`.yaml`, `.yml`, or no extension), JSON, JSON5, JSONL, NDJSON | refused | refused | calls the sequence | calls the sequence |
 
-A file of any other format is refused by both. A refusal is
+An unsupported file format is refused. The table describes whole-file calls.
+A `sequence:` offset or operator can select data out of a source. A refusal is
 `composition.operation_mismatch`, located at the executable, in the dry run
 and in the real run's pre-flight alike:
 
@@ -480,9 +475,11 @@ sequence:
   those layers leave a property unset, Claudine tries the task’s
   `default-values:`, the nearest sequence’s defaults outward through its
   ancestors, a prompt’s document-local defaults, then schema defaults.
-- **Isolation.** The caller and target schemas can mark properties
-  `isolated`. Those keys stay local during implicit inheritance.
-  Explicit `with:` can still supply them. `seq`, `group`, `loop`,
+- **Isolation.** Claudine combines the caller's isolated keys, the
+  target's isolated keys and Darkmatter's baseline isolation. The
+  combined set filters inherited frontmatter, CLI setters, runtime
+  `set` writes, and inherited fallback entries. Explicit `with:`
+  can still supply those keys. `seq`, `group`, `loop`,
   generated fields such as `index`, and sequence declarations are
   reserved.
 - **Relative file inputs keep their authoring directory.** If
@@ -503,8 +500,22 @@ sequence:
   `{{ … }}` or `$( … )` is `LifecycleWithDynamicKey`. `with: {}` is the same
   as no `with`.
 
-A null entry in the mapping clears a pin, so fallback can select the
-property. Here `review` uses `claude` even when the prompt authors an agent
+For a direct prompt task, the first defined value wins in this order.
+The caller's live state uses runtime writes over CLI setters over authored
+values. Models have their own [selection tiers](../composition.md#model-resolution).
+
+```mermaid
+flowchart TD
+    A["1. Explicit task with"] --> B["2. Live caller state"]
+    B --> C["3. Child's authored frontmatter"]
+    C --> D["4. Task default-values"]
+    D --> E["5. Sequence defaults, nearest first"]
+    E --> P["Prompt's local default-values, if present"]
+    P --> F["6. Child's schema defaults"]
+```
+
+A null entry in the mapping clears the defined value, so lookup starts
+with the fallback layers. Here `review` uses `claude` even when the prompt authors an agent
 of its own.
 
 ```yaml
@@ -2147,8 +2158,10 @@ to, and composes each prompt task against the state it has before the run.
 A value the run writes before a task composes is not read as settled (see
 [What a dry run reads as known only at launch](#what-a-dry-run-reads-as-known-only-at-launch)).
 The report goes to stderr, the previews
-to stdout, and the exit status is `2` when any finding is an error or a
-warning, else `0`. `--json` replaces both with one JSON report on stdout.
+to stdout. The exit status is `0` for a clean or info-only report, `1`
+for warnings alone, and `2` for any error or a usage error. `--json`
+replaces both streams with one JSON report on stdout, including a
+`models` array with each predicted task's provider, model and source.
 See [claudine sequence — Dry run](claudine/docs/cli/sequence.md#dry-run) for the
 report's layout.
 
@@ -2169,7 +2182,7 @@ Nothing runs, even with `--yolo`:
 | Remote `::file` or `::code` | Fetched when the configured `network` permission allows the host, with nothing cached; a denied host is the same refusal a real run reports. |
 | Provider arguments | A provider switch written before `--` that the chosen provider cannot take, such as `-c x=y` for `claude`, are an error row under the task (`composition.provider_tail_mismatch`), as the real run refuses them before launch. Arguments after `--` are forwarded as written and never checked. |
 | Provider | Chosen by the same rules as a real run, and never launched. The finding lists each source it read; see [claudine sequence — Choosing providers](claudine/docs/cli/sequence.md#choosing-providers). |
-| Launch environment | `env.AGENT`, `env.MODEL`, `ctx.agent`, and `ctx.model` name the chosen provider and model, and `env.YOLO` is `--yolo`, in every pass whose real stage has a chosen provider: the pre-run probe of each root step (that step's provider), a root body step and a `prompt:` task at their turn, and a task's input check. The inclusion walk and a `prompt:` document's shell approval discovery run before any provider is chosen and bind none. |
+| Launch environment | `env.AGENT` and `ctx.agent` name the chosen provider. `ctx.model` names the predicted model or displays `default`. The preview supplies `env.MODEL` for a predicted model from Tiers 1–5 and `env.YOLO` for `--yolo`. These bindings are available in passes whose real stage has a chosen provider: the pre-run probe of each root step (that step's provider), a root body step and a `prompt:` task at their turn, and a task's input check. The inclusion walk and a `prompt:` document's shell approval discovery run before any provider is chosen and bind none. |
 | Files | Nothing is written: no configuration, cache, approval record, or `inline-compose` write-back. |
 
 #### What a dry run reads as known only at launch

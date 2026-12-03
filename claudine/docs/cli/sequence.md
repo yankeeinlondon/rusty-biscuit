@@ -158,14 +158,17 @@ shell commands and side effects needs no agent.
 
 ```mermaid
 flowchart TD
-    A[Prompt task or Markdown body step] --> B{Provider flag given?}
-    B -->|yes| C[Use that provider]
-    B -->|no| D{Agent from defined values or defaults?}
-    D -->|known| E[Check the provider now]
-    D -->|depends on runtime state| F[Resolve at the task's turn]
-    D -->|missing| G{Interactive terminal and silent off?}
-    G -->|yes| H[Review and choose a provider]
-    G -->|no| I[Fail before the first task]
+    A["Read provider flag and setters"] --> B{Root source}
+    B -->|Markdown| M["Flag defines root agent"]
+    B -->|YAML or data| Y["Flag replaces default-values.agent"]
+    M --> C["Fold caller inputs for each reachable prompt"]
+    Y --> C
+    C --> D{Agent after folding inputs?}
+    D -->|Known| E["Check provider availability"]
+    D -->|Depends on launch-time state| F["Resolve at task launch"]
+    D -->|Missing| T{Terminal available and silent off?}
+    T -->|Yes| R["Review and select a provider"]
+    T -->|No| N["Report unresolved agent before any task starts"]
 ```
 
 A task’s `with.agent` takes precedence over inherited live `agent` and the
@@ -176,7 +179,9 @@ A task that relies on its own or an ancestor’s `initialize`, or an earlier
 sequential `set: { agent: ... }`, reports
 `composition.agent_conditional_set`. Claudine resolves the agent at the
 task’s turn. A deferred file target without upstream agent evidence reports
-`composition.agent_unverifiable_target`.
+`composition.agent_unverifiable_target`. Both are warnings. See
+[Supplied selection inputs](#supplying-agent-and-model-from-the-command-line)
+for how flags and setters affect this walk.
 
 ```yaml
 # No document `agent`: every task names its own, so the run just starts.
@@ -292,26 +297,12 @@ A top-level body step composes the invocation document and reads its
 file. A called Markdown sequence uses the call’s folded values and
 fallbacks for each body step. Each group leg resolves its own agent.
 
-**The model** follows its own order: `--model` first, then the selected
-provider's model environment variable (for example, `CLAUDE_MODEL`), then
-the generic `MODEL`, then the task's effective `model`, and finally the
-provider's default. Environment
-values come from the map captured for that document, so a later task can see
-a file-backed environment change without changing an earlier task's choice.
-An empty model value leaves the next source in this order available.
-An enclosing sequence can supply a model fallback. A task that needs a
-different model can supply it in `with.model`.
-
-```yaml
-agent: claude
-default-values: {model: claude-opus-4-8}
-sequence:
-    - name: draft
-      prompt: "@prompts/draft.md"   # runs claude-opus-4-8
-    - name: other
-      prompt: "@prompts/draft.md"
-      with: {agent: codex, model: gpt-5}
-```
+**The model** follows the [six selection tiers](../topics/composition.md#model-resolution).
+For example, `default-values: {model: claude-opus-4-8}` supplies a
+fallback to prompt tasks, and `with: {agent: codex, model: gpt-5}` pins
+the model for one call. The environment is captured for each document.
+A later task can see a file-backed environment change without changing
+an earlier task's selection.
 
 **What a step reports is what launched.** The step's status line names the
 provider that spawned, and lists every attempt when a `retry` or `proxy`
@@ -322,10 +313,11 @@ switched provider:
 ✓ step 2/2 succeeded (via Codex; attempts: Claude → Codex)
 ```
 
-A skipped task, a preview, and a task that launched nothing claim no
-provider. `{{ env.AGENT }}` and `{{ env.MODEL }}` in a task's composed
-prompt name the provider and model the task launches with, and so does the
-child's environment. That holds for a task decided at launch too: its
+Execution statuses name a provider only for tasks that launched one.
+A dry run separately reports its predicted provider and model.
+In the prompt, `{{ env.AGENT }}` names the selected provider and
+`{{ ctx.model }}` shows the selected model or `default`. Claudine
+sets the child's `MODEL` when a model is forwarded. That holds for a task decided at launch too: its
 document's frontmatter is evaluated first, the provider is chosen from it,
 and only then does the body render. It holds when an earlier task rewrote the
 prompt document to name another provider: the task launches on the fresh
@@ -363,7 +355,8 @@ frontmatter names without the command's answer.
 
 ### The review screen
 
-The screen opens only on a terminal, and only when some task is missing a
+With `--silent`, an unresolved selection fails preflight. Otherwise the
+screen opens only on a terminal, and only when some task is missing a
 provider (or names a list with more than one installed provider). It shows
 one row per provider-launching task, labeled with its root step's position
 and its name:
@@ -446,6 +439,22 @@ When preflight passes, warnings that no earlier stage showed (a step's own
 `Sequence preflight found 0 errors and 1 warning; the sequence runs`, before
 the first task starts. `--silent` leaves them out.
 
+Pass `--dry-run` to check the full plan without starting it. Its status
+distinguishes a clean or informational result (0), warnings (1), and
+errors or invalid arguments (2). The JSON report uses these codes
+for common authoring problems:
+
+| Code | What to check |
+| --- | --- |
+| `usage.invalid_argument` | Supply each selection key through either a flag or a setter. |
+| `composition.operation_mismatch` | Choose a task executable that accepts the target's class. |
+| `composition.task_target_invalid` | Use a plain file reference for `compose:`, `inline-compose:`, or `prompt:`. |
+| `composition.task_option_invalid` | Check which options the executable accepts. |
+| `composition.default_values_invalid` | Use a mapping of fallback inputs and omit reserved sequence keys. |
+| `composition.agent_conditional_set` | Check that the eligible agent assignment runs before the task. |
+| `composition.agent_unverifiable_target` | Provide an agent upstream or check the target when its path resolves. |
+| `config.provider_default_unreadable` | Inspect the reported native config candidate. Claudine can still look in lower-priority sources. |
+
 ## Interactive sessions
 
 A sequence document may not set `interactive: true`. A run is serial
@@ -485,16 +494,31 @@ Each step's provider session gets these variables:
 | Variable | Value |
 |---|---|
 | `AGENT` | the provider that launched, such as `codex` |
-| `MODEL` | the model that launched, when one was chosen |
+| `MODEL` | the model forwarded on the provider command line, when present |
 | `YOLO` | `true` when `--yolo` is set |
 | `OPERATION` | the step's `operation`, or `--operation` |
+
+### Supplying agent and model from the command line
+
+For a Markdown sequence, `--claude` and `--model sonnet` define the root
+`agent` and `model`. For a YAML, JSON, JSON5, JSONL or NDJSON sequence, they update the
+matching root `default-values` entries. For example, given a data sequence
+with one task that names Goose and one without an agent,
+`claudine sequence jobs.yaml --claude` runs the first on Goose and the
+second on Claude. `claudine sequence jobs.yaml agent=claude` defines the
+root agent, so both tasks inherit Claude. A task's explicit `with.agent`
+takes priority over either form.
+
+Supply each key once. `--claude agent=goose` and
+`--model sonnet --set '{"model":null}'` both report `usage.invalid_argument` and exit 2.
 
 ## Dry run
 
 `--dry-run` checks the sequence and previews what composes, without running
 anything: no provider, shell command, lifecycle event, prompt for input, or
 write. It reports every problem in one pass instead of stopping at the
-first.
+first. Exit `0` means clean or informational findings only, exit `1`
+means warnings only, and exit `2` means errors or invalid CLI usage.
 
 Read the hint for the task named in the report. A provider or model
 written as step data can move under `with:` on the prompt task that needs
@@ -520,10 +544,11 @@ task, with the same report, or warns once and runs.
 ```mermaid
 flowchart TD
     A["claudine sequence plan.yaml --dry-run"] --> B[Passive check of every task<br/>report on stderr, previews on stdout]
-    B --> C{any error or warning?}
-    C -- yes --> D[exit 2: fix the document]
+    B --> C{highest severity?}
+    C -- error --> D[exit 2: fix the document]
     D --> A
-    C -- no --> E[exit 0]
+    C -- warning --> W[exit 1: review the warnings]
+    C -- info or clean --> E[exit 0]
     E --> F["claudine sequence plan.yaml"]
     F --> G[Preflight: the same checks,<br/>with collected inputs and providers]
     G -- a problem stops the run --> H["report, then 'The run stopped at: …'<br/>no task runs, exit 1"]
@@ -1223,10 +1248,13 @@ empty:
   "file": "/work/renderers/_fleet.yaml",
   "outcome": "failure",
   "diagnostics": [{ "code": "composition.provider_unresolved", "severity": "error", "...": "..." }],
-  "summary": { "errors": 1, "warnings": 0, "info": 1 }
+  "summary": { "errors": 1, "warnings": 0, "info": 1 },
+  "models": []
 }
 ```
 
+The `models` array lists the task name, provider, model, and selection source
+for each predicted selection.
 `outcome` is `failure` when any finding is an error or a warning, else
 `success`; `file` is `null` when the root document could not be resolved. Each entry of
 `diagnostics` is the record Darkmatter's `md --output json` uses (see
@@ -1257,11 +1285,12 @@ invalid field.
 | Situation | Exit | Output |
 |---|---|---|
 | No finding, or only `info` findings | `0` | report and previews (or one JSON report) |
-| Any `error` or `warning` finding | `2` | the full report and previews (or one JSON report) |
+| Any `error` finding | `2` | the full report and previews (or one JSON report) |
+| Warnings without errors | `1` | the full report and previews (or one JSON report) |
 | A refused command line (`--json` without `--dry-run`, `--dry-run-shell`, a provider switch before the file) | `2` | the usage message on stderr; no report and no JSON |
 
-A dry run never exits `1`: tell a usage error apart from a report by
-whether a report (or JSON) was printed.
+A refused argument at parse time prints a usage message. A flag and setter
+conflict found after reading the file appears in the dry-run report.
 
 `--dry-run-shell` was removed. It is a usage error, with or without
 `--dry-run`:
@@ -1277,7 +1306,7 @@ Flags shared with `compose`:
 
 | Group | Flags |
 |---|---|
-| Provider | `--claude`, `--codex`, `--gemini`, `--goose`, `--kimi`, `--opencode`, `--qwen`, `--provider <NAME>`, `--exclude <PROVIDER>`, `-m`/`--model <MODEL>` |
+| Provider | `--claude`, `--codex`, `--gemini`, `--goose`, `--kimi`, `--opencode`, `--qwen`, `--provider <NAME>`, `--exclude <PROVIDER>`, `-m`/`--model <MODEL>`. A provider flag conflicts with an `agent` setter and a model flag conflicts with a `model` setter. |
 | Session | `-y`/`--yolo` (the provider's auto-approval mode, also set by `CLAUDINE_YOLO`), `-i`/`--interactive`, `--no-interactive`, `--sandbox`, `--include <ENV_NAME>` |
 | Timeouts | `-t`/`--timeout <DURATION>`, `--step-timeout <DURATION>`, `--stall-timeout <DURATION>` |
 | Loops | `--max-iterations <N>` (caps every loop's iterations, overriding `loop.max`; `CLAUDINE_MAX_ITERATIONS` applies when the flag is absent), `--on-rate-limit pause\|abort\|continue` (overrides `loop.on_rate_limit` in a looping prompt document) |
@@ -1285,7 +1314,7 @@ Flags shared with `compose`:
 | System prompt | `--append-system-prompt`/`--asp <FILE>`, `--replace-system-prompt`/`--rsp <FILE>` |
 | Output | `-q`/`--quiet`, `--silent`, `--perf` (`-o`/`--output` is refused; see [What Claudine Writes](../topics/output.md)) |
 | Values | `--set <JSON>`, `--operation`/`--op <OP>` |
-| Rehearsal | `--dry-run`, `--json` (with `--dry-run`) |
+| Rehearsal | `--dry-run` (exit 0 clean or info-only, 1 warnings only, 2 errors), `--json` (with `--dry-run`) |
 
 `-y` is `--yolo`, not "answer yes". It turns on each provider's own
 auto-approval mode, and it approves every shell command during preflight

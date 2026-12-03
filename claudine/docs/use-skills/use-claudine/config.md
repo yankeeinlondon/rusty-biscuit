@@ -22,7 +22,7 @@
     "<event>": [ … ]              # hook actions; a written list needs at least one
   matchers:
     "<event>": "expr or regex"
-  preferred_agent: claude         # `favorite_agent` is accepted too
+  preferred_agent: claude         # initial provider highlighted in review
   canonical_provider: claude      # the provider whose skills/commands/agents are the source of truth
   prompt_for_missing: false       # ask on a TTY for missing required document values
   steering:
@@ -40,6 +40,10 @@
   `steering` reads as `{ automatic: { enabled: true } }`.
 - **Empty values are errors**: an event list `[]`, a blank matcher `""`, or
   a blank TTS `provider`. Leave the key out instead.
+
+`preferred_agent` (also spelled `favorite_agent`) seeds provider
+review. For headless selection, supply `agent` through frontmatter,
+a setter or an applicable default.
 
 ### Repository overrides
 
@@ -250,3 +254,5 @@ registration carries.
   with the document's own `$schema`. Both apply above Claudine's schemas. A
   same-named copy of a Claudine file there is just another trigger: it
   doesn't replace Claudine's.
+
+::file ../../topics/default-models.md interpolate=false

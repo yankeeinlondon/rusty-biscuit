@@ -117,6 +117,12 @@ landed (Phases D/F/G): `billing_models`, `model_cli_flag`, `resume`
 plus tool-result and event-suppression policy (single owner; zero `provider ==`
 in render code).
 
+Composition Tier 2 looks only at the selected provider's declared
+`model_env_vars`, in the declared order. For example, Claude checks
+`CLAUDE_MODEL` before `ANTHROPIC_MODEL`. Kilo, Pi and Antigravity
+declare an empty list. In all cases the generic `MODEL` is a separate
+Tier 3 input. See [model resolution](./composition.md#model-resolution).
+
 ### Switch metadata (`cli_switches`)
 
 `cli_switches` records how each switch of the provider's own CLI takes its

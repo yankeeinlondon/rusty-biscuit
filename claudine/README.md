@@ -147,13 +147,15 @@ claudine compose @prompts/review.md review="review.md" count=3 draft=true
 
 All three commands share a wrapper-grade execution pipeline with full support for environment setup, system prompt resolution, harness detection, structured streaming, and lifecycle-stack recovery.
 
-**Check before you run.** `--dry-run` on any of the three commands is a passive check: it runs no command, provider, or lifecycle event, asks nothing, and writes nothing. It reports every problem it finds (a missing `prompt:` file, a task with no provider, a missing input, a misplaced key) on stderr, grouped by task, and prints each composed prompt on stdout, including prompts supplied entirely by a `prologue:` or `epilogue:`. A top-level body step previews the invocation's prompt even when its row comes from another file. A lifecycle write that can add a section before the prompt is read leaves that section unchecked. A section target that depends on a frontmatter command is also unchecked, and approval discovery explains which static reference the section needs. When a source is unreadable, the report names the checks it blocked and continues with independent work. It exits `2` when it finds any error or warning, else `0`; add `--json` for one machine-readable report. A real `sequence` run that stops before its first task prints the same report. Sequence key hints point to the authored key, including keys inside child tasks supplied by a mapped data field. See [Composition → Dry Run](docs/topics/composition.md#dry-run) and [`claudine sequence` → Dry run](docs/cli/sequence.md#dry-run).
+**Check before you run.** `--dry-run` on any of the three commands is a passive check: it runs no command, provider, or lifecycle event, asks nothing, and writes nothing. It reports every problem it finds (a missing `prompt:` file, a task with no provider, a missing input, a misplaced key) on stderr, grouped by task, and prints each composed prompt on stdout, including prompts supplied entirely by a `prologue:` or `epilogue:`. A top-level body step previews the invocation's prompt even when its row comes from another file. A lifecycle write that can add a section before the prompt is read leaves that section unchecked. A section target that depends on a frontmatter command is also unchecked, and approval discovery explains which static reference the section needs. When a source is unreadable, the report names the checks it blocked and continues with independent work. It exits `2` for errors, `1` for warnings alone, and `0` when the check has only informational findings or is clean. Add `--json` for one machine-readable report. A real `sequence` run that stops before its first task prints the same report. Sequence key hints point to the authored key, including keys inside child tasks supplied by a mapped data field. See [Composition → Dry Run](docs/topics/composition.md#dry-run) and [`claudine sequence` → Dry run](docs/cli/sequence.md#dry-run).
 
 When a prompt composes to nothing, dry and live diagnostics suggest where to supply text.
 Repeated inclusions get a diagnostic row for each failed occurrence.
 
-Non-interactive OpenCode requires a model. An empty `MODEL` lets Claudine
-continue [looking for a model](docs/topics/composition.md#model-resolution).
+Non-interactive OpenCode requires a model. Claudine can read a
+[configured provider default](docs/topics/default-models.md) when the
+[model selection tiers](docs/topics/composition.md#model-resolution)
+leave it unset.
 
 ```sh
 claudine sequence renderers/_fleet.yaml --dry-run           # report on stderr, previews on stdout
@@ -213,7 +215,9 @@ A Markdown sequence runs the document prompt for each state row. Put the
 rows inline or read a shared Darkmatter `kind: list` file with
 `sequence: ./roster.yaml`. YAML and JSON-family sequence files dispatch tasks and can call
 Markdown sequences. A nested call can supply values with `with:` and
-fallbacks with `default-values:`. See [Sequences](docs/topics/flow-control/sequences.md#run-one-markdown-action-for-each-state)
+fallbacks with `default-values:`. For example, on a YAML sequence
+`--claude` supplies a provider fallback and `agent=claude` defines
+an inherited value. See [Sequences](docs/topics/flow-control/sequences.md#run-one-markdown-action-for-each-state)
 and the [runnable YAML example](docs/examples/sequence-containers.yaml).
 
 ### Performance Reporting

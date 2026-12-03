@@ -136,6 +136,13 @@ guarantee and the full corner-case matrix — see
 authoritative rule reference and is kept in lockstep with the
 `argv.rs` tests.
 
+After the syntactic rewrites, Claudine parses flags and setters before
+applying either. Selection flags define caller values for Markdown
+and replace the matching root `default-values` entries for data
+sequences. For example, `sequence jobs.yaml --model opus` supplies a
+fallback. Adding `model=sonnet` to that invocation is
+`usage.invalid_argument`. See [argv normalization](./argv-normalization.md#rule-1--provider-boolean--provider-slug).
+
 ### Pass-through guarantees
 
 The normalizer never mutates argv when any of the following hold:

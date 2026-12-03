@@ -850,13 +850,26 @@ alone.
 
 ### Keys a child never inherits (`isolated`)
 
-When one document runs or includes another (a `::file` child, a sequence
-task's prompt, a nested sequence), the caller passes its frontmatter down,
-except the keys a schema marks `isolated`. Claudine's schemas mark every
-control they declare as isolated, apart from `agent` and `model`, so a
-caller's `prompt`, `sequence`, `title`, lifecycle events, `max_turns`, and
-the rest stay with the document that wrote them, while `agent`, `model`, and
-the author's own keys still reach the child:
+A child keeps the keys marked `isolated` by the schemas governing its
+call. Darkmatter uses the parent's annotations for transclusion. For
+sequence calls, Claudine combines the caller's and callee's annotations
+with Darkmatter's baseline. An explicit sequence `with:` can supply an
+isolated property.
+
+| Registration file | Isolated properties it supplies |
+| --- | --- |
+| `shared.yaml` | `interactive`, `$schema`, `hash`, `last_updated`, `loop`, `title`, `description`, `initialize`, `start`, `blocked`, `success`, `failure`, `cancelled`, `finalize`, `composed`, `failed`, `timeout`, `step_timeout`, `timeout_warn`, `step_timeout_warn`, `exit_expressions`, `guard_settings`, `operation`, `yolo`, `verbosity`, `mode`, `content_policy`, `default-values`, and the linking keys below. |
+| `document.yaml` | `prompt`, `sections`, and `last_updated`. The shared schema marks the imported `hash` at its use site. |
+| `linking.yaml` | `name`, `license`, `metadata`, `user-invocable`, `disable-model-invocation`, and `max_turns`. The shared schema marks the imported `allowed-tools`, `tools`, `skills`, `compatibility`, and `argument-hint` at their use sites. |
+| `composition.yaml` | The shared properties and the imported `prompt` and `sections` properties. |
+| `inline-composition.yaml` | `prompt` and `sections`, including the null alternative of each. |
+| `sequence-document.yaml` | `sequence`, `template`, `$state`, `kind`, `replace`, `tags`, and `draft`, alongside the matched composition schemas. |
+| `formal-sequence-file.yaml` | The shared properties plus `kind`, `replace`, `tags`, `draft`, `template`, `$schema`, `$state`, and `sequence`. |
+
+The shipped schemas leave `agent` and `model` inheritable. A document
+can mark either one isolated through its own schema when its selection
+must stay local. For example, the child of this prompt inherits
+`area` and `agent`. The title and turn limit stay with the prompt.
 
 ```markdown
 <!-- review.md -->

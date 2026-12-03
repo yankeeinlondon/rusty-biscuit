@@ -1867,8 +1867,8 @@ top-level texts whose runtime reader refuses a non-string (`prompt`,
 ## Sequence call inputs and provider evidence
 
 `sequence/caller_values.rs` folds live caller values and evaluated `with`
-at each call. Filter the caller and callee’s isolated keys before applying
-explicit inputs. Keep fallback records in `CallerInputLayers::data_defaults`
+at each call. Filter the caller, callee and baseline isolated keys
+before applying explicit inputs. Keep fallback records in `CallerInputLayers::data_defaults`
 through preparation and lifecycle handoffs. Darkmatter installs those
 values before schema defaults and resolves file leaves using the records’
 authoring contexts.
@@ -2241,6 +2241,21 @@ coordinators. Shared formal task rosters add a prompt executable to each
 canonical provider/runner row; parity tests keep their data and order aligned.
 Per-row `_research.md` documents own freshness checks and success validation.
 See [Research Contracts](research-contracts.md) before changing this workflow.
+
+## Selection and model forwarding
+
+Composition projects provider and model flags through caller inputs in
+`compose/setters.rs`. Data sequence flags update the root fallbacks.
+The selection graph keeps explicit model records through runtime writes and
+clears them at a call with `with.model: null`. Use the resolved target's
+model reason through preparation and harness replays. `ctx.model` uses
+Darkmatter's explicit model identity. The child `MODEL` comes from the
+actual argv. `provider/default_model/` predicts Tier 6 from the
+invocation's passive config lookup. Forward it after overlay
+materialization when native config is hidden or the provider needs a
+model non-interactively.
+Dry-run findings map to 0 for informational or clean, 1 for warnings, and
+2 for errors.
 
 ## Research on Agentic CLI Platforms
 

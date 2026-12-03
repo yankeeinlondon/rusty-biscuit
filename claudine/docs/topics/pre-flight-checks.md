@@ -499,6 +499,31 @@ records each authored site's position and schema, and approves bytes or shapes
 under one shared approval cache. Discovery performs no shell work. A bad
 template, missing approval-time value, or denied approval aborts before step 1.
 
+#### Checking agents throughout the sequence
+
+Claudine follows explicit and generic prompt calls, nested sequences,
+inline and referenced groups and their legs, group catalog entries, and
+referenced tasks. It uses the same defined values and `default-values`
+that each call receives. A cycle reports the chain of active references.
+Reusing the same file in a later branch is allowed.
+
+A task without a statically known agent can rely on its own or an
+ancestor's `initialize` stack or on an earlier sequential
+`side_effect: {set: {agent: claude}}`. The assignment must supply a usable
+agent. A later assignment or a parallel sibling's write cannot supply it.
+Because the eligible action can be skipped, this produces
+`composition.agent_conditional_set` and the task checks the value again
+at launch.
+
+A file path such as `prompt: "{{ next_prompt }}"` is checked immediately
+when the expression is known. If it depends on state available only at
+launch, a dry run reports `dm.check.not_checked`. When that path also
+has no known agent, it reports `composition.agent_unverifiable_target`.
+Claudine checks the resolved target at the task's turn. A statically
+missing agent on a reachable prompt opens review when a terminal is
+available. Headless and `--silent` runs fail preflight on that missing
+choice.
+
 #### When preflight stops a sequence
 
 A real run still stops at the first problem its preflight meets, in the same
