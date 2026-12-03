@@ -3,9 +3,16 @@ kind: plan
 total-phases: 8
 created: 2026-12-01
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1: []
+docs_updated_during_phase_1:
+- darkmatter/features/2026-11-30-log-entries/plan.md
+docs_created_during_phase_1:
+- darkmatter/features/2026-11-30-log-entries/implementation-log.md
+skills_files_updated_during_phase_1: []
+packages: []
 ---
 
 # Log entries implementation plan
@@ -45,19 +52,19 @@ Give Darkmatter, Claudine, and DMLS one shared classification and one prepared m
 
 ### Wave 1
 
-- [ ] Rectangle marker
+- [x] Rectangle marker
   - In biscuit-terminal, implement the opt-in `StatusBlock` rectangle marker on the existing terminal tree path. Check plain and color profiles, equal marker/bar color, the inherited body indent, and the original default header in `status_block.rs` tests.
-- [ ] Authored excerpts
+- [x] Authored excerpts
   - In Darkmatter's `expression/diagnostics.rs`, add an in-process display-only excerpt beside `Diagnostic`. Build it in `report_diagnostics.rs` and reference construction from retained source and proven positions. Update placement helpers and `findings/sink.rs` so adopting or overriding a location keeps only matching evidence. Use an existing offset or a shared line index per source. Cover wide characters, tabs, narrow widths, an authored line with no column, and an externally supplied value with a file-only location.
 
 ### Wave 2
 
-- [ ] Shared finding frame
+- [x] Shared finding frame
   - After Wave 1, add `findings/presentation/log_entry.rs` and feed it legacy `Diagnostic` plus captured display context. Integrate `FindingPresentation` and `ReferencePresentation` in `findings/presentation/{generic,reference}.rs`. Use the record's message/hint and the current related, reference, location, task, and skipped-check context. Keep the existing non-terminal presentation active. Use the existing path and `LinkStyle` helpers and literal nodes for author-controlled content.
 
 ### Wave 3
 
-- [ ] Darkmatter delivery
+- [x] Darkmatter delivery
   - Route `darkmatter/cli/src/main.rs`, `output/report.rs::failure_records`, `commands/compose.rs::{report_compose_diagnostics,render_reference_report,render_reference_warnings}`, `commands/compose/{combined,lifecycle}.rs`, `commands/render.rs`, `commands/trigger_findings.rs`, `commands/schema/validate.rs`, `commands/clean.rs`, and reference findings from `validate refs` and `graph --validate` through the frame. Preserve collection rows, notice handling, early-failure ordering, and current marking for already-delivered findings.
   - Run the first nine slice 0 corpus cases as fixed-width plain CLI snapshots. Compare pre/post status and streams and representative canonical data envelopes. Add focused proof for `md render`, the combined reference/check path, source attribution, and one early lifecycle failure followed by cleanup. Run `cd biscuit-terminal && just test` and `cd darkmatter && just test` from the repository root in separate invocations.
 
