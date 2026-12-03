@@ -280,6 +280,14 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   extracted large binary (28 MB `ci-push.exe`) took about 0.55 s once per run.
   Claudine CLI tests install the fake provider with
   `CliProcessFixture::install_fake_provider`, which links this way.
+- **A direct process launch needs a standalone executable.** `echo` is a
+  `cmd.exe` built-in on native Windows. A fixture for an approved `::shell echo`
+  expansion still needs `CliProcessFixture::install_echo()` so the command can
+  run after preflight.
+- **Canonicalization can contact a UNC server.** A lexical path display or
+  finding key can use the supplied share path without opening it. A synthetic
+  `\\server\share` diagnostic took 13.886 seconds on `build-win` after a
+  canonicalization call was added to finding construction.
 - **A `has_alias`-family probe in a CLI test starts the inherited login
   shell.** `CliProcessFixture` inherits `SHELL`, and Darkmatter's
   `has_alias`/`has_builtin_function`/`has_user_function`/`can_execute`

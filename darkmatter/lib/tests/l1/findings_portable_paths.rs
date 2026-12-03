@@ -81,6 +81,24 @@ fn reference_paths(finding: &Diagnostic) -> Vec<String> {
     paths
 }
 
+#[cfg(unix)]
+#[test]
+fn identifying_a_standalone_reference_keeps_the_supplied_source_spelling() {
+    use darkmatter::findings::Severity;
+    use darkmatter::markdown::compose::ComposeSource;
+
+    let (_dir, root) = root();
+    let original = root.join("source.md");
+    let alias = root.join("alias.md");
+    fs::write(&original, "[link](./missing.md)\n").unwrap();
+    std::os::unix::fs::symlink(original, &alias).unwrap();
+    let finding = Diagnostic::actionable("dm.reference.missing_document", Severity::Error, "missing document", "correct the reference")
+        .with_source(DiagnosticSource::at(Some(alias.clone()), 1, 1))
+        .identified_by_reference();
+
+    assert_eq!(finding.identity.key().unwrap().occurrence().document(), &ComposeSource::File(alias));
+}
+
 #[test]
 fn a_nested_relative_miss_is_portable_data_and_a_relative_slash_path_for_a_person() {
     let (_dir, root) = root();

@@ -16,8 +16,8 @@
 //! a file for those. A reference issue always has a `source`. A failure inside
 //! a repeated `::map` / `::filter` copy also carries the typed `span` and
 //! `iteration_path` its error holds, so every host reports the same
-//! provenance. Classification reads only the error and warning values: it
-//! evaluates nothing and reads no file.
+//! provenance. Classification uses the error and warning values. Matching
+//! findings across traversals also resolves local path aliases in their keys.
 //!
 //! A failure caused by a read-side function's file reference keeps
 //! `dm.expression.evaluation_failure` and its message, and gains the
@@ -309,17 +309,17 @@ pub fn reference_issue_legacy_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
 /// names. Composition's warning about the same recovered inclusion has the
 /// same key ([`recovered_inclusion_key`]).
 fn reference_issue_key(issue: &ReferenceIssue, code: &str) -> crate::findings::FindingKey {
-    use crate::findings::{Cause, FindingKey, Slot};
+    use crate::findings::{FindingKey, Slot};
     let slot = match issue.origin.authored.as_ref() {
         Some(location) if location.inserted => Slot::Inserted(location.span.start),
         Some(location) => Slot::Authored(location.span.start),
         None => issue.origin.syntax.section_key().map_or(Slot::Unplaced, Slot::Section),
     };
-    FindingKey::new(
+    FindingKey::for_reference(
         issue.origin.source.clone(),
         slot,
         issue.included_via.iter().map(crate::markdown::reference::ReferenceTrailStep::enclosing_slot).collect(),
-        Cause::Reference { code: code.to_string(), reference: Some(issue.reference_display.clone()) },
+        code, Some(issue.reference_display.clone()),
     )
 }
 
@@ -330,7 +330,7 @@ fn reference_issue_key(issue: &ReferenceIssue, code: &str) -> crate::findings::F
 /// target it could not find. `None` for any other warning. An enclosing
 /// inclusion no slot places is one unplaced site.
 fn recovered_inclusion_key(warning: &ComposeWarning, code: &str) -> Option<crate::findings::FindingKey> {
-    use crate::findings::{Cause, EnclosingSlot, FindingKey, Slot};
+    use crate::findings::{EnclosingSlot, FindingKey, Slot};
     let recovery = warning.recovered_inclusion.as_deref()?;
     let slot = match (&recovery.supplied_slot, warning.location.as_ref()) {
         (Some((_, section)), _) => Slot::Section(*section),
@@ -345,11 +345,11 @@ fn recovered_inclusion_key(warning: &ComposeWarning, code: &str) -> Option<crate
         Some(file) => super::ComposeSource::File(file.to_path_buf()),
         None => super::ComposeSource::Unknown,
     };
-    Some(FindingKey::new(
+    Some(FindingKey::for_reference(
         document,
         slot,
         enclosing,
-        Cause::Reference { code: code.to_string(), reference: recovery.missing_reference.clone() },
+        code, recovery.missing_reference.clone(),
     ))
 }
 

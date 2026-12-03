@@ -177,7 +177,7 @@ impl TemplateRead {
 
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_path_buf();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
         let list = root.join("lists/list.yaml");
         let other = root.join("lists/other.yaml");
         std::fs::create_dir_all(list.parent().unwrap()).unwrap();

@@ -445,7 +445,10 @@ A finding carries a non-serialized identity (`findings/identity.rs`:
 `ReferenceTrailStep` (`authored_offset`, `section`) for a reference issue
 (`reference_issue_diagnostics`), composition's `RecoveredInclusion` (site,
 `section`, `supplied_slot`, enclosing steps) for a recovered inclusion's
-warning (`warning_diagnostics`). A supplied section is the including
+warning (`warning_diagnostics`). `FindingKey::for_reference` canonicalizes
+local absolute source paths in occurrences and enclosing slots so traversals
+agree through symbolic links. The standalone `FindingKey::of_reference` uses
+supplied paths without filesystem reads. A supplied section is the including
 document's section slot even when the warning displays the supplier's
 proven position (`InclusionSite::supplied_slot`). A failed child hands its
 kept warnings (`PipelineRuntime::clone_for_included_child` /

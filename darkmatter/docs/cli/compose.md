@@ -372,6 +372,12 @@ for the document instead,
 with the reference findings first, then the others, then the checks that
 could not run, and a closing tally. The exit status is 1 either way.
 
+If the reference check and composition report the same missing file at
+the same inclusion site, the report shows one finding. Local aliases, such
+as a symbolic link and its target, share that identity. The report keeps
+the source paths supplied by each check, including Windows share paths.
+Two directives that include the same child each retain their own finding.
+
 Given `notes.md`, whose only block is excluded and includes a file that does
 not exist:
 

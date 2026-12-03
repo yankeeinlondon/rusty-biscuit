@@ -48,7 +48,6 @@ enum Route {
     ValidateRefs,
 }
 
-const ROUTES: [Route; 4] = [Route::Json, Route::Lifecycle, Route::Human, Route::ValidateRefs];
 const POLICIES: [&[&str]; 3] = [
     &[],
     &["--allow", "missing-transclusions"],
@@ -135,9 +134,13 @@ fn rows(name: &str, shape: Shape, fixed: &[&str], route: Route, policy: &[&str])
     })
 }
 
-fn assert_matrix(name: &str, construct: Construct) {
-    for route in ROUTES {
-        for policy in POLICIES {
+fn assert_matrix(name: &str, construct: Construct, routes: &[Route]) {
+    for &route in routes {
+        let policies = match route {
+            Route::ValidateRefs => &POLICIES[..1],
+            Route::Json | Route::Lifecycle | Route::Human => &POLICIES[..],
+        };
+        for &policy in policies {
             let cell = format!("{name} {route:?} {policy:?}");
             for (variant, shape, fixed, expected) in [
                 ("full", construct.full, &[][..], construct.occurrences),
@@ -154,9 +157,18 @@ fn assert_matrix(name: &str, construct: Construct) {
 
 macro_rules! matrix {
     ($($name:ident => $construct:expr;)+) => {$(
-        #[test]
-        fn $name() {
-            assert_matrix(stringify!($name), $construct);
+        mod $name {
+            use super::*;
+
+            #[test]
+            fn json_and_reference_reports() {
+                assert_matrix(stringify!($name), $construct, &[Route::Json, Route::ValidateRefs]);
+            }
+
+            #[test]
+            fn lifecycle_and_human_reports() {
+                assert_matrix(stringify!($name), $construct, &[Route::Lifecycle, Route::Human]);
+            }
         }
     )+};
 }

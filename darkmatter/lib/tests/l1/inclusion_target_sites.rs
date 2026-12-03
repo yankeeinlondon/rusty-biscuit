@@ -21,6 +21,39 @@ use tempfile::TempDir;
 const REFERENCE_FAILURE: &str = "dm.reference.failure";
 const MISSING_TRANSCLUSION: &str = "dm.reference.missing_transclusion";
 
+#[cfg(unix)]
+#[test]
+fn a_symlinked_repository_keeps_one_finding_per_inclusion_occurrence() {
+    use darkmatter::findings::{FindingSink, Subject};
+    use darkmatter::markdown::compose::report_diagnostics::{reference_issue_diagnostics, warning_diagnostics};
+
+    let repo = repository();
+    document(&repo, "child.md", "::file ./gone.md\n");
+    document(&repo, "doc.md", "::file ./child.md\n\n::file ./child.md\n");
+    let launch = TempDir::new().unwrap();
+    let alias = launch.path().join("workspace");
+    std::os::unix::fs::symlink(repo.path(), &alias).unwrap();
+    let root = Markdown::try_from(alias.join("doc.md").as_path()).unwrap();
+    let request = request(&alias).map_options(|options| options.with_allow_missing_transclusions(true));
+    let check = request.clone().map_options(ComposeOptions::for_reference_check);
+    let checked = root.validate_references(ReferenceValidationOptions::with_graph(
+        ReferenceGraphOptions::with_compose(&check),
+    )).unwrap();
+    let (_, report) = root.compose_with(&request).unwrap();
+
+    let [first, second] = reference_issue_diagnostics(&checked.issues).try_into().unwrap();
+    let warnings = report.warnings.iter().filter(|warning| warning.is_recovered_inclusion());
+    let [first_warning, second_warning] = warning_diagnostics(warnings).try_into().unwrap();
+    let mut sink = FindingSink::new();
+    let subject = sink.register_subject(Subject::document("doc.md", None));
+    let first_id = sink.push(subject, first);
+    let second_id = sink.push(subject, second);
+    assert_ne!(first_id, second_id);
+    assert_eq!(sink.push(subject, first_warning), first_id);
+    assert_eq!(sink.push(subject, second_warning), second_id);
+    assert_eq!(sink.finish().diagnostics().len(), 2);
+}
+
 #[test]
 fn child_recoveries_keep_distinct_parent_sites_on_cache_reuse() {
     use darkmatter::markdown::compose::CacheAccessMode;

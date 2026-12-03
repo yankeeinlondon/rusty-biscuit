@@ -128,6 +128,38 @@ impl FindingKey {
         Self { occurrence: Occurrence { document, slot, enclosing, ordinal: 0 }, cause }
     }
 
+    /// Reference traversal and composition can reach one local document
+    /// through different path spellings. Match local aliases in the key
+    /// while preserving the paths and inclusion sites the report displays.
+    pub(crate) fn for_reference(
+        mut document: ComposeSource, slot: Slot, mut enclosing: Vec<EnclosingSlot>,
+        code: &str, reference: Option<String>,
+    ) -> Self {
+        fn canonicalize(source: &mut ComposeSource) {
+            let ComposeSource::File(path) = source else { return; };
+            #[cfg(windows)]
+            {
+                use std::path::{Component, Prefix};
+
+                // Canonicalizing a UNC name can contact its server.
+                let disk = matches!(path.components().next(), Some(Component::Prefix(prefix))
+                    if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
+                if !disk {
+                    return;
+                }
+            }
+            if path.is_absolute() && let Ok(canonical) = biscuit_file::canonicalize_simplified(path) {
+                *path = canonical;
+            }
+        }
+
+        canonicalize(&mut document);
+        for step in &mut enclosing {
+            canonicalize(&mut step.file);
+        }
+        Self::new(document, slot, enclosing, Cause::Reference { code: code.to_string(), reference })
+    }
+
     /// A key for a record no producer identified, from what it renders: its
     /// code, message, file, position, and trail. Two such records are one
     /// finding only when they render alike and hold the same ordinal.
@@ -155,6 +187,7 @@ impl FindingKey {
     /// outside a reference traversal (a host's document reference, a
     /// composition failure's target): its file, its slot (span, else line),
     /// the inclusions its trail names, its code, and the reference it names.
+    /// Use the paths supplied by the producer without opening them.
     pub fn of_reference(diagnostic: &super::Diagnostic) -> Self {
         let source = diagnostic.source.as_ref();
         let document = match source.and_then(|source| source.file.clone()) {
