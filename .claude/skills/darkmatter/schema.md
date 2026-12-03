@@ -624,6 +624,17 @@ type converts `<prop>=<value>` like its static equivalent. `Diagnostic::grants_n
 User-facing: `darkmatter/docs/topics/schemas/schema-slots.md`;
 language rules: `simplified-schema/docs/topics/language/slots.md`.
 
+## Isolated property metadata
+
+Keep the key set on each schema layer before property replacement or
+trigger pruning. `EffectiveSchema::isolated_keys()` reports the union
+of the configured layers. `PreparedSchemas::isolated_keys_for` also
+unions the shipped baseline keys, including for baseline-free or
+best-effort preparation. `ComposeReport.isolated_keys` carries the
+prepared set from inline prepasses to inclusion preflight and reference
+graph walks. Transclusion and `as_markdown()` filter state at the same
+boundary before building the child request.
+
 ## Runtime baseline
 
 The runtime baseline is the resolved `fm` declaration of the global catalog

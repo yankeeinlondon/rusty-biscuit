@@ -133,6 +133,22 @@ $schema:
 - `non-null` is no longer part of the grammar and is a schema error; use
   `not-empty` to refuse blank text, an empty list, or an empty mapping.
 
+When a frontmatter property should stay local to its declaring
+document, mark it `isolated` at the property. For example:
+
+```yaml
+$schema:
+  audience: string(isolated)
+  style-options:
+    $constraints: {isolated: true}
+    theme: string
+```
+
+A marker on any arm of a property union applies to the whole property.
+Darkmatter collects the markers from the baseline, matched triggers and
+the document schema. The value's type and required status still follow
+the schema. See [schema constraints](darkmatter/docs/topics/schemas/schema-constraints.md#keeping-a-property-local).
+
 ## The schema file kinds
 
 | File | Top-level keys | Used how |

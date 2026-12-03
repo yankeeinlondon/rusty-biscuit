@@ -4,6 +4,11 @@ The simplified schema was initially designed to provide a compact and ergonomic 
 
 The simplified schema library is used by [Darkmatter](../darkmatter/README.md), [Claudine](../claudine/README.md), and the [DMLS](../darkmatter/dmls/README.md) LSP to provide rich schema support to Frontmatter in Markdown documents as well as YAML files.
 
+A property can also carry metadata for its host. For example,
+`audience: string(isolated)` tells a composition host to keep that
+value local while the schema still validates it as an optional string.
+See [property constraints](./docs/topics/language/types.md#universal-constraints).
+
 In addition, the simplified schema _package area_ also include a simple CLI that allows for schema validation:
 
 ```sh

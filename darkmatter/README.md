@@ -26,6 +26,9 @@ last_updated: 2026-11-06
 - [Frontmatter](./docs/topics/frontmatter.md) keeps the key order you wrote at
   every depth, through edits, merges, and [transclusion](./docs/topics/frontmatter-recursion.md);
   the semantic `md hash` ignores key order
+- Keep selected frontmatter local with `isolated`. For example,
+  `audience: string(isolated)` lets a parent retain its own audience
+  when it [includes a child document](./docs/transclusion/fm-transclusion.md#which-values-an-included-document-inherits).
 - Validate frontmatter against a [schema](./docs/topics/schemas/definition.md); each problem points at the [offending YAML node](./docs/topics/schemas/definition.md#problem-locations), however deeply nested, as a line and column in the complete file:
 
   ```text

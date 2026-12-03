@@ -330,9 +330,9 @@ Every type accepts:
   and for a list document read with `load_data`, whose templates read the
   key as unset and whose `$schema` requirements cannot be met by it
   ([Isolated keys stay with the caller](darkmatter/docs/topics/list-documents.md#isolated-keys-stay-with-the-caller));
-  Claudine does so for the documents and lists a sequence calls. A key is
-  isolated when any schema layer that applies to the calling document marks
-  it; a layer that declares it again without the mark does not undo it.
+  Claudine also checks the callee's schema when a sequence calls a child.
+  A key stays isolated if any applicable schema layer marks it, even
+  when a later layer declares it again without the marker.
   Simplified Schema only records the mark: `isolated` never changes what validates, and,
   unlike `generated`, it never removes the property from `required`. It emits
   `x-darkmatter-isolated: true` on the property's top-level schema, which is

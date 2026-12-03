@@ -289,7 +289,7 @@ failure message prints the up-to-date block to paste back.
 **Agent**
 
 - **ctx.agent** — `string` — The agentic CLI provider being used in the current session.
-- **ctx.model** — `string` — Active model identifier, trimmed from the MODEL env var; defaults to "default".
+- **ctx.model** — `string` — Active model identifier. A composing host can set its resolved model on `ComposeContext`. Otherwise the value comes from the trimmed `MODEL` environment variable, with `default` as the fallback.
 <!-- END GENERATED: ctx catalog -->
 
 ## Notes on Specific Groups

@@ -202,6 +202,8 @@ their annotation on the property's top-level schema, lifts it above the
 optional `null` wrapper (`atom_to_schema`) and onto the property union
 (`union_property_to_schema`), and, for `isolated`, strips the arm copies in
 `union_arm_fragments` so one marked arm and every marked arm lower the same.
+An imported reference can mark only that use, and a block property's
+`$constraints: {isolated: true}` is equivalent to `(isolated)`.
 Only `generated` suppresses static `required`; `isolated`
 (`DARKMATTER_ISOLATED_KEYWORD`, `x-darkmatter-isolated`) is refused in a root
 `$constraints` and by trigger `match:` (`is_match_safe_constraint`), and is

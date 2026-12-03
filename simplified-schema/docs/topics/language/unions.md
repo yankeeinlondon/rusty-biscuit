@@ -46,6 +46,10 @@ Arm-level constraints stay arm-local. Arm descriptions (`-> ...`) annotate that 
 
 #### `isolated` on a Union
 
+An optional union can carry isolation even when its schema admits
+`null`. The annotation belongs to the property outside the union,
+so a caller can read it independently of which arm validates.
+
 [`isolated`](types.md#universal-constraints) is property-level too. Marking
 any one arm marks the whole property, and the mark is written once, on the
 property's schema, never on an arm. Marking one arm and marking every arm

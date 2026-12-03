@@ -435,6 +435,21 @@ also apply to trigger payloads. A discovered payload that breaks these rules
 [skips its trigger with a warning](#invalid-discovered-triggers), even when
 the trigger does not match the current document.
 
+### Isolated properties across layers
+
+Any layer that marks a property `isolated` keeps it local during
+composition. Darkmatter collects the union of keys from the baseline,
+every matched trigger, and the document's own `$schema`. This includes
+trigger keys whose definitions are later pruned during schema merging.
+
+For example, if a trigger declares `audience: string(isolated)` and
+the document declares `audience: string(required)`, the effective
+property is required and stays isolated. Both facts hold even though the
+later declaration supplies the property's validation rules. The shipped
+baseline's isolated keys remain in effect when a library request
+disables baseline validation or falls back from an unavailable schema.
+See [frontmatter transclusion](darkmatter/docs/transclusion/fm-transclusion.md#which-values-an-included-document-inherits).
+
 ## Validation and runtime phases
 
 Trigger matching and validation are passive: expressions and shell commands

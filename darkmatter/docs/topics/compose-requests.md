@@ -105,6 +105,27 @@ let snapshot = RequestSnapshot::new("/work/project")
 extra roots but anchors the request elsewhere, for example at a document that
 lives in another repository.
 
+### Supplying data defaults with a file origin
+
+Use `ComposeOptions::with_data_defaults` when a caller supplies
+fallback frontmatter from another file. Pass `CallerInputRecords` with
+the context of the file that supplies each value. A record fills a
+top-level key left absent or null by the authored document and all
+defined inputs. It precedes the document's schema default. The value
+is used as data, so interpolation-like text inside it stays literal.
+
+For example, a fallback `spec: ./notes.md` authored in
+`flows/checks.yaml` resolves to `flows/notes.md` if the prompt's schema
+types `spec` as a file. If the prompt at `prompts/review.md` authors
+`spec: ./notes.md` itself, it retains its value and reads
+`prompts/notes.md`. If the property is typed as a plain string,
+`./notes.md` stays a string. An included child receives the eligible
+effective value through normal inheritance. The fallback records are
+scoped to the request.
+
+[Frontmatter and recursion](./frontmatter-recursion.md#fallback-values-with_data_defaults)
+has a complete example of the caller record.
+
 ### Configuration
 
 Every request holds one configuration snapshot (`request.config_snapshot()`),

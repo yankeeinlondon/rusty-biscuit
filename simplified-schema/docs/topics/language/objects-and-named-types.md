@@ -73,6 +73,10 @@ Inline objects support the same postfix constraints as primitive atoms.
 
 - A **single inline object** with a postfix constraint — `{ host: string }(required)` — applies the constraint to the containing property. `required` hoists to the parent `required` array; `default(...)` sets a default on the object property.
 - An **inline object array** with constraints after `[]` — `{ name: string }[](min(1); required)` — applies those constraints to the array property itself (`minItems`, parent `required`). Constraints on nested properties remain inside the inline object fragment and become JSON Schema constraints on each `items` object.
+Use `isolated` to keep an object at its declaring document when a
+composition host copies values to a child. Both forms below annotate the
+property that holds the object:
+
 - `isolated` after an inline object — `{ host: string }(isolated)` — marks the containing property [`isolated`](types.md#universal-constraints), exactly as it does after a primitive: the property's top-level schema gets `x-darkmatter-isolated: true`, above the optional `null` wrapper, and nothing about validation changes. The block form `$constraints: { isolated: true }` (see [YAML Mapping vs. Inline Object](#yaml-mapping-vs-inline-object)) means the same.
 - A trailing comma after the last property is allowed: `{ foo: string, }` is identical to `{ foo: string }`.
 
