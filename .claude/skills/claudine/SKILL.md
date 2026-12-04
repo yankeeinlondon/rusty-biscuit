@@ -780,7 +780,15 @@ then the runtime writes made before approval, kept in
 task's turn does; the walk drops a `with:` entry a caller value replaces from
 the reference's late keys. Every layer that adds a runtime write names it
 (`runtime_set_supplier`), and `AnchoredOverlay::retry` names a `retry.with`
-apart from a `proxy.with`. `body_prompt_path` picks the invocation for top-level
+apart from a `proxy.with`. Supplier operation identity is typed separately
+from that wording: command/runtime setters use Darkmatter's
+`SupplySite::Setter`, task/proxy/retry inputs use `SupplySite::With`.
+`Supplier::with_origin` independently marks CLI setters `Caller` and authored
+runtime setters / task / proxy / retry inputs `Author`.
+`LayeredOverrides::apply_to` retains that metadata; schema events read the operation as
+`detail.via`, and a supplier's proven source wins over the displaced value's
+location. Never recover the operation by matching a supplier noun.
+`body_prompt_path` picks the invocation for top-level
 body steps, including whole-file task lists, and the enclosing document
 for nested bodies. Row locations and list-owner validation still use
 the authored list. A root body step's Phase 1c probe is the preview
@@ -2329,3 +2337,21 @@ schema-enforced topic fleets are indexed in
 [research-index.md](research-index.md).
 
 Sequence diagnostics share per-source positions in `cli/src/commands/document_check/positions.rs`. Formal and selected reports use the same YAML projection and JSON-family index. Fallback YAML diagnostics use the lexical block locator and the same projection for exact flow tokens. Preserve the admitted YAML or Markdown frame. Headings and host trails use the graph's authored row address. Leaf trails and source lookups share the typed path through the row, operator operand, or template, and a separate task file keeps its own field after the referencing occurrence. Computed rows carry the list declaration and have no token lookup. Plan addresses and identities still drive the graph and selection. Direct formal YAML strict violations pass through owner and child reconciliation before publication.
+
+
+## Classified execution occurrences
+
+Execution projections coexist with legacy snapshots until the coordinated
+public switch. `CompositionError::user_event_occurrence()` and
+`attach_user_event()` preserve typed document occurrences and collected-check
+selection. Dropped optional inputs retain `ValidationProblem`, not only its
+message, so parameter type, constraint, and file failures stay distinct.
+`diagnostics::user_events::{selected,from_claudine_error,from_harness_error,from_signal,from_runtime_kind}`
+classifies typed sources; never classify their message text. `ObservedSignal`
+captures an equality-neutral, serialization-skipped attachment at observation;
+carry it through live/final delivery instead of projecting the signal again.
+`darkmatter::user_events::migration::CROSSWALK` records exact selector expansion
+for cutover and routine-record exclusions. The snapshot adapter accepts a single exact replacement or a retained typed
+discriminator; ambiguous catch-alls remain unclassified. Never infer a category
+from prose.
+See `darkmatter/docs/errors/user-events.md` for detail and inheritance contracts.

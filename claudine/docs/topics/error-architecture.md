@@ -126,6 +126,35 @@ observation time and prepared message. A denied warning remains severity `warn`
 in this view, including when carried into the lifecycle failure adapter. The
 existing JSON envelope and lifecycle `err.*` fields retain their legacy codes.
 
+Document validation also retains the typed source of a supplied value.
+`LayeredOverrides::apply_to` passes `Supplier` metadata into Darkmatter:
+command-line and runtime setters use `SupplySite::Setter`, while task,
+proxy, and retry `with:` values use `SupplySite::With`. A schema event reports
+this as `detail.via` and keeps a supplier's proven location. `Supplier::with_origin`
+separately retains `caller` for command-line setters and `author` for runtime
+setters and authored `with:` inputs; it does not borrow
+the line of the value the override replaced. The legacy report and lifecycle
+selection remain unchanged. See [classified document records](darkmatter/docs/errors/user-events.md)
+for schema, reference, list, and data evidence.
+
+Execution diagnostics also carry a classified occurrence alongside the legacy
+snapshot. `CompositionError::user_event_occurrence()` preserves the selected
+document finding; `diagnostics::user_events` projects typed provider and harness
+failures. A dropped optional input keeps its validation problem and reports
+`consequence: dropped`, with warning severity even when policy stops the run.
+Compatibility detail that a wrapper retains is available as structured
+`detail.context`; common authored fields such as `property` and `file` remain
+directly accessible.
+
+`ObservedSignal::user_event()` returns the event captured when the provider
+signal arrived. Clones and the final failure use the same occurrence. A short
+throttle is `agent/rate-limited`, an account window is `agent/plan-capped`
+(optionally `5-hour` or `weekly`), and typed billing exhaustion is
+`agent/out-of-credit`. Generic network and permission failures retain unknown
+causes or operations rather than guessing from error prose. These projections
+leave public diagnostic codes, report fields, stream routes, and lifecycle
+execution unchanged until the coordinated public switch.
+
 A live sequence task delivers ordinary composition warnings once, after its
 actual preparation and before provider dispatch. For example, a task body
 `Hello {{ nmae }}` reports the missing property and still launches its provider.

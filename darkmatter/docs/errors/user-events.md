@@ -119,11 +119,16 @@ preparation failure uses the classification as its title and a literal fallback
 message while keeping the producer's severity and original result.
 
 The catalog selects the longest registered template prefix. For example,
-`agent/plan-capped/weekly` currently selects the `agent/plan-capped` template.
+`agent/plan-capped/5-hour` selects the `agent/plan-capped` template, while
+`agent/plan-capped/weekly` selects its weekly override. Both templates preserve
+the same inherited detail types and optional fields.
 Active coverage is explicit; registration alone does not require a template for
 an unmigrated producer. Undefined document-property and closed-object member
-reads now attach occurrences in composition, Claudine, and DMLS. Migration of
-other diagnostic families remains **planned**.
+reads attach occurrences in composition, Claudine, and DMLS. Document checks
+also attach typed occurrences for parameters, frontmatter, schema definitions,
+expressions, directives, transclusions, collections, data, references, headings,
+styles, lists, and code-block languages. Execution and provider verdicts also
+carry typed occurrences alongside their compatibility diagnostics.
 
 ```mermaid
 flowchart LR
@@ -175,6 +180,90 @@ source excerpt the producer already held and never rereads the file.
 Evidence, preparation metadata, warning identity, and deduplication keys
 remain outside the event's serialized record. Supplied values with no
 provable authored position carry no borrowed line or column.
+
+## Read document diagnostic occurrences
+
+Call `Diagnostic::user_event()` on a composition, schema, list, or reference
+report to inspect the classified view alongside the existing diagnostic.
+Classification follows the checker that established the problem. For example:
+
+| Authored input or verdict | Classification | Preserved facts |
+| --- | --- | --- |
+| `port: nope` against a number declaration | `parameters/invalid-type` | property pointer and schema declaration |
+| A malformed schema declaration | `schema/malformed` | declaration property and source |
+| `[Guide](./gone.md)` | `link/missing-file` | exact reference and checked candidates |
+| `![Logo](./gone.png)` | `image/missing-file` | exact image target |
+| `::file ./gone.md` | `transclude/missing-file` | inclusion location and supplier |
+| A list row without its required name | `list/missing` | row, key, and list property pointer |
+| Multiple H1 headings | `heading/conflict` | heading and source line |
+
+One validation problem produces one event, in the validator's existing order.
+`detail.via` retains a proven `frontmatter`, `with`, `setter`, `parent`, `state`,
+or `default` source; an inserted schema default is `schema-default`. Hosts mark a named `Supplier` with `SupplySite` where they
+choose the winning value; an unspecified caller stays `caller`.
+`Supplier::with_origin` independently records who supplied it: a command-line
+setter has origin `caller`, while an authored lifecycle setter has origin
+`author`, even though both use `via: setter`. A supplier's
+proven position locates the event without borrowing the displaced value's line.
+Schema defaults retain `detail.schema_default` with the property, schema
+pointer, and schema file when known. A loaded data problem keeps its data
+pointer and position in `detail.data_location`, separately from the authored
+call location. A refused schema read retains `detail.grants_needed`; capturing
+an event neither grants the read nor runs the slot again. A slot result with
+the wrong shape uses `schema/invalid-type`; a slot expression that fails uses
+its typed `expression/*` classification.
+
+Reference projections reuse the issue's captured occurrence across clones and
+legacy/rich report views. `detail.reference_details` carries the existing
+base, resolved or searched candidate paths, and spelling suggestions. No
+candidate is selected automatically. A failed fragment-target load keeps its
+typed immediate cause, such as `frontmatter/malformed`, instead of trying to
+recover a classification from its displayed error text. Context-availability
+and disabled remote-check notices keep their existing routine contract.
+
+DMLS attaches document events as `data.user_event` while preserving each
+published diagnostic's code, text, severity, source range, related positions,
+and code-action payload. Passive checks set `detail.certain: false`; an
+observed worker result retains the certainty of the check that ran. Reusing
+one analysis snapshot reuses its captured occurrences. A host retaining a more
+precise checker-proven source can call `EventOccurrence::pin_location()` before
+adding its wrapper evidence; subsequent legacy placement keeps that source. None of these adapters
+composes a message body as a document or repeats a source read.
+
+## Read execution and provider occurrences
+
+Execution projections use the typed failure and the operation that established
+it. A shell denial is `shell/not-approved/rejected`; a command without an
+available approver is `shell/not-approved/non-interactive`. A lifecycle action
+that fails can retain the command's `shell/failed` occurrence as its immediate
+cause. Capturing either event does not run another action or change cleanup.
+
+Claudine's `CompositionError::user_event_occurrence()` reuses the selected
+finding of a collected check and the Darkmatter occurrence of a document
+wrapper. Each discarded optional input retains its original validation problem,
+with `severity: warn` and `detail.consequence: dropped`. A predicted preflight
+problem carries `detail.certain: false` independently of severity.
+
+Provider signals are captured at observation in `ObservedSignal` and shared
+with live and final reporting. `agent/rate-limited` means a short request
+throttle; `agent/plan-capped`, optionally narrowed to `5-hour` or `weekly`,
+means an account usage window. Only a typed billing-exhaustion signal produces
+`agent/out-of-credit`. A nonzero provider exit without a narrower signal uses
+`agent/exited`. A known reset and delay produce the later usable `retry_at`;
+invalid timing inputs do not invent a retry time.
+
+Generic I/O retains the limits of the evidence: `system/network/failed` does
+not claim a timeout, HTTP response, or failed connection, and
+`system/file/not-allowed` does not claim an unproved read or write operation.
+An established operation uses `system/file/not-readable` or
+`system/file/not-writable`. Unavailable provider identities remain omitted.
+
+`user_events::migration::CROSSWALK` lists exact selector expansions from the
+legacy inventories. For example, `dm.expression.undeclared_property` expands
+to both `interpolate/undefined-untyped` and `condition/undefined-untyped`.
+Routine notices and command results keep their existing contracts. The CLI,
+handler selectors, and public report fields still use the legacy contract;
+switching them together remains **planned**.
 
 ## Render an entry for each reader
 
