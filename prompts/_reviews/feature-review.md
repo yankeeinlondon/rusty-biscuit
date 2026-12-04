@@ -2,6 +2,7 @@
 $schema:
     spec: file(required;eager;match(**/*spec*.md)) -> the specification file providing the basis for this review's findings
     design: file(match(**/*design*.md)) -> the design file (_optional_) that compliments the spec
+    focus: file(match(**/*review-focus*.md)) -> a brief (_optional_) of what this spec's review should check first; `review-focus.md` beside the spec is found automatically
     iteration: number -> the review's iteration number, found from the review files beside the spec
     review: file -> the review file which will be created based on this prompt's execution
     spec-name: string -> the name of the spec (which is really just the spec's folder name)
@@ -28,6 +29,8 @@ description: |-
 dir: "{{dirname(spec)}}"
 design: |-
     {{ file_exists(dir + '/design.md') ? dir + '/design.md' : null }}
+focus: |-
+    {{ file_exists(dir + '/review-focus.md') ? dir + '/review-focus.md' : null }}
 # The latest review file beside the spec, whatever state it is in.
 last-review: "{{ file_exists(dir + '/review-1.md') ? find_last_index(dir + '/review-1.md') : null }}"
 # A review file without `ready` is an attempt that failed before it finished;
@@ -280,6 +283,15 @@ Read the specification and any supplied design document, then review the impleme
 - features who's implementation is broken or incomplete
 - functionality the spec asks for which is light on test coverage
 - are there any changes which would make the code more ergonomic, more performant, or both?
+
+::block when="focus"
+### Review focus for this spec
+
+The author wrote this brief for the review of this spec. Cover everything in
+it as well as the general review above; it does not narrow the review.
+
+::file {{focus}}
+::end-block
 
 ## What blocks readiness
 
