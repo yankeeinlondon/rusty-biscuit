@@ -1,11 +1,14 @@
 ---
 kind: fix
 created: 2026-12-04
-status: draft-spec
+status: finalized-spec
 area: darkmatter
 owner: Ken Snyder <ken@ken.net>
 needs-rulings: false
-reviewed: false
+reviewed: true
+reviewed-by: "codex/gpt-6.2-sol"
+reviewed-on: "2026-12-04"
+review-iterations: 0
 implemented: false
 $schema:
     status: |-
@@ -33,17 +36,16 @@ $schema:
 
 ## Why this exists
 
-The performance review at `darkmatter/reviews/2026-12-04-dmls-perf/review.md`
-found six runtime problems and recommended twelve spikes. Spikes S1–S4 (the
-embedded catalog, HTML reference extraction, heap attribution, and
-`def_at_path`) are handled separately. This spec covers what spikes S5–S12
-found and what to build from them.
+The [DMLS performance review](/darkmatter/reviews/2026-12-04-dmls-perf/review.md)
+measured how Darkmatter's language server spends time while an editor is
+open. This fix covers repeated diagnostics, request analysis, repository
+discovery, and registered host preparation. The embedded user-event
+catalog, HTML reference extraction, repeated schema cloning, and heap
+analysis belong to `2026-12-04-dmls-hot-paths`, called part 1 below.
 
-Those spikes share one theme: DMLS repeats work whose inputs have not changed.
-With 20 documents open, one keystroke followed by the five requests an editor
-sends after it costs 270 ms of dispatch-thread time. A prototype that does
-each piece of that work once brings it to 59 ms, without touching the three
-problems part 1 owns.
+DMLS repeats work whose inputs have not changed. With 20 documents open,
+one keystroke followed by five editor requests cost 270 ms of server CPU
+time. The prototype brought that to 59 ms using the changes measured here.
 
 | Scenario (release build, this repository) | Today | Prototype |
 | --- | --- | --- |
@@ -57,9 +59,9 @@ problems part 1 owns.
 | One saved file reported by the watcher, 20 open | 370–386 ms | 168 ms |
 | Whole driver session, CPU | 47–48 s | 23 s |
 
-The prototype is evidence, not the design. It broke 16 of 2,435 DMLS tests,
-and each break names a rule the real change has to keep. Those rules are the
-core of this spec.
+The prototype exposed 16 failures in the 2,435-test run. The design below
+accounts for the affected editor behavior and the tests' assumptions about
+when diagnostics are published.
 
 ## How the spikes were run
 
@@ -84,11 +86,11 @@ core of this spec.
   flag in 240 s. The two failures are artifacts of the copy (a source-scan
   guard that sees the prototype, and a test that needs the `md` binary).
 
-**Limits.** Everything was measured on one Linux host that other sessions
-were loading (load average 9–24), so figures are process CPU time where the
-two differ. Nothing was measured on macOS or Windows. The baseline still
-carries the review's R1–R3, so absolute keystroke times will fall when part 1
-lands; the ratios here will not.
+**Limits.** Measurements came from one loaded Linux host (load average
+9–24), and nothing was measured on macOS or Windows. The tables use process CPU time where it differed from elapsed time,
+unless both are labeled. The baseline includes costs addressed by part 1,
+so both the absolute times and the speedup ratios can change when that work
+lands.
 
 ## What the spikes found
 
@@ -108,7 +110,7 @@ edges into the document's root node, so it misses:
 | A transclusion cycle B → C → A → B | A gained or lost a `::file` | No (B has no edge into A) |
 | Schema findings | A is an open schema, types file, or JSON Schema that B's `$schema` reads | No (not a graph edge) |
 | A slot or observed property value | B's slot job read A's unsaved text | No |
-| Any finding, when A is a trigger or kind file | A's buffer makes a registry stale | No |
+| Schema findings from a registry | An unsaved YAML kind definition can stale its registry. A Markdown trigger's saved bytes can stale its registry. | No |
 | Cross-file sequence findings | A's sequence rows name B | Yes, by the existing `targets` queue |
 
 The test run confirms the non-graph rows are real. With narrowing on,
@@ -117,14 +119,11 @@ an unsaved Markdown buffer is marked stale by `SlotSnapshots::invalidate_paths`,
 but its job is only demanded by a refresh of the document that owns the slot,
 and that refresh no longer happens.
 
-DMLS already records every one of these read sets. They are just not
-consulted for this purpose:
-
-- graph edges in the live snapshot;
-- `CachedSchema::deps`, `probes`, and `searched`, and the YAML contract's
-  equivalents;
-- each slot entry's `installed.reads`;
-- each trigger registry's and host registration's inputs.
+DMLS already keeps graph edges, the files and candidate locations consulted
+during schema preparation, completed slot reads, and the inputs to
+registries and host registrations. These records can identify much of the
+affected set. A newly satisfiable link or a worker result whose full read
+set is still unknown needs the handling described under Decisions.
 
 Narrowing does not help a watched-file event. With `x` on, one saved file
 still costs 168 ms with 20 documents open, because `apply_watched_changes`
@@ -148,30 +147,32 @@ empty. Three things follow:
 
 - No change can be coalesced, because the next one is never visible.
 - `$/cancelRequest` can never arrive before the request it cancels has
-  finished. `CancelLedger` records ids that are already answered; only
-  requests parked on the index build or a registry job are ever cancelled.
-- `diagnostics.debounce_ms` could not be honored even if it were read.
+  finished if its provider runs synchronously. Requests parked on the
+  index build or a registry job can already be canceled.
+- A diagnostics refresh driven by an empty queue sees little of a burst
+  with this transport.
 
 With a pump thread that moves messages into an unbounded inbox, the burst
 takes 107 ms and produces 2 publishes.
 
-**Does any client need diagnostics for every version?** No. The protocol
-makes `version` optional on `publishDiagnostics` and says a publish replaces
-the previous one for that URI; a client that tracks versions drops a stale
-publish. Nothing in VS Code, Zed, Neovim, or Helix waits for a publish per
-version.
+Each `publishDiagnostics` notification replaces the previous list for its
+document. DMLS supplies the version it analyzed for open buffers, so
+clients that track versions can identify stale results. Coalescing can
+skip intermediate versions while still publishing the latest diagnostics,
+including an empty list when findings clear.
 
-**Does anything in this repository?** Yes: the test harness. Ten tests fail
+**The test harness does depend on a publish per change.** Ten tests fail
 with coalescing on. They send `didChange`, then use a request round trip
 (`flush_server`, `round_trip`, `latest`) as proof that the change's
 diagnostics are published. With a deferred refresh the response arrives
 first. `yaml_document_session::an_unsaved_edit_of_a_json_schema_target_…`
-reads an empty diagnostics list for that reason; the six
-`schema_slots_editor` and two `workspace_file_list` failures are the same
-pattern with slot jobs and parse counts. This is ruling 1.
+reads an empty diagnostics list for that reason. The
+`schema_slots_editor` and `workspace_file_list` failures show the same
+pattern with slot jobs and parse counts. The author chose to update the
+test barrier and defer publication until the queue drains.
 
 The prototype keeps request ordering exact. A change only stores its text and
-marks the document; the index and schema buffers are brought up to date
+marks the document. The index and schema buffers are brought up to date
 before any message other than a change or a cancel is handled, so a request
 never sees a text that does not match its positions. Only the diagnostics
 refresh waits for the inbox to drain.
@@ -186,15 +187,13 @@ the cycle goes from 121 ms to 48 ms.
 
 **What invalidates it.** The overlay reads the buffer text and version, the
 configuration, the workspace roots, the document's resolution context, the
-trigger registry version, the installed hosts' version, the slot snapshot
-generation, every other open buffer (as a schema source), and dependency files
-on disk. Every one of those changes on the dispatch thread while it handles a
-notification, a worker's result, a timer, or `workspace/executeCommand`.
-Requests change none of them, with one exception: a request can parse a
-referenced target and swap the graph snapshot, so memoized diagnostics also
-key on the snapshot they were computed over. The prototype therefore uses one
-counter, bumped by every message that is not a plain request. This is
-ruling 2.
+trigger registry version, the installed hosts' version, slot snapshots,
+other buffers used as schema sources, and files on disk. A notification,
+worker result, timer, or command can change the server's view of these
+inputs. A request can parse a referenced target and change the graph, and a
+worker can install a registry before the router processes its completion
+message. The reuse rule below accounts for both cases and records the
+freshness trade-off for disk changes the server has yet to observe.
 
 **The hover regression is found.** Hover went from 27 to 37 ms and code
 action from 14 to 23 ms because commit `cd2c20d6d` made both recompute the
@@ -258,9 +257,10 @@ Claudine-hosted test (`claudine_schema_discovery::a_misspelled_long_form_key_…
 sampled in the worktree's debug test binary of 22:44 gives the same shape as
 release: 47% in the load, 53% in `reprepared`, with `declared_types` at 10%
 and `prepare_yaml_kind` at 28% (116 samples). That binary was built from a
-later tree than the review's, so the review's figure may have been true of
-its build; either way the second preparation is the larger half in both
-profiles, and decision 5 removes it from the 120 Claudine-hosted tests too.
+later tree than the review's. In both profiles, the second preparation
+accounted for more than half the sampled work. Deferring it shortens the
+path to first diagnostics. The server still does the work for each
+installed revision that needs the projection.
 
 ### S10. Narrowing the context drop is right, but two things lean on the broad one
 
@@ -287,14 +287,15 @@ Two things depend on the broad drop today:
    `project.json`, `pants.toml`, `settings.gradle`, `settings.gradle.kts`,
    `pom.xml`, `WORKSPACE`, `WORKSPACE.bazel`, and `MODULE.bazel`. A change to
    `pnpm-workspace.yaml` rebuilds the context today only because the YAML
-   watch glob reports it and every report drops the context. The others are
-   not watched at all, which is an existing defect: editing `go.work` leaves
-   `^` resolution stale until restart.
+   watch glob reports it and every report drops the context. Several other
+   inputs have no matching context watch or save-time manifest check. For
+   example, an edit to `go.work` can leave `^` (package-root) resolution
+   stale.
 2. **Schema reselection.** Two `generation_reads` tests fail with the narrow
    drop (`a_reported_closer_match_moves_validation_and_the_reference_facts_together`
    and its YAML-contract twin). Creating a closer `service.schema.yaml` must
    make the next preparation select it. Today that happens only because the
-   event bumps the context generation; with the generation stable, the
+   event bumps the context generation. With the generation stable, the
    document keeps the farther file. The spike did not find which selection
    memo holds the old choice.
 
@@ -313,16 +314,20 @@ In the scratch copy, debug profile, `mold` linker:
 The 467 MB l1 binary takes 3.2–6.4 s to compile and link together. Linking is
 not what makes iteration slow, and no debug-info or binary-split change is
 worth making for it. The range on the library rows is host load and a move of
-the build directory between runs; the low end had a warm incremental cache.
+the build directory between runs. The low end had a warm incremental cache.
 
-One real cost showed up. `just test` builds each package with its own feature
-set (`effects-instrumentation,work-counters` for the library,
-`effects-instrumentation` for DMLS, `test-fixtures` for the CLI), so
-`darkmatter` is compiled once per feature set: 14 s for the library's tests
-and 16 s again for DMLS's after the same one-line change. That is also why
-`target/debug` holds dozens of `libdarkmatter` rlibs.
+Separate package invocations in the scratch copy selected different library
+features. After the same edit, the library compiled in 14 s for its own
+tests and again in 16 s for the DMLS tests. The CLI test binaries were
+outside this measurement.
 
-The CLI's test binaries were not timed.
+> **Review note.** The current [Darkmatter test recipe](/darkmatter/justfile)
+> already passes all local Level 1 packages to one Nextest invocation
+> through the [shared test runner](/just/devops.just). A local
+> `just test-slice` narrows that same build. The separate-invocation figures
+> therefore describe the scratch measurements. CI runs packages separately
+> to preserve per-package reports and completion records. This fix needs
+> no test-runner change or further build-time spike.
 
 ### S12. Scale
 
@@ -344,246 +349,344 @@ Nothing here is alarming at 20,000 files. The walk is negligible. Warm
 at 20,000, 86 ms at this repository's 7,168) and is the only one above 100 ms.
 The per-open-document keystroke cost is the same refresh-all found in S5.
 
-These corpora have no HTML, no schemas, and notes of about 4 KB, so they say
-nothing about the review's R1–R3.
+These corpora use notes of about 4 KB without HTML or schemas. They measure
+scaling with the number of files and open documents.
 
 ## Decisions
 
-### 1. Refresh what an edit or a disk change can affect, from the read sets DMLS already keeps
+### Refresh the open documents a change can affect
 
-For a changed path (an edited buffer or a watched file), the documents to
-refresh are:
+Use one affected-document rule for open, change, close, and watched-file
+notifications. Capture the affected documents from the old and new graph
+and dependency records, including records about to be cleared, then
+deduplicate the result across all paths in the batch. Refresh the open
+documents in these cases.
 
-- the document itself, when it is open;
-- every open document with a `references`, `includes`, `transcludes`,
-  `uses_file`, or `uses_schema` edge to the changed document's root or any of
-  its headings, in the snapshot before or after the change (before, for a
-  link the edit breaks; after, for one it repairs);
-- every open document in the same transclusion component as the changed
-  document, following `transcludes` edges in both directions, so every member
-  of a cycle is refreshed;
-- every open document whose cached schema, standalone resolution, or YAML
-  contract lists the path in its dependencies, probes, or searched locations;
-- every open document that owns a slot snapshot whose reads include the path;
-- every open document, when the path is an input of any trigger registry,
-  kind registry, or host registration. This is the existing behavior and is
-  rare.
+- The edited or newly opened document, including an untitled buffer with no
+  file path. A close cancels pending work for that open instance and
+  publishes the closed-file diagnostics, retaining any applicable registry
+  or registration warning. Reopening the same URI starts a new instance.
+- Owners of links or other file references whose resolution, heading,
+  ambiguity, or source changed. Inspect the old and new resolution, including
+  an unresolved reference that a new file or heading can satisfy and an
+  already resolved wiki link that becomes ambiguous when a second matching
+  file is created. A walk over incoming edges alone misses these cases.
+- Transitive includers of changed content and members of a transclusion
+  cycle that appeared or disappeared. Follow incoming transclusion edges
+  through both graph snapshots and include members of a cycle whose
+  membership or diagnostic changed. A sibling include that shares a target
+  with the edited document needs a refresh only if its own inputs changed.
+- Owners of a Markdown schema, standalone schema, or whole-YAML contract
+  that read the path or searched for a candidate there. Include candidates
+  that were absent and directory changes that affect a recorded search.
+  Each cache decides whether its own inputs changed using the same rule for
+  refresh selection and invalidation. Incomplete dependency records use
+  the existing conservative retry for the affected scope, including failed
+  YAML contracts whose preparation may have missed a dependency.
+- Owners of affected schema slot or observed property reads. Include an
+  in-flight result whose reads turn out to have changed. Reject the
+  outdated result and refresh its still-open owner so it requests new
+  work. Preserve explicit permission checks and the existing slot worker.
+- Recipients of cross-file sequence findings whose owner changed or closed,
+  including previous recipients that need a finding cleared. Preserve
+  the existing sequence findings queue in
+  [the DMLS router](/darkmatter/dmls/src/router.rs) and its follow-up
+  refreshes when an owner's findings settle. Deduplicate pending recipients
+  and revisit one if its findings change after it was processed.
 
-Events that have no single path keep refreshing every open document: a
-configuration change, an installed file list, a registry or host install, a
-context drop, `executeCommand`.
+Use the existing source rules. Ordinary references, schema sources that
+support unsaved text, and slot reads use the open buffer when one is
+available. A disk event still updates disk facts and inputs that are read
+from disk. Unsaved Markdown trigger and host files do not replace their
+saved registry inputs. Unsaved YAML kind definitions can affect the kind
+registry. Preserve registry and host install notifications, warnings and
+clears for closed registry files, and the existing save-time rescan for
+clients without reliable watches.
 
-The rule is one function that takes a path and returns the open documents to
-refresh, used by `didChange`, `didOpen`, `didClose`, and
-`didChangeWatchedFiles`. It must not be a second copy of what each cache
-already knows: each cache answers "did you read this path" for itself.
+Refresh all open documents when the change invalidates inputs shared
+across the workspace, such as effective configuration, a startup file
+list, a repository context drop, a registry or host install that changes
+validation, or an existing command that invalidates all analysis. When a
+graph change cannot be narrowed from recorded facts, use the existing
+refresh for the affected workspace. An ordinary unrelated file edit or
+watched update must still avoid that fallback.
 
-The live graph rebuild per edit (0.3–0.65 ms per parsed document) is left as
-it is. It is a quarter of a keystroke at 20 open documents after this change
-and is worth its own measurement once part 1's reference-extraction fix
-lands.
+Keep the existing graph rebuild. The measurements already show its cost
+relative to the work this fix removes.
 
-### 2. The dispatch loop reads ahead
+### Read ahead while preserving message order
 
-DMLS owns an unbounded inbox in front of the dispatch loop, filled from the
-transport's receiver, so the loop can see what is queued. With it:
+Give the dispatch loop an inbox fed from the transport so it can see
+messages already received by the server. Bound read-ahead and let the
+transport wait when the inbox is full. Full-document updates can be large,
+and the transport currently limits how many accumulate while a provider
+is busy. Coalesce text only after admitting messages in order.
 
-- A `didChange` stores the text and marks the document. Before any message
-  other than `didChange` or `$/cancelRequest` is handled, the marked
-  documents' buffers are indexed, so every request runs against the text its
-  positions refer to.
-- A request whose `$/cancelRequest` is already in the inbox is answered
-  `RequestCancelled` without running.
-- `handle_shutdown` reads the same inbox, so `exit` is still seen.
+- Apply each valid full-text change to the open document and retain the
+  newest text to index for that document. Before dispatching any message
+  that reads or changes document state, including a worker result or
+  timer, bring the index and schema buffers up to date with the preceding
+  edits. In `change(v2), hover, change(v3)`, an immediate hover sees
+  version 2. Preserve the existing cancellation and readiness checks when
+  a parked request resumes. A parked request resumes against the current
+  state, as it does today. Seeing a later change in the inbox alone never invalidates a
+  request.
+- Check for cancellation already visible in the admitted inbox before
+  starting the request or its prerequisites. A cancellation that arrives
+  while a request is parked can also be seen before it resumes. Answer once with the
+  protocol's `RequestCancelled` error. Use the existing cancellation path
+  for parked requests and consume each cancellation once, so a later
+  request does not inherit it. This change does not interrupt a synchronous
+  provider already running.
+- Keep pending diagnostics by document and publish the current version
+  when the inbox drains. Process ready worker results and timers against
+  committed buffer state. Diagnostic refresh must still submit slot jobs
+  and synchronize watches it discovers. The author decision below covers
+  the normal idle case, and a queue that stays busy is bounded by the
+  500 ms maximum wait.
+- Keep shutdown, `exit`, and disconnect on the same input path. Preserve
+  the existing answers to parked requests on shutdown, suppress pending
+  open-buffer publications once shutdown begins, and stop and join any
+  added inbox worker on exit or disconnect. Exercise this through stdio
+  as well as the in-process router.
 
-The deferred diagnostics refresh runs when the inbox is empty (ruling 1,
-decided). A request is answered against current text without waiting for it.
+A request response now proves the request ran, and diagnostics may still
+be pending. Give [the DMLS session fixture](/darkmatter/dmls/tests/common/mod.rs)
+an explicit, correlated barrier on its existing observer channel.
+Acknowledge a fixture's barrier after processing its preceding input,
+publishing the pending diagnostics that can run, and submitting any
+resulting worker work. A previous idle event cannot satisfy a later
+barrier. Keep `round_trip` independent of parked jobs.
+`flush_server` and `flush_server_with` still wait for registry jobs and
+buffer their publications. Tests holding a worker gate keep their present
+wait boundaries. A test that checks parse counts can use the barrier
+without triggering a workspace-symbol index build.
 
-A response therefore no longer proves that an earlier change's diagnostics
-were published. The test harness gets an idle barrier: the server reports on
-the existing startup observer channel when it has refreshed with an empty
-inbox, and `flush_server`, `round_trip`, and the helpers built on them wait
-for that report. Tests keep calling the same helpers.
+Remove `diagnostics.debounce_ms` from supported configuration, its schema,
+and examples, since DMLS has never used it to schedule publications.
+Old editor settings and `.dmls.toml` files carrying the key must still
+load their other settings. Treat the retired key as ignored, including
+where a value has the wrong type, and verify that adjacent settings and
+unrelated configuration errors still behave as documented. Host registration
+reloads keep their separate settle window.
 
-`diagnostics.debounce_ms` stays unread. Draining the inbox gives the effect a
-debounce was meant to give without adding latency to a single keystroke. The
-key is removed from the configuration, its schema, and its documentation.
+### Reuse a document analysis while its inputs are current
 
-### 3. One analysis per document per server state
+Keep the built overlay and provider diagnostics for each open instance.
+Refresh and requests share the same entry. Hover and code action reuse
+the provider findings, while publication still applies the current graph,
+registration warnings, listing rules, and cross-file sequence findings.
 
-The built overlay and the provider diagnostics for an open document are kept
-and reused until the server's state can have changed. Hover and code action
-read the kept diagnostics. The refresh a change triggers fills the entry, so
-the requests that follow a keystroke reuse it.
+Use the author-approved server state counter. Advance it before using
+state changed by a notification, worker result, timer, or
+`workspace/executeCommand`, including changes applied just before a
+request. A worker can currently update shared registry state before it
+sends a completion event. A cache hit must also agree with the installed
+registry, host, and YAML generations if they can advance ahead of that
+event. Consult existing installed versions without re-reading the sources.
+Use the exact graph snapshot for graph-sensitive diagnostics, including a
+request that parses a target. Reuse graph-independent overlay work where
+its inputs are still current. Clear the entry on close.
 
-The state is one counter, bumped by every message that is not a plain
-request: a notification, a worker's result, a timer, and
-`workspace/executeCommand` (ruling 2, decided). An entry is valid while the
-counter is unchanged. Also:
+A cache hit omits the overlay build and schema assembly stages from the
+request log. A parked request still checks cancellation, registry
+readiness, and freshness before using a cached entry.
 
-- a memo hit records no `OverlayBuild` or `SchemaAssembly` stage, and the
-  request log line omits them, as it does for any stage that did not run;
-- kept diagnostics are keyed on the graph snapshot they were computed over;
-- `OverlayState::forget` drops the entry when the document closes.
+### Rebuild a repository context only when a discovery input changes
 
-### 4. A context is dropped only by what feeds it
+The [DMLS repository context](/darkmatter/dmls/src/context.rs) supplies
+file-resolution roots and package membership. Keep its generation stable
+across ordinary document and schema changes. Have Sniff own the set of
+package discovery inputs that can change those roots or membership,
+including inputs that can appear after discovery. Use the same source for
+classification, watcher patterns, and the server-rescan comparison.
+`pnpm-workspace.yaml` and `go.work` are concrete cases. Check the inputs
+of the package catalog actually used by DMLS, including applicable
+project markers such as Bazel build files. Derive coverage from the
+repository context being rebuilt. For example, an editor opened in a
+Go module subdirectory can still depend on a `go.work` file in the
+repository root. Scope any new watches and rescan checks to these
+discovery inputs and use Sniff's discovery rules for which locations
+count. Keep package-manifest identity
+separate for existing Sniff callers that enumerate manifests. A workspace
+input that can also be edited as a YAML document keeps its editor
+behavior.
 
-`RepositoryContexts::invalidate` drops entries only for a context input. The
-set of context inputs becomes the full set of files the package catalog
-reads, exported by `sniff` as one list beside `PACKAGE_MANIFEST_FILE_NAMES`,
-and used by `is_context_input`, the context-input watch globs, and
-`scan_manifests`. This also fixes the unwatched `go.work`, `nx.json`, and
-similar files.
+Keep the existing invalidation for reported Git metadata changes and
+repository boundaries, including a `.git` file used by a worktree.
+Preserve the existing per-scope handling for Git inputs. Use the repo's
+path identity and resolution rules for comparing watcher paths, buffer
+paths, and recorded inputs, including across aliases and on Windows.
 
-Schema reselection gets its own invalidation: a created or deleted file at a
-location a selection probed makes that selection stale, without a context
-rebuild. The implementation first finds which memo the two `generation_reads`
-tests show holding the old selection; those tests pass unchanged.
+A schema selection can change while its repository context is still
+valid. Invalidate the cached selection on a reported change to a file or
+search location it depends on, including the appearance of a nearer
+candidate or removal of the selected one. Use one preparation for
+validation and its hover, definition, and link facts. Keep the existing
+closer-match tests in
+[the DMLS generation tests](/darkmatter/dmls/tests/l1/generation_reads.rs)
+and verify the context generation stays stable.
 
-### 5. A host's hover projection is not prepared before it is needed
+### Install the host's editor presentation after its validation view
 
-`overlay/hosts.rs` stops calling `reprepared` on the load path. First
-diagnostics for a registered host's document no longer wait for it. The
-projection is prepared by a second worker job queued once the load is
-installed, and installed when ready (ruling 3, decided). Until then hover and
-completion text read the unprojected host; installing the projection bumps
-the state counter of decision 3, so the next hover shows the projected text.
+Install the verified host registration first, so diagnostics can use it as
+soon as validation and its existing prerequisites are ready. Queue the
+hover and completion presentation as a second job over the same verified
+bundle snapshot. Give registry preparation that requests or startup
+diagnostics are waiting on priority over queued presentation work.
+Presentation is never a prerequisite for a request or a diagnostic
+publish. A presentation already running can occupy the worker until it
+finishes. Before the job finishes, hover
+and completion use the ordinary view of that same installed release.
 
-Caching a prepared bundle on disk by content hash, which the review asked
-about, is not part of this spec. Removing the eager second preparation takes
-about 64% of the worker's time at no risk; a disk cache adds a persisted
-format that has to be versioned and invalidated. Measure again after this
-change before deciding it is needed.
+Install a result only for the scope and verified revision that requested
+it. Discard a superseded result and reuse a ready presentation for a
+matching revision and context. Keep one pending presentation per scope.
+Installing presentation changes the editor view only. Invalidate every
+cached host view that can still carry the fallback, including Markdown
+schema and frontmatter-less views and whole-YAML views that use it.
+Bumping the outer state counter alone leaves those inner views stale.
+The next hover or completion reads the new presentation without
+reassembling validation schemas, re-running diagnostics, or reloading the
+bundle. If the projection cannot be prepared, retain the ordinary view.
 
-### 6. Regressions are caught by counting work, not by timing it
+> **Review note.** The measured 64% is the second preparation's share of the
+> worker profile. Moving it off the path to first diagnostics does not
+> eliminate that CPU work or establish a memory saving.
 
-One L1 session test opens a frozen lifecycle document and a second, unrelated
-document, then asserts counter deltas:
+### Verify the amount of work with counters
 
-| Action | Assertion |
+Use the existing Level 1 session fixture and per-process work counters,
+with frozen inputs and a settled registry. The counter test for the
+embedded user-event catalog belongs to part 1 and can be reused if it
+lands first. Add counters for overlay builds, provider diagnostics runs,
+diagnostics refresh batches, and publishes in
+[the DMLS work counters](/darkmatter/dmls/src/work_counters.rs).
+
+| Action | Assertion after the matching barrier |
 | --- | --- |
-| Open the first document | The embedded user-event catalog is not prepared (part 1's guard, kept here so the two land in one test) |
-| One body edit | 1 overlay build, 1 publish, 0 context builds, 0 schema assemblies for the unrelated document |
-| Five requests after the edit | 0 overlay builds, 0 diagnostics computations |
-| 20 changes with no reads between them | At most 2 refreshes |
-| A watched-file event for an unrelated Markdown file | 0 context builds, 0 overlay builds |
+| One body edit with an unrelated document open | One overlay build and one publish for the edited document, no context rebuild or unrelated schema assembly |
+| Five ordinary requests in the resulting state | No further overlay builds or provider diagnostics runs |
+| 20 changes staged together before dispatch | At most two refreshes, with the final document version published |
+| An unrelated Markdown update reported by the watcher | No context builds, overlay builds, or diagnostics publishes |
 
-New counters: overlay builds, provider-diagnostics computations, refreshes,
-and publishes, in `dmls::work_counters`.
-
-`index_buffer` gets a request-timing stage (`index_ms`), so the slow-request
-log accounts for the whole of a `didChange`.
-
-The latency driver stays a manual tool. `dmls --bench-session` is not built:
-the counters catch the regressions, and the driver already measures latency
-when someone needs a number.
-
-### 7. One feature set for the area's test build
-
-`just test` and `just test-slice` build `darkmatter`, `darkmatter-cli`, and
-`darkmatter-lsp` with one unified feature set
-(`effects-instrumentation,work-counters,test-fixtures`, each where the
-package declares it), so `darkmatter` compiles once per edit. If a package's
-tests depend on a feature being off, that is found by this change and fixed
-in the test.
+Attribute indexing time to the work that actually performs it. Add an
+`index_ms` stage to the request log when indexing runs in that message's
+path. If indexing runs in a deferred batch, log that batch's indexing
+time separately so one edit's work is counted once.
 
 ## Rulings
 
-All three were decided by the author on 2026-12-04. The options are kept as
-the record of what was weighed.
+The author made these decisions on 2026-12-04.
 
-### Ruling 1. When does a deferred diagnostics refresh run?
+### When does a deferred diagnostics refresh run during ordinary editing?
 
-**Decided 2026-12-04: option A.**
+**Decided: refresh when the inbox is empty.** For
+`change, change, hover, change` already queued, the hover gets the text
+that preceded it and diagnostics publish after the final change. Refreshing
+before hover would split the work into two passes. A fixed delay after
+every change would also delay an isolated keystroke. The test fixture
+needs an explicit publication barrier because a request can now respond
+first.
 
-**Context.** With the inbox, a `didChange` no longer has to refresh
-immediately. The refresh has to run at some point after it. Today a response
-to any request sent after a `didChange` is proof the change's diagnostics
-were published, and the DMLS tests use that as their barrier at 168 call
-sites (`flush_server`, `round_trip`, and helpers built on them). Ten tests fail in the prototype
-because it breaks that.
+### When can an open document's analysis be reused?
 
-| Option | What it does | Example: `change, change, hover, change` then idle | Cost |
-| --- | --- | --- | --- |
-| **A. When the inbox is empty (recommended)** | Refresh once nothing is queued. Requests are answered against current text without waiting for a refresh. | 1 refresh, after the last change | The test barrier must change: a harness call that waits for the server to report it is idle (the existing startup observer channel can carry the event). Ten tests fail until it does; the rest pick it up from the harness. |
-| B. Before any request | Refresh before answering any request; only consecutive changes coalesce. | 2 refreshes (before the hover, and at idle) | No test changes. Little gain in a real editor, which sends requests between keystrokes: the 20-change burst still collapses, ordinary typing does not. |
-| C. After a fixed delay | Refresh `debounce_ms` after the last change. | 1 refresh, delayed | Adds latency to every single keystroke and makes tests time-dependent. |
+**Decided: use one state counter.** Hover, tokens, and symbols can share
+the analysis built after an edit. The next state change invalidates it.
+This avoids rebuilding a complete set of per-input cache keys or rereading
+dependency files on each request. The agreed trade-off for a client
+without reliable watches is that an unreported external schema edit can
+remain invisible to repeated requests until the next invalidating event,
+such as a keystroke or save.
 
-A is recommended because requests between keystrokes are the normal case, and
-B gives up the gain exactly there.
+### When does the server prepare a host's hover view?
 
-### Ruling 2. How is the per-document memo invalidated?
+**Decided: queue a second worker job after installing the validation view.**
+The first diagnostic result can arrive while presentation is still
+preparing. Early hover and completion can show the ordinary rendering of
+a shared type until the second job finishes. Preparing only on the first
+hover could make that hover wait for the work. Keeping both preparations
+ahead of first diagnostics would leave the startup delay in place.
 
-**Decided 2026-12-04: option A.**
+### Do pending diagnostics have a maximum wait while messages keep arriving?
 
-**Context.** The memo is correct only while nothing it read has changed.
+**Decided: yes, 500 ms.** If the inbox never empties (a held key in a
+large document, a long multi-cursor edit, a tool rewriting files during
+typing), the editor would keep showing warnings from an old version. When
+the oldest pending refresh has waited 500 ms, DMLS refreshes at the next
+dispatch boundary with the newest committed buffers, then returns to
+refreshing at idle. The limit governs when ready refresh work starts. It
+is still subject to a running provider and outstanding schema
+preparation, and the refresh can delay a queued request by its own
+duration. Refreshing at idle only would leave the wait unbounded.
+Refreshing after a fixed count of messages gives no predictable wait
+because message costs vary. The figure is a judgment: longer than the
+measured 20-change burst (about 100 ms), short enough that warnings do
+not look stuck. Keep it as one constant.
 
-| Option | What it does | Example | Cost |
-| --- | --- | --- | --- |
-| **A. One state counter (recommended)** | Every message that is not a plain request bumps a counter; an entry is valid while the counter is unchanged. | Hover, tokens, and symbols after one keystroke share one build. Any notification, worker result, or timer discards every entry. | About 30 lines. Simple to argue correct. An entry never survives a keystroke in another document, so it does not make refreshing an unchanged document cheap; decision 1 does that by not refreshing it. |
-| B. A key per input | Key each entry on the text, context generation, registry, host, and slot versions, and dependency hashes. | An entry survives events that do not touch its inputs. | This is what `CachedSchema` already attempts, and a hit there still costs 13 ms today because the hit path re-reads and re-hashes dependency files and rebuilds the authoring state. Every new overlay input needs a new key part, and a missed one is a stale-diagnostics bug. |
+### Which document version does a request use after waiting for background work?
 
-One consequence of A to accept: a client with no file watcher, where today
-each overlay build re-hashes dependency files, sees a schema file changed by
-another program at the next message that is not a plain request (any
-keystroke or save) instead of at the next request.
-
-### Ruling 3. When is a host's hover projection prepared?
-
-**Decided 2026-12-04: option A.**
-
-**Context.** The projection is a second full preparation of the bundle
-(about 0.7 s and an unmeasured share of 332 MB for Claudine). Only hover and
-completion text read it.
-
-| Option | What it does | Cost |
-| --- | --- | --- |
-| **A. In a second worker job, after the load is installed (recommended)** | Diagnostics appear after the first preparation. The projection is installed when ready; a hover before then shows the unprojected text. | The same total CPU and memory, off the path to first diagnostics. A hover in the first second can show a slightly different rendering of a shared type. |
-| B. On the first hover or completion that needs it | Never prepared for a session that does not hover. | That first hover blocks the dispatch thread for about 0.7 s, or has to park like a registry wait. |
-| C. Keep it eager | No change. | First diagnostics stay 1.1 s later than without a host. |
+**Decided: keep the current behavior.** A request that can run
+immediately uses the buffer as it stood when the server reached it. A
+request parked on the workspace index or a schema registry resumes
+against the current state unless the editor canceled it. For example, a
+hover at line 12 of version 2 that waits for a registry while version 3
+adds a paragraph above runs at line 12 of version 3. Read-ahead makes
+this rarer, because a cancellation is seen before the request resumes.
+Retaining each parked request's text and matching graph and schema
+inputs would add memory and background work that grow with the number of
+parked requests, in a fix meant to remove work. The
+[protocol's guidance](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#implementationConsiderations)
+is to keep such a request running and let the editor cancel a result it
+can no longer use.
 
 ## Requirements
 
-1. An edit to a document refreshes that document and exactly the open
-   documents decision 1 names. With 20 unrelated documents open, one body
-   edit produces one `publishDiagnostics`.
-2. Each row of the S5 table has a test that edits A and observes B's
-   diagnostics change: anchor link, three-document transclusion cycle, open
-   schema source, slot read of an unsaved buffer, trigger file, sequence
-   target.
-3. A watched-file event for a path no open document read produces no
-   publish.
-4. Twenty `didChange` notifications sent with nothing between them produce at
-   most two refreshes, and the last published version is the last sent. A
-   request queued between changes does not cause a refresh.
-5. A request between two queued changes is answered against the text of the
-   change before it.
-6. A request whose cancellation is queued behind it is answered
-   `RequestCancelled` and runs no provider.
-7. Between two state-changing messages, any number of requests for one
-   document build its overlay at most once and compute its diagnostics at
-   most once.
-8. A watched change to a file that is not a context input builds no context.
-   A change to any file the package catalog reads rebuilds it, including
-   `pnpm-workspace.yaml` and `go.work`.
-9. The two `generation_reads` closer-match tests pass unchanged.
-10. With a host registered, first diagnostics are published without waiting
-    for the hover projection, and the projection is prepared off the dispatch
-    thread. A hover after it is installed shows the projected text.
-11. The counter test in decision 6 exists and fails when any of requirements
-    1, 3, 4, 7, or 8 regresses.
-12. `docs/lsp/` pages that describe the refresh, the request log stages, and
-    `diagnostics.debounce_ms` are corrected in the same change (the key is
-    also removed from `docs/use-skills/use-dmls/configuration.md`), and
-    `.claude/skills/darkmatter/dmls.md` records the inbox, the affected-set
-    rule, and the memo.
+1. An edit refreshes its own document and every open document it can
+   affect according to the recorded graph and dependencies. One body
+   edit with otherwise unrelated documents open produces one
+   `publishDiagnostics` once the session is settled.
+2. Open, edit, close, and watch events preserve diagnostic updates and
+   clears for links, transclusion cycles, referenced schemas, slot reads,
+   registry inputs, and cross-file sequence findings. A watched update
+   to an unrelated file produces no open-document publish.
+3. Queued changes coalesce under the approved refresh policy and publish
+   the latest processed version at idle, or once the oldest pending
+   refresh has waited 500 ms while messages keep arriving. A request between edits can
+   read the preceding text without forcing a diagnostics refresh.
+   A request that waits for a background prerequisite resumes against
+   the current state unless canceled.
+4. A request with a cancellation already visible in the inbox returns
+   `RequestCancelled` without starting a provider or waiting on an index
+   or registry. Preserve shutdown and exit behavior.
+5. Requests in one server state reuse a document's overlay and provider
+   diagnostics while their input versions and graph still match. Changes
+   to the graph, the document's open instance, or installed inputs
+   invalidate the relevant entries.
+6. A watched ordinary document or schema update leaves the repository
+   context generation unchanged. A change to an input that can alter
+   package membership or resolution roots invalidates the affected
+   context. Closer-schema selection and its reference facts still update
+   together.
+7. First diagnostics can publish while host presentation is held. After
+   its install, hover and completion show the prepared view of the
+   current revision. A late result for a superseded revision has no
+   effect.
+8. Remove the ineffective debounce setting from supported configuration
+   and its documentation. Old settings containing the key still load.
+   Update the [editor guide](/darkmatter/docs/lsp/), the
+   [provider diagnostics reference](/darkmatter/dmls/docs/diagnostics.md),
+   the [caller skill](/darkmatter/docs/use-skills/use-dmls/configuration.md),
+   and the [repo skill](/.claude/skills/darkmatter/dmls.md) when the behavior
+   lands. Publish the updated caller skill through the Darkmatter recipe.
 
 ## Expected results
 
-Measured with `measure/latency-driver.py` on the same scenario, before part 1
-lands:
+These estimates use the same Linux driver scenario before part 1. The
+prototype and baseline measurements above already establish the
+performance opportunity.
 
-| Scenario | Today | Target |
+| Scenario | Baseline | Expected result |
 | --- | --- | --- |
 | Keystroke, 20 open | 187 ms | under 65 ms |
 | Keystroke plus 5 requests, 20 open | 270 ms | under 70 ms |
@@ -592,39 +695,62 @@ lands:
 | Saved unrelated file, 20 open, CPU | 370–386 ms | under 20 ms |
 | Claudine host, `didOpen` to first diagnostics | 1.8 s | under 1.2 s |
 
-The saved-file and host targets are estimates. The prototype covered neither
-the narrowed refresh for watched events nor the deferred projection.
+The watched-file and host rows estimate changes the prototype did not
+exercise. If a timing check is needed to investigate a surprise during
+implementation, use a quick sample on one host with
+[the existing driver](./measure/latency-driver.py). The figures guide
+manual investigation. Acceptance uses the work counters.
 
 ## Tests
 
-- The counter session test of decision 6.
-- One test per row of the S5 table (requirement 2).
-- Router tests for the inbox: ordering of a request between changes, a
-  queued cancel, shutdown and `exit` through the inbox.
-- The memo: a state-changing message between two hovers rebuilds; a hover
-  that parses a new target does not reuse diagnostics from the older
-  snapshot.
-- Context inputs: one test per file name in the exported list that a change
-  to it rebuilds the context, and one that a Markdown save does not.
-- The two logging tests and the `recursive_schema_editor` count test are
-  updated to the memo's behavior, with a second request in each asserting the
-  hit.
-- The existing 2,433 passing DMLS tests pass.
+Use the existing Level 1 fixture, worker gates, and manual clock. Define
+the order of messages and wait for publication or worker events directly.
+Run focused cases with `just test-slice` from Darkmatter, then the
+canonical suite for the affected packages.
+
+- Cover a broken and restored heading, the appearance of a second
+  candidate for a wiki link, transitive inclusion and a transclusion cycle
+  that clears, an unsaved schema edit and close, an unsaved slot read, a
+  saved Markdown trigger, an unsaved YAML kind definition, and a sequence
+  finding cleared by its owner's edit or close.
+- Stage the burst, request ordering, and cancel-before-dispatch cases in
+  the inbox. Exercise a parked request whose document changes before it
+  resumes (it runs against the current text), stale idle events, close and
+  reopen during pending diagnostics, and shutdown and disconnect through
+  stdio. Cover the 500 ms maximum wait in a separate deterministic case
+  on the manual clock: a stream that never idles publishes once the limit
+  passes, and a burst shorter than the limit publishes once at idle.
+- Check the work counters after the matching barrier. Exercise a graph
+  change during a request and an installed worker result visible before
+  its completion message. Update the existing log and recursive-schema
+  tests to distinguish fresh analysis from reuse.
+- Keep the two closer-match tests and cover removal of the winning
+  candidate with a stable context. Verify that the watch and rescan paths
+  share Sniff's discovery inputs, and exercise real membership changes
+  with `pnpm-workspace.yaml` and `go.work` in representative fixtures.
+- Hold host presentation work until first diagnostics and one fallback
+  hover have arrived. Release it and check for projected hover and
+  completion text without a diagnostics republish. Supersede a held
+  result with a newer registered release and verify that the older
+  presentation cannot overwrite it.
+- Load old TOML and editor settings with `diagnostics.debounce_ms` and
+  another valid setting. Verify the other setting still takes effect, and
+  keep the configuration-error tests using a still-supported setting.
 
 ## Non-goals
 
-- The review's R1, R2, R3 and heap attribution (spikes S1–S4).
-- Incremental text sync. Full sync costs a string copy per change, which is
-  not where the time goes.
-- An incremental live graph rebuild.
-- Making `workspace/symbol` sublinear in the file list.
-- A disk cache of prepared host bundles.
-- `dmls --bench-session` or any wall-clock check in CI.
-- Debug-info, linker, or test-binary-split changes.
+- Embedded user-event catalog, HTML reference extraction, schema-cloning
+  fixes, and heap attribution.
+- Incremental text sync or an incremental live graph.
+- A faster workspace-symbol search or a disk cache of prepared host
+  bundles.
+- Changes to the test build, debug info, linker, or test binary layout.
+- A session benchmark command or wall-clock checks in CI.
 
 ## Files
 
-- `measure/spike-router.diff`: the prototype, against `a27d291b2`. Reference
-  only; it uses thread-local state and an environment switch and is not to be
-  merged.
-- `measure/latency-driver.py`: the driver used for every latency figure here.
+[Prototype diff](./measure/spike-router.diff) records the experimental
+changes against commit `a27d291b2`. The design above replaces the
+prototype's thread-local state and environment switch.
+[Latency driver](./measure/latency-driver.py) reproduces the measured
+editor scenario.
