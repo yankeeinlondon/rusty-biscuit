@@ -80,7 +80,7 @@ fn graph_value(
     }
 
     let view = report.as_ref().map(|report| {
-        ValidationReportView::new(report.clone())
+        ValidationReportView::new(report.clone()).with_timestamps(crate::output::timestamps_enabled())
             .with_root_source(ComposeSource::File(resolved.to_path_buf()))
             .with_launch_dir(request.launch_dir())
     });

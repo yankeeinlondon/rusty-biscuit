@@ -2,16 +2,16 @@
 //! document that contains each problem, because a fix happens file by file;
 //! the per-reason overview lives in its summary.
 //!
-//! `as_prose` gives every Markdown and browser output absolute-path links. The
-//! terminal builds the same structure with `file://` links and no blank line
-//! between a heading and its rows, which a Markdown table could not survive.
+//! Classified issues use the shared user-event entry in every rendering.
+//! `as_prose` uses absolute-path links for Markdown and browser output; the
+//! terminal uses `file://` links and keeps each group's entries together.
 
 use std::path::PathBuf;
 
 use biscuit_terminal::render_tree::render_terminal_output;
 use renderable::output::OutputOptions;
 use renderable::output::link_metadata::{LinkMetadata, QueryParams};
-use renderable::tree::{Document, RenderNode, RenderStrictness};
+use renderable::tree::{Document, RenderNode, RenderStrictness, TreeRenderable};
 
 use biscuit_terminal::components::renderable::TerminalRenderable as _;
 use biscuit_terminal::terminal::Terminal;
@@ -49,14 +49,16 @@ pub struct ReferencePresentation {
     visibility: ReferenceReportVisibility,
     listing: bool,
     records: ReferenceRecords,
+    timestamps: bool,
 }
 
-/// Which record a terminal entry of a reference issue shows.
+/// Which adapter a routine reference issue uses. Classified issues always
+/// reuse their captured user-event occurrence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReferenceRecords {
     /// The record `md validate refs` and `md graph --validate` publish
     /// ([`reference_issue_legacy_diagnostic`](crate::markdown::compose::report_diagnostics::reference_issue_legacy_diagnostic)),
-    /// with the issue's detail, supplier, and remedy shown beside it.
+    /// retaining the same captured occurrence and its evidence.
     #[default]
     Standalone,
     /// The record `md compose` publishes
@@ -75,6 +77,7 @@ impl ReferencePresentation {
             visibility: ReferenceReportVisibility::default(),
             listing: false,
             records: ReferenceRecords::default(),
+            timestamps: false,
         }
     }
 
@@ -113,6 +116,13 @@ impl ReferencePresentation {
     #[must_use]
     pub fn with_records(mut self, records: ReferenceRecords) -> Self {
         self.records = records;
+        self
+    }
+
+    /// Show the captured occurrence time on classified entries.
+    #[must_use]
+    pub fn with_timestamps(mut self, enabled: bool) -> Self {
+        self.timestamps = enabled;
         self
     }
 
@@ -158,8 +168,13 @@ impl ReferencePresentation {
                 .map(|issue| {
                     let record = self.terminal_record(issue);
                     let label = |path: &std::path::Path| self.paths.relative_display(path);
-                    let entry = DiagnosticEntry::with_labels(&record, self.paths.launch_dir.as_deref(), &label).without_context();
-                    indent_lines(&entry.render(&term), INDENT as usize)
+                    let text = match record.event.occurrence() {
+                        Some(occurrence) => crate::user_events::presentation::LogEntry::new(occurrence, self.paths.launch_dir.as_deref())
+                            .with_timestamps(self.timestamps).without_context().render(&term),
+                        None => DiagnosticEntry::with_labels(&record, self.paths.launch_dir.as_deref(), &label)
+                            .without_context().render(&term),
+                    };
+                    indent_lines(&text, INDENT as usize)
                 })
                 .collect();
             sections.push(format!("{heading}\n{}", entries.join("\n\n")));
@@ -177,6 +192,7 @@ impl ReferencePresentation {
     /// shows beside a standalone record: its detail, supplier, and remedy.
     fn terminal_record(&self, issue: &ReferenceIssue) -> Diagnostic {
         let presented = report_diagnostics::reference_issue_diagnostic(issue);
+        if presented.event.occurrence().is_some() { return presented; }
         let mut record = match self.records {
             ReferenceRecords::Compose => presented.clone(),
             ReferenceRecords::Standalone => report_diagnostics::reference_issue_legacy_diagnostic(issue),
@@ -211,13 +227,18 @@ impl ReferencePresentation {
             sections.push(vec![self.title(links)]);
         }
         for group in self.groups() {
-            sections.push(vec![
-                self.group_heading(&group, links),
-                rows_table(
-                    group.issues.iter().flat_map(|issue| self.issue_rows(issue, links)).collect(),
-                    links,
-                ),
-            ]);
+            let mut section = vec![self.group_heading(&group, links)];
+            for issue in group.issues {
+                let record = self.terminal_record(issue);
+                if let Some(occurrence) = record.event.occurrence() {
+                    let tree = crate::user_events::presentation::LogEntry::new(occurrence, self.paths.launch_dir.as_deref())
+                        .with_timestamps(self.timestamps).without_context().render_tree();
+                    section.extend(tree.children().iter().cloned());
+                } else {
+                    section.push(rows_table(self.issue_rows(issue, links), links));
+                }
+            }
+            sections.push(section);
         }
         if self.listing {
             sections.extend(self.listing_sections(links));

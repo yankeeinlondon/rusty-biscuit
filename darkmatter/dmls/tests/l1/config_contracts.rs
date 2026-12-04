@@ -68,6 +68,7 @@ impl Probe {
         let graph = WorkspaceGraph::build(&BTreeMap::new(), 1, &NoContexts);
         let profile = ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path: &path,
             text,
@@ -345,7 +346,7 @@ fn latest_schema_codes(fixture: &mut LspFixture<'_>, uri: &str) -> Vec<String> {
         .unwrap_or_default()
         .iter()
         .filter_map(|diagnostic| diagnostic["code"].as_str())
-        .filter(|code| code.starts_with("dm.schema."))
+        .filter(|code| crate::common::matches_event_prefix(code, "dm.schema."))
         .map(str::to_string)
         .collect()
 }
@@ -383,7 +384,7 @@ fn a_new_claudine_configuration_is_served_through_a_session_without_any_registra
         "textDocument/didChange",
         json!({ "textDocument": { "uri": uri(&document), "version": 2 }, "contentChanges": [{ "text": text }] }),
     );
-    assert_eq!(latest_schema_codes(&mut fixture, &uri(&document)), ["dm.schema.type_mismatch"]);
+    assert_eq!(latest_schema_codes(&mut fixture, &uri(&document)), ["parameters/invalid-type"]);
     let response = fixture.request(
         "textDocument/hover",
         json!({ "textDocument": { "uri": uri(&document) }, "position": { "line": 0, "character": 2 } }),

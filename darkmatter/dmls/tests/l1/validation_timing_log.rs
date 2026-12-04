@@ -168,7 +168,7 @@ fn session_settings(fixture: &LspFixture<'_>, threshold: Value) {
 fn type_mismatch_lines(diagnostics: &[Value]) -> Vec<u64> {
     diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.schema.type_mismatch"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "parameters/invalid-type"))
         .map(|diagnostic| diagnostic["range"]["start"]["line"].as_u64().unwrap())
         .collect()
 }
@@ -319,12 +319,12 @@ fn a_file_arm_below_a_union_keeps_each_documents_context() {
     let codes = |diagnostics: &[Value]| -> Vec<String> {
         diagnostics.iter().map(|diagnostic| diagnostic["code"].as_str().unwrap_or_default().to_string()).collect()
     };
-    assert!(!codes(&diagnostics).iter().any(|code| code.starts_with("dm.schema")), "{diagnostics:#?}");
+    assert!(!codes(&diagnostics).iter().any(|code| crate::common::matches_event_prefix(code, "dm.schema")), "{diagnostics:#?}");
 
     open(&fixture, &absent_uri, text);
     let (line, diagnostics) = next_event(&mut fixture, &logs, &absent_uri, &absent, &mut absent_seen, true);
     assert!(
-        codes(&diagnostics).iter().any(|code| code.starts_with("dm.schema")),
+        codes(&diagnostics).iter().any(|code| crate::common::matches_event_prefix(code, "dm.schema")),
         "the absent file is reported: {diagnostics:#?}"
     );
     assert_eq!(compile_cache(&line), "miss", "{line}");
@@ -361,7 +361,7 @@ fn a_request_mixing_cached_and_built_validators_is_a_miss() {
     let (line, diagnostics) = next_event(&mut fixture, &logs, &second_uri, &second, &mut second_seen, true);
     assert_eq!(compile_cache(&line), "miss", "{line}");
     assert!(
-        !diagnostics.iter().any(|diagnostic| diagnostic["code"] == json!("dm.schema.prepare")),
+        !diagnostics.iter().any(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.prepare")),
         "the union resolves: {diagnostics:#?}"
     );
     fixture.shutdown();
@@ -390,7 +390,7 @@ fn a_document_without_a_schema_requests_no_compilation() {
     let (line, diagnostics) = next_event(&mut fixture, &logs, &doc_uri, &doc, &mut seen, true);
     assert_eq!(compile_cache(&line), "not requested", "{line}");
     assert!(
-        diagnostics.iter().any(|diagnostic| diagnostic["code"] == json!("dm.context.build_failure")),
+        diagnostics.iter().any(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.context.build_failure")),
         "{diagnostics:#?}"
     );
     fixture.shutdown();
@@ -417,7 +417,7 @@ fn an_unresolvable_schema_still_logs_its_partial_timings() {
     open(&fixture, &doc_uri, text);
     let (_, diagnostics) = next_event(&mut fixture, &logs, &doc_uri, &doc, &mut seen, true);
     let prepare: Vec<&Value> =
-        diagnostics.iter().filter(|diagnostic| diagnostic["code"] == json!("dm.schema.prepare")).collect();
+        diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.prepare")).collect();
     assert_eq!(prepare.len(), 1, "{diagnostics:#?}");
     assert_eq!(prepare[0]["source"], json!("darkmatter.schema"));
     assert_eq!(prepare[0]["severity"], json!(1));

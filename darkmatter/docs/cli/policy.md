@@ -36,7 +36,7 @@ and repeating the same selection is harmless.
 | Command | `--allow` | `--deny` | `--disable` |
 |---|---|---|---|
 | `md compose` | every recovery, `host=HOST`, `all` | every recovery, `style`, a diagnostic code, `all` | `baseline-schema`, `schema-triggers`, `collection-blocks` |
-| `md render`, `md FILE` | — | `style`, `dm.style.unknown_key`, `dm.style.deprecated`, the `dm.link.*` codes, `all` | — |
+| `md render`, `md FILE` | — | `style`, `style/unknown`, `style/deprecated`, the `dm.link.*` codes, `all` | — |
 | `md clean` | — | — | `baseline-schema`, `schema-triggers` |
 | `md schema validate` | — | — | `baseline-schema`, `schema-triggers` |
 
@@ -49,15 +49,15 @@ them.
 
 | Identifier | Recovery | Diagnostic code |
 |---|---|---|
-| `missing-hyperlinks` | keep the content when a hyperlink target is missing | `dm.reference.missing_hyperlink` |
-| `missing-image-refs` | keep the content when an image target is missing | `dm.reference.missing_image` |
-| `missing-transclusions` | remove a transclusion directive whose target is missing | `dm.reference.missing_transclusion` |
-| `ctx-override` | replace a non-object `ctx` frontmatter value with the runtime context | `dm.context.ctx_override` |
-| `invalid-frontmatter-assignment` | skip an invalid `set=` assignment on a `::file` directive; valid siblings still apply | `dm.transclusion.invalid_frontmatter_assignment` |
-| `reassigned-frontmatter-property` | when a `::file` directive assigns one property twice, the rightmost wins | `dm.transclusion.reassigned_frontmatter_property` |
-| `shell-timeout` | a shell command that times out becomes an empty string | `dm.shell.timeout_recovered` |
-| `untyped-map-variables` | a `::map` source with no iterable declaration is accepted with a warning | `dm.collection.untyped_map_source` |
-| `untyped-filter-variables` | a `::filter` source with no iterable declaration is accepted with a warning | `dm.collection.untyped_filter_source` |
+| `missing-hyperlinks` | keep the content when a hyperlink target is missing | `link/empty`, `link/missing-file` |
+| `missing-image-refs` | keep the content when an image target is missing | `image/empty`, `image/missing-file` |
+| `missing-transclusions` | remove a transclusion directive whose target is missing | `transclude/missing`, `transclude/missing-file` |
+| `ctx-override` | replace a non-object `ctx` frontmatter value with the runtime context | `parameters/invalid-type` |
+| `invalid-frontmatter-assignment` | skip an invalid `set=` assignment on a `::file` directive; valid siblings still apply | `transclude/invalid-option` |
+| `reassigned-frontmatter-property` | when a `::file` directive assigns one property twice, the rightmost wins | `transclude/conflict` |
+| `shell-timeout` | a shell command that times out becomes an empty string | `shell/timed-out` |
+| `untyped-map-variables` | a `::map` source with no iterable declaration is accepted with a warning | `collection/untyped-source` |
+| `untyped-filter-variables` | a `::filter` source with no iterable declaration is accepted with a warning | `collection/untyped-source` |
 
 A missing target of any other kind (a CSS, script, or font import, a `<video>`,
 `<audio>`, `<source>`, or `<iframe>`) has no recovery: `md compose` stops on it even
@@ -70,19 +70,18 @@ broken in any other way always fails the command, whatever is allowed:
 | Target | Reported as | With the matching `--allow` |
 |---|---|---|
 | `[Guide](./gone.md)`, `![Logo](./gone.png)`, `::file ./gone.md` | `dm.reference.missing_*`, `failure: no-match` | recovered |
-| `prologue: ./gone.md`, or `./gone.md` as one entry of an `epilogue` list | `dm.reference.missing_transclusion`, `failure: no-match` | recovered: the entry is left out and the other entries are still included |
-| `prologue: ./notes.txt` (the file exists but cannot be transcluded) | `dm.transclusion.failure` | fails, status 1 |
-| `[Guide](@)`, `[Guide](<@>)`, `![Logo](@)`, the same in a `prologue` or `epilogue` | `dm.reference.failure`, `failure: invalid-reference` | fails, status 1 |
-| a path under a directory `md` cannot read | `dm.reference.failure`, `failure: io` | fails, status 1 |
-| `[Guide](http://[bad)` | `dm.reference.failure`, reason `malformed URL` | fails, status 1 |
-| `::file @`, `::code @`, `::url @`, `prologue: "@"` | `dm.reference.failure`, `failure: invalid-reference` | fails, status 1 |
+| `prologue: ./gone.md`, or `./gone.md` as one entry of an `epilogue` list | `transclude/missing`, `transclude/missing-file`, `failure: no-match` | recovered: the entry is left out and the other entries are still included |
+| `prologue: ./notes.txt` (the file exists but cannot be transcluded) | the typed cause classification | fails, status 1 |
+| `[Guide](@)`, `[Guide](<@>)`, `![Logo](@)`, the same in a `prologue` or `epilogue` | the typed cause classification, `failure: invalid-reference` | fails, status 1 |
+| a path under a directory `md` cannot read | the typed cause classification, `failure: io` | fails, status 1 |
+| `[Guide](http://[bad)` | the typed cause classification, reason `malformed URL` | fails, status 1 |
+| `::file @`, `::code @`, `::url @`, `prologue: "@"` | the typed cause classification, `failure: invalid-reference` | fails, status 1 |
 
 A document can also tolerate an inclusion it cannot make. When its
-frontmatter sets `ignore_invalid: true`, a `dm.transclusion.failure` row
+frontmatter sets `ignore_invalid: true`, a typed failure row
 above becomes a warning with that code, at the value or directive that wrote
 it: `prologue: ./notes.txt` or `::file ./notes.txt` is left out and reported,
-and the document's other inclusions still compose. `--deny
-dm.transclusion.failure` makes it stop the run again.
+and the document's other inclusions still compose. `--deny transclude/missing-file` makes it stop the run again.
 The setting does not change the reference check's rows. An absent target
 (`failure: no-match`) still needs `--allow missing-transclusions`, and an
 invalid one (`::file @`) still fails the command.
@@ -165,25 +164,25 @@ says. See
   block. See [When a style is rejected](./render.md#when-a-style-is-rejected).
 - **A recovery identifier**: that recovery does not apply, and its warning
   blocks.
-- **A diagnostic code**, such as `dm.expression.uncertain_call`,
-  `dm.expression.undeclared_property` (an unhandled read of a name nothing
-  declares), or `dm.expression.undeclared_member` (an unhandled read of a
+- **A diagnostic code**, such as `expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many`,
+  `interpolate/undefined-untyped` or `condition/undefined-untyped` (an unhandled read of a name nothing
+  declares), or `interpolate/undefined-untyped` or `condition/undefined-untyped` (an unhandled read of a
   member its value's known object type does not declare, such as
   `server.nmae`; see
   [Misspelled members](../topics/darkmatter-expressions.md#misspelled-members)):
   a warning with that code blocks.
   `md compose --help` lists every code; `md render` takes
-  `dm.link.malformed_structured_title`, `dm.link.legacy_structured_title`,
-  `dm.style.unknown_key`, and `dm.style.deprecated`.
+  `link/malformed`, `link/deprecated`,
+  `style/unknown`, and `style/deprecated`.
 - **`all`**: every reported warning and error blocks, except a recovery named
   by `--allow`.
 
 A policy stop shows the selected warning's code and keeps its authored location
 and suggested edit when available. The warning keeps its severity in JSON.
-For example, `md compose notes.md --deny dm.compose.empty_body` exits 1 if
+For example, `md compose notes.md --deny body/empty` exits 1 if
 the body is empty and still tells you where to look and what to change.
 
-`dm.schema.invalid_trigger`, the warning for a
+the typed cause classification, the warning for a
 [schema trigger skipped because it failed to load](../topics/schemas/schema-triggers.md#invalid-discovered-triggers),
 is one of those codes. Denied by name or through `--deny all`, it stops
 composition once the document's schemas are prepared, before any of its
@@ -194,14 +193,14 @@ its `warning` severity and names the trigger, never the document.
 
 The codes of a `::toc-linking` or `::file-links` failure that `md compose`
 tolerates as a warning (`dm.toc_linking.*`, `dm.file_links.*`, and
-`dm.reference.failure` or `dm.input.read_failure` for a `--dir` that is missing
+the typed cause classification or the typed cause classification for a `--dir` that is missing
 or cannot be read) are among them too: denying one makes that failure stop the
 run. See
 [Telling directive failures apart](../errors/composition-problems.md#telling-directive-failures-apart).
 
-So are `dm.transclusion.heading_overflow`, for a `::file` child's heading
+So are `heading/invalid-value`, for a `::file` child's heading
 written as bold text because it would land past H6, and
-`dm.normalization.level_overflow`, for heading normalization skipped for the
+`heading/invalid-value`, for heading normalization skipped for the
 same reason. See
 [Headings pushed past H6](../errors/composition-problems.md#headings-pushed-past-h6).
 
@@ -248,11 +247,11 @@ reported before the command reads its input or runs anything:
 md compose doc.md --allow all --deny all                      # error
 md compose doc.md --allow ctx-override --deny ctx-override    # error
 # A recovery's code names the same recovery, so this is an error too.
-md compose doc.md --allow missing-hyperlinks --deny dm.reference.missing_hyperlink
+md compose doc.md --allow missing-hyperlinks --deny link/empty --deny link/missing-file
 ```
 
 An allowance controls **recovery** only; a denial controls **blocking**. They
-combine: `--allow all --deny dm.expression.uncertain_call` recovers every
+combine: `--allow all --deny expression/arguments/ambiguous --deny expression/arguments/invalid-type --deny expression/arguments/missing --deny expression/arguments/too-many` recovers every
 recoverable problem and still fails on an uncertain call.
 
 ## When a blocking diagnostic stops the command
@@ -310,7 +309,7 @@ flowchart TD
   conditions in document order. An expression evaluated before the warning
   is known still runs.
 - **A misspelled member is judged where it is read.** A
-  `dm.expression.undeclared_member` warning is known as soon as the read is
+  `interpolate/undefined-untyped` or `condition/undefined-untyped` warning is known as soon as the read is
   evaluated, so it stops the next expression, condition, or stage. A `when=`
   condition that warns composes no child, and a frontmatter `$( … )` ternary
   that warns runs no command. A read inside a callback (`map(…)`, a `::map`
@@ -330,12 +329,12 @@ flowchart TD
 ```sh
 # ~/.darkmatter.yaml allows it: permissions: { shell-commands: [prefix touch] }
 printf '{{ missing }}\n\n::shell touch marker\n' > doc.md
-md compose doc.md --deny all   # fails on dm.expression.undeclared_property; no marker
+md compose doc.md --deny all   # fails on interpolate/undefined-untyped; no marker
 md compose doc.md              # succeeds with the warning; creates marker
 
 # The later span is evaluated first, so the nested shell never runs either.
 printf '{{ as_markdown("::shell touch marker") }}\n\n{{ missing }}\n' > doc.md
-md compose doc.md --deny all   # fails on dm.expression.undeclared_property; no marker
+md compose doc.md --deny all   # fails on interpolate/undefined-untyped; no marker
 ```
 
 A misspelled member blocks only when you deny it; the same document
@@ -353,7 +352,7 @@ server: { name: web, port: 80 }
 ::shell touch marker
 MD
 md compose doc.md                                          # succeeds; warns, creates marker
-md compose doc.md --deny dm.expression.undeclared_member   # exit 1; no marker
+md compose doc.md --deny condition/undefined-untyped --deny interpolate/undefined-untyped   # exit 1; no marker
 ```
 
 ```text
@@ -384,11 +383,11 @@ command rules either:
   for the run, unless the read was denied for this run. (The configured
   `network: allow` allows every such read the same way; under
   `network: deny` any other URL read is refused with
-  `dm.schema.slot_network_denied` without asking, and only under
+  `schema/not-approved/rejected` without asking, and only under
   `network: ask` is it asked about.) No other `--allow`,
   `--deny`, or `--disable` identifier governs a slot, and no
   `dm.schema.slot_*` code is a recovery or one of the codes `--deny` takes, so
-  `--deny dm.schema.slot_denied` is a usage error and `--allow all` recovers
+  `--deny schema/not-approved/rejected` is a usage error and `--allow all` recovers
   no slot failure.
 - **`permissions.file-read` pre-approves file reads.** A file it matches is
   read without asking; by default that is a file with a common data or text
@@ -401,11 +400,11 @@ command rules either:
   your `permissions.file-read`), or deny for this run (see
   [Prompts](../topics/schemas/schema-slots.md#prompts)).
 - **A data output never asks.** An unapproved read fails with
-  `dm.schema.slot_approval_required`, whose `grants_needed` lists the
+  `schema/not-approved/non-interactive`, whose `grants_needed` lists the
   approvals any one of which would allow it:
 
   ```json
-  { "code": "dm.schema.slot_approval_required",
+  { "code": "schema/not-approved/non-interactive",
     "grants_needed": [
       { "kind": "file", "target": "/repo/data/os.yaml", "scope": "once" },
       { "kind": "file", "target": "/repo/data/os.yaml", "scope": "persisted" }

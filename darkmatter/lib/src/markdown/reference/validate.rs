@@ -25,6 +25,7 @@ use super::types::{
 };
 use crate::markdown::Markdown;
 use crate::markdown::compose::{ComposeSource, ReferenceGraphOptionsIdentity};
+use crate::user_events::{EventDisposition, EventFacts, EventOrigin, EventSeverity};
 
 pub use super::report::{ReferenceReportVisibility, ValidationReportData, ValidationReportView};
 
@@ -698,13 +699,15 @@ fn validate_graph_contents(
             for ((record, trail), result) in remote_refs.iter().zip(remote_trails).zip(results) {
                 match result {
                     RemoteResult::Ok => {}
-                    RemoteResult::Error { message, detail } => {
+                    RemoteResult::Error { message, detail, facts } => {
                         let raw = match &record.target {
                             ReferenceTarget::RemoteUrl { raw } => raw.clone(),
                             _ => String::new(),
                         };
                         // Undo the valid count added above
                         report.references_valid = report.references_valid.saturating_sub(1);
+                        let event = crate::user_events::catalog::EventAttachment::default();
+                        event.defer(*facts);
                         report.issues.push(ReferenceIssue {
                             code: ReferenceIssueCode::RemoteUnreachable,
                             message,
@@ -718,7 +721,7 @@ fn validate_graph_contents(
                             failure: None,
                             supplier: None,
                             resolution: None,
-                            event: Default::default(),
+                            event,
                             target_error: None,
                         });
                     }
@@ -1366,6 +1369,7 @@ enum RemoteResult {
         message: String,
         /// The status or timeout, as the report's detail line words it.
         detail: String,
+        facts: Box<EventFacts>,
     },
 }
 
@@ -1428,6 +1432,7 @@ async fn validate_remote_urls_async(
             Err(e) => results.push(RemoteResult::Error {
                 message: format!("Task error: {e}"),
                 detail: format!("check failed: {e}"),
+                facts: remote_facts("internal/bug", serde_json::json!({ "reason": e.to_string() }), EventDisposition::Unrecoverable),
             }),
         }
     }
@@ -1464,6 +1469,9 @@ fn http_error(status: reqwest::StatusCode, url: &str) -> RemoteResult {
     RemoteResult::Error {
         message: format!("HTTP {status}: {url}"),
         detail: format!("server returned {}", status.as_u16()),
+        facts: remote_facts("system/network/error-response", serde_json::json!({
+            "reason": format!("server returned {}", status.as_u16()), "url": url, "status_code": status.as_u16(),
+        }), EventDisposition::Correctable),
     }
 }
 
@@ -1471,6 +1479,10 @@ fn timeout_error(url: &str, timeout: Duration) -> RemoteResult {
     RemoteResult::Error {
         message: format!("Timeout: {url}"),
         detail: format!("timed out after {}s", timeout.as_secs()),
+        facts: remote_facts("system/network/slow", serde_json::json!({
+            "reason": format!("timed out after {}s", timeout.as_secs()), "url": url,
+            "timeout_ms": u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+        }), EventDisposition::Transient),
     }
 }
 
@@ -1491,10 +1503,21 @@ async fn validate_with_get(client: &reqwest::Client, url: &str, timeout: Duratio
                 RemoteResult::Error {
                     message: format!("Request failed: {e}"),
                     detail: format!("request failed: {e}"),
+                    facts: remote_facts(if e.is_connect() { "system/network/unreachable" } else { "system/network/failed" }, serde_json::json!({
+                        "reason": e.to_string(), "url": url,
+                    }), if e.is_connect() { EventDisposition::Transient } else { EventDisposition::Correctable }),
                 }
             }
         }
     }
+}
+
+fn remote_facts(code: &str, detail: serde_json::Value, disposition: EventDisposition) -> Box<EventFacts> {
+    let mut facts = EventFacts::new(code.parse().expect("registered remote verdict"), detail, EventSeverity::Error, chrono::Utc::now())
+        .expect("remote verdict detail serializes");
+    facts.origin = Some(if code.starts_with("internal/") { EventOrigin::Internal } else { EventOrigin::Environment });
+    facts.disposition = Some(disposition);
+    Box::new(facts)
 }
 
 fn normalize_remote_url(raw: &str, source: &ComposeSource) -> String {

@@ -123,7 +123,7 @@ const ACTION_TYPES: [(ActionType, &str); 4] = [
 /// globals, its unknown-verb policy, and those of `effect_names` its
 /// `is_known_effect` accepts, plus the catalog's hash and
 /// [`LIFECYCLE_ARTIFACT_FORMAT_VERSION`]. The bytes depend only on these.
-/// It publishes no error codes ([`lifecycle_artifact_with_errors`]).
+/// Built-in hosts publish the active event catalog; external hosts supply their inventory.
 pub fn lifecycle_artifact(options: &LifecycleParseOptions<'_>, effect_names: &[&str], catalog_hash: &str) -> String {
     lifecycle_artifact_with_errors(options, effect_names, catalog_hash, &[])
 }
@@ -137,6 +137,11 @@ pub fn lifecycle_artifact_with_errors(
     catalog_hash: &str,
     errors: &[(&str, &[&str])],
 ) -> String {
+    let active = builtin_error_codes(options.registry.host());
+    let borrowed: Vec<(&str, Vec<&str>)> = active.iter()
+        .map(|(code, detail)| (code.as_str(), detail.iter().map(String::as_str).collect())).collect();
+    let builtin: Vec<(&str, &[&str])> = borrowed.iter().map(|(code, detail)| (*code, detail.as_slice())).collect();
+    let errors = if matches!(options.registry.host(), "md" | "claudine") { builtin.as_slice() } else { errors };
     let mut codes: Vec<&(&str, &[&str])> = errors.iter().collect();
     codes.sort_by_key(|(code, _)| *code);
     codes.dedup_by_key(|(code, _)| *code);
@@ -186,6 +191,27 @@ pub fn lifecycle_artifact_with_errors(
     let mut text = serde_json::to_string_pretty(&sorted(root)).expect("a JSON value serializes");
     text.push('\n');
     text
+}
+
+/// Built-in event inventory and retained routine context, with template detail names.
+/// External host metadata remains authoritative for external classifications.
+pub fn builtin_error_codes(host: &str) -> BTreeMap<String, Vec<String>> {
+    if !matches!(host, "md" | "claudine") { return BTreeMap::new(); }
+    let catalog = crate::user_events::catalog::embedded_catalog().expect("embedded event catalog is valid");
+    let mut codes: BTreeMap<String, Vec<String>> = crate::user_events::catalog::ACTIVE_CLASSIFICATIONS.iter().filter(|code| {
+        host == "claudine" || !matches!(code.split('/').next(),
+            Some("agent" | "changes" | "integration" | "loop" | "output" | "sequence" | "session"))
+    }).map(|code| {
+        let classification = code.parse().expect("active classification is registered");
+        let template = catalog.select(classification).expect("active classification has a template");
+        let fields = template.detail_declaration().as_object().expect("closed detail object").keys()
+            .filter(|name| !name.starts_with('$')).cloned().collect();
+        ((*code).to_string(), fields)
+    }).collect();
+    if host == "claudine" {
+        codes.insert("composition.cancelled".to_string(), ["group", "leg", "cause"].map(str::to_string).to_vec());
+    }
+    codes
 }
 
 fn event_entry(registry: &EventRegistry, id: EventId, core: Option<CoreEvent>) -> Value {

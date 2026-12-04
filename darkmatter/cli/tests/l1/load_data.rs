@@ -16,7 +16,6 @@ use crate::common;
 
 use common::CliProcessFixture;
 use serde_json::{Value, json};
-use simplified_schema::SimplifiedSchema;
 use std::path::Path;
 use std::process::Output;
 use test_toolkit::argv_recorder::ARGV_RECORDER_FILE;
@@ -45,7 +44,7 @@ fn json_run(fixture: &CliProcessFixture, args: &[&str], status: i32) -> Value {
 
 #[track_caller]
 fn validate_strictly(schema_text: &str, value: &Value) {
-    let schema = SimplifiedSchema::try_from(schema_text).expect("the schema file parses");
+    let schema = crate::common::output_schema(schema_text).expect("the schema file parses");
     if let Err(failure) = schema.validate_strict(value) {
         panic!("{failure:?}\n{value:#}");
     }
@@ -89,7 +88,7 @@ fn assert_loads(schema_text: &str, name: &str, file: &str, data: &str, expressio
 }
 
 /// Composes `load_data(file, contract)` over malformed `data` and requires one
-/// `dm.data.malformed` record at the parser-proven `line` and `column`, with
+/// `data/malformed` record at the parser-proven `line` and `column`, with
 /// no pointer, and the file in the read set.
 #[track_caller]
 fn assert_malformed(schema_text: &str, name: &str, file: &str, data: &str, contract: &str, line: u64, column: u64) {
@@ -101,8 +100,8 @@ fn assert_malformed(schema_text: &str, name: &str, file: &str, data: &str, contr
     validate_strictly(schema_text, &envelope);
     assert_failed(&envelope);
     let record = only_record(&envelope);
-    assert_eq!(record["code"], "dm.data.malformed", "{record:#}");
-    assert_eq!(record["data_location"], json!({ "file": read_entry(&data_path), "line": line, "column": column }), "{record:#}");
+    assert_eq!(record["code"], "data/malformed", "{record:#}");
+    assert_eq!(record["detail"]["data_location"], json!({ "file": read_entry(&data_path), "line": line, "column": column }), "{record:#}");
     assert_eq!(envelope["read_set"], json!([read_entry(&data_path)]), "{envelope:#}");
 }
 
@@ -236,10 +235,10 @@ fn a_contract_mismatch_runs_no_later_action() {
     validate_strictly(include_str!("../../schemas/output/compose.yaml"), &envelope);
     assert_failed(&envelope);
     let record = only_record(&envelope);
-    assert_eq!(record["code"], "dm.data.contract_mismatch", "{record:#}");
+    assert_eq!(record["code"], "data/invalid-type", "{record:#}");
     let data = fixture.cwd().join("ports.json");
     assert_eq!(
-        record["data_location"],
+        record["detail"]["data_location"],
         json!({ "file": read_entry(&data), "pointer": "/1", "line": 1, "column": 5 }),
         "{record:#}"
     );
@@ -282,8 +281,8 @@ fn an_aliased_yaml_mismatch_is_located_at_each_alias_and_runs_no_later_action() 
     assert_failed(&envelope);
     let data = read_entry(&fixture.cwd().join("data.yaml"));
     let records = envelope["diagnostics"].as_array().expect("diagnostics");
-    assert!(records.iter().all(|record| record["code"] == "dm.data.contract_mismatch"), "{envelope:#}");
-    let locations: Vec<&Value> = records.iter().map(|record| &record["data_location"]).collect();
+    assert!(records.iter().all(|record| record["code"] == "data/invalid-type"), "{envelope:#}");
+    let locations: Vec<&Value> = records.iter().map(|record| &record["detail"]["data_location"]).collect();
     assert_eq!(
         locations,
         [
@@ -297,7 +296,7 @@ fn an_aliased_yaml_mismatch_is_located_at_each_alias_and_runs_no_later_action() 
 
     fixture.write_file("cwd/data.yaml", "base: {port: x}\none: {port: 1}\n");
     let plain = run_sentinel(&fixture, 1);
-    assert_eq!(only_record(&plain)["source"], records[0]["source"], "{plain:#}");
+    assert_eq!(only_record(&plain)["location"], records[0]["location"], "{plain:#}");
 }
 
 #[test]
@@ -308,7 +307,7 @@ fn a_multi_line_flow_sequence_is_located() {
     assert_failed(&envelope);
     let data = read_entry(&fixture.cwd().join("data.yaml"));
     assert_eq!(
-        only_record(&envelope)["data_location"],
+        only_record(&envelope)["detail"]["data_location"],
         json!({ "file": data, "pointer": "/items/1", "line": 3, "column": 3 }),
         "{envelope:#}"
     );
@@ -331,7 +330,7 @@ fn a_contract_mismatch_in_markdown_mode_is_reported_on_stderr() {
     assert!(output.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&output.stdout));
     // The data source is named by its portable spelling on every OS.
     for expected in [
-        "■ Error (dm.data.contract_mismatch)".to_owned(),
+        "■ Error: Wrong Type for Data Source (data/invalid-type)".to_owned(),
         format!("`{}` does not match `number[]`", read_entry(&data)),
         "[1]: expected number".to_owned(),
         "┃ doc.md:1:8".to_owned(),
@@ -356,12 +355,12 @@ fn invalid_utf8_reports_only_a_byte_offset() {
     validate_strictly(include_str!("../../schemas/output/compose.yaml"), &envelope);
     assert_failed(&envelope);
     let record = only_record(&envelope);
-    assert_eq!(record["code"], "dm.data.malformed", "{record:#}");
-    assert_eq!(record["data_location"], json!({ "file": read_entry(&data), "byte_offset": 1 }), "{record:#}");
+    assert_eq!(record["code"], "data/malformed", "{record:#}");
+    assert_eq!(record["detail"]["data_location"], json!({ "file": read_entry(&data), "byte_offset": 1 }), "{record:#}");
     for absent in ["reason", "construct", "reference", "failure", "included_via"] {
         assert!(record.get(absent).is_none(), "{absent} is omitted: {record:#}");
     }
-    assert_eq!((&record["expected_type"], &record["actual_type"]), (&Value::Null, &Value::Null), "{record:#}");
+    assert_eq!((&record["detail"]["expected_type"], &record["detail"]["actual_type"]), (&Value::Null, &Value::Null), "{record:#}");
 }
 
 // ── 5. Lifecycle reads ─────────────────────────────────────────────────────
@@ -401,9 +400,9 @@ fn lifecycle_reads_are_in_the_read_set_on_failure() {
     validate_strictly(include_str!("../../schemas/output/compose.yaml"), &envelope);
     assert_failed(&envelope);
     let record = only_record(&envelope);
-    assert_eq!(record["code"], "dm.data.malformed", "{record:#}");
-    assert_eq!((&record["source"]["line"], &record["source"]["column"]), (&Value::Null, &Value::Null), "{record:#}");
-    assert_eq!(record["data_location"], json!({ "file": read_entry(&data), "line": 2, "column": 1 }), "{record:#}");
+    assert_eq!(record["code"], "data/malformed", "{record:#}");
+    assert_eq!((&record["location"]["line"], &record["location"]["column"]), (&Value::Null, &Value::Null), "{record:#}");
+    assert_eq!(record["detail"]["data_location"], json!({ "file": read_entry(&data), "line": 2, "column": 1 }), "{record:#}");
     let probed = format!("{}/flag.txt", read_entry(fixture.cwd()));
     assert_eq!(envelope["read_set"], json!([read_entry(&data), probed]), "{envelope:#}");
 }
@@ -422,8 +421,8 @@ fn malformed_fixture(name: &str) -> (CliProcessFixture, std::path::PathBuf) {
 fn assert_malformed_record(envelope: &Value, data: &Path) {
     assert_eq!(envelope["outcome"], "failure", "{envelope:#}");
     let record = only_record(envelope);
-    assert_eq!(record["code"], "dm.data.malformed", "{record:#}");
-    assert_eq!(record["data_location"], json!({ "file": read_entry(data), "line": 2, "column": 1 }), "{record:#}");
+    assert_eq!(record["code"], "data/malformed", "{record:#}");
+    assert_eq!(record["detail"]["data_location"], json!({ "file": read_entry(data), "line": 2, "column": 1 }), "{record:#}");
 }
 
 #[test]
@@ -444,7 +443,7 @@ fn validate_refs_reports_a_malformed_data_file_in_its_schema() {
 
 // ── 7. File-reference fields of a missing data file ────────────────────────
 
-/// A missing data file is an expression failure carrying the four reference
+/// A missing data file is a transclusion failure carrying the four reference
 /// fields, and no `data_location`.
 #[test]
 fn a_missing_data_file_reports_its_reference_details() {
@@ -455,12 +454,12 @@ fn a_missing_data_file_reports_its_reference_details() {
     validate_strictly(include_str!("../../schemas/output/compose.yaml"), &envelope);
     assert_failed(&envelope);
     let record = only_record(&envelope);
-    assert_eq!(record["code"], "dm.expression.evaluation_failure", "{record:#}");
-    assert_eq!(record["reason"], "file not found", "{record:#}");
-    assert_eq!(record["construct"], "load_data()", "{record:#}");
-    assert_eq!(record["reference"], "gone.json", "{record:#}");
-    assert_eq!(record["failure"], "no-match", "{record:#}");
-    assert!(record.get("data_location").is_none(), "{record:#}");
+    assert_eq!(record["code"], "transclude/missing-file", "{record:#}");
+    assert_eq!(record["detail"]["reference_details"]["reason"], "file not found", "{record:#}");
+    assert_eq!(record["detail"]["reference_details"]["construct"], "load_data()", "{record:#}");
+    assert_eq!(record["detail"]["reference"], "gone.json", "{record:#}");
+    assert_eq!(record["detail"]["reference_details"]["failure"], "no-match", "{record:#}");
+    assert!(record["detail"].get("data_location").is_none(), "{record:#}");
     assert!(envelope["read_set"].is_array(), "{envelope:#}");
 }
 
@@ -480,10 +479,10 @@ fn a_transcluded_childs_malformed_data_fails_the_reference_check() {
     assert_failed(&envelope);
     assert_eq!(envelope["summary"], Value::Null, "the check stopped: {envelope:#}");
     let record = only_record(&envelope);
-    assert_eq!(record["code"], "dm.data.malformed", "{record:#}");
+    assert_eq!(record["code"], "data/malformed", "{record:#}");
     let child_path = biscuit_file::canonicalize_simplified(&child).expect("the file exists");
-    assert_eq!(record["source"]["file"], biscuit_file::to_forward_slash_string(&child_path), "{record:#}");
-    assert_eq!(record["data_location"], json!({ "file": read_entry(&data), "line": 2, "column": 1 }), "{record:#}");
+    assert_eq!(record["location"]["file"], biscuit_file::to_forward_slash_string(&child_path), "{record:#}");
+    assert_eq!(record["detail"]["data_location"], json!({ "file": read_entry(&data), "line": 2, "column": 1 }), "{record:#}");
     assert_eq!(envelope["read_set"], json!([read_entry(&data)]), "{envelope:#}");
 }
 
@@ -506,7 +505,7 @@ fn compose_headerless_rows_json() {
 }
 
 /// A literal invalid delimiter is refused by the call check before anything
-/// runs: one `dm.data.invalid_options` record located at the `{` of the
+/// runs: one `data/invalid-option` record located at the `{` of the
 /// options argument (column 55), no `data_location`, and an empty read set.
 /// `docs/cli/data-contracts.md` ("Option errors") shows this envelope.
 #[test]
@@ -519,22 +518,22 @@ fn compose_invalid_option_json_envelope() {
     validate_strictly(include_str!("../../schemas/output/compose.yaml"), &envelope);
     assert_failed(&envelope);
     let record = only_record(&envelope);
-    assert_eq!(record["code"], "dm.data.invalid_options", "{record:#}");
+    assert_eq!(record["code"], "data/invalid-option", "{record:#}");
     assert_eq!(record["severity"], "error", "{record:#}");
     assert_eq!(
-        record["message"],
+        record["detail"]["reason"],
         "load_data(): option `delimiter` is invalid: must be one ASCII character other than a double quote, CR, or LF (write a tab as \"\\t\")",
         "{record:#}"
     );
-    assert_eq!((&record["source"]["line"], &record["source"]["column"]), (&json!(1), &json!(55)), "{record:#}");
-    assert_eq!(record["source"]["inserted"], false, "{record:#}");
+    assert_eq!((&record["location"]["line"], &record["location"]["column"]), (&json!(1), &json!(55)), "{record:#}");
+    assert!(record["location"].get("inserted").is_none(), "{record:#}");
     assert_eq!(
-        record["expected_type"],
+        record["detail"]["expected_type"],
         "{format: enum(yaml,yml,json,jsonl,ndjson,csv,tsv,toml,json5),delimiter: string,header: boolean | string[]} | null",
         "{record:#}"
     );
-    assert_eq!(record["actual_type"], "literal {\"delimiter\":\",,\"}", "{record:#}");
-    assert!(record.get("data_location").is_none(), "no data file was read: {record:#}");
+    assert_eq!(record["detail"]["actual_type"], "literal {\"delimiter\":\",,\"}", "{record:#}");
+    assert!(record["detail"].get("data_location").is_none(), "no data file was read: {record:#}");
     assert_eq!(envelope["summary"], Value::Null, "{envelope:#}");
     assert_eq!(envelope["read_set"], json!([]), "the call check ran nothing: {envelope:#}");
 }
@@ -555,10 +554,10 @@ fn an_explicit_name_list_of_the_wrong_width_is_located() {
     validate_strictly(include_str!("../../schemas/output/compose.yaml"), &envelope);
     assert_failed(&envelope);
     let record = only_record(&envelope);
-    assert_eq!(record["code"], "dm.data.malformed", "{record:#}");
+    assert_eq!(record["code"], "data/malformed", "{record:#}");
     assert!(record["message"].as_str().unwrap_or_default().contains("names 2 columns, but the first record on line 2 has 3 fields"), "{record:#}");
     let data = fixture.cwd().join("data.csv");
-    assert_eq!(record["data_location"], json!({ "file": read_entry(&data), "line": 2, "column": 1 }), "{record:#}");
+    assert_eq!(record["detail"]["data_location"], json!({ "file": read_entry(&data), "line": 2, "column": 1 }), "{record:#}");
     assert!(!fixture.cwd().join("sentinel").exists(), "the later command must not run: {envelope:#}");
 }
 
@@ -566,7 +565,7 @@ fn an_explicit_name_list_of_the_wrong_width_is_located() {
 const DESTINATION_DOC: &str = "---\n$schema:\n    direct: \"{ name: string(required), age: number }[]\"\ndirect: \"{{ load_data('data.yaml') }}\"\n---\nBody\n";
 const OLD_PEOPLE: &str = "- name: Ada\n  age: 36\n- name: Grace\n  age: \"old\"\n";
 
-/// A destination schema failure is a schema code at the authored
+/// A destination schema failure is a parameter type error at the authored
 /// expression (line 4, column 10), with the data file's coordinates.
 #[test]
 fn a_destination_schema_failure_names_the_expression_and_the_data() {
@@ -577,11 +576,11 @@ fn a_destination_schema_failure_names_the_expression_and_the_data() {
     validate_strictly(include_str!("../../schemas/output/compose.yaml"), &envelope);
     assert_failed(&envelope);
     let record = only_record(&envelope);
-    assert!(record["code"].as_str().unwrap_or_default().starts_with("dm.schema."), "{record:#}");
-    assert_eq!((&record["source"]["line"], &record["source"]["column"]), (&json!(4), &json!(10)), "{record:#}");
+    assert_eq!(record["code"], "parameters/invalid-type", "{record:#}");
+    assert_eq!((&record["location"]["line"], &record["location"]["column"]), (&json!(4), &json!(10)), "{record:#}");
     let data = fixture.cwd().join("data.yaml");
     assert_eq!(
-        record["data_location"],
+        record["detail"]["data_location"],
         json!({ "file": read_entry(&data), "pointer": "/1/age", "line": 4, "column": 8 }),
         "{record:#}"
     );

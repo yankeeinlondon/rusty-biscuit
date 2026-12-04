@@ -1,10 +1,12 @@
 Broken references in doc.md
 
 doc.md
-  ■ Error (dm.reference.missing_transclusion)
-  ┃ Missing local target: ./intro.md
-  ┃
+  ■ Error: Missing File for Transclusion: prologue: (transclude/missing-file)
   ┃ file not found
+  ┃
+  ┃ Check the reference and inclusion options at the indicated source.
+  ┃
+  ┃ create intro.md, or correct the `prologue:` reference
   ┃ prologue: ./intro.md
   ┃ resolved to intro.md
   ┃ failure: no-match
@@ -12,7 +14,5 @@ doc.md
   ┃ doc.md:3:11
   ┃ 3 │ prologue: ./intro.md
   ┃   │           ^
-  ┃
-  ┃ hint: create intro.md, or correct the `prologue:` reference
 
 Checked 1 reference across 1 document: 0 ok, 1 broken

@@ -3,11 +3,13 @@ source: darkmatter/lib/tests/l1/findings.rs
 expression: "portable(&plain, &root)"
 ---
 doc.md
-  ■ Error (dm.schema.removed_key)
+  ■ Error: Removed Parameter: /setup (parameters/removed)
   ┃ key `setup` has been removed
+  ┃
+  ┃ Correct the indicated input or its declaration; check which source supplied the value.
+  ┃
+  ┃ use a preceding `side_effect:` task
   ┃
   ┃ doc.md:7:1
   ┃ 7 │ setup: 1
   ┃   │ ^
-  ┃
-  ┃ hint: use a preceding `side_effect:` task

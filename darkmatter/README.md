@@ -55,6 +55,12 @@ last_updated: 2026-11-06
 - Report on [differences/changes](./docs/topics/delta.md), TOC, graph dependencies, and more
 - Provides shell auto-completions in the terminal (bash, elvish, fish, powershell, zsh) and the [DMLS language server](./dmls/README.md) in an editor, with [schema validation for Markdown and registered data documents](./docs/topics/schemas/dmls-schema-support.md).
 
+Classified problems share slash-separated codes, prepared messages and typed
+detail across machine reports, lifecycle handlers and human entries. See
+[the user-event contract](darkmatter/docs/errors/user-events.md) for report
+migration, templates and exact or family conditions. Use `md --timestamps`
+to show local occurrence time on human entries.
+
 ## Packages
 
 For details, choose one or more of the packages in this package area.

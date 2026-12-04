@@ -109,7 +109,7 @@ pub struct LifecycleEventOutcome {
     /// `no_error: true`) stopped the stack. Subject to the existing per-phase
     /// routing policy via [`Self::routes_to_failure`]. Carries the error
     /// snapshot so a routed-to `failure` event can expose
-    /// `err.kind`/`err.variant`/`err.msg`.
+    /// the finished `err` event.
     pub action_error: Option<LifecycleErrorInfo>,
 
     /// Set when a late-binding **expression-layer evaluation** raised — a

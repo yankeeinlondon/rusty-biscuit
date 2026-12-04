@@ -31,7 +31,7 @@ fn changed(fixture: &mut LspFixture<'_>, paths: &[(&Path, u8)]) {
 }
 
 fn has_required(diagnostics: &[Value]) -> bool {
-    diagnostics.iter().any(|d| d["code"] == "dm.schema.missing_required"
+    diagnostics.iter().any(|d| crate::common::matches_event_code(d, "parameters/missing")
         && d["message"].as_str().is_some_and(|m| m.contains("required_probe")))
 }
 
@@ -108,10 +108,15 @@ fn spike_recovery_protocol_shared_import_failure_repair_and_directory_recreation
     changed(&mut fixture, &[(&shared, 3)]);
     let failed = fixture.wait_for_diagnostics(&uri(&trigger));
     assert!(
-        failed.iter().any(|d| d["code"] == "dm.schema.invalid_trigger" && d["severity"] == 2),
+        failed.iter().any(|d| crate::common::matches_event_code(d, "dm.schema.invalid_trigger") && d["severity"] == 2),
         "the skipped trigger is warned about: {failed:?}"
     );
-    assert!(!failed.iter().any(|d| d["code"] == "dm.schema.prepare"), "{failed:?}");
+    // Direct-schema failures share this classification; only the trigger warning is published here.
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    let warning = &failed[0];
+    assert_eq!(warning["source"], json!("darkmatter.schema"), "{warning:#?}");
+    assert_eq!(warning["code"], warning["data"]["user_event"]["code"], "{warning:#?}");
+    assert_eq!(warning["data"]["user_event"]["detail"]["reference"], json!("../../shared.yaml"), "{warning:#?}");
     for (index, uri) in uris[..2].iter().enumerate() {
         let diagnostics = fixture.wait_for_diagnostics(uri);
         assert!(!has_required(&diagnostics), "failure route {index}: {diagnostics:?}");

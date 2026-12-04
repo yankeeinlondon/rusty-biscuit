@@ -336,6 +336,13 @@ impl FrontmatterAnalysis {
         self.occurrences.get_or_insert_with(key, capture).0.clone()
     }
 
+    pub(crate) fn occurrence_for(&self, event: &Value) -> Option<darkmatter::user_events::catalog::EventOccurrence> {
+        let count = self.occurrences.lock().1;
+        (0..count).map(|slot| self.occurrences.value(slot)).find(|occurrence| {
+            serde_json::to_value(occurrence.finished().as_ref()).ok().as_ref() == Some(event)
+        }).cloned()
+    }
+
     /// Whether this snapshot was built from exactly `identity`'s inputs.
     pub(crate) fn matches(&self, identity: &AnalysisIdentity) -> bool {
         self.identity.as_ref().is_some_and(|own| own.matches(identity))

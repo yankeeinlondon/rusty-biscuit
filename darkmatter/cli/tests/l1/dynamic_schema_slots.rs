@@ -16,14 +16,13 @@ use crate::common;
 
 use common::CliProcessFixture;
 use serde_json::{Value, json};
-use simplified_schema::SimplifiedSchema;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
 const SCHEMA_FILE: &str = "claudine/docs/research/providers/sandboxing/providers/sandboxing.yaml";
 const DATA_FILE: &str = "claudine/docs/os.yaml";
 const DOCUMENT_FILE: &str = "claudine/docs/research/providers/sandboxing/providers/provider.md";
-const APPROVAL_REQUIRED: &str = "dm.schema.slot_approval_required";
+const APPROVAL_REQUIRED: &str = "schema/not-approved/non-interactive";
 /// A `permissions` block pre-approving no read.
 const NO_READS: &str = "permissions:\n    file-read: []\n";
 /// A `permissions` block admitting exactly the data file.
@@ -93,7 +92,7 @@ fn data_output(output: &Output, status: i32, schema_text: &str) -> Value {
     assert_eq!(output.status.code(), Some(status), "{stdout}\n{}", stderr_of(output));
     assert!(output.stderr.is_empty(), "a data output owns stderr: {}", stderr_of(output));
     let value: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
-    let schema = SimplifiedSchema::try_from(schema_text).expect("the output schema parses");
+    let schema = crate::common::output_schema(schema_text).expect("the output schema parses");
     if let Err(failure) = schema.validate_strict(&value) {
         panic!("{failure:?}\n{value:#}");
     }
@@ -102,7 +101,7 @@ fn data_output(output: &Output, status: i32, schema_text: &str) -> Value {
 
 /// The `grants_needed` of a record as `(kind, target, scope)` rows.
 fn grants(record: &Value) -> Vec<(String, String, String)> {
-    record["grants_needed"]
+    record.get("grants_needed").unwrap_or(&record["detail"]["grants_needed"])
         .as_array()
         .unwrap_or_else(|| panic!("grants_needed is a list: {record:#}"))
         .iter()
@@ -177,8 +176,8 @@ fn compose_data_output_on_a_dirty_data_file_fails_naming_the_grants_needed() {
     assert_eq!(report["document"], Value::Null, "{report:#}");
     assert_eq!(diagnostic_codes(&report["diagnostics"]), [APPROVAL_REQUIRED], "{report:#}");
     let record = &report["diagnostics"][0];
-    assert_eq!(record["source"]["file"], read_entry(&fixture, SCHEMA_FILE), "{record:#}");
-    assert_eq!(record["source"]["line"], 8, "the slot's line in the schema: {record:#}");
+    assert_eq!(record["location"]["file"], read_entry(&fixture, SCHEMA_FILE), "{record:#}");
+    assert_eq!(record["location"]["line"], 8, "the slot's line in the schema: {record:#}");
     assert_eq!(grants(record), data_file_grants(&fixture), "{record:#}");
     assert_eq!(report["read_set"], json!([]), "nothing unapproved was read: {report:#}");
 }
@@ -250,7 +249,7 @@ fn compose_with_invalid_permissions_refuses_every_read() {
     fixture.write_file("home/.darkmatter.yaml", "permissions:\n    file-read:\n        - /absolute/os.yaml\n");
     let output = run(&fixture, &["compose", DOCUMENT_FILE, "--output", "json"]);
     let report = data_output(&output, 1, include_str!("../../schemas/output/compose.yaml"));
-    assert_eq!(diagnostic_codes(&report["diagnostics"]), ["dm.config.invalid"], "{report:#}");
+    assert_eq!(diagnostic_codes(&report["diagnostics"]), ["config/invalid-value"], "{report:#}");
     assert_eq!(report["read_set"], json!([]), "{report:#}");
 }
 
@@ -290,9 +289,9 @@ fn schema_validate_of_the_shipped_schema_file_without_its_data_is_unavailable() 
     assert_eq!(record["valid"], false, "{report:#}");
     assert_eq!(record["error"], "slots", "{report:#}");
     assert!(record.get("slots").is_none(), "{report:#}");
-    assert_eq!(diagnostic_codes(&record["diagnostics"]), ["dm.schema.slot_failed"], "{report:#}");
-    assert_eq!(record["diagnostics"][0]["source"]["file"], json!(read_entry(&fixture, SCHEMA_FILE)), "{report:#}");
-    assert_eq!(record["diagnostics"][0]["span"], first_slot_span(schema), "{report:#}");
+    assert_eq!(diagnostic_codes(&record["diagnostics"]), ["transclude/missing-file"], "{report:#}");
+    assert_eq!(record["diagnostics"][0]["location"]["file"], json!(read_entry(&fixture, SCHEMA_FILE)), "{report:#}");
+    assert!(record["diagnostics"][0].get("span").is_none(), "public events expose the authored location: {report:#}");
 }
 
 /// A data file nothing admits needs approval, and a data output never
@@ -332,7 +331,7 @@ fn schema_validate_of_a_schema_file_with_a_dirty_data_file_prints_the_slot_failu
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{stdout}\n{}", stderr_of(&output));
     assert!(stdout.contains("could not be checked: its schema's slots did not resolve"), "{stdout}");
-    assert!(stdout.contains(&format!("\n    ■ Error ({APPROVAL_REQUIRED})\n")), "{stdout}");
+    assert!(stdout.lines().any(|line| line.starts_with("    ■ Error: ") && line.ends_with(&format!("({APPROVAL_REQUIRED})"))), "{stdout}");
     assert!(stdout.contains("    ┃ allowed by: "), "{stdout}");
     assert!(!output.stdout.contains(&0x1b), "{stdout:?}");
     assert!(!stdout.contains("checked as written"), "{stdout}");
@@ -478,7 +477,7 @@ fn schema_validate_names_the_code_of_a_slot_in_the_baseline() {
     let output = run(&fixture, &["schema", "validate", "--schema", "base.yaml", "doc.md", "--output", "json"]);
     let report = data_output(&output, 1, include_str!("../../schemas/output/schema-validate.yaml"));
     assert_eq!(report["files"], json!([]), "{report:#}");
-    assert_eq!(diagnostic_codes(&report["diagnostics"]), ["dm.schema.slot_not_allowed_in_baseline"], "{report:#}");
+    assert_eq!(diagnostic_codes(&report["diagnostics"]), ["schema/not-allowed"], "{report:#}");
 }
 
 /// A repository whose `a.trigger.yaml` selects `topic: sandbox` and declares
@@ -582,24 +581,17 @@ fn compose_still_needs_approval_for_a_selected_trigger_slot_with_no_override() {
     assert_eq!(report["read_set"], json!([]), "{report:#}");
 }
 
-/// The byte range of the first `{{ … }}` in `text`, as a JSON span.
-fn first_slot_span(text: &str) -> Value {
-    let start = text.find("{{").expect("a slot");
-    let end = start + text[start..].find("}}").expect("a closed slot") + 2;
-    json!({ "start": start, "end": end })
-}
-
 /// Asserts `records` is one record with `code` at `file` (relative to the
-/// fixture `cwd`), `line`, and `column`, spanning the first slot of `text`.
-fn assert_slot_record(fixture: &CliProcessFixture, records: &Value, code: &str, file: &str, (line, column): (u64, u64), text: &str) {
+/// fixture `cwd`), `line`, and `column`.
+fn assert_slot_record(fixture: &CliProcessFixture, records: &Value, code: &str, file: &str, (line, column): (u64, u64), _text: &str) {
     assert_eq!(diagnostic_codes(records), [code], "{records:#}");
     let record = &records[0];
-    assert_eq!(record["source"]["file"], json!(read_entry(fixture, file)), "{record:#}");
-    assert_eq!((&record["source"]["line"], &record["source"]["column"]), (&json!(line), &json!(column)), "{record:#}");
-    assert_eq!(record["span"], first_slot_span(text), "{record:#}");
+    assert_eq!(record["location"]["file"], json!(read_entry(fixture, file)), "{record:#}");
+    assert_eq!((&record["location"]["line"], &record["location"]["column"]), (&json!(line), &json!(column)), "{record:#}");
+    assert!(record.get("span").is_none(), "public events expose the authored location: {record:#}");
 }
 
-const WRONG_SHAPE: &str = "dm.schema.slot_wrong_shape";
+const WRONG_SHAPE: &str = "schema/invalid-type";
 const INLINE_DOCUMENT: &str = "---\ntitle: Inline\n$schema:\n  os: enum({{ 123 }})\nos: Linux\n---\n\nBody.\n";
 
 /// A repository holding `docs/doc.md` as `INLINE_DOCUMENT`, whose inline

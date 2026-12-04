@@ -27,10 +27,10 @@ use common::{LspFixture, LspWorkspace};
 use dmls::work_counters::work_counts;
 use serde_json::{Value, json};
 
-const MISSING_ANCHOR: &str = "dm.links.missing_anchor";
-const BROKEN_PATH: &str = "dm.links.broken_path";
-const CYCLE: &str = "dm.transclusion.cycle";
-const TRANSCLUSION_BROKEN: &str = "dm.transclusion.broken_path";
+const MISSING_ANCHOR: &str = "link/missing-anchor";
+const BROKEN_PATH: &str = "link/missing-file";
+const CYCLE: &str = "transclude/cycle";
+const TRANSCLUSION_BROKEN: &str = "transclude/missing-file";
 
 /// How the source reaches `target.md`.
 #[derive(Clone, Copy, Debug)]

@@ -10,9 +10,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use darkmatter::lifecycle::{
-    DIAGNOSTIC_SNAPSHOT_SCHEMA_VERSION, DiagnosticSnapshot, LifecycleErrorInfo, LifecycleTiming,
-};
+use darkmatter::lifecycle::{LifecycleErrorInfo, LifecycleTiming};
 use darkmatter::markdown::Markdown;
 use darkmatter::markdown::compose::context::context_variable_descriptors;
 use darkmatter::markdown::compose::{ComposeContext, ComposeOptions};
@@ -32,7 +30,7 @@ use crate::git_prefilter;
 use crate::request_support::context_at;
 
 /// The catalog bundle's repository-relative paths, in [`Texts`] order.
-const PATHS: [&str; 7] = [
+const PATHS: [&str; 9] = [
     DARKMATTER_CATALOG_PATH,
     "darkmatter/schemas/partials/fm.yaml",
     "darkmatter/schemas/partials/style.yaml",
@@ -40,6 +38,8 @@ const PATHS: [&str; 7] = [
     "darkmatter/schemas/partials/error.yaml",
     "darkmatter/schemas/partials/timing.yaml",
     "content-policy/schemas/content-policy.yaml",
+    "darkmatter/schemas/partials/classification.yaml",
+    "darkmatter/schemas/partials/user-event.yaml",
 ];
 
 /// The shipped bundle's texts, read by each test with `include_str!`.
@@ -53,12 +53,14 @@ macro_rules! shipped {
             include_str!("../../../schemas/partials/error.yaml").to_string(),
             include_str!("../../../schemas/partials/timing.yaml").to_string(),
             include_str!("../../../../content-policy/schemas/content-policy.yaml").to_string(),
+            include_str!("../../../schemas/partials/classification.yaml").to_string(),
+            include_str!("../../../schemas/partials/user-event.yaml").to_string(),
         ])
     };
 }
 
 /// One text per [`PATHS`] entry.
-struct Texts([String; 7]);
+struct Texts([String; 9]);
 
 impl Texts {
     fn documents(&self) -> Vec<(&str, &str)> {
@@ -215,24 +217,29 @@ fn timing_declares_the_runtime_fields_as_optional_integers() {
 
 #[test]
 fn err_declares_exactly_the_runtime_fields() {
-    let snapshot = DiagnosticSnapshot {
-        schema_version: DIAGNOSTIC_SNAPSHOT_SCHEMA_VERSION,
-        category: "document".into(),
-        code: "document.example".into(),
-        disposition: "correctable".into(),
-        origin: "author".into(),
-        severity: "error".into(),
-        detail: serde_json::json!({}),
-        message: "example".into(),
-        cause: None,
-        frontmatter_excerpt: None,
+    use darkmatter::user_events::{EventDisposition, EventFacts, EventLocation, EventOrigin, EventSeverity};
+    use darkmatter::user_events::catalog::EventOccurrence;
+    let at = "2026-11-30T09:34:00Z".parse().unwrap();
+    let facts = |code: &str| {
+        let mut facts = EventFacts::new(code.parse().unwrap(), serde_json::json!({"reason": "deadline reached"}), EventSeverity::Error, at).unwrap();
+        facts.origin = Some(EventOrigin::Environment);
+        facts.disposition = Some(EventDisposition::Transient);
+        facts
     };
-    let value = LifecycleErrorInfo::from_snapshot("document", "document.example".into(), snapshot).to_value();
+    let mut event = facts("session/timed-out/wall-clock");
+    event.retry_at = Some(at);
+    event.location = Some(EventLocation { file: "doc.md".into(), line: std::num::NonZeroUsize::new(1), column: None, section: None });
+    let cause = EventOccurrence::new(facts("shell/failed")).unwrap();
+    let mut info = LifecycleErrorInfo::from_action_failure_with(&darkmatter::lifecycle::md_host::MdDiagnostics, "shell", "deadline reached");
+    info.event = EventOccurrence::new(event).unwrap().with_cause(cause).into();
+    let value = info.to_value();
+    assert_eq!(value["kind"], "wall-clock");
+    assert_eq!(value["cause"]["code"], "shell/failed");
     let runtime: BTreeSet<_> = value.as_object().expect("object").keys().cloned().collect();
     let declared: BTreeSet<_> = shape_keys(GlobalCatalog::darkmatter(), "err").into_iter().collect();
     assert_eq!(declared, runtime);
     let err = GlobalCatalog::darkmatter().global("err").expect("err");
-    let always: BTreeSet<_> = ["kind", "variant", "msg"].into_iter().map(String::from).collect();
+    let always: BTreeSet<_> = ["code", "detail", "message", "related", "severity", "trail"].into_iter().map(String::from).collect();
     let required: BTreeSet<_> = err
         .shape()
         .expect("shape")
@@ -648,10 +655,10 @@ matrix! {
     err_absent: "err" / "absent", Catalog, |_, t| replace_once(t, "    err: err@./partials/error.yaml -> the active failure\n", "") => Expect::Missing("$schema.err");
     err_null: "err" / "null", Catalog, |_, t| replace_once(t, "    err: err@./partials/error.yaml", "    err: null #") => Expect::Null("$schema.err");
     err_wrong_type: "err" / "wrong_type", Catalog, |_, t| replace_once(t, "    err: err@./partials/error.yaml", "    err: string #") => Expect::WrongType("$schema.err");
-    err_one_wrong: "err" / "one_wrong", Error, |_, t| replace_once(t, "msg: \"string(generated; required)", "msg: \"strng(generated; required)") => Expect::Resolve("$schema.err");
-    err_every_wrong: "err" / "every_wrong", Error, |_, t| tail(t, "    err:\n", "    err:\n        kind: strng\n        msg: bolean\n") => Expect::Resolve("$schema.err");
+    err_one_wrong: "err" / "one_wrong", Error, |_, t| replace_once(t, "message: string(generated; required)", "message: strng(generated; required)") => Expect::Resolve("$schema.err");
+    err_every_wrong: "err" / "every_wrong", Error, |_, t| tail(t, "    err:\n", "    err:\n        kind: strng\n        message: bolean\n") => Expect::Resolve("$schema.err");
     err_empty: "err" / "empty", Error, |_, t| tail(t, "    err:\n", "    err: {}\n") => Expect::Empty("$schema.err");
-    err_duplicate: "err" / "duplicate", Error, |_, t| format!("{t}        msg: string\n") => Expect::Resolve("$schema.err");
+    err_duplicate: "err" / "duplicate", Error, |_, t| format!("{t}        message: string\n") => Expect::Resolve("$schema.err");
     err_trailing: "err" / "trailing", Error, |_, t| format!("{t}---\nextra: 1\n") => Expect::Resolve("$schema.err");
     // ── timing (the `timing` partial) ──
     timing_control: "timing" / "control", Timing, |_, t| t.to_string() => Expect::Loads;

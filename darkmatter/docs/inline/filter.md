@@ -91,7 +91,7 @@ source. It bypasses only the static
 source-typing requirement; it does not make scalars iterable, waive expression
 errors, or authorize shell commands.
 
-The recovery's warning (`dm.collection.untyped_filter_source`) is reported
+The recovery's warning (`collection/untyped-source`) is reported
 once, at the source. When a later `::filter` or `::map` has a static defect,
 such as a scalar source, composition fails before anything runs and the failure
 report keeps the earlier warning ahead of the defect. A recovered source written
@@ -365,7 +365,7 @@ it. An error on values it does know still fails:
 ::end-filter
 ```
 
-is `dm.collection.invalid_sort_key` in a dry run too.
+is `directive/invalid-option` in a dry run too.
 
 Maps and filters share two budgets across expression calls, nested directives,
 and transcluded documents:

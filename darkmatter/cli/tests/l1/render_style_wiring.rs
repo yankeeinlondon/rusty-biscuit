@@ -100,9 +100,9 @@ macro_rules! loader_wiring {
                     assert_eq!(value["outcome"], "failure", "{value:#}");
                     let errors = error_records(&value);
     let [record] = errors.as_slice() else { panic!("one error: {value:#}") };
-                    assert_eq!(record["code"], "dm.data.malformed", "{record:#}");
-                    assert!(record["source"]["file"].as_str().is_some_and(|file| file.ends_with($file)), "{record:#}");
-                    assert!(record["source"]["line"].is_number(), "{record:#}");
+                    assert_eq!(record["code"], "data/malformed", "{record:#}");
+                    assert!(record["location"]["file"].as_str().is_some_and(|file| file.ends_with($file)), "{record:#}");
+                    assert!(record["location"]["line"].is_number(), "{record:#}");
                     assert_formatted_failure(&run(&fixture, &["doc.md", "--style", $file, "--output", "html", "--show"]), $file);
                 }
 
@@ -115,10 +115,10 @@ macro_rules! loader_wiring {
                     assert!(value["document"].is_null(), "{value:#}");
                     let errors = error_records(&value);
     let [record] = errors.as_slice() else { panic!("one error: {value:#}") };
-                    assert_eq!(record["code"], "dm.schema.constraint", "{record:#}");
-                    assert!(record["message"].as_str().is_some_and(|message| message.contains("`style.page.max-width`")), "{record:#}");
-                    assert!(record["source"]["file"].as_str().is_some_and(|file| file.ends_with($file)), "{record:#}");
-                    assert_eq!(record["source"]["line"], $line, "{record:#}");
+                    assert_eq!(record["code"], "parameters/invalid-value", "{record:#}");
+                    assert_eq!(record["detail"]["property"], "style.page.max-width", "{record:#}");
+                    assert!(record["location"]["file"].as_str().is_some_and(|file| file.ends_with($file)), "{record:#}");
+                    assert_eq!(record["location"]["line"], $line, "{record:#}");
                     assert_formatted_failure(&run(&fixture, &["doc.md", "--style", $file, "--output", "plain", "--show"]), $file);
                 }
             }
@@ -247,7 +247,7 @@ fn a_malformed_style_reads_no_css_and_opens_nothing() {
     let args = ["doc.md", "--style", "bad.yaml", "style.page.stylesheet=./missing.css"];
     let value = envelope(&run(&fixture, &[&args[..], &["--output", "json"]].concat()), 1);
     let codes: Vec<&Value> = error_records(&value).iter().map(|record| &record["code"]).collect();
-    assert_eq!(codes, [&json!("dm.data.malformed")], "{value:#}");
+    assert_eq!(codes, [&json!("data/malformed")], "{value:#}");
     let html = run(&fixture, &[&args[..], &["--output", "html", "--show"]].concat());
     assert_formatted_failure(&html, "bad.yaml");
     assert!(!stderr(&html).contains("missing.css"), "{}", stderr(&html));
@@ -262,8 +262,8 @@ fn a_remote_style_file_makes_no_request() {
     let value = envelope(&run(&fixture, &["doc.md", "--style", &url, "--output", "json"]), 1);
     let errors = error_records(&value);
     let [record] = errors.as_slice() else { panic!("one error: {value:#}") };
-    assert_eq!(record["code"], "dm.input.read_failure", "{record:#}");
-    assert_eq!(record["failure"], "unsupported-remote", "{record:#}");
+    assert_eq!(record["code"], "parameters/malformed-path", "{record:#}");
+    assert_eq!(record["detail"]["reference_details"]["failure"], "unsupported-remote", "{record:#}");
     assert_formatted_failure(&run(&fixture, &["doc.md", "--style", &url, "--output", "html", "--show"]), "style.yaml");
     assert_eq!(server.request_count(), 0, "{:?}", server.requests());
 }
@@ -273,13 +273,13 @@ fn denying_style_blocks_a_style_file_unknown_key() {
     let fixture = process("style-matrix-deny-style");
     fixture.write_file("cwd/style.yaml", "margin: 2\nbogus: 1\n");
     let allowed = envelope(&run(&fixture, &["doc.md", "--style", "style.yaml", "--output", "json"]), 0);
-    assert_eq!(allowed["diagnostics"][0]["severity"], "warning", "{allowed:#}");
+    assert_eq!(allowed["diagnostics"][0]["severity"], "warn", "{allowed:#}");
     let denied = envelope(&run(&fixture, &["doc.md", "--style", "style.yaml", "--deny", "style", "--output", "json"]), 1);
     let errors = error_records(&denied);
     let [record] = errors.as_slice() else { panic!("one error: {denied:#}") };
-    assert_eq!(record["code"], "dm.style.unknown_key", "{record:#}");
-    assert!(record["source"]["file"].as_str().is_some_and(|file| file.ends_with("style.yaml")), "{record:#}");
-    assert_eq!(record["source"]["line"], 2, "{record:#}");
+    assert_eq!(record["code"], "style/unknown", "{record:#}");
+    assert!(record["location"]["file"].as_str().is_some_and(|file| file.ends_with("style.yaml")), "{record:#}");
+    assert_eq!(record["location"]["line"], 2, "{record:#}");
     assert_formatted_failure(&run(&fixture, &["doc.md", "--style", "style.yaml", "--deny", "style", "--output", "html", "--show"]), "bogus");
 }
 

@@ -199,25 +199,43 @@ Under a host with a
 host's events are stacks for this purpose too: under Claudine, `err` is
 offered in `blocked` and `failure` and not in `start` or `success`.
 
-When the host's artifact also publishes its error codes (Claudine's does),
-a string compared with `err.code` completes the registered codes, and under
-a guard that proves a code, `err.detail.` completes that code's declared
-fields:
+Built-in `md` and Claudine complete the active classifications available on
+that host. A string compared with `err.code` completes exact codes. Once a
+condition proves a code, `err.detail.` offers the fields declared by its
+embedded message template:
 
 ```yaml
 failure:
-  - when: "err.code == 'composition.unk|'"   # offers composition.unknown_current_member
+  - when: "err.code == 'interpolate/undefined-untyped'"
     then:
-      - append_line: [events.log, "{{ err.detail.| }}"]   # offers err.detail.path
+      - append_line: [events.log, "{{ err.detail.name }}"]
 ```
 
-The same completion works in a `{{ … }}` span of any action operand (a
-ternary such as `{{ err.code == '…' ? err.detail.| : '' }}` proves the code
-in its `then` branch), for `err.cause.code` and `err.cause.detail.` under a
-guard on `err.cause.code`, and inside a string compared with a bracket read
-such as `err['code']`.
+While typing the code, `interpolate/und|` offers
+`interpolate/undefined-untyped`; after `err.detail.|`, `name` is among the
+available fields. Use `failed:` for the same handler in `md`.
 
-Without such a guard `err.detail` offers no fields. See
+A partial classification narrows to the fields shared by every reachable
+code. In a Claudine handler, `err.type == 'agent'` offers the intersection of
+all active agent templates. Adding `err.subtype == 'plan-capped'` narrows to
+plan-limit events, including the five-hour and weekly windows. An exact
+`err.code == 'agent/plan-capped/weekly'` can expose fields exclusive to that
+child template. The editor also completes the values of `type`, `subtype`,
+and `kind` on the selected host's surface.
+
+The same rules apply in an action operand's ternary then branch and to
+literal bracket selectors such as `err['code']`. A condition on
+`err.cause.code` narrows `err.cause.detail` independently: proving the outer
+error's code says nothing about the cause's fields. Inequality and an else
+branch establish no positive classification proof.
+
+Claudine also completes its retained routine context code
+`composition.cancelled`. An exact guard exposes `group`, `leg`, and `cause` in
+its detail. This routine context has no derived `type`, `subtype`, or `kind`.
+
+Without a proof, built-in `err.detail` is open and offers no class-specific
+fields. External hosts retain their published code/detail metadata, including
+the open fallback for hosts that publish none. See
 [Error codes in a handler](darkmatter/docs/topics/lifecycle/host-artifact.md#error-codes-in-a-handler).
 
 ### Schema definitions

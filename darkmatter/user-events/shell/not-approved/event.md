@@ -4,6 +4,8 @@ severity: error
 $schema:
     detail:
         $constraints: {closed: true}
+        hint: string
+        notes: string[]
         reason: string
         property: string
         file: string
@@ -98,6 +100,16 @@ $schema:
             revision: string(required)
             entry: string(required)
         problems: any[]
+        reference_details:
+            $constraints: {closed: true}
+            reason: string
+            construct: string
+            reference: string
+            failure: string
+            base: string
+            resolved: string
+            searched: string[]
+            suggestions: string[]
 example:
     code: shell/not-approved
     origin: author
@@ -112,3 +124,6 @@ The command requires approval that this run does not have.
 {{ detail.reason ? detail.reason : "" }}
 
 Review the command and approve it through the host's supported shell policy when appropriate.
+
+
+{{ detail.save_target ? "Save the approved shell policy in " + detail.save_target + "." : "" }}

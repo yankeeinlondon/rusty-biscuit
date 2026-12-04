@@ -234,7 +234,7 @@ fn a_registered_hosts_views_advance_together_on_a_publish() {
     let mut fixture = watching_session(&workspace);
     let text = "---\nwidget:\n  size: 1\n---\n\nBody\n";
     let (document, diagnostics) = open_text(&mut fixture, &workspace, "notes/widget.md", text);
-    assert!(with_code(&diagnostics, "dm.schema.type_mismatch").is_empty(), "{diagnostics:#?}");
+    assert!(with_code(&diagnostics, "parameters/invalid-type").is_empty(), "{diagnostics:#?}");
     let widget = request(&mut fixture, "textDocument/hover", &document, document.text.find("widget:").unwrap())["contents"]["value"]
         .as_str()
         .unwrap_or_default()
@@ -714,7 +714,7 @@ fn a_yaml_import_describes_its_library_when_files_are_stable() {
 }
 
 fn with_code<'a>(diagnostics: &'a [Value], code: &str) -> Vec<&'a Value> {
-    diagnostics.iter().filter(|diagnostic| diagnostic["code"] == code).collect()
+    diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, code)).collect()
 }
 
 /// R4-F1.4: a suggestion on an import is judged against the library the
@@ -731,7 +731,7 @@ fn suggestion(text: &str, markdown: bool, stable: bool) {
         open_yaml(&mut fixture, &workspace, "shapes.yaml", text).1
     };
     assert_created(&workspace, "types.yaml", stable);
-    assert!(with_code(&diagnostics, "dm.schema.invalid_suggestion").is_empty(), "`xy` fits the selected type: {diagnostics:#?}");
+    assert!(with_code(&diagnostics, "schema/malformed").is_empty(), "`xy` fits the selected type: {diagnostics:#?}");
 
     fixture.shutdown();
 }

@@ -5,14 +5,21 @@ expression: "portable(&json, &root)"
 {
   "diagnostics": [
     {
-      "code": "dm.compose.warning",
-      "severity": "warning",
-      "message": "a producer reported a warning without a code",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": []
+      "code": "internal/bug",
+      "type": "internal",
+      "subtype": "bug",
+      "severity": "warn",
+      "at": "<at>",
+      "origin": "internal",
+      "disposition": "unrecoverable",
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "a producer reported a warning without a code",
+        "certain": true
+      },
+      "title": "Internal Error",
+      "message": "The tool encountered an unexpected internal failure: a producer reported a warning without a code.\n\nKeep the command and input that produced this failure and report them to\nthe tool's maintainers. Retrying with the same input may produce the same\nfailure."
     }
   ],
   "counts": {

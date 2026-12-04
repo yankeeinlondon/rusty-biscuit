@@ -51,8 +51,19 @@ fn records(value: &Value) -> &Vec<Value> {
     value["diagnostics"].as_array().unwrap_or_else(|| panic!("no diagnostics: {value:#}"))
 }
 
-/// `md` and `md render` with a document warning, a style file, and a setter
-/// print the same bytes, stderr, and status for `target`.
+fn without_occurrence_times(text: &str) -> String {
+    let mut normalized = text.to_string();
+    for token in text.split_whitespace() {
+        let at = token.trim_matches(['"', '\'', ',']);
+        if chrono::DateTime::parse_from_rfc3339(at).is_ok() {
+            normalized = normalized.replace(at, "<occurrence-time>");
+        }
+    }
+    normalized
+}
+
+/// Separate invocations capture separate times; all remaining output bytes,
+/// stderr, and status agree for `target`.
 fn assert_both_spellings_agree(target: &str) {
     let fixture = fixture(&format!("dispatch-parity-{target}"), "---\nstyle:\n  page:\n    bogus: 1\n---\n# Title\n\nSome body text.\n");
     fixture.write_file("cwd/style.yaml", "page:\n  margin-left: 2\n");
@@ -61,7 +72,7 @@ fn assert_both_spellings_agree(target: &str) {
     let explicit = run(&fixture, &[&["render"][..], &tail[..]].concat());
     assert_eq!(implicit.status.code(), Some(0), "{target}: {}", stderr(&implicit));
     assert_eq!(implicit.status.code(), explicit.status.code(), "{target}");
-    assert_eq!(stdout(&implicit), stdout(&explicit), "{target}");
+    assert_eq!(without_occurrence_times(&stdout(&implicit)), without_occurrence_times(&stdout(&explicit)), "{target}");
     assert_eq!(stderr(&implicit), stderr(&explicit), "{target}");
 }
 
@@ -163,9 +174,9 @@ fn a_bad_setter_is_one_type_mismatch_record_in_no_file() {
     assert_eq!(value["outcome"], "failure");
     assert!(value["document"].is_null(), "{value:#}");
     let [record] = records(&value).as_slice() else { panic!("one record: {value:#}") };
-    assert_eq!(record["code"], "dm.schema.type_mismatch", "{record:#}");
+    assert_eq!(record["code"], "parameters/invalid-type", "{record:#}");
     // A setter is in no file: the document's path is never stamped on it.
-    assert!(record["source"].is_null(), "{record:#}");
+    assert!(record["location"].is_null(), "{record:#}");
 }
 
 #[test]
@@ -174,15 +185,15 @@ fn a_style_file_failure_names_the_style_file_never_the_document() {
     let missing = one_value(&run(&fixture, &["doc.md", "--style", "missing.yaml", "--output", "json"]));
     assert_eq!(missing["outcome"], "failure");
     let record = &records(&missing)[0];
-    assert_eq!(record["code"], "dm.input.read_failure", "{record:#}");
-    assert_eq!(record["failure"], "no-match", "{record:#}");
-    assert!(record["source"].is_null(), "{record:#}");
+    assert_eq!(record["code"], "parameters/missing-file", "{record:#}");
+    assert_eq!(record["detail"]["reference_details"]["failure"], "no-match", "{record:#}");
+    assert!(record["location"].is_null(), "{record:#}");
 
     fixture.write_file("cwd/bad.yaml", "page:\n  margin-left: [\n");
     let malformed = one_value(&run(&fixture, &["doc.md", "--style", "bad.yaml", "--output", "json"]));
     let record = &records(&malformed)[0];
-    assert_eq!(record["code"], "dm.data.malformed", "{record:#}");
-    assert!(record["source"]["file"].as_str().is_some_and(|file| file.ends_with("bad.yaml")), "{record:#}");
+    assert_eq!(record["code"], "data/malformed", "{record:#}");
+    assert!(record["location"]["file"].as_str().is_some_and(|file| file.ends_with("bad.yaml")), "{record:#}");
 }
 
 #[test]
@@ -192,9 +203,9 @@ fn a_style_file_warning_is_reported_on_every_target_and_names_its_file() {
     let value = one_value(&run(&fixture, &["doc.md", "--style", "style.yaml", "--output", "json"]));
     assert_eq!(value["outcome"], "success");
     let [record] = records(&value).as_slice() else { panic!("one record: {value:#}") };
-    assert_eq!(record["code"], "dm.style.unknown_key", "{record:#}");
-    assert!(record["source"]["file"].as_str().is_some_and(|file| file.ends_with("style.yaml")), "{record:#}");
-    assert_eq!(record["source"]["line"], 3, "{record:#}");
+    assert_eq!(record["code"], "style/unknown", "{record:#}");
+    assert!(record["location"]["file"].as_str().is_some_and(|file| file.ends_with("style.yaml")), "{record:#}");
+    assert_eq!(record["location"]["line"], 3, "{record:#}");
 
     // A source output builds no page, but a CLI layer's warning still shows.
     let markdown = run(&fixture, &["doc.md", "--style", "style.yaml", "--output", "markdown"]);
@@ -232,12 +243,12 @@ fn denying_style_blocks_an_inline_rule_style_and_a_warning_code_blocks_on_its_ow
     let fixture = fixture("dispatch-deny", "# Doc\n\n--- { style: waves }\n");
     let allowed = one_value(&run(&fixture, &["doc.md", "--output", "json"]));
     assert_eq!(allowed["outcome"], "success", "{allowed:#}");
-    for deny in ["style", "dm.style.deprecated"] {
+    for deny in ["style", "style/deprecated"] {
         let denied = one_value(&run(&fixture, &["doc.md", "--deny", deny, "--output", "json"]));
         assert_eq!(denied["outcome"], "failure", "{deny}: {denied:#}");
         let record = &records(&denied)[0];
-        assert_eq!(record["code"], "dm.style.deprecated", "{deny}: {record:#}");
-        assert_eq!(record["severity"], "error", "{deny}: {record:#}");
+        assert_eq!(record["code"], "style/deprecated", "{deny}: {record:#}");
+        assert_eq!(record["severity"], "warn", "{deny}: {record:#}");
     }
 }
 
@@ -252,7 +263,7 @@ fn render_reports_an_invalid_trigger_its_schema_selection_skipped() {
 
     let value = one_value(&run(&fixture, &["doc.md", "--output", "json"]));
     assert_eq!(value["outcome"], "success", "{value:#}");
-    assert!(records(&value).iter().any(|record| record["code"] == "dm.schema.invalid_trigger"), "{value:#}");
+    assert!(records(&value).iter().any(|record| record["code"] == "schema/malformed"), "{value:#}");
     let plain = run(&fixture, &["render", "doc.md", "--output", "plain"]);
     assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
     assert!(stderr(&plain).contains("broken.trigger.yaml"), "{}", stderr(&plain));
@@ -300,8 +311,8 @@ fn a_non_unicode_input_is_an_invalid_reference_not_a_lossy_file() {
     assert_eq!(output.status.code(), Some(1));
     let value = one_value(&output);
     let record = &records(&value)[0];
-    assert_eq!(record["code"], "dm.input.read_failure", "{record:#}");
-    assert_eq!(record["failure"], "invalid-reference", "{record:#}");
+    assert_eq!(record["code"], "parameters/malformed-path", "{record:#}");
+    assert_eq!(record["detail"]["reference_details"]["failure"], "invalid-reference", "{record:#}");
 }
 
 /// No input with a terminal on stdin, decided in process from the captured

@@ -446,7 +446,7 @@ md compose doc.md --output yaml --show   # prints the value and opens a temp .ya
 
 A failed formatted run opens nothing. A failed data run still opens its failure
 value. When the host cannot open the file, the run fails with status 1: a data
-output reports `dm.output.open_failed`, and a formatted output writes the error to
+output reports `system/program/launch-failed`, and a formatted output writes the error to
 stderr. `MD_DRY_RUN=1` writes the file without launching anything.
 
 ## Removed spellings

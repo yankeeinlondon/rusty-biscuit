@@ -111,6 +111,13 @@ fn a_document_function_argument_that_looks_like_a_glob_hints_at_glob_forms() {
     let (ok, stderr) = compose_document(&fixture, "# {{ markdown_title('docs/*.md') }}\n");
     assert!(!ok, "{stderr}");
     assert!(stderr.contains(HINT), "{stderr}");
+    let output = fixture.command().args(["compose", "page.md", "--disable", "baseline-schema", "--output", "json"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let record = &report["diagnostics"][0];
+    assert_eq!(record["code"], "transclude/missing-file");
+    assert!(record["detail"]["notes"].as_array().unwrap().iter().any(|note| note.as_str().unwrap().contains(HINT)));
 
     let (ok, stderr) = compose_document(&fixture, "# {{ markdown_title('docs/missing.md') }}\n");
     assert!(!ok, "{stderr}");

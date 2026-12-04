@@ -142,7 +142,7 @@ fn path_diagnostics_wait_for_the_file_list() {
     assert!(response.error.is_none(), "{response:?}");
     let early = fixture.take_buffered_diagnostics(&uri(&source)).expect("diagnostics were published");
     let early = codes(early["diagnostics"].as_array().expect("diagnostics array"));
-    let duplicate = "dm.links.duplicate_heading".to_string();
+    let duplicate = "heading/conflict".to_string();
     assert_eq!(early, vec![duplicate.clone(), duplicate.clone()], "before the list: {early:?}");
 
     fixture.release_file_list();
@@ -151,10 +151,10 @@ fn path_diagnostics_wait_for_the_file_list() {
     assert_eq!(
         ready,
         vec![
-            "dm.links.broken_path".to_string(),
             duplicate.clone(),
             duplicate,
-            "wiki.unresolved-target".to_string(),
+            "link/missing-file".to_string(),
+            "link/missing-file".to_string(),
         ],
         "once the list is ready: {ready:?}"
     );
@@ -177,7 +177,7 @@ fn a_missing_anchor_check_parses_exactly_its_target_and_reuses_it() {
     let before = work_counts();
     open(&fixture, &uri(&source), missing);
     let diagnostics = codes(&latest(&mut fixture, &uri(&source)));
-    assert_eq!(diagnostics, vec!["dm.links.missing_anchor".to_string()]);
+    assert_eq!(diagnostics, vec!["link/missing-anchor".to_string()]);
     let work = work_since(before);
     assert_eq!((work.parses, work.reads), (2, 1), "the source and its anchor target: {work:?}");
 
@@ -200,7 +200,7 @@ fn a_missing_anchor_check_parses_exactly_its_target_and_reuses_it() {
     let before = work_counts();
     watched_change(&fixture, &target, 2);
     let diagnostics = codes(&latest(&mut fixture, &uri(&source)));
-    assert_eq!(diagnostics, vec!["dm.links.missing_anchor".to_string()]);
+    assert_eq!(diagnostics, vec!["link/missing-anchor".to_string()]);
     let work = work_since(before);
     assert_eq!((work.parses, work.reads), (1, 1), "{work:?}");
 
@@ -208,7 +208,7 @@ fn a_missing_anchor_check_parses_exactly_its_target_and_reuses_it() {
     std::fs::remove_file(&target).unwrap();
     watched_change(&fixture, &target, 3);
     let diagnostics = codes(&latest(&mut fixture, &uri(&source)));
-    assert_eq!(diagnostics, vec!["dm.links.broken_path".to_string()]);
+    assert_eq!(diagnostics, vec!["link/missing-file".to_string()]);
     fixture.shutdown();
 }
 
@@ -259,7 +259,7 @@ fn an_open_buffer_overrides_disk_and_closing_it_restores_the_disk_view() {
     let diagnostics = codes(&latest(&mut fixture, &uri(&source)));
     assert_eq!(
         diagnostics,
-        vec!["dm.links.missing_anchor".to_string(), "wiki.unresolved-target".to_string()]
+        vec!["link/missing-anchor".to_string(), "link/missing-file".to_string()]
     );
 
     // Open buffers, including one never saved to disk, are authoritative.
@@ -278,7 +278,7 @@ fn an_open_buffer_overrides_disk_and_closing_it_restores_the_disk_view() {
     let diagnostics = codes(&latest(&mut fixture, &uri(&source)));
     assert_eq!(
         diagnostics,
-        vec!["dm.links.missing_anchor".to_string(), "wiki.unresolved-target".to_string()]
+        vec!["link/missing-anchor".to_string(), "link/missing-file".to_string()]
     );
     fixture.shutdown();
 }
@@ -297,7 +297,7 @@ fn the_save_fallback_lists_without_parsing_and_rechecks_only_parsed_targets() {
     fixture.initialize(unwatched_params(workspace.path()));
     open(&fixture, &uri(&source), text);
     let diagnostics = codes(&latest(&mut fixture, &uri(&source)));
-    assert_eq!(diagnostics, vec!["wiki.unresolved-target".to_string()]);
+    assert_eq!(diagnostics, vec!["link/missing-file".to_string()]);
 
     // A save lists the workspace (adopting the created file) and re-reads
     // only the one parsed closed target, whose bytes are unchanged.
@@ -313,7 +313,7 @@ fn the_save_fallback_lists_without_parsing_and_rechecks_only_parsed_targets() {
     let before = work_counts();
     save(&fixture, &uri(&source));
     let diagnostics = codes(&latest(&mut fixture, &uri(&source)));
-    assert_eq!(diagnostics, vec!["dm.links.missing_anchor".to_string()]);
+    assert_eq!(diagnostics, vec!["link/missing-anchor".to_string()]);
     assert_eq!(work_since(before).parses, 1);
 
     // A discovery-configuration change re-lists without parsing.
@@ -325,7 +325,7 @@ fn the_save_fallback_lists_without_parsing_and_rechecks_only_parsed_targets() {
     let diagnostics = codes(&latest(&mut fixture, &uri(&source)));
     assert_eq!(
         diagnostics,
-        vec!["dm.links.missing_anchor".to_string(), "wiki.unresolved-target".to_string()]
+        vec!["link/missing-anchor".to_string(), "link/missing-file".to_string()]
     );
     assert_eq!(work_since(before).parses, 0);
     fixture.shutdown();
@@ -348,7 +348,7 @@ fn an_ignore_file_change_rebuilds_the_list_without_parsing() {
     let before = work_counts();
     watched_change(&fixture, &gitignore, 1);
     let diagnostics = codes(&latest(&mut fixture, &uri(&source)));
-    assert_eq!(diagnostics, vec!["wiki.unresolved-target".to_string()]);
+    assert_eq!(diagnostics, vec!["link/missing-file".to_string()]);
     assert_eq!(work_since(before).parses, 0);
 
     // A watched event for a file the ignore rules exclude does not list it.
@@ -356,7 +356,7 @@ fn an_ignore_file_change_rebuilds_the_list_without_parsing() {
     watched_change(&fixture, &workspace.path().join("vendor/other.md"), 1);
     change(&fixture, &uri(&source), 2, "[[other]]\n");
     let diagnostics = codes(&latest(&mut fixture, &uri(&source)));
-    assert_eq!(diagnostics, vec!["wiki.unresolved-target".to_string()]);
+    assert_eq!(diagnostics, vec!["link/missing-file".to_string()]);
     fixture.shutdown();
 }
 
@@ -383,7 +383,7 @@ fn a_rejected_watcher_registration_falls_back_to_rescanning_on_save() {
     fixture.respond(Response::new_err(registration.id, -32601, "watching is disabled".to_string()));
     open(&fixture, &uri(&source), text);
     let diagnostics = codes(&latest(&mut fixture, &uri(&source)));
-    assert_eq!(diagnostics, vec!["wiki.unresolved-target".to_string()]);
+    assert_eq!(diagnostics, vec!["link/missing-file".to_string()]);
 
     // No watched event will arrive; the save rescans instead.
     std::fs::write(workspace.path().join("later.md"), "# Later\n").unwrap();
@@ -401,13 +401,13 @@ fn yaml_is_listed_and_watched_but_never_a_document() {
     fixture.initialize(watched_params(workspace.path()));
     open(&fixture, &uri(&source), "[[config]]\n");
     let diagnostics = codes(&latest(&mut fixture, &uri(&source)));
-    assert_eq!(diagnostics, vec!["wiki.unresolved-target".to_string()]);
+    assert_eq!(diagnostics, vec!["link/missing-file".to_string()]);
 
     // A watched YAML change is listed, not parsed as Markdown.
     let before = work_counts();
     watched_change(&fixture, &workspace.path().join("config.yaml"), 2);
     let diagnostics = codes(&latest(&mut fixture, &uri(&source)));
-    assert_eq!(diagnostics, vec!["wiki.unresolved-target".to_string()]);
+    assert_eq!(diagnostics, vec!["link/missing-file".to_string()]);
     assert_eq!(work_since(before).parses, 0);
     fixture.shutdown();
 }
@@ -511,7 +511,7 @@ fn transclusion_cycles_are_found_through_unopened_documents() {
     let before = work_counts();
     open(&fixture, &uri(&source), text);
     let diagnostics = codes(&latest(&mut fixture, &uri(&source)));
-    assert!(diagnostics.contains(&"dm.transclusion.cycle".to_string()), "{diagnostics:?}");
+    assert!(diagnostics.contains(&"transclude/cycle".to_string()), "{diagnostics:?}");
     assert_eq!(work_since(before).parses, 3, "a.md, then b.md and c.md outward; not unrelated.md");
     fixture.shutdown();
 }
@@ -603,7 +603,7 @@ fn a_listed_target_edit_reuses_path_work_and_refreshes_its_dependents() {
     latest_versioned(&mut fixture, &target_uri, 2);
     let dependent = codes(&latest_versioned(&mut fixture, &source_uri, 1));
     assert_eq!(path_work(work_since(before)), [0; 4], "a content edit reuses every path fact");
-    assert_eq!(dependent, vec!["dm.transclusion.cycle".to_string()]);
+    assert_eq!(dependent, vec!["transclude/cycle".to_string()]);
     let definition = position(&mut fixture, "textDocument/definition", &source_uri, 0, anchor + 2);
     assert_eq!(definition_targets(&definition), vec![(target_uri.clone(), 4)], "{definition}");
     let hover = position(&mut fixture, "textDocument/hover", &source_uri, 0, anchor + 2)["contents"].to_string();
@@ -618,7 +618,7 @@ fn a_listed_target_edit_reuses_path_work_and_refreshes_its_dependents() {
     latest_versioned(&mut fixture, &target_uri, 3);
     let dependent = codes(&latest_versioned(&mut fixture, &source_uri, 1));
     assert_eq!(path_work(work_since(before)), [0; 4]);
-    assert_eq!(dependent, vec!["dm.links.missing_anchor".to_string()]);
+    assert_eq!(dependent, vec!["link/missing-anchor".to_string()]);
     let completion = position(&mut fixture, "textDocument/completion", &source_uri, 0, anchor);
     assert_eq!(completion_labels(&completion), vec!["intro".to_string(), "omega".to_string()]);
     fixture.shutdown();
@@ -653,7 +653,7 @@ fn one_watched_batch_of_creations_and_one_of_deletions_each_rebuild_once() {
     let ambiguous = codes(&latest_versioned(&mut fixture, &source_uri, 1));
     let work = work_since(before);
     assert_eq!((work.wiki_universes, work.document_tables), (1, 1), "one rebuild for the batch: {work:?}");
-    assert_eq!(ambiguous, vec!["wiki.ambiguous-target".to_string()]);
+    assert_eq!(ambiguous, vec!["link/malformed".to_string()]);
     let definition = position(&mut fixture, "textDocument/definition", &source_uri, 0, 3);
     let mut expected: Vec<(String, u64)> =
         [&unique, &created[0], &created[1]].iter().map(|path| (uri(path), 0)).collect();
@@ -684,7 +684,7 @@ fn an_awaited_unlisted_creation_resolves_and_build_output_costs_nothing() {
     let mut fixture = LspFixture::start(&workspace);
     fixture.initialize(watched_params(workspace.path()));
     open(&fixture, &source_uri, text);
-    assert_eq!(codes(&latest(&mut fixture, &source_uri)), vec!["dm.links.broken_path".to_string()]);
+    assert_eq!(codes(&latest(&mut fixture, &source_uri)), vec!["link/missing-file".to_string()]);
 
     // The ignored folder keeps the report out of the list; the broken link
     // is waiting for it, so its creation re-resolves through the resolver.
@@ -748,6 +748,6 @@ fn opening_a_loaded_ignored_target_with_its_disk_text_makes_it_a_wiki_target_at_
     let completion = position(&mut fixture, "textDocument/completion", &guide_uri, 2, 5);
     assert!(completion_labels(&completion).contains(&"report".to_string()), "{completion}");
     let after_open = codes(&latest(&mut fixture, &guide_uri));
-    assert!(after_open.iter().all(|code| !code.starts_with("wiki.")), "{before_open:?} -> {after_open:?}");
+    assert!(after_open.iter().all(|code| !crate::common::matches_event_prefix(code, "wiki.")), "{before_open:?} -> {after_open:?}");
     fixture.shutdown();
 }

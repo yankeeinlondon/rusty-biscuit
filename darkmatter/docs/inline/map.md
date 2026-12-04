@@ -177,7 +177,7 @@ or null source renders nothing, as does an empty iterable. A non-null scalar
 is an error. Map behavior does not waive ordinary schema validation: a missing
 required frontmatter property still fails that validation.
 
-The recovery's warning (`dm.collection.untyped_map_source`) is reported once,
+The recovery's warning (`collection/untyped-source`) is reported once,
 at the source. When a later `::map` or `::filter` has a static defect, such as
 a scalar source, composition fails before anything runs and the failure report
 keeps the earlier warning ahead of the defect. A recovered source written after

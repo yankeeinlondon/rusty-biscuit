@@ -4,6 +4,8 @@ severity: warn
 $schema:
     detail:
         $constraints: {closed: true}
+        hint: string
+        notes: string[]
         name: string(required)
         suggestion: string
         certain: boolean
@@ -11,6 +13,16 @@ $schema:
         declared_type: string
         site: enum(interpolation, condition)
         consequence: string
+        reference_details:
+            $constraints: {closed: true}
+            reason: string
+            construct: string
+            reference: string
+            failure: string
+            base: string
+            resolved: string
+            searched: string[]
+            suggestions: string[]
 example:
     code: interpolate/undefined-untyped
     origin: author

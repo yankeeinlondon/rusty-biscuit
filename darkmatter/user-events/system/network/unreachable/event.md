@@ -4,6 +4,8 @@ severity: error
 $schema:
     detail:
         $constraints: {closed: true}
+        hint: string
+        notes: string[]
         reason: string
         property: string
         file: string

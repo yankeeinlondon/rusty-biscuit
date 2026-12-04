@@ -34,7 +34,16 @@ impl DeliveredFindings {
 
 /// `finding` as a run diagnostic.
 pub(crate) fn finding_diagnostic(finding: &InvalidTriggerFinding) -> Diagnostic {
-    crate::output::output_diagnostic(finding.code(), Severity::Warning, &finding.message())
+    let mut record = crate::output::output_diagnostic(finding.code(), Severity::Warning, &finding.message());
+    record.source = match finding.identity() {
+        TriggerSource::File(file) => Some(match finding.position() {
+            Some((line, column)) => darkmatter::findings::DiagnosticSource::at(Some(file.clone()), line, column),
+            None => darkmatter::findings::DiagnosticSource::file_only(Some(file.clone())),
+        }),
+        TriggerSource::Embedded { .. } => None,
+    };
+    darkmatter::user_events::document_schema::trigger_finding(&mut record, finding, true);
+    record
 }
 
 /// Writes each finding's record ([`finding_diagnostic`]) to stderr as a log

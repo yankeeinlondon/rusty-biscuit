@@ -11,11 +11,10 @@ use color_eyre::eyre::Result;
 use darkmatter::markdown::Markdown;
 use darkmatter::markdown::output::command::{CommandValue, TriggerRegisteredData, TriggersData, prose_document};
 use crate::args::Cli;
-use crate::commands::trigger_findings::{emit_warnings, finding_diagnostic};
+use crate::commands::trigger_findings::finding_diagnostic;
 use crate::io::{DocumentOutsideRepository, open_argument};
 use crate::output::command::{CommandRun, Completed, DataShape};
 use crate::request::MdRequest;
-use darkmatter::config::registration::merge::HOST_TRIGGER_CONFLICT_CODE;
 use darkmatter::markdown::compose::report_diagnostics::schema_error_diagnostics;
 use darkmatter::markdown::schemas::{DarkmatterSchemas, RegisteredTrace};
 use simplified_schema::HostTriggerConflict;
@@ -26,13 +25,13 @@ use std::path::Path;
 /// Reports the five schema roots, shadowing, the triggers discovery skipped as
 /// invalid, and condition-by-condition trigger results.
 ///
-/// In a formatted output each skipped trigger's `dm.schema.invalid_trigger`
-/// warning is written to stderr and stdout lists only its source; a data output
-/// carries both.
+/// Formatted output writes each classified warning to stderr and identifies
+/// its active code in the stdout trace. Data output keeps the trace's native
+/// result fields and adds the classified diagnostic records.
 ///
 /// A registered host whose matched triggers conflict fails the run (exit 1):
 /// the trace still lists every match, names the conflict with both trigger
-/// files, and a data output carries its `dm.host.trigger_conflict` record,
+/// files, and a data output carries its `schema/conflict` record,
 /// the refusal `md schema validate` and `md compose` give the document.
 pub fn run_triggers(file: &Path, output: OutputTarget, cli: &Cli, request: &MdRequest) -> Result<()> {
     let skeleton = TriggersData {
@@ -61,7 +60,14 @@ fn triggers_value(run: &mut CommandRun, file: &Path, request: &MdRequest) -> Res
     let markdown = Markdown::try_from(document_path.as_path())?;
     let context = request.document_context(Some(opened.reference()), &document_path)?;
     if context.repository_root().is_none() {
-        return Err(DocumentOutsideRepository { document: opened.path().to_path_buf() }.into());
+        let error: color_eyre::eyre::Report = DocumentOutsideRepository { document: opened.path().to_path_buf() }.into();
+        let mut record = darkmatter::findings::Diagnostic::projected("dm.compose.failure", darkmatter::findings::Severity::Error,
+            error.to_string(), None);
+        darkmatter::user_events::document::attach_with_origin(&mut record, "command/invalid-value",
+            serde_json::json!({"reason":error.to_string(), "file":biscuit_file::to_forward_slash_string(opened.path()), "command":"schema triggers"}),
+            true, Some(darkmatter::user_events::EventOrigin::Caller));
+        return Err(crate::output::report::ClassifiedFailure::about_document(
+            crate::output::report::ClassifiedFailure::located(error, vec![record])));
     }
     let hosts = request.registered_hosts(&context);
     let mut api = DarkmatterSchemas::new(context).with_trigger_discovery()?;
@@ -88,8 +94,10 @@ fn triggers_value(run: &mut CommandRun, file: &Path, request: &MdRequest) -> Res
     let mut data = TriggersData::new(file.display().to_string(), &trace, &findings);
     data.registered = registered.as_ref().map(TriggerRegisteredData::new);
     let document = opened.path().to_path_buf();
-    let prose = prose_document(&trace_markdown(&document, &trace, &findings, registered.as_ref()));
     let mut diagnostics: Vec<_> = findings.iter().map(finding_diagnostic).collect();
+    let codes: Vec<String> = diagnostics.iter().map(|record| record.event.occurrence()
+        .map_or(record.code.as_str(), |event| event.facts().classification.as_str()).to_owned()).collect();
+    let prose = prose_document(&trace_markdown(&document, &trace, &findings, &codes, registered.as_ref()));
     let conflict = registered.as_ref().and_then(|registered| registered.conflict.clone());
     if let Some(conflict) = &conflict {
         let error = simplified_schema::SchemaError::HostTriggerConflict(Box::new(conflict.clone()));
@@ -100,10 +108,10 @@ fn triggers_value(run: &mut CommandRun, file: &Path, request: &MdRequest) -> Res
     // warning is not delivered twice.
     if !is_data {
         let plain = run.output().target == biscuit_terminal::output::OutputTarget::Plain;
-        emit_warnings(&findings, Some(request.launch_dir()), plain);
+        crate::output::emit_document_entries(&diagnostics[..findings.len()], Some(request.launch_dir()), plain);
     }
     let value = CommandValue::new(data, prose)
-        .with_terminal(move |options| trace_report(&document, &trace, &findings, registered.as_ref(), options));
+        .with_terminal(move |options| trace_report(&document, &trace, &findings, &codes, registered.as_ref(), options));
     let completed = if conflict.is_some() { Completed::failure(value) } else { Completed::success(value) };
     Ok(completed.with_diagnostics(diagnostics))
 }
@@ -117,6 +125,7 @@ fn trace_report(
     document: &Path,
     trace: &TriggerTrace,
     findings: &[InvalidTriggerFinding],
+    codes: &[String],
     registered: Option<&RegisteredTrace>,
     options: &OutputOptions,
 ) -> String {
@@ -144,11 +153,11 @@ fn trace_report(
     if findings.is_empty() {
         row(&mut out, &terminal, "- <dim>none</dim>".to_string());
     }
-    for finding in findings {
+    for (finding, code) in findings.iter().zip(codes) {
         row(&mut out, &terminal, format!(
             "- {} <dim>[{}]</dim>",
             Prose::escape_text(&finding.label()),
-            finding.code()
+            code
         ));
     }
 
@@ -169,7 +178,7 @@ fn trace_report(
             }
             if let Some(conflict) = &registered.conflict {
                 row(&mut out, &terminal, format!(
-                    "- <red>conflict</red> <dim>[{HOST_TRIGGER_CONFLICT_CODE}]</dim>: {}",
+                    "- <red>conflict</red> <dim>[schema/conflict]</dim>: {}",
                     Prose::escape_text_outside_code_spans(&conflict_text(conflict))
                 ));
             }
@@ -210,6 +219,7 @@ fn trace_markdown(
     document: &Path,
     trace: &TriggerTrace,
     findings: &[InvalidTriggerFinding],
+    codes: &[String],
     registered: Option<&RegisteredTrace>,
 ) -> String {
     let mut out = format!("**Document:** {}\n\n**Schema roots (search order):**\n\n", code_span(&document.display().to_string()));
@@ -236,10 +246,10 @@ fn trace_markdown(
     if findings.is_empty() {
         out.push_str("- none\n");
     }
-    for finding in findings {
+    for (finding, code) in findings.iter().zip(codes) {
         let source = code_span(&finding.source().to_string());
         let label = finding.name().map_or_else(|| source.clone(), |name| format!("{name} ({source})"));
-        out.push_str(&format!("- {label} {}\n", code_span(finding.code())));
+        out.push_str(&format!("- {label} {}\n", code_span(code)));
     }
 
     out.push_str("\n**Registered host:**\n\n");
@@ -258,7 +268,7 @@ fn trace_markdown(
                 markdown_trigger(&mut out, trigger);
             }
             if let Some(conflict) = &registered.conflict {
-                out.push_str(&format!("- conflict {}: {}\n", code_span(HOST_TRIGGER_CONFLICT_CODE), conflict_text(conflict)));
+                out.push_str(&format!("- conflict {}: {}\n", code_span("schema/conflict"), conflict_text(conflict)));
             }
         }
     }

@@ -4,6 +4,8 @@ severity: error
 $schema:
     detail:
         $constraints: {closed: true}
+        hint: string
+        notes: string[]
         reason: string
         property: string
         file: string
@@ -91,6 +93,16 @@ $schema:
         value: any
         context: any
         problems: any[]
+        reference_details:
+            $constraints: {closed: true}
+            reason: string
+            construct: string
+            reference: string
+            failure: string
+            base: string
+            resolved: string
+            searched: string[]
+            suggestions: string[]
 example:
     code: shell/timed-out
     origin: author
@@ -104,4 +116,4 @@ The shell command exceeded its time limit.
 
 {{ detail.reason ? detail.reason : "" }}
 
-Inspect the command and time limit. When the host recovers, the event records the resulting consequence.
+{{ detail.consequence ? "The command output was " + detail.consequence + "." : "Inspect the command and time limit." }}

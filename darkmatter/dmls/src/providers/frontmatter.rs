@@ -1660,6 +1660,18 @@ fn error_code_completions(
     let (start, typed) = site.code_literal.as_ref()?;
     let partial = site.text.get(*start..site.at)?;
     let typed = typed.clone().filter(|typed| typed.end == offset && ctx.text.get(typed.clone()) == Some(partial))?;
+    if let Some(field) = crate::overlay::error_codes::literal_field(&site.text, *start)
+        && field != "code"
+    {
+        if !codes.uses_classifications() { return None; }
+        let index = match field.as_str() { "type" => 0, "subtype" => 1, "kind" => 2, _ => return None };
+        let values: std::collections::BTreeSet<&str> = codes.iter()
+            .filter(|(code, _)| code.parse::<darkmatter::user_events::Classification>().is_ok())
+            .filter_map(|(code, _)| code.split('/').nth(index)).collect();
+        return Some(values.into_iter().filter(|value| value.starts_with(partial)).filter_map(|value| {
+            item(ctx, typed.start, offset, value, value, CompletionItemKind::ENUM_MEMBER, Some(format!("event {field}")))
+        }).collect());
+    }
     Some(
         codes
             .iter()
@@ -1670,7 +1682,7 @@ fn error_code_completions(
                     fields => {
                         let fields: Vec<String> = fields
                             .iter()
-                            .map(|field| match field.kind {
+                            .map(|field| match field.kind.as_deref() {
                                 Some(kind) => format!("{} ({kind})", field.name),
                                 None => field.name.clone(),
                             })
@@ -1687,8 +1699,8 @@ fn error_code_completions(
 /// `err.detail.<field>` (or `err.cause.detail.<field>`) candidates for a
 /// `token` starting with that root in a stack
 /// ([`crate::overlay::error_codes`]): where a guard proves the subject's
-/// code, each field a known proven code declares; where none is proven,
-/// every field a shared list code declares, since any host may report one.
+/// classification, the fields common to its reachable templates. Without a
+/// proof the built-in event detail stays open without class-specific suggestions.
 /// Empty outside a stack.
 fn detail_field_completions(
     ctx: &DocumentContext,
@@ -1715,6 +1727,7 @@ fn detail_field_completions(
         Err(_) => outer,
     };
     let proven = error_codes::codes_for(&proofs, subject);
+    let narrowed = codes.narrowed_detail(&proven);
     let mut fields: Vec<(&error_codes::DetailField, Option<&str>)> = Vec::new();
     if proven.is_empty() {
         for field in codes.unguarded_fields() {
@@ -1723,12 +1736,8 @@ fn detail_field_completions(
             }
         }
     }
-    for code in &proven {
-        for field in codes.detail(code).into_iter().flatten() {
-            if !fields.iter().any(|(known, _)| known.name == field.name) {
-                fields.push((field, Some(code.as_str())));
-            }
-        }
+    for field in narrowed.as_deref().into_iter().flatten() {
+        fields.push((field, proven.first().map(|selection| selection.value.as_str())));
     }
     fields
         .into_iter()
@@ -1744,7 +1753,7 @@ fn detail_field_completions(
                 label: label.clone(),
                 insert_text: label,
                 kind: expressions::ExprCompletionKind::ContextVariable,
-                detail: Some(match field.kind {
+                detail: Some(match field.kind.as_deref() {
                     Some(kind) if field.optional => format!("{kind} | null · {of}"),
                     Some(kind) => format!("{kind} · {of}"),
                     None => of,
@@ -4086,6 +4095,7 @@ mod tests {
         let graph = WorkspaceGraph::build(&indices, 1, &crate::context::test_support::workspace_contexts());
         let profile = ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text,

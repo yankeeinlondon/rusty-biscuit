@@ -112,7 +112,7 @@ and exits 1:
 
 ```text
 $ md schema validate good.md --schema ./missing-schema.md
-■ Error (dm.schema.baseline)
+■ Error (schema/malformed)
 ┃ baseline schema is invalid: could not load baseline from `./missing-schema.md`: Failed to load file: "./missing-schema.md"
 ```
 
@@ -122,7 +122,7 @@ A data output carries the same record:
 {
   "files": [],
   "outcome": "failure",
-  "diagnostics": [{ "code": "dm.schema.baseline", "severity": "error", "...": "..." }]
+  "diagnostics": [{ "code": "schema/malformed", "severity": "error", "...": "..." }]
 }
 ```
 
@@ -148,18 +148,30 @@ $ md schema validate roster.yaml
     - list/1 [dm.list.invalid_row] row 2 must be a name or a mapping, got a number (at line 4, column 7)
 ```
 
-In a data output, a list problem has the usual problem fields plus `code` and the
-code's `detail` (the same fields a lifecycle handler reads as `err.detail`; see
-[List errors](../topics/loading-data.md#list-errors)). Its `kind` is `missing` for a
-missing value, `type` for a `null` or wrong-typed one, and `invalid` otherwise, and
-`property` is set only for a missing value:
+In a data output, a list problem retains its validation-result fields and
+native list code. These per-file results are separate from classified event
+records in `diagnostics`. Its `kind` is `missing` for a missing value, `type`
+for a null or wrong-typed value, and `invalid` otherwise; `property` is set
+only for a missing value:
 
 ```json
-{ "path": "/list/1", "property": null, "kind": "type", "line": 4, "column": 7,
+{
+  "path": "/list/1",
+  "property": null,
   "message": "row 2 must be a name or a mapping, got a number",
+  "kind": "type",
+  "line": 4,
+  "column": 7,
   "code": "dm.list.invalid_row",
-  "detail": { "source": "/work/roster.yaml", "property": "/list/1", "row": 2, "id": null,
-              "key": null, "reason": "wrong_type" } }
+  "detail": {
+    "source": "/work/roster.yaml",
+    "property": "/list/1",
+    "row": 2,
+    "id": null,
+    "key": null,
+    "reason": "wrong_type"
+  }
+}
 ```
 
 The definition's own problem at the same place is not repeated, and the run exits 1.
@@ -199,7 +211,7 @@ it. Both go through the same read approval:
   "error": "slots",
   "message": "the schema's slots could not be resolved: …",
   "problems": [],
-  "diagnostics": [{ "code": "dm.schema.slot_approval_required", "...": "..." }],
+  "diagnostics": [{ "code": "schema/not-approved/non-interactive", "...": "..." }],
   "grants_needed": [
     { "kind": "file", "target": "/repo/claudine/docs/os.yaml", "scope": "once" },
     { "kind": "file", "target": "/repo/claudine/docs/os.yaml", "scope": "persisted" }
@@ -222,7 +234,7 @@ slot on line 3 of `provider.md` loads a data file that does not exist:
 ```text
 $ md schema validate provider.md
 - ✗ the document provider.md could not be checked: its schema's slots did not resolve:
-    ■ Error (dm.schema.slot_failed)
+    ■ Error (expression/malformed)
     ┃ invalid file path: ./data/gone.yaml
     ┃
     ┃ load_data() ./data/gone.yaml
@@ -325,7 +337,7 @@ Registered host:
 When two matched triggers of the host
 [cannot be layered as one](../topics/host-registration.md#when-two-triggers-declare-one-property),
 the section lists both matches and then the conflict, naming both trigger files,
-and the run fails with status 1: the same `dm.host.trigger_conflict` that
+and the run fails with status 1: the same `integration/conflict` that
 `md schema validate` and `md compose` refuse the document with. Matching
 triggers whose declarations agree report success.
 
@@ -336,7 +348,7 @@ Registered host:
   - condition 1 — matched
 - /Users/me/.acme/schemas/b.yaml — matched
   - condition 1 — matched
-- conflict [dm.host.trigger_conflict]: /Users/me/.acme/schemas/a.yaml and /Users/me/.acme/schemas/b.yaml conflict on agent: their types are incomparable
+- conflict [integration/conflict]: /Users/me/.acme/schemas/a.yaml and /Users/me/.acme/schemas/b.yaml conflict on agent: their types are incomparable
 ```
 
 A trigger that declares a `name` is written `name (path)` in the conflict line
@@ -346,7 +358,7 @@ In a data output, `registered.conflict` holds `first`, `second`, their `name`
 labels `first_name` and `second_name` (`null` for a trigger without one),
 `subject` (the property, `null` for the root rules), and `reason`, and
 `diagnostics` holds the
-`dm.host.trigger_conflict` error; `outcome` is `failure`. A matched trigger whose
+`integration/conflict` error; `outcome` is `failure`. A matched trigger whose
 payload is a template is left out of this check, since listing it reads nothing.
 
 A trigger whose payload holds `{{ … }}` slots is listed with

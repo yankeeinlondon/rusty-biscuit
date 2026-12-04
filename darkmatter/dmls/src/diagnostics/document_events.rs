@@ -74,10 +74,7 @@ pub(crate) fn project(ctx: &DocumentContext, mut diagnostic: Diagnostic, project
     let Some(occurrence) = finding.event.occurrence() else { return diagnostic; };
     let key = serde_json::to_string(&(&diagnostic.code, range, occurrence.facts().detail(), &finding.related))
         .expect("typed document event identity serializes");
-    let occurrence = match ctx.overlay {
-        Some(overlay) => overlay.analysis.user_event(key, || occurrence.clone()),
-        None => occurrence.clone(),
-    };
+    let occurrence = ctx.user_event(key, || occurrence.clone());
     let data = diagnostic.data.get_or_insert_with(|| serde_json::json!({}));
     if let Some(data) = data.as_object_mut() {
         data.insert("user_event".to_string(), serde_json::to_value(occurrence.finished().as_ref()).expect("admitted document event"));

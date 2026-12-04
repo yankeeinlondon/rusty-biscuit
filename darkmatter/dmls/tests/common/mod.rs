@@ -1095,3 +1095,28 @@ impl Drop for LspFixture<'_> {
         }
     }
 }
+
+/// Compare a captured baseline selector with its exact active replacement set.
+/// A migrated selector must never accept the retired public spelling.
+pub fn matches_event_code(actual: &serde_json::Value, expected: &str) -> bool {
+    let diagnostic = actual.is_object().then_some(actual);
+    let actual = actual.get("code").unwrap_or(actual);
+    let Some(actual) = actual.as_str() else { return false };
+    if let Some(diagnostic) = diagnostic {
+        let member = diagnostic["data"]["user_event"]["detail"].get("member").is_some();
+        if (expected == "dm.expression.undeclared_member" && !member)
+            || (expected == "dm.expression.undeclared_property" && member)
+        { return false; }
+    }
+    match darkmatter::user_events::migration::replacement(expected) {
+        Some(replacement) if !replacement.classifications.is_empty() => replacement.classifications.contains(&actual),
+        _ => actual == expected,
+    }
+}
+
+/// Preserve a baseline checker's category assertion across exact code splits.
+pub fn matches_event_prefix(actual: &str, prefix: &str) -> bool {
+    darkmatter::user_events::migration::CROSSWALK.iter().filter(|entry| entry.legacy.starts_with(prefix)).any(|entry| {
+        entry.classifications.contains(&actual) || (entry.routine.is_some() && actual == entry.legacy)
+    })
+}

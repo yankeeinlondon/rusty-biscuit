@@ -134,6 +134,7 @@ impl FindingReport {
                 && let Some(line) = excerpt(&entry.diagnostic)
             {
                 entry.diagnostic.display.excerpt = Some(line);
+                crate::user_events::document::refresh(&mut entry.diagnostic);
             }
         }
         self
@@ -169,12 +170,17 @@ impl FindingReport {
     }
 
     /// The report for a person: each subject with findings under its bold
-    /// heading, each finding as one [`DiagnosticEntry`](super::DiagnosticEntry)
-    /// two cells in, then the subject's skipped checks grouped by reason, and
+    /// heading, each classified event as one log entry two cells in, then
+    /// routine records and skipped checks grouped by reason, and
     /// one blank line between subjects and between entries. Authored tokens
     /// are written as literal text; `term` decides color and links, and a
     /// layout with no width never wraps.
     pub fn render_human(&self, term: &Terminal, layout: &HumanLayout) -> String {
+        self.render_human_with_timestamps(term, layout, false)
+    }
+
+    /// Render classified entries with their original observation time when requested.
+    pub fn render_human_with_timestamps(&self, term: &Terminal, layout: &HumanLayout, timestamps: bool) -> String {
         let launch_dir = layout.launch_dir.as_deref();
         let mut entry_term = term.clone();
         entry_term.set_output_width(match layout.width {
@@ -186,7 +192,11 @@ impl FindingReport {
             let mut parts = vec![styled(term, &format!("<b>{}</b>", Prose::escape_text(&group.subject.heading())))];
             let mut entries: Vec<String> = Vec::new();
             for diagnostic in &group.findings {
-                let entry = super::DiagnosticEntry::new(diagnostic, launch_dir).render(&entry_term);
+                let entry = match diagnostic.event.occurrence() {
+                    Some(occurrence) => crate::user_events::presentation::LogEntry::new(occurrence, launch_dir)
+                        .with_timestamps(timestamps).render(&entry_term),
+                    None => super::DiagnosticEntry::new(diagnostic, launch_dir).render(&entry_term),
+                };
                 entries.push(indent_lines(&entry, ENTRY_INDENT));
             }
             let mut not_checked: Vec<String> = Vec::new();

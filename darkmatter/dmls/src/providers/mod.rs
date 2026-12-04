@@ -58,6 +58,8 @@ use crate::source_map::SourceMap;
 /// current document's node in that graph (`None` when a fresh buffer has not
 /// yet been indexed into the loaded snapshot).
 pub struct DocumentContext<'a> {
+    /// Occurrences shared by the open buffer when no frontmatter overlay exists.
+    pub events: Option<&'a crate::workspace::documents::DocumentEvents>,
     /// The document URI.
     pub uri: &'a Uri,
     /// The document's resolved filesystem path (the graph's logical key).
@@ -90,6 +92,17 @@ pub struct DocumentContext<'a> {
 }
 
 impl DocumentContext<'_> {
+    pub(crate) fn user_event(&self, key: String, capture: impl FnOnce() -> darkmatter::user_events::catalog::EventOccurrence) -> darkmatter::user_events::catalog::EventOccurrence {
+        if let Some(overlay) = self.overlay { overlay.analysis.user_event(key, capture) }
+        else if let Some(events) = self.events { events.capture(key, capture) }
+        else { capture() }
+    }
+
+    pub(crate) fn occurrence_for(&self, event: &serde_json::Value) -> Option<darkmatter::user_events::catalog::EventOccurrence> {
+        self.overlay.and_then(|overlay| overlay.analysis.occurrence_for(event))
+            .or_else(|| self.events.and_then(|events| events.occurrence_for(event)))
+    }
+
     /// The file-resolution context, or why the document has none.
     pub fn file_context(&self) -> Result<&FileResolutionContext, &ContextFailure> {
         self.resolution.context()
@@ -545,7 +558,8 @@ impl ProviderRegistry {
         merged
     }
 
-    /// Diagnostics: union (namespaced sources prevent collisions).
+    /// Diagnostics with internal checker identities, before the LSP publisher
+    /// substitutes each retained occurrence's active classification.
     ///
     /// The lifecycle host is read once for the pass from the document's
     /// selected host view ([`DocumentContext::host_view`]) and shared by

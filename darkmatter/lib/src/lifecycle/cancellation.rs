@@ -35,16 +35,23 @@ impl CancellationCause {
     /// The diagnostic exposed to cancelled cleanup as `err`, classified by
     /// `catalog`.
     ///
-    /// An interrupt is the `interrupted` failure label. A sibling failure keeps
-    /// the original failure's fields under the `composition.cancelled` code,
+    /// An interrupt exposes `session/interrupted`. A sibling failure keeps
+    /// the original failure's fields under the routine `composition.cancelled` code,
     /// with the original `err` value as `detail.cause`.
     pub fn error_with(&self, catalog: &dyn DiagnosticCatalog) -> LifecycleErrorInfo {
         match self {
-            Self::Interrupt => LifecycleErrorInfo::from_action_failure_with(
-                catalog,
-                "interrupted",
-                "user interrupted the run",
-            ),
+            Self::Interrupt => {
+                let mut info = LifecycleErrorInfo::from_action_failure_with(catalog, "interrupted", "user interrupted the run");
+                let mut facts = crate::user_events::EventFacts::new(
+                    "session/interrupted".parse().expect("registered interruption"),
+                    serde_json::json!({"reason":"user interrupted the run"}),
+                    crate::user_events::EventSeverity::Error, chrono::Utc::now(),
+                ).expect("typed cancellation facts");
+                facts.origin = Some(crate::user_events::EventOrigin::Caller);
+                facts.disposition = Some(crate::user_events::EventDisposition::Unrecoverable);
+                info.event = crate::user_events::catalog::EventOccurrence::new(facts).expect("interruption has action metadata").into();
+                info
+            },
             Self::SiblingFailure { group, leg, error } => {
                 let mut info = error.clone();
                 let leg_failed = format!("group `{group}` leg `{leg}` failed: ");
@@ -56,6 +63,10 @@ impl CancellationCause {
                             serde_json::json!({"group":group, "leg":leg, "cause":error.to_value()});
                         Box::new(snapshot)
                     });
+                if info.snapshot.is_some() {
+                    // Cancellation is routine context; the initiating event remains in detail.cause.
+                    info.event = Default::default();
+                }
                 info
             }
         }

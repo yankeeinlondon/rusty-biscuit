@@ -6,7 +6,6 @@ use crate::common;
 
 use common::CliProcessFixture;
 use serde_json::{Value, json};
-use simplified_schema::SimplifiedSchema;
 use std::path::Path;
 use std::process::Output;
 use test_toolkit::argv_recorder::ARGV_RECORDER_FILE;
@@ -182,7 +181,7 @@ keeps_invalid_requests_fatal! {
     unsupported_extension:
         files &[("optional.xyz", "- a\n")],
         call ("", "load_data(\"optional.xyz\", \"string[]\")"),
-        code "dm.data.unsupported_format",
+        code "data/unsupported",
         detail |error| error["message"].as_str().unwrap().contains("no supported data format");
     // A frontmatter value the passive check cannot judge, so the options are
     // refused only at execution.
@@ -192,8 +191,8 @@ keeps_invalid_requests_fatal! {
             "---\n$schema:\n  delim: string(required)\ndelim: \";;\"\n---\n",
             "load_data(\"rows.csv\", \"{a: string, b: string}[]\", {delimiter: delim})",
         ),
-        code "dm.data.invalid_options",
-        detail |error| error["message"].as_str().unwrap().contains("option `delimiter` is invalid");
+        code "data/invalid-option",
+        detail |error| error["detail"]["option"] == "delimiter" && error["detail"]["reason"].as_str().unwrap().contains("one ASCII character");
     // The data file is absent, but no file it could be would accept a
     // delimiter, so the request fails rather than selecting the fallback.
     computed_invalid_options_for_missing_source:
@@ -202,19 +201,19 @@ keeps_invalid_requests_fatal! {
             "---\n$schema:\n  delim: string(required)\ndelim: \";\"\n---\n",
             "load_data(\"optional.yaml\", \"string[]\", {delimiter: delim})",
         ),
-        code "dm.data.invalid_options",
+        code "data/invalid-option",
         detail |error| error["message"].as_str().unwrap().contains("applies only to CSV and TSV data");
     // The data file is present, so the only miss is the contract's.
     missing_contract_import:
         files &[("optional.yaml", "- a\n")],
         call ("", "load_data(\"optional.yaml\", \"Names@./types.yaml\")"),
-        code "dm.expression.evaluation_failure",
-        detail |error| error["reference"] == "./types.yaml";
+        code "schema/missing-file",
+        detail |error| error["detail"]["reference"] == "./types.yaml";
     invalid_contract_import:
         files &[("optional.yaml", "- a\n"), ("types.yaml", "kind: schema\ntypes:\n  Names: definitely_unknown_type\n")],
         call ("", "load_data(\"optional.yaml\", \"Names@./types.yaml\")"),
-        code "dm.expression.evaluation_failure",
-        detail |error| error["message"].as_str().unwrap().contains("the contract `Names@./types.yaml` is invalid");
+        code "schema/unknown",
+        detail |error| error["detail"]["name"] == "definitely_unknown_type" && error["detail"]["property"] == "Names";
 }
 
 // ── Reporting ───────────────────────────────────────────────────────────────
@@ -224,7 +223,7 @@ keeps_invalid_requests_fatal! {
 /// control shows the miss would otherwise be reported.
 #[test]
 fn recovered_cause_emits_no_diagnostic() {
-    let schema = SimplifiedSchema::try_from(include_str!("../../schemas/output/compose.yaml")).expect("the schema file parses");
+    let schema = crate::common::output_schema(include_str!("../../schemas/output/compose.yaml")).expect("the schema file parses");
     let fixture = CliProcessFixture::named("er_recovered_no_diagnostic");
     let document = fixture.write_file("cwd/doc.md", EXAMPLE);
 
@@ -247,7 +246,7 @@ fn recovered_cause_emits_no_diagnostic() {
     let control = envelope(&control);
     schema.validate_strict(&control).unwrap_or_else(|failure| panic!("{failure:?}\n{control:#}"));
     assert_eq!(errors(&control).len(), 1, "{control:#}");
-    assert_eq!(errors(&control)[0]["reference"], "optional.yaml", "{control:#}");
+    assert_eq!(errors(&control)[0]["detail"]["reference"], "optional.yaml", "{control:#}");
 }
 
 /// A recursive reference whose filename comes from the environment is judged
@@ -291,13 +290,13 @@ fn unrelated_warning_blocks_under_deny() {
     assert_eq!(denied.status.code(), Some(1), "{}", stdout_of(&denied));
     let report = envelope(&denied);
     assert_eq!(report["outcome"], "failure", "{report:#}");
-    assert_eq!(codes(&report), ["dm.expression.undeclared_property"], "{report:#}");
+    assert_eq!(codes(&report), ["interpolate/undefined-untyped"], "{report:#}");
     assert!(!marker.exists(), "the shell after the blocking warning ran");
 
     let allowed = compose(&fixture, &document, &["--output", "json"]);
     assert_eq!(allowed.status.code(), Some(0), "{}", stdout_of(&allowed));
     let report = envelope(&allowed);
-    assert_eq!(codes(&report), ["dm.expression.undeclared_property"], "{report:#}");
+    assert_eq!(codes(&report), ["interpolate/undefined-untyped"], "{report:#}");
     assert!(marker.exists(), "the control runs its shell");
 }
 
@@ -326,13 +325,13 @@ macro_rules! fallback_failure_location {
 
                     assert_eq!(output.status.code(), Some(1), "{}", stdout_of(&output));
                     let report = envelope(&output);
-                    assert_eq!(codes(&report), ["dm.data.unsupported_format"], "{report:#}");
+                    assert_eq!(codes(&report), ["data/unsupported"], "{report:#}");
                     let diagnostic = &report["diagnostics"][0];
-                    assert_eq!(diagnostic["source"]["line"], 10, "{report:#}");
-                    assert_eq!(diagnostic["source"]["column"], 6, "{report:#}");
-                    assert_eq!(diagnostic["iteration_path"], $path, "{report:#}");
+                    assert_eq!(diagnostic["location"]["line"], 10, "{report:#}");
+                    assert_eq!(diagnostic["location"]["column"], 6, "{report:#}");
+                    assert_eq!(diagnostic["trail"], $path, "{report:#}");
                     assert!(diagnostic["message"].as_str().unwrap().contains("bad.xyz"), "{report:#}");
-                    assert_eq!(diagnostic.get("reference"), None, "the protected miss leaked: {report:#}");
+                    assert_eq!(diagnostic["detail"].get("reference"), None, "the protected miss leaked: {report:#}");
                 }
             )*
         }
@@ -345,5 +344,5 @@ fallback_failure_location! {
         path json!([]);
     inside_map:
         "as_json(map(names, name => try(load_data(name, \"string[]\"), load_data(\"bad.xyz\", \"string[]\"))))",
-        path json!([{ "collection": "map", "position": 0 }]);
+        path json!([{ "frame": "iteration", "collection": "map", "label": 0 }]);
 }

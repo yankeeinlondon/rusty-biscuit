@@ -315,7 +315,7 @@ data looks like:
 
 A type-definition value written as one string may hold the bracket list:
 `"[string, number]"` means `string | number` there too, so `load_data`
-rejects it as `dm.data.not_a_container`, and `"['string[]', null]"` is an
+rejects it as `data/invalid-option`, and `"['string[]', null]"` is an
 accepted container contract. The list is read as YAML, so an item that ends
 in `[]` is quoted, as it would be in the unquoted list: `"[string[], null]"`
 is malformed, and so is `"[string,"`. A schema's own declaration is not a
@@ -381,7 +381,7 @@ A definition that fails the rule is reported where it was written:
 - In a `$schema` property declared `type-definition(container)`, the value fails
   validation with *the definition must denote a container (an array, tuple,
   object, or dictionary, optionally `| null`); `string` does not*.
-- In `load_data`, the call fails with `dm.data.not_a_container`. A literal `as`
+- In `load_data`, the call fails with `data/invalid-option`. A literal `as`
   is rejected before anything runs; a computed one, or an import that turns out
   to be a scalar, when the call runs. A contract may not name a type of the
   calling document (`Os@this`, or a bare `Os`); import it from a file instead.
@@ -947,7 +947,7 @@ flowchart TD
   regard to ASCII case, a mutation may not use `narrows(...)`, and an
   expression catalog other than `schemas/partials/functions.yaml` may not
   reuse a built-in function's name. A failure is reported with code
-  `dm.schema.callable_catalog` at the failing declaration, plus the other
+  `schema/invalid-type` at the failing declaration, plus the other
   declaration when two conflict. The check never runs an example or resolves
   a `{{ … }}` slot, and the catalog never falls back to a root `$schema`.
 - **An unclaimed document uses its root `$schema`**, in any form a frontmatter
@@ -1030,7 +1030,7 @@ the same report:
 | `namespace-schema` | the preparation a host's [registration](../host-registration.md#namespace-schemas) runs: `description` and `types` are not written as `null`, `$schema` is one mapping, and it resolves with the file's private `types`. A namespace file is still never a `$schema` target of another document |
 
 A kind check is an error in the file itself, with the problem code
-`KindCheck` (diagnostic code `dm.schema.kind_check`), located at the node it
+`KindCheck` (diagnostic code `parameters/invalid-value`), located at the node it
 is about. A document that fails its definition reports only the definition's
 problems, so nothing is reported twice.
 
@@ -1421,7 +1421,7 @@ The `layers` object says which schema layers judged the document, so a consumer 
 
 The terminal output names the same layers; see [Behavior Without `$schema`](#behavior-without-schema).
 
-A file that could not be judged has a record with an `error` key (`"file_reference"`, `"frontmatter_parse"`, `"yaml_parse"`, `"schema"`, or `"slots"`), a `message`, and an empty `problems` array; a `slots` record (a [schema template](./schema-slots.md) whose slots did not resolve for the run) also has the slots' own records in `diagnostics` and, for a read nobody approved, the `grants_needed` that would allow it; a `yaml_parse` record also has the failure's `line` and `column`, a `schema` record for a registered host whose matched triggers conflict has `code` `dm.host.trigger_conflict` and `related`, the two trigger files (see [When two triggers declare one property](../host-registration.md#when-two-triggers-declare-one-property)), a `schema` record for a callable catalog that fails the catalog reader has `code` `dm.schema.callable_catalog`, the failing declaration's `line`, `column` (in characters), and byte `span`, and `related`, one `{"message", "file", "line", "column", "span"}` object for each other location the failure involves (a built-in function's declaration names `darkmatter/schemas/partials/functions.yaml`, with coordinates from the embedded catalog and a local file path when the checkout source matches), and a `file_reference` record has the [`failure` class](../../errors/file-reference-failures.md). A baseline that could not be loaded leaves `files` empty and reports a `dm.schema.baseline` entry in `diagnostics`. A YAML file's problem from one of its kind's own checks has `kind` `"kind_check"` (see [YAML Documents on the Command Line](#yaml-documents-on-the-command-line)). A list document's structural finding also has `code` (`dm.list.*`) and `detail` (the record a `load_data` failure carries in `err.detail`), and its `path` is the finding's own pointer, so a missing value's `path` is that value's (`/list`), while its `line` and `column` still point at the mapping that lacks it.
+A file that could not be judged has a record with an `error` key (`"file_reference"`, `"frontmatter_parse"`, `"yaml_parse"`, `"schema"`, or `"slots"`), a `message`, and an empty `problems` array; a `slots` record (a [schema template](./schema-slots.md) whose slots did not resolve for the run) also has the slots' own records in `diagnostics` and, for a read nobody approved, the `grants_needed` that would allow it; a `yaml_parse` record also has the failure's `line` and `column`, a `schema` record for a registered host whose matched triggers conflict has `code` `integration/conflict` and `related`, the two trigger files (see [When two triggers declare one property](../host-registration.md#when-two-triggers-declare-one-property)), a `schema` record for a callable catalog that fails the catalog reader has `code` `schema/invalid-type`, the failing declaration's `line`, `column` (in characters), and byte `span`, and `related`, one `{"message", "file", "line", "column", "span"}` object for each other location the failure involves (a built-in function's declaration names `darkmatter/schemas/partials/functions.yaml`, with coordinates from the embedded catalog and a local file path when the checkout source matches), and a `file_reference` record has the [`failure` class](../../errors/file-reference-failures.md). A baseline that could not be loaded leaves `files` empty and reports a typed failure entry in `diagnostics`. A YAML file's problem from one of its kind's own checks has `kind` `"kind_check"` (see [YAML Documents on the Command Line](#yaml-documents-on-the-command-line)). A list document's structural finding also has `code` (`dm.list.*`) and `detail` (the record a `load_data` failure carries in `err.detail`), and its `path` is the finding's own pointer, so a missing value's `path` is that value's (`/list`), while its `line` and `column` still point at the mapping that lacks it.
 
 ### Problem Locations
 
@@ -2286,7 +2286,7 @@ and [Merge Semantics](#merge-semantics-baseline--document), and a broken
 reference is reported as `SchemaError::TriggerPayloadNotMergeable`. Discovery
 recovers per trigger: an opted-in envelope that fails to load, or whose
 payload fails to resolve, merge, or compile, is skipped with a
-`dm.schema.invalid_trigger` warning, and every valid trigger still applies
+the typed cause classification warning, and every valid trigger still applies
 (see [Invalid discovered triggers](./schema-triggers.md#invalid-discovered-triggers)).
 YAML files that do not [claim the envelope](#which-files-claim-the-envelope)
 are ignored without a warning, even when they are not valid YAML. Only

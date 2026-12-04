@@ -201,7 +201,8 @@ impl BlockingPolicy {
             return false;
         }
         match code {
-            Some(code) if self.denied.contains(code) => true,
+            Some(code) if self.denied.contains(code) || crate::user_events::migration::replacement(code)
+                .is_some_and(|replacement| replacement.classifications.iter().any(|code| self.denied.contains(*code))) => true,
             Some(code) if self.exempt.contains(code) => false,
             _ => self.deny_all,
         }
@@ -210,7 +211,16 @@ impl BlockingPolicy {
     /// Whether `warning` blocks: its shared diagnostic's severity when it
     /// carries one, else a warning.
     pub fn blocks_warning(&self, warning: &ComposeWarning) -> bool {
-        let severity = warning.diagnostic.as_deref().map_or(Severity::Warning, |diagnostic| diagnostic.severity);
+        let record = super::report_diagnostics::warning_diagnostic(warning);
+        let severity = record.severity;
+        if let Some(event) = record.event.occurrence() {
+            if severity == Severity::Info { return false; }
+            if self.denied.contains(event.facts().classification.as_str()) { return true; }
+            if warning.code.as_ref().is_some_and(|code| self.denied.contains(code)) { return true; }
+            if self.exempt.contains(event.facts().classification.as_str())
+                || warning.code.as_ref().is_some_and(|code| self.exempt.contains(code)) { return false; }
+            return self.deny_all;
+        }
         self.blocks(warning.code.as_deref(), severity)
     }
 

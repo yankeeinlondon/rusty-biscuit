@@ -5,7 +5,7 @@
 use crate::args::policy::ResolvedPolicy;
 use crate::args::Cli;
 use crate::artifact::{OutputArtifact, open_output_artifact};
-use crate::io::{DocumentInputFailure, load_markdown, open_argument, resolve_file_path};
+use crate::io::{load_markdown, open_argument, resolve_file_path};
 use crate::request::MdRequest;
 use color_eyre::eyre::{Context, Result, eyre};
 use darkmatter::markdown::Markdown;
@@ -1028,7 +1028,7 @@ pub(crate) fn render_reference_report(
     if report.error_count() == 0 {
         return String::new();
     }
-    let view = ValidationReportView::new(report.clone())
+    let view = ValidationReportView::new(report.clone()).with_timestamps(crate::output::timestamps_enabled())
         .with_launch_dir(launch_dir)
         .with_records(darkmatter::findings::ReferenceRecords::Compose);
     let mut rendered = stderr_report(&view);
@@ -1480,19 +1480,38 @@ fn compose_baseline(baseline_schema: Option<&PathBuf>, no_baseline_schema: bool,
         let resolved = resolve_file_path(path, request.launch_context()?)?;
         // Read as the schema resolver reads a source, so a completion's read-once
         // accounting sees it.
+        let baseline_failure = |error: color_eyre::eyre::Report, code: &str, position: Option<(usize, usize)>| {
+            use darkmatter::findings::{Diagnostic, DiagnosticSource, Severity};
+            let mut record = Diagnostic::projected("dm.schema.baseline", Severity::Error, error.to_string(), None);
+            record.source = Some(DiagnosticSource {
+                file: Some(resolved.clone()), line: position.map(|at| at.0), column: position.map(|at| at.1),
+                section: None, inserted: false,
+            });
+            darkmatter::user_events::document::attach(&mut record, code, serde_json::json!({
+                "reason": format!("{error:#}"), "file": biscuit_file::to_forward_slash_string(&resolved),
+            }), true);
+            ClassifiedFailure::about_document(ClassifiedFailure::located(error, vec![record]))
+        };
         let raw = simplified_schema::resolve::buffers::read_to_string(&resolved)
-            .wrap_err_with(|| format!("Failed to read baseline schema: {}", resolved.display()))
-            .map_err(DocumentInputFailure::wrap)?;
-        let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(&raw).wrap_err_with(|| {
-            format!(
-                "Failed to parse baseline schema YAML: {}",
-                resolved.display()
+            .map_err(|error| baseline_failure(
+                eyre!(error).wrap_err(format!("Failed to read baseline schema: {}", resolved.display())),
+                "schema/not-readable", None,
+            ))?;
+        let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(&raw).map_err(|error: serde_yaml_ng::Error| {
+            let position = error.location().map(|at| (at.line(), at.column()));
+            baseline_failure(
+                eyre!(error).wrap_err(format!("Failed to parse baseline schema YAML: {}", resolved.display())),
+                "schema/malformed", position,
             )
-        })
-        .map_err(DocumentInputFailure::wrap)?;
+        })?;
         let schema_value = yaml.get("$schema").unwrap_or(&yaml);
-        let schema = simplified_schema::parse_yaml_schema(schema_value)
-            .wrap_err_with(|| format!("Invalid baseline schema: {}", resolved.display()))?;
+        let schema = simplified_schema::parse_yaml_schema(schema_value).map_err(|error| {
+            let records = darkmatter::markdown::compose::report_diagnostics::schema_error_diagnostics(&error, &resolved)
+                .expect("typed schema parsing always produces definition diagnostics");
+            ClassifiedFailure::about_document(ClassifiedFailure::located(
+                eyre!(error).wrap_err(format!("Invalid baseline schema: {}", resolved.display())), records,
+            ))
+        })?;
         return Ok(ComposeBaseline::Custom(schema));
     }
 

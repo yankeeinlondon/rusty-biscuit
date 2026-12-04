@@ -164,7 +164,7 @@ fn diagnostics_address_the_offending_item_field_or_value() {
             "content_policy:\n  - Duration(3mo)\n  - rule: \"ValidFor(3mo)\"\n    action: delete\n  - action: archive\n  - rule: null\n    action: archive\n",
         ),
     );
-    let constraint = "dm.schema.constraint".to_string();
+    let constraint = "parameters/invalid-value".to_string();
     assert_eq!(
         starts(&diagnostics),
         [
@@ -319,7 +319,7 @@ fn extensions_triggers_and_document_schemas_replace_the_baseline_declaration() {
         diagnostics
             .iter()
             .map(|diagnostic| {
-                assert_eq!(diagnostic["code"], json!("dm.schema.type_mismatch"), "{diagnostic:?}");
+                assert_eq!(diagnostic["code"], json!("parameters/invalid-type"), "{diagnostic:?}");
                 (
                     diagnostic["range"]["start"]["line"].as_u64().unwrap(),
                     diagnostic["range"]["start"]["character"].as_u64().unwrap(),
@@ -382,7 +382,7 @@ fn a_document_schema_with_the_same_type_names_does_not_collide_with_the_baseline
         "crossed.md",
         &document(&format!("{schema}mine:\n  - ValidFor(3mo)\ncontent_policy:\n  - low\n")),
     );
-    let constraint = "dm.schema.constraint".to_string();
+    let constraint = "parameters/invalid-value".to_string();
     assert_eq!(starts(&crossed), [(4, 4, constraint.clone()), (6, 4, constraint)], "{crossed:#?}");
 
     fixture.shutdown();

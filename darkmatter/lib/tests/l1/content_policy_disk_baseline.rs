@@ -35,7 +35,7 @@ fn temp_root() -> (tempfile::TempDir, PathBuf) {
 /// schema: the catalog itself and the [`OTHER_PARTIAL_PATHS`], in order.
 struct Catalog<'a> {
     catalog: &'a str,
-    others: [&'a str; 4],
+    others: [&'a str; 6],
 }
 
 /// Writes the catalog, its partials (`baseline` is the `fm` partial), and the
@@ -64,6 +64,8 @@ macro_rules! shipped_catalog {
                 include_str!("../../../schemas/partials/context-variables.yaml"),
                 include_str!("../../../schemas/partials/error.yaml"),
                 include_str!("../../../schemas/partials/timing.yaml"),
+                include_str!("../../../schemas/partials/classification.yaml"),
+                include_str!("../../../schemas/partials/user-event.yaml"),
             ],
         }
     };

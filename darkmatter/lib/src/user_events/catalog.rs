@@ -359,39 +359,87 @@ impl PreparedCatalog {
         let template = self.select(facts.classification).ok_or_else(|| {
             TemplateError::new("internal/bug", "code", "classification has no template")
         })?;
-        let mut value = serde_json::to_value(facts).map_err(|error| TemplateError::schema("", error))?;
-        value["severity"] = serde_json::json!(facts.severity_override.unwrap_or(template.severity()));
-        if let Some(cause) = cause {
-            let mut cause_value = serde_json::to_value(cause).map_err(|error| TemplateError::schema("cause", error))?;
-            let object = cause_value.as_object_mut().expect("serialized cause mapping");
-            object.remove("title");
-            object.remove("message");
-            if let Some(cause_template) = self.select(cause.facts().classification) {
-                cause_template.validate_facts(&cause_value).map_err(|mut error| {
-                    error.path = format!("cause.{}", error.path);
-                    error
-                })?;
-            }
-            value["cause"] = cause_value;
-        }
-        let message = template.render_value(&value)?;
-        let mut event = UserEvent::new(facts.clone(), Some(template.severity()), message.title, message.message)
-            .map_err(|error| TemplateError::schema("", error))?;
-        event.cause = cause.cloned();
-        Ok(event)
+        finish_template(template, cause.and_then(|cause| self.select(cause.facts().classification)), facts, cause)
     }
 }
 
 /// The literal sources, in bytewise classification order.
 pub fn embedded_sources() -> &'static [(&'static str, &'static str)] { EMBEDDED_TEMPLATES }
 
-/// Prepare declarations once without evaluating a message or performing composition.
+static EMBEDDED_CATALOG: OnceLock<Result<PreparedCatalog, CatalogError>> = OnceLock::new();
+
+/// Prepare all declarations once for authoring, metadata publication and verification.
+/// Runtime occurrences prepare only their selected templates until this is requested.
 pub fn embedded_catalog() -> Result<&'static PreparedCatalog, &'static CatalogError> {
-    static CATALOG: OnceLock<Result<PreparedCatalog, CatalogError>> = OnceLock::new();
-    CATALOG.get_or_init(|| PreparedCatalog::parse(EMBEDDED_TEMPLATES.iter().copied())).as_ref()
+    EMBEDDED_CATALOG.get_or_init(|| PreparedCatalog::parse(EMBEDDED_TEMPLATES.iter().copied())).as_ref()
+}
+
+fn finish_template(
+    template: &PreparedTemplate,
+    cause_template: Option<&PreparedTemplate>,
+    facts: &EventFacts,
+    cause: Option<&UserEventCause>,
+) -> Result<UserEvent, TemplateError> {
+    let mut value = serde_json::to_value(facts).map_err(|error| TemplateError::schema("", error))?;
+    value["severity"] = serde_json::json!(facts.severity_override.unwrap_or(template.severity()));
+    if let Some(cause) = cause {
+        let mut cause_value = serde_json::to_value(cause).map_err(|error| TemplateError::schema("cause", error))?;
+        let object = cause_value.as_object_mut().expect("serialized cause mapping");
+        object.remove("title");
+        object.remove("message");
+        if let Some(cause_template) = cause_template {
+            cause_template.validate_facts(&cause_value).map_err(|mut error| {
+                error.path = format!("cause.{}", error.path);
+                error
+            })?;
+        }
+        value["cause"] = cause_value;
+    }
+    let message = template.render_value(&value)?;
+    let mut event = UserEvent::new(facts.clone(), Some(template.severity()), message.title, message.message)
+        .map_err(|error| TemplateError::schema("", error))?;
+    event.cause = cause.cloned();
+    Ok(event)
+}
+
+fn embedded_index(code: &str) -> Option<usize> {
+    EMBEDDED_TEMPLATES.iter().enumerate().filter(|(_, (prefix, _))| {
+        code == *prefix || code.strip_prefix(*prefix).is_some_and(|suffix| suffix.starts_with('/'))
+    }).max_by_key(|(_, (prefix, _))| prefix.len()).map(|(index, _)| index)
+}
+
+fn embedded_template_at(index: usize) -> Result<&'static PreparedTemplate, TemplateError> {
+    // CLI startup prepares only the selected template and its ancestors. The
+    // required full-catalog verifier still judges every shipped declaration.
+    static TEMPLATES: OnceLock<Vec<OnceLock<Result<PreparedTemplate, TemplateError>>>> = OnceLock::new();
+    let templates = TEMPLATES.get_or_init(|| EMBEDDED_TEMPLATES.iter().map(|_| OnceLock::new()).collect());
+    templates[index].get_or_init(|| {
+        let (prefix, source) = EMBEDDED_TEMPLATES[index];
+        let cause_severity = example_cause_code(source)?.and_then(|code| embedded_index(code.as_str()))
+            .map(|cause| declared_severity(EMBEDDED_TEMPLATES[cause].1)).transpose()?;
+        let template = PreparedTemplate::parse_with_cause_severity(prefix, source, cause_severity)?;
+        for (parent, (parent_prefix, _)) in EMBEDDED_TEMPLATES.iter().enumerate() {
+            if prefix.strip_prefix(*parent_prefix).is_some_and(|suffix| suffix.starts_with('/')) {
+                template.check_inherits(embedded_template_at(parent)?)?;
+            }
+        }
+        Ok(template)
+    }).as_ref().map_err(Clone::clone)
+}
+
+fn finish_embedded(facts: &EventFacts, cause: Option<&UserEventCause>) -> Result<UserEvent, TemplateError> {
+    if let Some(catalog) = EMBEDDED_CATALOG.get() {
+        return catalog.as_ref().map_err(|error| TemplateError::schema("", error))?.finish(facts, cause);
+    }
+    let index = embedded_index(facts.classification.as_str())
+        .ok_or_else(|| TemplateError::new("internal/bug", "code", "classification has no template"))?;
+    let cause_template = cause.and_then(|cause| embedded_index(cause.facts().classification.as_str()))
+        .map(embedded_template_at).transpose()?;
+    finish_template(embedded_template_at(index)?, cause_template, facts, cause)
 }
 
 struct Occurrence {
+    terminal_delivered: Arc<std::sync::atomic::AtomicBool>,
     location_pinned: bool,
     evidence: crate::findings::DiagnosticDisplay,
     #[cfg(feature = "effects-instrumentation")]
@@ -399,10 +447,11 @@ struct Occurrence {
     facts: EventFacts,
     fallback: UserEvent,
     cause: Option<EventOccurrence>,
-    finished: OnceLock<Arc<UserEvent>>,
+    finished: Arc<OnceLock<Arc<UserEvent>>>,
 }
 
-/// Clones share one finished message, observation time, and immediate cause.
+/// Clones and evidence refinements share one message cell even before its first
+/// reader, as well as the observation time and immediate cause.
 #[derive(Clone)]
 pub struct EventOccurrence {
     inner: Arc<Occurrence>,
@@ -416,12 +465,20 @@ impl EventOccurrence {
             facts.clone(), None, facts.classification.as_str(),
             "The message for this event could not be prepared.",
         )?;
-        Ok(Self { inner: Arc::new(Occurrence { location_pinned: false, facts, fallback, evidence: Default::default(), #[cfg(feature = "effects-instrumentation")] catalog: test_hooks::current(), cause: None, finished: OnceLock::new() }) })
+        Ok(Self { inner: Arc::new(Occurrence { terminal_delivered: Arc::new(std::sync::atomic::AtomicBool::new(false)), location_pinned: false, facts, fallback, evidence: Default::default(), #[cfg(feature = "effects-instrumentation")] catalog: test_hooks::current(), cause: None, finished: Arc::new(OnceLock::new()) }) })
+    }
+
+    /// Claim this occurrence's terminal delivery once across clones and refinements.
+    /// Hosts call this at emission, never during rendering or serialization.
+    /// A distinct occurrence can be delivered even when its facts are identical.
+    pub fn claim_terminal_delivery(&self) -> bool {
+        !self.inner.terminal_delivered.swap(true, std::sync::atomic::Ordering::AcqRel)
     }
 
     /// Retain the display evidence beside the observation, shared by every reader.
     pub fn with_evidence(self, evidence: crate::findings::DiagnosticDisplay) -> Self {
         Self { inner: Arc::new(Occurrence {
+            terminal_delivered: Arc::clone(&self.inner.terminal_delivered),
             location_pinned: self.inner.location_pinned,
             facts: self.inner.facts.clone(), fallback: self.inner.fallback.clone(), evidence,
             #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
@@ -445,10 +502,28 @@ impl EventOccurrence {
         let fallback = UserEvent::new(facts.clone(), None, self.inner.fallback.title(), self.inner.fallback.message())
             .expect("severity preserves the admitted event facts");
         Self { inner: Arc::new(Occurrence {
+            terminal_delivered: Arc::clone(&self.inner.terminal_delivered),
             location_pinned: self.inner.location_pinned,
             facts, fallback, evidence: self.inner.evidence.clone(),
             #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
-            cause: self.inner.cause.clone(), finished: OnceLock::new(),
+            cause: self.inner.cause.clone(), finished: Arc::new(OnceLock::new()),
+        }) }
+    }
+
+    /// Add typed producer or wrapper facts without changing observation, cause,
+    /// evidence, or the shared delivery claim. Fields must belong to the selected
+    /// template; the changed view is prepared once on its first read.
+    pub fn with_detail_fields(&self, fields: serde_json::Map<String, serde_json::Value>) -> Self {
+        let mut facts = self.inner.facts.clone();
+        facts.extend_detail(fields);
+        let fallback = UserEvent::new(facts.clone(), None, self.inner.fallback.title(), self.inner.fallback.message())
+            .expect("typed recovery preserves the event metadata");
+        Self { inner: Arc::new(Occurrence {
+            terminal_delivered: Arc::clone(&self.inner.terminal_delivered),
+            location_pinned: self.inner.location_pinned,
+            facts, fallback, evidence: self.inner.evidence.clone(),
+            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
+            cause: self.inner.cause.clone(), finished: Arc::new(OnceLock::new()),
         }) }
     }
 
@@ -456,6 +531,7 @@ impl EventOccurrence {
     /// Later display placement must not replace that source with the old locus.
     pub fn pin_location(&self) -> Self {
         Self { inner: Arc::new(Occurrence {
+            terminal_delivered: Arc::clone(&self.inner.terminal_delivered),
             location_pinned: true,
             facts: self.inner.facts.clone(), fallback: self.inner.fallback.clone(), evidence: self.inner.evidence.clone(),
             #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
@@ -481,8 +557,11 @@ impl EventOccurrence {
         let location = self.placement_location(proposed.clone());
         let mut evidence = evidence;
         if location != proposed { evidence = self.inner.evidence.clone(); }
-        if self.inner.facts.location == location && self.inner.facts.trail == trail && self.inner.facts.related == related
-            && self.inner.evidence.excerpt == evidence.excerpt && self.inner.evidence.notes == evidence.notes
+        let same_facts = self.inner.facts.location == location && self.inner.facts.trail == trail && self.inner.facts.related == related;
+        if same_facts
+            && self.inner.evidence.excerpt == evidence.excerpt && self.inner.evidence.source == evidence.source && self.inner.evidence.notes == evidence.notes
+            && self.inner.evidence.reference_details == evidence.reference_details && self.inner.evidence.data_location == evidence.data_location
+            && self.inner.evidence.trail == evidence.trail && self.inner.evidence.inserted == evidence.inserted
         {
             return self.clone();
         }
@@ -493,21 +572,43 @@ impl EventOccurrence {
         let fallback = UserEvent::new(facts.clone(), None, self.inner.fallback.title(), self.inner.fallback.message())
             .expect("placement preserves the admitted event facts");
         Self { inner: Arc::new(Occurrence {
+            terminal_delivered: Arc::clone(&self.inner.terminal_delivered),
             location_pinned: self.inner.location_pinned,
             facts, fallback, evidence,
             #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
-            cause: self.inner.cause.clone(), finished: OnceLock::new(),
+            cause: self.inner.cause.clone(), finished: if same_facts { self.inner.finished.clone() } else { Arc::new(OnceLock::new()) },
+        }) }
+    }
+
+    /// Add the executor's authored property while retaining this observation and cause.
+    pub fn at_property(&self, property: &str) -> Self {
+        if self.inner.facts.detail().get("property").is_some() { return self.clone(); }
+        let admits_property = embedded_index(self.inner.facts.classification.as_str())
+            .and_then(|index| embedded_template_at(index).ok())
+            .is_some_and(|template| template.detail_schema().property("property").is_some());
+        if !admits_property { return self.clone(); }
+        let mut facts = self.inner.facts.clone();
+        facts.record_property(property);
+        let fallback = UserEvent::new(facts.clone(), None, self.inner.fallback.title(), self.inner.fallback.message())
+            .expect("an authored property preserves the event facts");
+        Self { inner: Arc::new(Occurrence {
+            terminal_delivered: Arc::clone(&self.inner.terminal_delivered),
+            location_pinned: self.inner.location_pinned,
+            facts, fallback, evidence: self.inner.evidence.clone(),
+            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
+            cause: self.inner.cause.clone(), finished: Arc::new(OnceLock::new()),
         }) }
     }
 
     /// Attach a separately classified occurrence before readers finish this event.
     pub fn with_cause(self, cause: EventOccurrence) -> Self {
         Self { inner: Arc::new(Occurrence {
+            terminal_delivered: Arc::clone(&self.inner.terminal_delivered),
             location_pinned: self.inner.location_pinned,
             facts: self.inner.facts.clone(), fallback: self.inner.fallback.clone(),
             evidence: self.inner.evidence.clone(),
             #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
-            cause: Some(cause), finished: OnceLock::new(),
+            cause: Some(cause), finished: Arc::new(OnceLock::new()),
         }) }
     }
 
@@ -519,13 +620,13 @@ impl EventOccurrence {
         Arc::clone(self.inner.finished.get_or_init(|| {
             let cause = self.inner.cause.as_ref().map(|cause| UserEventCause::from((*cause.finished()).clone()));
             #[cfg(feature = "effects-instrumentation")]
-            let catalog = match self.inner.catalog.as_deref() { Some(catalog) => Ok(catalog), None => embedded_catalog() };
-            #[cfg(not(feature = "effects-instrumentation"))]
-            let catalog = embedded_catalog();
-            let mut event = match catalog {
-                Ok(catalog) => catalog.finish(&self.inner.facts, cause.as_ref()).unwrap_or_else(|_| self.inner.fallback.clone()),
-                Err(_) => self.inner.fallback.clone(),
+            let prepared = match self.inner.catalog.as_deref() {
+                Some(catalog) => catalog.finish(&self.inner.facts, cause.as_ref()),
+                None => finish_embedded(&self.inner.facts, cause.as_ref()),
             };
+            #[cfg(not(feature = "effects-instrumentation"))]
+            let prepared = finish_embedded(&self.inner.facts, cause.as_ref());
+            let mut event = prepared.unwrap_or_else(|_| self.inner.fallback.clone());
             event.cause = cause;
             Arc::new(event)
         }))

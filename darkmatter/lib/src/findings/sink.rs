@@ -169,7 +169,7 @@ impl FindingSink {
     /// Records that `check` could not run for `subject` because of `reason`,
     /// as one `info` [`NOT_CHECKED_CODE`] finding. `blocked_by` names the
     /// finding that stopped it; its location becomes the record's related
-    /// location when it has one.
+    /// location when it has one, retaining the captured cause's reason.
     pub fn not_checked(
         &mut self,
         subject: SubjectId,
@@ -200,7 +200,14 @@ impl FindingSink {
         .with_trail(trail);
         if let Some(source) = blocked_by
             .and_then(|id| self.entries.get(id.0))
-            .and_then(|entry| entry.diagnostic.source.clone().map(|source| (source, entry.diagnostic.message.clone())))
+            .and_then(|entry| {
+                let diagnostic = &entry.diagnostic;
+                let message = diagnostic.event.occurrence()
+                    .and_then(|event| event.facts().detail().get("reason"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(&diagnostic.message);
+                diagnostic.source.clone().map(|source| (source, message.to_string()))
+            })
             .map(|(source, message)| DiagnosticRelated { message, source })
         {
             finding.related.push(source);

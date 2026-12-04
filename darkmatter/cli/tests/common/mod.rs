@@ -441,3 +441,14 @@ pub mod layout {
 // Only the `level2_*` targets (gated on `terminal-tests`) use this module.
 #[cfg(feature = "terminal-tests")]
 pub mod level2;
+
+/// Prepare command output contracts against the same compiled shipped types as md.
+pub fn output_schema(text: &str) -> Result<simplified_schema::SimplifiedSchema, simplified_schema::schema::SimplifiedSchemaError> {
+    let documents = [simplified_schema::embedded::EmbeddedDocument { path: "output.yaml", text }];
+    let (resolved, _) = darkmatter::markdown::schemas::resolve::prepare_embedded_schema_in(
+        "output.yaml", &documents, "",
+    ).expect("the output contract resolves against shipped types");
+    let mut schema = resolved.json_schema;
+    schema["$schema"] = "https://json-schema.org/draft/2020-12/schema".into();
+    simplified_schema::SimplifiedSchema::try_from(serde_json::to_string(&schema).unwrap().as_str())
+}

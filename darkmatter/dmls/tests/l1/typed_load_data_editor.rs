@@ -162,7 +162,7 @@ fn at_property<'d>(diagnostics: &'d [Value], key: &str) -> Vec<&'d Value> {
 }
 
 fn with_code<'d>(diagnostics: &'d [Value], code: &str) -> Vec<&'d Value> {
-    diagnostics.iter().filter(|diagnostic| diagnostic["code"] == json!(code)).collect()
+    diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, code)).collect()
 }
 
 /// The 0-based line of the first `needle` in `text`.
@@ -176,7 +176,7 @@ fn destination_findings(diagnostics: &[Value]) -> Vec<&Value> {
     diagnostics.iter().filter(|diagnostic| diagnostic["data"]["instance_path"].is_string()).collect()
 }
 
-/// The `(code, data pointer)` of composing `text` at `root/doc.md`'s
+/// The `(public code, data pointer)` of composing `text` at `root/doc.md`'s
 /// failure records, sorted; empty when it composes.
 fn compose_findings(root: &Path, text: &str) -> Vec<(String, Option<String>)> {
     let path = write(root, "doc.md", text);
@@ -189,7 +189,10 @@ fn compose_findings(root: &Path, text: &str) -> Vec<(String, Option<String>)> {
     };
     let mut findings: Vec<_> = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(&error)
         .into_iter()
-        .map(|record| (record.code.clone(), record.data_location.and_then(|location| location.pointer)))
+        .map(|record| {
+            let event = record.user_event().expect("the composition failure has a classified event");
+            (event.facts().classification.as_str().to_string(), record.data_location.and_then(|location| location.pointer))
+        })
         .collect();
     findings.sort();
     findings
@@ -201,6 +204,9 @@ fn editor_findings(diagnostics: &[Value]) -> Vec<(String, Option<String>)> {
     let mut findings: Vec<_> = destination_findings(diagnostics)
         .into_iter()
         .map(|diagnostic| {
+            let event = &diagnostic["data"]["user_event"];
+            assert_eq!(diagnostic["code"], event["code"], "{diagnostic:#?}");
+            assert_eq!(event["detail"]["data_location"]["pointer"], diagnostic["data"]["data_location"]["pointer"], "{diagnostic:#?}");
             (
                 diagnostic["code"].as_str().unwrap().to_string(),
                 diagnostic["data"]["data_location"]["pointer"].as_str().map(str::to_string),
@@ -244,7 +250,7 @@ fn a_bad_age_fails_every_property_with_its_location() {
         assert_eq!(found.len(), 1, "{key}: {diagnostics:#?}");
         let finding = found[0];
         assert_eq!(finding["severity"], json!(1), "{finding:#?}");
-        assert!(finding["code"].as_str().unwrap().starts_with("dm.schema."), "{finding:#?}");
+        assert_eq!(finding["code"], "parameters/invalid-type", "{finding:#?}");
         assert_eq!(finding["range"]["start"]["line"], json!(line_of(WORKED, &format!("{key}: \"{{{{"))), "{finding:#?}");
         assert_eq!(finding["data"]["user_event"]["code"], "parameters/invalid-type", "{finding:#?}");
         assert_eq!(finding["data"]["user_event"]["detail"]["certain"], true, "{finding:#?}");
@@ -345,6 +351,17 @@ fn an_unrecovered_missing_load_warns_until_the_file_is_created() {
     let text = people_doc("load_data('data.yaml')");
     let mut fixture = server(&workspace, &root);
     let diagnostics = open_and_observe(&mut fixture, &doc, &text);
+    let missing = diagnostics.iter().find(|diagnostic| diagnostic["data"]["user_event"]["code"] == "transclude/missing-file")
+        .expect("the missing load retains its typed event");
+    let event = &missing["data"]["user_event"];
+    assert_eq!(missing["code"], event["code"], "{missing:#?}");
+    assert_eq!(event["severity"], "warn", "{missing:#?}");
+    assert_eq!(event["detail"]["reference"], "data.yaml", "{missing:#?}");
+    for key in ["at", "code", "severity"] {
+        assert!(missing["data"].get(key).is_none(), "a second public event in data.{key}: {missing:#?}");
+    }
+    assert_eq!(missing["data"]["reference"], event["detail"]["reference_details"]["reference"], "{missing:#?}");
+    assert_eq!(missing["data"]["failure"], event["detail"]["reference_details"]["failure"], "{missing:#?}");
     let warnings = with_code(&diagnostics, "dm.expression.evaluation_failure");
     assert_eq!(warnings.len(), 1, "{diagnostics:#?}");
     assert_eq!(warnings[0]["severity"], json!(2), "{:#?}", warnings[0]);
@@ -710,7 +727,7 @@ fn an_invalid_call_in_an_unselected_arm_is_still_rejected_passively() {
     write(&root, "data.yaml", PEOPLE_OLD);
     let text = direct_doc("true ? load_data('data.yaml') : min(true, 5)", "");
     let composed = compose_findings(&root, &text);
-    assert!(composed.iter().any(|(code, _)| code == "dm.expression.incompatible_call"), "{composed:?}");
+    assert!(composed.iter().any(|(code, _)| code == "expression/arguments/invalid-type"), "{composed:?}");
     let doc = root.join("invalid.md");
     let mut fixture = server(&workspace, &root);
     let diagnostics = open_and_observe(&mut fixture, &doc, &text);

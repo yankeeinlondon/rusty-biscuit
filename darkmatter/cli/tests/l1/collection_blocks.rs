@@ -149,10 +149,10 @@ fn a_typed_failure_reports_location_and_iteration_path() {
 
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(output.stdout.is_empty(), "no successful document: {}", stdout_of(&output));
-    assert!(stderr.contains("dm.collection.callback_failed"), "{stderr}");
+    assert!(stderr.contains("(expression/invalid-type)"), "{stderr}");
     assert!(stderr.contains("doc.md"), "{stderr}");
     assert!(stderr.contains("doc.md:8:12"), "{stderr}");
-    assert!(stderr.contains("at data[0]doc.md"), "the iteration path: {stderr}");
+    assert!(stderr.contains("data[0]"), "the iteration path: {stderr}");
     assert!(stderr.contains("Multiplication requires numeric operands"), "the cause is kept: {stderr}");
     assert!(document.exists());
     assert!(recorder.runs().is_empty());
@@ -179,7 +179,7 @@ fn json_output_agrees_with_the_terminal_on_the_failure() {
     let diagnostic = &diagnostics[0];
     let code = diagnostic["code"].as_str().unwrap();
     assert!(terminal.contains(code), "terminal and report share the code {code}: {terminal}");
-    let source = &diagnostic["source"];
+    let source = &diagnostic["location"];
     assert_eq!(
         source["file"].as_str().map(PathBuf::from),
         Some(recorder.fixture.cwd().join("doc.md")),
@@ -188,15 +188,14 @@ fn json_output_agrees_with_the_terminal_on_the_failure() {
     assert!(terminal.contains(&format!("doc.md:{}:{}", source["line"], source["column"])), "{terminal}");
     assert_eq!(source["line"], 8);
     assert_eq!(source["column"], 12);
-    let message = diagnostic["message"].as_str().unwrap();
-    assert!(message.ends_with("at data[0]"), "{message}");
-    assert!(terminal.contains(message), "{terminal}");
-    // The iteration is the record's whole trail, published beside its
-    // `iteration_path` projection.
-    assert_eq!(diagnostic["iteration_path"], serde_json::json!([{ "collection": "data", "position": 0 }]));
+    let reason = diagnostic["detail"]["reason"].as_str().unwrap();
+    assert!(reason.contains("Multiplication requires numeric operands"), "{reason}");
+    assert!(terminal.contains("Multiplication requires numeric operands"), "{terminal}");
+    // The trail retains the original item index.
+    assert!(diagnostic.get("iteration_path").is_none(), "the trail is the public iteration path: {diagnostic:#}");
     assert_eq!(
         diagnostic["trail"],
-        serde_json::json!([{ "kind": "iteration", "collection": "data", "position": 0 }]),
+        serde_json::json!([{ "frame": "iteration", "collection": "data", "label": 0 }]),
         "{report:#}"
     );
     assert!(document.exists());
@@ -204,7 +203,7 @@ fn json_output_agrees_with_the_terminal_on_the_failure() {
 
 /// `md compose --output json` prints, for a failure inside a repeated
 /// body, the provenance the library's record carries: the authored file,
-/// line, span, and original item path. The library owns it; the CLI only
+/// line, column, and original item path. The library owns it; the CLI only
 /// collects it.
 macro_rules! report_parity {
     ($name:ident, $opener:literal, $closer:literal, $files:expr, $body:literal, $args:expr, $code:literal, $line:literal, $path:literal) => {
@@ -226,25 +225,25 @@ macro_rules! report_parity {
                 panic!("one record: {report:#}")
             };
             assert_eq!(diagnostic["code"], $code, "{diagnostic:#}");
-            assert_eq!(diagnostic["source"]["line"], $line, "{diagnostic:#}");
+            assert_eq!(diagnostic["location"]["line"], $line, "{diagnostic:#}");
             assert_eq!(
-                diagnostic["source"]["file"].as_str().map(PathBuf::from),
+                diagnostic["location"]["file"].as_str().map(PathBuf::from),
                 Some(document.clone()),
                 "{diagnostic:#}"
             );
-            assert!(diagnostic["span"]["start"].is_u64(), "{diagnostic:#}");
-            let path: Vec<String> = diagnostic["iteration_path"]
+            assert!(diagnostic.get("span").is_none(), "{diagnostic:#}");
+            let path: Vec<String> = diagnostic["trail"]
                 .as_array()
                 .expect("an array")
                 .iter()
-                .map(|frame| format!("{}[{}]", frame["collection"].as_str().unwrap(), frame["position"]))
+                .map(|frame| format!("{}[{}]", frame["collection"].as_str().unwrap(), frame["label"]))
                 .collect();
             assert_eq!(path.join(" → "), $path, "{diagnostic:#}");
-            assert!(diagnostic["message"].as_str().unwrap().ends_with(concat!(" at ", $path)), "{diagnostic:#}");
+            assert!(diagnostic["detail"]["reason"].as_str().is_some_and(|reason| !reason.is_empty()), "{diagnostic:#}");
 
             // The terminal names the same item.
             let terminal = stderr_of(&recorder.compose(args));
-            assert!(terminal.contains(concat!(" at ", $path)), "{terminal}");
+            assert!(terminal.contains($path), "{terminal}");
         }
     };
 }
@@ -253,25 +252,25 @@ const OK: [(&str, &str); 1] = [("ok.md", "---\ntitle: ./ok.md\n---\nok\n")];
 
 report_parity!(
     report_locates_a_visit_exhaustion_in_a_map, "::map", "::end-map", OK,
-    "{OPEN} data\nx\n{CLOSE}\n", &["--max-iteration-visits", "1"], "dm.iteration.visit_limit", 6, "data[1]"
+    "{OPEN} data\nx\n{CLOSE}\n", &["--max-iteration-visits", "1"], "expression/runaway", 6, "data[1]"
 );
 report_parity!(
     report_locates_a_visit_exhaustion_in_a_filter, "::filter", "::end-filter", OK,
-    "{OPEN} data\nx\n{CLOSE}\n", &["--max-iteration-visits", "1"], "dm.iteration.visit_limit", 6, "data[1]"
+    "{OPEN} data\nx\n{CLOSE}\n", &["--max-iteration-visits", "1"], "expression/runaway", 6, "data[1]"
 );
 report_parity!(
     report_locates_a_repeated_interpolation_failure_in_a_map, "::map", "::end-map", OK,
-    "{OPEN} data\n{{ frontmatter(i, 'title') }}\n{CLOSE}\n", &[], "dm.expression.evaluation_failure", 7, "data[1]"
+    "{OPEN} data\n{{ frontmatter(i, 'title') }}\n{CLOSE}\n", &[], "transclude/missing-file", 7, "data[1]"
 );
 report_parity!(
     report_locates_a_repeated_gate_failure_in_a_filter, "::filter", "::end-filter", OK,
     "{OPEN} data\n::block when=\"frontmatter(i, 'title')\"\nx\n::end-block\n{CLOSE}\n", &[],
-    "dm.expression.evaluation_failure", 7, "data[1]"
+    "transclude/missing-file", 7, "data[1]"
 );
 report_parity!(
     report_locates_a_repeated_child_insertion_in_a_map, "::map", "::end-map",
     [("ok.md", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")],
-    "{OPEN} data\n::file ./ok.md\n{CLOSE}\n", &["--max-expansion-bytes", "40"], "dm.iteration.expansion_limit", 7, "data[0]"
+    "{OPEN} data\n::file ./ok.md\n{CLOSE}\n", &["--max-expansion-bytes", "40"], "expression/runaway", 7, "data[0]"
 );
 
 /// A failing command inside a repeated `::shell-block` is located at its own
@@ -295,15 +294,12 @@ fn report_locates_a_later_shell_block_command_in_each_kind() {
         let [diagnostic] = report["diagnostics"].as_array().expect("an array").as_slice() else {
             panic!("{opener}: one record: {report:#}")
         };
-        assert_eq!(diagnostic["code"], "dm.shell.failure", "{opener}: {diagnostic:#}");
-        assert_eq!(diagnostic["source"]["line"], 9, "{opener}: {diagnostic:#}");
-        assert_eq!(diagnostic["source"]["column"], 1, "{opener}: {diagnostic:#}");
-        let start = document_text.find("argv-recorder {{ i }}").unwrap();
-        assert_eq!(diagnostic["span"]["start"], start, "{opener}: {diagnostic:#}");
-        let end = diagnostic["span"]["end"].as_u64().expect("a command span") as usize;
-        assert!(end > start && end <= start + "argv-recorder {{ i }}".len(), "{opener}: {diagnostic:#}");
-        assert_eq!(diagnostic["source"]["file"].as_str().map(PathBuf::from), Some(document), "{opener}");
-        assert_eq!(diagnostic["iteration_path"], serde_json::json!([{ "collection": "data", "position": 0 }]), "{opener}");
+        assert_eq!(diagnostic["code"], "parameters/missing", "{opener}: {diagnostic:#}");
+        assert_eq!(diagnostic["location"]["line"], 9, "{opener}: {diagnostic:#}");
+        assert_eq!(diagnostic["location"]["column"], 1, "{opener}: {diagnostic:#}");
+        assert!(diagnostic.get("span").is_none(), "public events expose the authored location: {diagnostic:#}");
+        assert_eq!(diagnostic["location"]["file"].as_str().map(PathBuf::from), Some(document), "{opener}");
+        assert_eq!(diagnostic["trail"], serde_json::json!([{ "frame": "iteration", "collection": "data", "label": 0 }]), "{opener}");
         assert!(recorder.runs().is_empty(), "{opener}: nothing ran: {:?}", recorder.runs());
     }
 }
@@ -354,14 +350,14 @@ macro_rules! budget_exhaustion {
             assert_eq!(output.status.code(), Some(1), "{stderr}");
             assert!(output.stdout.is_empty(), "no document: {}", stdout_of(&output));
             assert!(stderr.contains($code), "{stderr}");
-            assert!(stderr.contains(" at data["), "the iteration path: {stderr}");
+            assert!(stderr.contains("at data["), "the iteration path: {stderr}");
             assert!(recorder.runs().is_empty(), "nothing ran: {:?}", recorder.runs());
         }
     };
 }
 
-budget_exhaustion!(the_visit_limit_stops_the_request, "--max-iteration-visits", "2", "dm.iteration.visit_limit");
-budget_exhaustion!(the_expansion_limit_stops_the_request, "--max-expansion-bytes", "1", "dm.iteration.expansion_limit");
+budget_exhaustion!(the_visit_limit_stops_the_request, "--max-iteration-visits", "2", "expression/runaway");
+budget_exhaustion!(the_expansion_limit_stops_the_request, "--max-expansion-bytes", "1", "expression/runaway");
 
 const SHELL_BODY: &str = "::map data \"p => p\"\n::shell argv-recorder {{ p }}\n::end-map\n";
 

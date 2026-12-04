@@ -554,6 +554,7 @@ pub(crate) fn with_site_scopes<R>(
     let projected = presentation
         .as_ref()
         .map(|overlay| DocumentContext {
+            events: None,
             overlay: Some(overlay),
             host: ctx.host.as_ref().map(crate::overlay::hosts::HostView::presentation),
             ..*ctx
@@ -1456,13 +1457,7 @@ fn shell_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
             && let Some(reason) = shell::builtin_refusal(&parsed)
             && let Some(range) = ctx.source_map.byte_range_to_lsp(command.span.clone())
         {
-            out.push(diagnostic(
-                range,
-                DiagnosticSeverity::ERROR,
-                code::SECURITY_DISALLOWED_COMMAND,
-                source::SECURITY,
-                format!("disallowed command: {reason}"),
-            ));
+            out.push(blocked_shell_diagnostic(ctx, range, &command.value, &reason));
         }
     }
 
@@ -1471,26 +1466,15 @@ fn shell_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
         if let Err(error) = parse_frontmatter_shell_suffixes(&ctx.text[tail.clone()], tail.start)
             && let Some(range) = ctx.source_map.byte_range_to_lsp(error.span)
         {
-            out.push(diagnostic(
-                range,
-                DiagnosticSeverity::ERROR,
-                code::SHELL_INVALID_SUFFIX,
-                source::COMPOSE,
-                error.message,
-            ));
+            let found = diagnostic(range, DiagnosticSeverity::ERROR, code::SHELL_INVALID_SUFFIX, source::COMPOSE, error.message.clone());
+            out.push(crate::diagnostics::document_events::attach(ctx, found, "shell/malformed", serde_json::json!({"reason": error.message})));
         }
         let command = &ctx.text[shift_span(&parsed.inner_span, value_span.start)];
-        if let Some(command) = shell::parse_command(command)
-            && let Some(reason) = shell::builtin_refusal(&command)
+        if let Some(parsed_command) = shell::parse_command(command)
+            && let Some(reason) = shell::builtin_refusal(&parsed_command)
             && let Some(range) = ctx.source_map.byte_range_to_lsp(value_span)
         {
-            out.push(diagnostic(
-                range,
-                DiagnosticSeverity::ERROR,
-                code::SECURITY_DISALLOWED_COMMAND,
-                source::SECURITY,
-                format!("disallowed command: {reason}"),
-            ));
+            out.push(blocked_shell_diagnostic(ctx, range, command, &reason));
         }
     }
 
@@ -1502,15 +1486,17 @@ fn shell_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
             && let Some(reason) = shell::builtin_refusal(&parsed)
             && let Some(range) = ctx.source_map.byte_range_to_lsp(span)
         {
-            out.push(diagnostic(
-                range,
-                DiagnosticSeverity::ERROR,
-                code::SECURITY_DISALLOWED_COMMAND,
-                source::SECURITY,
-                format!("disallowed command: {reason}"),
-            ));
+            out.push(blocked_shell_diagnostic(ctx, range, &command, &reason));
         }
     }
+}
+
+fn blocked_shell_diagnostic(ctx: &DocumentContext, range: Range, command: &str, reason: &str) -> Diagnostic {
+    let found = diagnostic(range, DiagnosticSeverity::ERROR, code::SECURITY_DISALLOWED_COMMAND, source::SECURITY,
+        format!("disallowed command: {reason}"));
+    crate::diagnostics::document_events::attach(ctx, found, "shell/not-approved/rejected", serde_json::json!({
+        "reason": reason, "command": command,
+    }))
 }
 
 /// Fenced-code info strings whose language token no grammar recognizes.
@@ -2309,6 +2295,7 @@ mod tests {
             helix_one_char_selection_is_empty: false,
         };
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text,
@@ -2399,6 +2386,7 @@ mod tests {
             helix_one_char_selection_is_empty: false,
         };
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text,
@@ -2495,6 +2483,7 @@ mod tests {
         let config = DmlsConfig::default();
         let profile = bare_profile();
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path: Path::new("/t.md"),
             text,

@@ -180,9 +180,7 @@ fn a_grammar_error_on_a_continuation_line_ranges_the_offending_token() {
         let [diagnostic] = diagnostics.as_slice() else {
             panic!("{name}: expected one schema diagnostic: {diagnostics:#?}");
         };
-        assert_eq!(
-            diagnostic["code"],
-            json!("dm.schema.invalid_type_definition"),
+        assert!(crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition"),
             "{name}: {diagnostic:#?}"
         );
         assert_eq!(diagnostic["severity"], json!(1), "{name}: {diagnostic:#?}");
@@ -228,7 +226,7 @@ fn an_invalid_narrows_clause_in_a_block_scalar_is_ranged_at_its_token() {
         let [diagnostic] = diagnostics.as_slice() else {
             panic!("{name}: expected one schema diagnostic: {diagnostics:#?}");
         };
-        assert_eq!(diagnostic["code"], json!("dm.schema.invalid_type_definition"), "{name}: {diagnostic:#?}");
+        assert!(crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition"), "{name}: {diagnostic:#?}");
         assert!(diagnostic["message"].as_str().is_some_and(|text| text.contains(message)), "{name}: {diagnostic:#?}");
         let clause_start = text.find(clause).unwrap();
         let token_start = clause_start + clause.find(token).unwrap();
@@ -272,7 +270,7 @@ fn a_narrows_fact_registration_rejects_is_diagnosed_while_authoring() {
         let [diagnostic] = diagnostics.as_slice() else {
             panic!("{name}: expected one schema diagnostic: {diagnostics:#?}");
         };
-        assert_eq!(diagnostic["code"], json!("dm.schema.invalid_type_definition"), "{name}: {diagnostic:#?}");
+        assert!(crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition"), "{name}: {diagnostic:#?}");
         assert!(diagnostic["message"].as_str().is_some_and(|text| text.contains(message)), "{name}: {diagnostic:#?}");
         let token_start = text.find(token).unwrap();
         assert_eq!(
@@ -311,7 +309,7 @@ fn assert_related_diagnostic(
     let [diagnostic] = diagnostics.as_slice() else {
         panic!("{case}: expected one schema diagnostic: {diagnostics:#?}");
     };
-    assert_eq!(diagnostic["code"], json!("dm.schema.invalid_type_definition"), "{case}: {diagnostic:#?}");
+    assert!(crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition"), "{case}: {diagnostic:#?}");
     assert!(!diagnostic["message"].as_str().unwrap().contains("byte"), "{case}: {diagnostic:#?}");
     assert_eq!(diagnostic["range"], range_of(text, primary.0, primary.1, "utf-8"), "{case}: {diagnostic:#?}");
     let expected: Vec<Value> = related
@@ -474,7 +472,7 @@ fn an_unprojectable_grammar_error_keeps_the_whole_value_fallback() {
     let [diagnostic] = diagnostics.as_slice() else {
         panic!("expected one schema diagnostic: {diagnostics:#?}");
     };
-    assert_eq!(diagnostic["code"], json!("dm.schema.invalid_type_definition"));
+    assert!(crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition"));
     assert_eq!(diagnostic["severity"], json!(1));
     let value = "string(min(1);\n    bogus(2))";
     let start = text.find(value).unwrap();
@@ -501,7 +499,7 @@ fn a_definition_inside_a_root_union_arm_is_ranged_at_its_token() {
     let [diagnostic] = diagnostics.as_slice() else {
         panic!("expected one schema diagnostic: {diagnostics:#?}");
     };
-    assert_eq!(diagnostic["code"], json!("dm.schema.invalid_type_definition"));
+    assert!(crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition"));
     assert_eq!(diagnostic["range"], range_of(text, "bogus", 0, "utf-8"));
 
     let text = "$schema:\n- title: string\n- 7\n";
@@ -510,7 +508,7 @@ fn a_definition_inside_a_root_union_arm_is_ranged_at_its_token() {
     let [diagnostic] = diagnostics.as_slice() else {
         panic!("expected one schema diagnostic: {diagnostics:#?}");
     };
-    assert_eq!(diagnostic["code"], json!("dm.schema.invalid_schema_shape"));
+    assert_eq!(diagnostic["code"], json!("schema/malformed"));
     assert_eq!(diagnostic["range"], range_of(text, "7", 0, "utf-8"));
     fixture.shutdown();
 }
@@ -558,7 +556,7 @@ fn an_inline_schema_definition_error_is_ranged_at_its_token() {
                 let diagnostics: Vec<Value> = fixture
                     .wait_for_diagnostics(&uri)
                     .into_iter()
-                    .filter(|diagnostic| diagnostic["code"] == json!("dm.schema.invalid_type_definition"))
+                    .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition"))
                     .collect();
                 let [diagnostic] = diagnostics.as_slice() else {
                     panic!("{encoding} {ending} {name}: expected one definition error: {diagnostics:#?}");
@@ -592,7 +590,7 @@ fn a_referenced_definition_error_keeps_the_local_reference_range() {
     let [diagnostic] = diagnostics.as_slice() else {
         panic!("expected one schema diagnostic: {diagnostics:#?}");
     };
-    assert_eq!(diagnostic["code"], json!("dm.schema.prepare"), "{diagnostic:#?}");
+    assert!(crate::common::matches_event_code(diagnostic, "dm.schema.prepare"), "{diagnostic:#?}");
     assert!(diagnostic["message"].as_str().is_some_and(|message| message.contains("bogus")));
     assert_eq!(diagnostic["range"], range_of(text, "./bad.yaml", 0, "utf-8"));
     fixture.shutdown();
@@ -906,7 +904,7 @@ fn a_lint_invalid_suggestion_on_a_continuation_line_stays_advisory_and_exact() {
         let [diagnostic] = diagnostics.as_slice() else {
             panic!("{ending}: expected one schema diagnostic: {diagnostics:#?}");
         };
-        assert_eq!(diagnostic["code"], json!("dm.schema.invalid_suggestion"), "{ending}");
+        assert_eq!(diagnostic["code"], json!("schema/malformed"), "{ending}");
         assert_eq!(diagnostic["severity"], json!(2), "{ending}");
         assert_eq!(diagnostic["range"], range_of(&text, "many", 0, "utf-16"), "{ending}");
         let next = hover(&mut fixture, &uri, range_of(&text, "boolean", 0, "utf-16")["start"].clone());
@@ -936,7 +934,7 @@ fn a_lint_invalid_suggestion_crossing_a_fold_is_one_two_line_range() {
         let [diagnostic] = diagnostics.as_slice() else {
             panic!("{ending}: expected one schema diagnostic: {diagnostics:#?}");
         };
-        assert_eq!(diagnostic["code"], json!("dm.schema.invalid_suggestion"), "{ending}");
+        assert_eq!(diagnostic["code"], json!("schema/malformed"), "{ending}");
         assert_eq!(diagnostic["severity"], json!(2), "{ending}");
         let start = text.find("'fïrst").expect("opening quote");
         let end = text.find("sécond'").expect("closing quote") + "sécond'".len();

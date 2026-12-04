@@ -1,28 +1,32 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
-assertion_line: 752
 expression: "portable(&json, &root)"
 ---
 {
   "diagnostics": [
     {
-      "code": "dm.transclusion.failure",
+      "code": "transclude/invalid-option",
+      "type": "transclude",
+      "subtype": "invalid-option",
       "severity": "error",
-      "message": "Transclusion error: [ROOT]/work/doc.md:3:1: Unsupported file type for transclusion: [ROOT]/work/data.bin",
-      "source": {
+      "at": "<at>",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "[ROOT]/work/doc.md",
         "line": 3,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": {
-        "start": 9,
-        "end": 10
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "[ROOT]/work/doc.md:3:1: Unsupported file type for transclusion: [ROOT]/work/data.bin",
+        "file": "[ROOT]/work/data.bin",
+        "certain": true,
+        "hint": "include a Markdown file (`.md` or `.markdown`) with `::file`, or include [ROOT]/work/data.bin as text with `::code`"
       },
-      "iteration_path": [],
-      "hint": "include a Markdown file (`.md` or `.markdown`) with `::file`, or include [ROOT]/work/data.bin as text with `::code`"
+      "title": "Invalid Option for Transclusion",
+      "message": "[ROOT]/work/doc.md:3:1: Unsupported file type for transclusion: [ROOT]/work/data.bin/n/nCheck the reference and inclusion options at the indicated source."
     }
   ],
   "counts": {

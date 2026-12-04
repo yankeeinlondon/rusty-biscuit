@@ -96,7 +96,7 @@ impl<'w> Session<'w> {
 
     /// The diagnostics with `code`.
     fn with_code(&self, code: &str) -> Vec<&Value> {
-        self.diagnostics.iter().filter(|diagnostic| diagnostic["code"] == json!(code)).collect()
+        self.diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, code)).collect()
     }
 
     fn shutdown(self) {
@@ -203,7 +203,6 @@ fn object_spread_of_a_non_object_is_an_error_ranged_on_the_operand() {
         "{{ { a: 1, ...[1, 2] } }}\n",
         "{{ { ...undeclared_base, ...null } }}\n",
     );
-    assert_eq!(INVALID_SPREAD, "dm.expression.invalid_spread_operand", "the published code");
     for strict in [false, true] {
         let workspace = LspWorkspace::new();
         std::fs::write(workspace.path().join(".dmls.toml"), format!("[expressions]\nstrict = {strict}\n")).unwrap();
@@ -218,6 +217,8 @@ fn object_spread_of_a_non_object_is_an_error_ranged_on_the_operand() {
             session.diagnostics
         );
         for diagnostic in &found {
+            assert_eq!(diagnostic["code"], json!("expression/invalid-type"), "the published code: {diagnostic:#?}");
+            assert_eq!(diagnostic["data"]["user_event"]["code"], diagnostic["code"], "{diagnostic:#?}");
             assert_eq!(diagnostic["severity"], json!(ERROR), "strict={strict}: {diagnostic:#?}");
         }
         assert_eq!(found[1]["message"], json!("object spread requires an object or null, found number"));

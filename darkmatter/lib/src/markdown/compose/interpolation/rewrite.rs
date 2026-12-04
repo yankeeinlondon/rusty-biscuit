@@ -688,8 +688,11 @@ mod tests {
             assert!(Arc::ptr_eq(&event, &denied[0].user_event().unwrap()));
             let lifecycle = crate::lifecycle::LifecycleErrorInfo::from_error_or_action_with(&crate::lifecycle::md_host::MdDiagnostics, "compose", &error);
             assert!(Arc::ptr_eq(&event, &lifecycle.user_event().unwrap()));
-            let without_event = { let mut record = record.clone(); record.event = Default::default(); record };
-            assert_eq!(serde_json::to_value(&record).unwrap(), serde_json::to_value(without_event).unwrap());
+            let published = serde_json::to_value(&record).unwrap();
+            assert_eq!(published, serde_json::to_value(event.as_ref()).unwrap());
+            for retired in ["source", "span", "iteration_path", "expected_type", "actual_type"] {
+                assert!(published.get(retired).is_none(), "{input}: {retired}");
+            }
         }
     }
 

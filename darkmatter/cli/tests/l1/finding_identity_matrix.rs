@@ -51,7 +51,7 @@ enum Route {
 const POLICIES: [&[&str]; 3] = [
     &[],
     &["--allow", "missing-transclusions"],
-    &["--allow", "missing-transclusions", "--deny", "dm.transclusion.failure"],
+    &["--allow", "missing-transclusions", "--deny", "transclude/cycle"],
 ];
 
 const LIFECYCLE: &str = "composed:\n  - stdout: done\n";
@@ -124,12 +124,12 @@ fn rows(name: &str, shape: Shape, fixed: &[&str], route: Route, policy: &[&str])
     Some(match route {
         // The reference report's entry, or the combined report's.
         Route::Human => stderr.lines()
-            .filter(|line| line.trim_start().starts_with("■ Error (dm.reference.missing_"))
+            .filter(|line| line.trim_start().starts_with("■ Error: ") && ["(transclude/missing-file)", "(link/missing-file)", "(image/missing-file)"].iter().any(|code| line.ends_with(code)))
             .count(),
         Route::ValidateRefs => json()["issues"].as_array().unwrap().iter()
             .filter(|issue| issue["code"] == "MissingLocalTarget").count(),
         Route::Json | Route::Lifecycle => json()["diagnostics"].as_array().unwrap().iter()
-            .filter(|row| row["code"].as_str().is_some_and(|code| code.starts_with("dm.reference.")))
+            .filter(|row| row["code"].as_str().is_some_and(|code| matches!(code, "transclude/missing-file" | "link/missing-file" | "image/missing-file")))
             .count(),
     })
 }

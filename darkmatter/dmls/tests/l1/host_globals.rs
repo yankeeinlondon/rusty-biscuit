@@ -155,7 +155,7 @@ fn seq_views(seq: &str, partial: &str, hovered: &[&str]) -> (Value, Vec<String>)
     let text = marked(&format!("---\ntitle: steps\n---\n\n{{{{ {partial} }}}}\n\n{reads}\n"));
     let (document, diagnostics) = open_text(&mut fixture, &workspace, "doc.md", &text);
     assert!(
-        !diagnostics.iter().any(|d| d["code"].as_str().is_some_and(|code| code.starts_with("dm.host"))),
+        !diagnostics.iter().any(|d| d["code"].as_str().is_some_and(|code| crate::common::matches_event_prefix(code, "dm.host"))),
         "the host registers: {diagnostics:?}"
     );
     let completion = request(&mut fixture, "textDocument/completion", &document, offset_of(&text, partial, true));

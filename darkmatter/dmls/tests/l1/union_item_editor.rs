@@ -283,11 +283,11 @@ fn a_problem_inside_an_item_is_published_as_the_library_reports_it() {
     assert_eq!(
         reported,
         [
-            (5, 12, "dm.schema.constraint", "\"delete\" is not one of \"refresh\", \"archive\" or \"remove\""),
+            (5, 12, "parameters/invalid-value", "\"delete\" is not one of \"refresh\", \"archive\" or \"remove\""),
             (
                 6,
                 4,
-                "dm.schema.constraint",
+                "parameters/invalid-value",
                 "{\"action\":\"archive\"} is not valid under any of the schemas listed in the 'anyOf' keyword"
             ),
         ],

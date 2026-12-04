@@ -70,7 +70,13 @@ pub(crate) fn offers_seq(fixture: &mut LspFixture<'_>, document: &Document) -> b
 pub(crate) fn registration_on(fixture: &mut LspFixture<'_>, suffix: &str) -> Option<Vec<Value>> {
     fixture
         .take_latest_diagnostics_ending(suffix)
-        .map(|diagnostics| with_code(&diagnostics, REGISTRATION).into_iter().cloned().collect())
+        .map(|diagnostics| {
+            let warnings = with_code(&diagnostics, REGISTRATION);
+            for warning in &warnings {
+                assert_eq!(warning["data"]["user_event"]["code"], warning["code"], "{warning:#?}");
+            }
+            warnings.into_iter().cloned().collect()
+        })
 }
 
 /// The `(base URI, pattern)` of every relative watcher the server
@@ -249,8 +255,10 @@ fn an_open_configuration_merges_its_contract_and_registration_diagnostics() {
     settle(&mut fixture, &document);
     let diagnostics = fixture.take_latest_diagnostics_ending("home/.darkmatter.yaml").expect("published");
     let codes: Vec<&str> = diagnostics.iter().filter_map(|diagnostic| diagnostic["code"].as_str()).collect();
-    assert!(codes.contains(&"dm.schema.constraint"), "{diagnostics:#?}");
-    assert!(codes.contains(&REGISTRATION), "{diagnostics:#?}");
+    assert!(codes.contains(&"parameters/invalid-value"), "{diagnostics:#?}");
+    let warnings = with_code(&diagnostics, REGISTRATION);
+    assert_eq!(warnings.len(), 1, "{diagnostics:#?}");
+    assert_eq!(warnings[0]["data"]["user_event"]["code"], warnings[0]["code"], "{diagnostics:#?}");
     fixture.shutdown();
 }
 

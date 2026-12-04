@@ -29,7 +29,7 @@ fn compose_failure(name: &str, content: &str) -> Failure {
     };
     assert_eq!(output.status.code(), Some(1), "stderr: {}", failure.stderr);
     assert!(failure.stdout.is_empty(), "no partial document on stdout: {}", failure.stdout);
-    assert_eq!(failure.stderr.matches("■ Error (").count(), 1, "{}", failure.stderr);
+    assert_eq!(failure.stderr.matches("■ Error: ").count(), 1, "{}", failure.stderr);
     // Piped stderr never wraps, and the location is relative to the launch
     // directory.
     assert!(failure.stderr.contains("┃ doc.md:"), "the error names the file: {}", failure.stderr);

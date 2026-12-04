@@ -59,9 +59,9 @@ fn body_offset(frontmatter: &str, lifecycle: bool) -> u64 {
 }
 
 /// Asserts `body` under `frontmatter` refuses the run in either route, with
-/// and without `allow`, reporting one `dm.reference.failure` of class
+/// and without `allow`, reporting one classified user event with failure evidence
 /// `failure` at `line` (`None`: the first body line).
-fn assert_refused(name: &str, frontmatter: &str, body: &str, allow: &[&str], failure: Value, line: Option<u64>) {
+fn assert_refused(name: &str, frontmatter: &str, body: &str, allow: &[&str], (code, failure): (&str, Value), line: Option<u64>) {
     for lifecycle in [false, true] {
         let route = if lifecycle { "lifecycle" } else { "direct" };
         let fixture = CliProcessFixture::named(name);
@@ -73,12 +73,12 @@ fn assert_refused(name: &str, frontmatter: &str, body: &str, allow: &[&str], fai
             assert_eq!(report["outcome"], "failure", "{route} {allowance:?}: {report:#}");
             assert_eq!(report["document"], Value::Null, "{route} {allowance:?}: no document");
             assert_eq!(report["lifecycle_output"], json!([]), "{route} {allowance:?}: `composed` ran: {report:#}");
-            assert_eq!(codes(&report), ["dm.reference.failure"], "{route} {allowance:?}: {report:#}");
+            assert_eq!(codes(&report), [code], "{route} {allowance:?}: {report:#}");
             let diagnostic = &report["diagnostics"][0];
             assert_eq!(diagnostic["severity"], "error", "{route} {allowance:?}");
-            assert_eq!(diagnostic["failure"], failure, "{route} {allowance:?}: {diagnostic:#}");
-            assert_eq!(diagnostic["source"]["line"], line, "{route} {allowance:?}: {diagnostic:#}");
-            assert!(diagnostic["source"]["file"].as_str().unwrap().ends_with("doc.md"), "{diagnostic:#}");
+            assert_eq!(diagnostic["detail"]["reference_details"]["failure"], failure, "{route} {allowance:?}: {diagnostic:#}");
+            assert_eq!(diagnostic["location"]["line"], line, "{route} {allowance:?}: {diagnostic:#}");
+            assert!(diagnostic["location"]["file"].as_str().unwrap().ends_with("doc.md"), "{diagnostic:#}");
 
             let (status, stdout) = markdown_run(&fixture, &document, allowance);
             assert_eq!(status, Some(1), "{route} {allowance:?}: Markdown run");
@@ -105,37 +105,37 @@ fn assert_recovered(name: &str, frontmatter: &str, body: &str, allow: &[&str], c
 }
 
 macro_rules! refused {
-    ($($name:ident: $frontmatter:expr, $body:expr, $allow:expr, $failure:expr, $line:expr;)+) => {$(
+    ($($name:ident: $frontmatter:expr, $body:expr, $allow:expr, $code:expr, $failure:expr, $line:expr;)+) => {$(
         #[test]
         fn $name() {
-            assert_refused(stringify!($name), $frontmatter, $body, $allow, $failure, $line);
+            assert_refused(stringify!($name), $frontmatter, $body, $allow, ($code, $failure), $line);
         }
     )+};
 }
 
 refused! {
     an_invalid_link_target_refuses_under_its_allowance:
-        "", "[Guide](@)\n", &["missing-hyperlinks"], json!("invalid-reference"), None;
+        "", "[Guide](@)\n", &["missing-hyperlinks"], "link/malformed", json!("invalid-reference"), None;
     an_angle_bracketed_invalid_link_target_refuses_under_its_allowance:
-        "", "[Guide](<@>)\n", &["missing-hyperlinks"], json!("invalid-reference"), None;
+        "", "[Guide](<@>)\n", &["missing-hyperlinks"], "link/malformed", json!("invalid-reference"), None;
     an_invalid_image_target_refuses_under_its_allowance:
-        "", "![Guide](@)\n", &["missing-image-refs"], json!("invalid-reference"), None;
+        "", "![Guide](@)\n", &["missing-image-refs"], "image/malformed-url", json!("invalid-reference"), None;
     an_invalid_html_anchor_target_refuses_under_its_allowance:
-        "", "<a href=\"@\">Guide</a>\n", &["missing-hyperlinks"], json!("invalid-reference"), None;
+        "", "<a href=\"@\">Guide</a>\n", &["missing-hyperlinks"], "link/malformed", json!("invalid-reference"), None;
     an_invalid_prologue_link_refuses_under_its_allowance:
-        "prologue: \"[Guide](@)\"\n", "Body\n", &["missing-hyperlinks"], json!("invalid-reference"), Some(3);
+        "prologue: \"[Guide](@)\"\n", "Body\n", &["missing-hyperlinks"], "link/malformed", json!("invalid-reference"), Some(3);
     an_invalid_epilogue_image_refuses_under_its_allowance:
-        "epilogue: \"![Guide](@)\"\n", "Body\n", &["missing-image-refs"], json!("invalid-reference"), Some(3);
+        "epilogue: \"![Guide](@)\"\n", "Body\n", &["missing-image-refs"], "image/malformed-url", json!("invalid-reference"), Some(3);
     a_malformed_link_url_refuses_under_its_allowance:
-        "", "[Guide](http://[bad)\n", &["missing-hyperlinks"], Value::Null, None;
+        "", "[Guide](http://[bad)\n", &["missing-hyperlinks"], "link/malformed-url", Value::Null, None;
     a_malformed_inclusion_target_refuses_under_its_allowance:
-        "", "::file @\n", &["missing-transclusions"], json!("invalid-reference"), None;
+        "", "::file @\n", &["missing-transclusions"], "transclude/malformed-path", json!("invalid-reference"), None;
     a_malformed_code_target_refuses_under_its_allowance:
-        "", "::code @\n", &["missing-transclusions"], json!("invalid-reference"), None;
+        "", "::code @\n", &["missing-transclusions"], "transclude/malformed-path", json!("invalid-reference"), None;
     a_malformed_url_target_refuses_under_its_allowance:
-        "", "::url @\n", &["missing-transclusions"], json!("invalid-reference"), None;
+        "", "::url @\n", &["missing-transclusions"], "transclude/malformed-path", json!("invalid-reference"), None;
     a_malformed_prologue_entry_refuses_under_its_allowance:
-        "prologue: \"@\"\n", "Body\n", &["missing-transclusions"], json!("invalid-reference"), Some(3);
+        "prologue: \"@\"\n", "Body\n", &["missing-transclusions"], "transclude/malformed-path", json!("invalid-reference"), Some(3);
 }
 
 /// A link or image whose candidate sits under a directory the process cannot
@@ -170,9 +170,9 @@ fn assert_unreadable_refused(name: &str, body: &str, allow: &[&str]) {
         assert_eq!(status, Some(1), "{route}: {report:#}");
         assert_eq!(report["document"], Value::Null, "{route}: {report:#}");
         assert_eq!(report["lifecycle_output"], json!([]), "{route}: {report:#}");
-        assert_eq!(codes(&report), ["dm.reference.failure"], "{route}: {report:#}");
-        assert_eq!(report["diagnostics"][0]["failure"], "io", "{route}: {report:#}");
-        assert_eq!(report["diagnostics"][0]["source"]["line"], body_offset("", lifecycle) + 1, "{route}: {report:#}");
+        assert_eq!(codes(&report), ["system/file/not-readable"], "{route}: {report:#}");
+        assert_eq!(report["diagnostics"][0]["detail"]["reference_details"]["failure"], "io", "{route}: {report:#}");
+        assert_eq!(report["diagnostics"][0]["location"]["line"], body_offset("", lifecycle) + 1, "{route}: {report:#}");
         assert_eq!(markdown_status, Some(1), "{route}");
         assert!(stdout.is_empty(), "{route}: {stdout}");
     }
@@ -199,7 +199,7 @@ fn an_absent_link_target_recovers_under_its_allowance() {
         "",
         "[Guide](./gone.md)\n",
         &["missing-hyperlinks"],
-        "dm.reference.missing_hyperlink",
+        "link/missing-file",
         "[Guide](",
     );
 }
@@ -211,7 +211,7 @@ fn an_absent_image_target_recovers_under_its_allowance() {
         "",
         "![Guide](./gone.png)\n",
         &["missing-image-refs"],
-        "dm.reference.missing_image",
+        "image/missing-file",
         "![Guide](",
     );
 }
@@ -223,7 +223,7 @@ fn an_absent_inclusion_target_recovers_under_its_allowance() {
         "",
         "Before\n\n::file ./gone.md\n",
         &["missing-transclusions"],
-        "dm.reference.missing_transclusion",
+        "transclude/missing-file",
         "Before",
     );
 }
@@ -231,7 +231,7 @@ fn an_absent_inclusion_target_recovers_under_its_allowance() {
 /// An empty link target only warns, with no allowance.
 #[test]
 fn an_empty_link_target_warns() {
-    assert_recovered("recovery_empty_link", "", "[Guide]()\n", &[], "dm.reference.missing_hyperlink", "Guide");
+    assert_recovered("recovery_empty_link", "", "[Guide]()\n", &[], "link/empty", "Guide");
 }
 
 /// A TOC chain that ends in `false` and finds no file reports nothing.
@@ -269,7 +269,7 @@ fn assert_absent_entry_recovered(name: &str, key: &str, nested: bool) {
         let text = recovered["document"].as_str().unwrap_or_else(|| panic!("{route}: a document: {recovered:#}"));
         assert!(text.contains("Side text") && text.contains("Body"), "{route}: {text}");
         assert!(!nested || text.contains("Child text"), "{route}: {text}");
-        assert!(codes(&recovered).contains(&"dm.reference.missing_transclusion"), "{route}: {recovered:#}");
+        assert!(codes(&recovered).contains(&"transclude/missing-file"), "{route}: {recovered:#}");
         assert!(!codes(&recovered).contains(&"dm.reference.failure"), "{route}: {recovered:#}");
         if lifecycle {
             assert_eq!(recovered["lifecycle_output"][0]["text"].as_str().map(str::trim), Some("done"), "{recovered:#}");
@@ -314,23 +314,23 @@ fn an_unsupported_target_composes_under_the_documents_ignore_invalid() {
     assert!(!text.contains("plain text"), "{text}");
     let warnings = composed["diagnostics"].as_array().unwrap();
     assert_eq!(warnings.len(), 2, "one warning per removed target: {composed:#}");
-    assert!(warnings.iter().all(|warning| warning["severity"] == "warning"), "{composed:#}");
+    assert!(warnings.iter().all(|warning| warning["severity"] == "warn"), "{composed:#}");
     // Each warning keeps the failure's code at the value or opener that wrote
     // it: the `prologue` entry on line 4, the directive on line 8.
     let mut sites: Vec<_> = warnings
         .iter()
-        .map(|warning| (warning["code"].as_str(), warning["source"]["line"].as_u64(), warning["source"]["column"].as_u64()))
+        .map(|warning| (warning["code"].as_str(), warning["location"]["line"].as_u64(), warning["location"]["column"].as_u64()))
         .collect();
     sites.sort();
     assert_eq!(
         sites,
-        [(Some("dm.transclusion.failure"), Some(4), Some(12)), (Some("dm.transclusion.failure"), Some(8), Some(1))],
+        [(Some("transclude/invalid-option"), Some(4), Some(12)), (Some("transclude/invalid-option"), Some(8), Some(1))],
         "{composed:#}"
     );
     // Denying that code makes the tolerated failure stop the run.
     let output = fixture
         .command()
-        .args(["compose", "--output", "json", "--deny", "dm.transclusion.failure"])
+        .args(["compose", "--output", "json", "--deny", "transclude/invalid-option"])
         .arg(&tolerant)
         .output()
         .unwrap();
@@ -360,14 +360,14 @@ fn assert_recovered_miss_located(name: &str, lifecycle: bool, nested: bool) {
     assert_eq!(status, Some(0), "{report:#}");
     let records = report["diagnostics"].as_array().unwrap();
     let [record] = records.as_slice() else { panic!("one recovered reference: {report:#}") };
-    assert_eq!(record["code"], "dm.reference.missing_transclusion", "{record:#}");
+    assert_eq!(record["code"], "transclude/missing-file", "{record:#}");
     assert_eq!(record["severity"], "error", "{record:#}");
-    assert_eq!(record["construct"], "::code", "{record:#}");
-    assert_eq!(record["reference"], "./gone.rs", "{record:#}");
-    assert_eq!(record["failure"], "no-match", "{record:#}");
-    assert_eq!(record["hint"], "create gone.rs, or correct the `::code` reference", "{record:#}");
-    assert!(record["source"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{record:#}");
-    assert_eq!((record["source"]["line"].as_u64(), record["source"]["column"].as_u64()), (Some(line), Some(1)), "{record:#}");
+    assert_eq!(record["detail"]["reference_details"]["construct"], "::code", "{record:#}");
+    assert_eq!(record["detail"]["reference"], "./gone.rs", "{record:#}");
+    assert_eq!(record["detail"]["reference_details"]["failure"], "no-match", "{record:#}");
+    assert_eq!(record["detail"]["hint"], "create gone.rs, or correct the `::code` reference", "{record:#}");
+    assert!(record["location"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{record:#}");
+    assert_eq!((record["location"]["line"].as_u64(), record["location"]["column"].as_u64()), (Some(line), Some(1)), "{record:#}");
     if lifecycle {
         assert_eq!(report["lifecycle_output"][0]["text"].as_str().map(str::trim), Some("done"), "{report:#}");
     }

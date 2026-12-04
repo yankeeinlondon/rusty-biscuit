@@ -293,6 +293,7 @@ impl NavigationFixture {
         assert!(overlay.is_some(), "{}: the document has a frontmatter overlay", case.label);
         let source_map = SourceMap::new(uri.clone(), 1, PositionEncoding::Utf16, Arc::from(case.text.as_str()));
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path: &case.document,
             text: &case.text,

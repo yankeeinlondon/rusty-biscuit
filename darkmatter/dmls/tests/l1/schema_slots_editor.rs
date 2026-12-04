@@ -115,7 +115,7 @@ fn codes(diagnostics: &[Value]) -> Vec<String> {
 }
 
 fn with_code<'d>(diagnostics: &'d [Value], code: &str) -> Vec<&'d Value> {
-    diagnostics.iter().filter(|diagnostic| diagnostic["code"] == json!(code)).collect()
+    diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, code)).collect()
 }
 
 /// Opens `doc` and returns the diagnostics published once its first slot
@@ -147,7 +147,7 @@ fn a_persisted_grant_resolves_the_slot_and_the_frontmatter_is_judged_against_the
     let diagnostics = open_and_resolve(&mut fixture, &doc, SCHEMA_DOC);
     assert!(
         with_code(&diagnostics, "dm.schema.slot_pending").is_empty()
-            && with_code(&diagnostics, "dm.schema.slot_approval_required").is_empty(),
+            && with_code(&diagnostics, "schema/not-approved/non-interactive").is_empty(),
         "{diagnostics:#?}"
     );
     assert_eq!(invalid_os(&diagnostics), None, "Linux is a loaded member: {diagnostics:#?}");
@@ -171,7 +171,7 @@ fn an_unapproved_read_is_reported_at_the_slot_and_the_frontmatter_is_never_judge
     fixture.initialize(params(&root));
 
     let diagnostics = open_and_resolve(&mut fixture, &doc, &text);
-    let approval = with_code(&diagnostics, "dm.schema.slot_approval_required");
+    let approval = with_code(&diagnostics, "schema/not-approved/non-interactive");
     assert_eq!(approval.len(), 1, "{diagnostics:#?}");
     let slot_start = text.find("{{").unwrap();
     let line = text[..slot_start].matches('\n').count();
@@ -181,7 +181,7 @@ fn an_unapproved_read_is_reported_at_the_slot_and_the_frontmatter_is_never_judge
     assert!(choices.iter().any(|choice| choice["decision"] == json!("allow") && choice["scope"] == json!("persisted")));
     assert!(choices.iter().any(|choice| choice["decision"] == json!("deny")));
     assert_eq!(
-        codes(&diagnostics).iter().filter(|code| !code.starts_with("dm.schema.slot_")).count(),
+        codes(&diagnostics).iter().filter(|code| !matches!(code.as_str(), "schema/not-approved/non-interactive" | "dm.schema.slot_pending")).count(),
         0,
         "no schema verdict without a resolved schema: {diagnostics:#?}"
     );
@@ -212,7 +212,7 @@ fn a_quick_fix_runs_the_grant_command_which_saves_the_permission_and_refreshes_t
     let mut fixture = LspFixture::start_with_snapshot(&workspace, home_snapshot);
     fixture.initialize(params(&root));
     let diagnostics = open_and_resolve(&mut fixture, &doc, &text);
-    let approval = with_code(&diagnostics, "dm.schema.slot_approval_required")[0].clone();
+    let approval = with_code(&diagnostics, "schema/not-approved/non-interactive")[0].clone();
 
     let actions = fixture.request(
         "textDocument/codeAction",
@@ -250,7 +250,7 @@ fn a_quick_fix_runs_the_grant_command_which_saves_the_permission_and_refreshes_t
     assert!(fixture.wait_for_slot_prepared(), "the grant refreshes the document");
     fixture.flush_server();
     let diagnostics = fixture.wait_for_diagnostics(&uri(&doc));
-    assert!(with_code(&diagnostics, "dm.schema.slot_approval_required").is_empty(), "{diagnostics:#?}");
+    assert!(with_code(&diagnostics, "schema/not-approved/non-interactive").is_empty(), "{diagnostics:#?}");
     let message = invalid_os(&diagnostics).unwrap_or_else(|| panic!("BeOS is rejected: {diagnostics:#?}"));
     assert!(message.contains("Linux"), "{message}");
 }
@@ -263,7 +263,7 @@ fn a_once_grant_resolves_for_this_server_process_and_is_never_saved() {
     let mut fixture = LspFixture::start_with_snapshot(&workspace, snapshot(&root));
     fixture.initialize(params(&root));
     let diagnostics = open_and_resolve(&mut fixture, &doc, SCHEMA_DOC);
-    assert_eq!(with_code(&diagnostics, "dm.schema.slot_approval_required").len(), 1, "{diagnostics:#?}");
+    assert_eq!(with_code(&diagnostics, "schema/not-approved/non-interactive").len(), 1, "{diagnostics:#?}");
 
     let response = fixture.request(
         "workspace/executeCommand",
@@ -281,7 +281,7 @@ fn a_once_grant_resolves_for_this_server_process_and_is_never_saved() {
     assert!(fixture.wait_for_slot_prepared());
     fixture.flush_server();
     let diagnostics = fixture.wait_for_diagnostics(&uri(&doc));
-    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.slot_")), "{diagnostics:#?}");
+    assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.slot_")), "{diagnostics:#?}");
     assert_eq!(std::fs::read_to_string(user_config(&root)).unwrap(), NO_READS, "a once grant is kept in memory only");
 }
 
@@ -550,7 +550,7 @@ fn committing_a_repository_permission_refreshes_the_document_through_the_index_w
     fixture.initialize(params(&root));
     let diagnostics = open_and_resolve(&mut fixture, &doc, SCHEMA_DOC);
     assert_eq!(
-        with_code(&diagnostics, "dm.schema.slot_approval_required").len(),
+        with_code(&diagnostics, "schema/not-approved/non-interactive").len(),
         1,
         "an uncommitted widening admits nothing: {diagnostics:#?}"
     );
@@ -576,7 +576,7 @@ fn committing_a_repository_permission_refreshes_the_document_through_the_index_w
     fixture.flush_server();
     let diagnostics = fixture.wait_for_diagnostics(&uri(&doc));
     assert!(
-        codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.slot_")),
+        codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.slot_")),
         "the committed widening admits the file: {diagnostics:#?}"
     );
 }
@@ -677,7 +677,7 @@ fn a_trigger_slot_the_document_redeclares_is_never_pending_or_reported() {
     open(&fixture, &doc, text, 1);
     fixture.flush_server();
     let diagnostics = fixture.wait_for_diagnostics(&uri(&doc));
-    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.")), "{diagnostics:#?}");
 }
 
 /// The control: with nothing replacing `os`, the trigger's unapproved read
@@ -691,7 +691,7 @@ fn a_selected_trigger_slot_with_no_override_reports_its_unapproved_read() {
     fixture.initialize(params(&root));
 
     let diagnostics = open_and_resolve(&mut fixture, &doc, "---\ntopic: sandbox\nos: Windows\n---\n\n# Doc\n");
-    assert_eq!(with_code(&diagnostics, "dm.schema.slot_approval_required").len(), 1, "{diagnostics:#?}");
+    assert_eq!(with_code(&diagnostics, "schema/not-approved/non-interactive").len(), 1, "{diagnostics:#?}");
 }
 
 // ── Compatibility hover over a resolved template ─────────────────────────────
@@ -737,7 +737,7 @@ fn a_resolved_local_slot_keeps_the_single_use_object_inline_on_hover() {
     fixture.initialize(params(&root));
 
     let diagnostics = open_and_resolve(&mut fixture, &doc, text);
-    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.")), "{diagnostics:#?}");
     assert_eq!(hover_text_at(&mut fixture, &doc, text, "\nsolo:"), INLINE_SOLO);
     assert!(hover_text_at(&mut fixture, &doc, text, "width:").ends_with("The box width"));
 
@@ -770,7 +770,7 @@ fn a_selected_trigger_slots_single_use_object_hovers_inline_from_the_pins() {
     fixture.initialize(params(&root));
 
     let diagnostics = open_and_resolve(&mut fixture, &doc, text);
-    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.")), "{diagnostics:#?}");
     assert_eq!(hover_text_at(&mut fixture, &doc, text, "\nsolo:"), INLINE_SOLO);
 }
 
@@ -799,7 +799,7 @@ fn an_inline_template_returning_an_import_hovers_the_single_use_inline() {
     fixture.initialize(params(&root));
 
     let diagnostics = open_and_resolve(&mut fixture, &doc, text);
-    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.")), "{diagnostics:#?}");
     assert_eq!(hover_text_at(&mut fixture, &doc, text, "\nsolo:"), INLINE_SOLO);
     assert!(hover_text_at(&mut fixture, &doc, text, "width:").ends_with("The box width"));
 }
@@ -818,7 +818,7 @@ fn a_referenced_schema_files_template_returning_an_import_hovers_inline() {
     fixture.initialize(params(&root));
 
     let diagnostics = open_and_resolve(&mut fixture, &doc, text);
-    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.")), "{diagnostics:#?}");
     assert_eq!(hover_text_at(&mut fixture, &doc, text, "\nsolo:"), INLINE_SOLO);
 }
 
@@ -841,7 +841,7 @@ fn a_selected_triggers_template_returning_a_sibling_import_hovers_inline() {
     fixture.initialize(params(&root));
 
     let diagnostics = open_and_resolve(&mut fixture, &doc, text);
-    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.")), "{diagnostics:#?}");
     assert_eq!(hover_text_at(&mut fixture, &doc, text, "\nsolo:"), INLINE_SOLO);
 }
 
@@ -933,7 +933,7 @@ fn a_returned_scalar_import_leaves_a_direct_single_use_import_inline() {
     fixture.initialize(params(&root));
 
     let diagnostics = open_and_resolve(&mut fixture, &doc, text);
-    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.")), "{diagnostics:#?}");
     assert_eq!(hover_text_at(&mut fixture, &doc, text, "\nsolo:"), INLINE_SOLO);
 
     let wrong = text.replace("status: on", "status: dim");
@@ -967,7 +967,7 @@ fn a_save_of_a_returned_import_advances_both_views() {
     fixture.initialize(params);
     save_at_open(&types, 2, BOX_SAVED);
     let diagnostics = open_and_resolve(&mut fixture, &doc, text);
-    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.")), "{diagnostics:#?}");
     assert_eq!(hover_text_at(&mut fixture, &doc, text, "\nsolo:"), INLINE_SOLO);
     assert_eq!(hover_text_at(&mut fixture, &doc, text, "width:"), NUMBER_HOVER);
     assert!(disarm(), "no second open of the returned import");
@@ -1008,7 +1008,7 @@ fn assert_pinned_selection_survives_a_closer_match(
     create_at_open(nested, 1, closer, BOX_SAVED);
     let diagnostics = open_and_resolve(&mut fixture, doc, text);
     assert!(!disarm() && closer.is_file(), "the closer match appeared while the worker resolved");
-    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.")), "{diagnostics:#?}");
     assert_eq!(hover_text_at(&mut fixture, doc, text, "\nsolo:"), INLINE_SOLO, "the replay keeps the compatibility view");
     assert_eq!(hover_text_at(&mut fixture, doc, text, "width:"), NUMBER_HOVER, "the worker's selected file");
 
@@ -1016,7 +1016,7 @@ fn assert_pinned_selection_survives_a_closer_match(
     change(&fixture, doc, &edited, 2);
     fixture.flush_server();
     let diagnostics = fixture.wait_for_diagnostics(&uri(doc));
-    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.")), "{diagnostics:#?}");
     assert_eq!(hover_text_at(&mut fixture, doc, &edited, "\nsolo:"), INLINE_SOLO);
     assert_eq!(hover_text_at(&mut fixture, doc, &edited, "width:"), NUMBER_HOVER);
 }
@@ -1097,7 +1097,7 @@ fn an_inline_slot_is_ranged_at_its_own_authored_bytes_through_a_quoted_carrier()
 
     let diagnostics = open_and_resolve(&mut fixture, &doc, text);
     let mut ranges: Vec<Value> =
-        with_code(&diagnostics, "dm.schema.slot_approval_required").iter().map(|diagnostic| diagnostic["range"].clone()).collect();
+        with_code(&diagnostics, "schema/not-approved/non-interactive").iter().map(|diagnostic| diagnostic["range"].clone()).collect();
     ranges.sort_by_key(|range| range["start"]["line"].as_u64());
     assert_eq!(ranges, vec![slot_range(text, 0), slot_range(text, 1)], "{diagnostics:#?}");
 }
@@ -1114,7 +1114,7 @@ fn an_unsaved_edit_above_the_schema_moves_the_slot_range() {
     let mut fixture = LspFixture::start_with_snapshot(&workspace, snapshot(&root));
     fixture.initialize(params(&root));
     let diagnostics = open_and_resolve(&mut fixture, &doc, SCHEMA_DOC);
-    let approval = with_code(&diagnostics, "dm.schema.slot_approval_required");
+    let approval = with_code(&diagnostics, "schema/not-approved/non-interactive");
     assert_eq!(approval.iter().map(|diagnostic| diagnostic["range"].clone()).collect::<Vec<_>>(), vec![slot_range(SCHEMA_DOC, 0)]);
 
     let edited = SCHEMA_DOC.replacen("---\n", "---\ntitle: Moved\nsummary: down\n", 1);
@@ -1122,7 +1122,7 @@ fn an_unsaved_edit_above_the_schema_moves_the_slot_range() {
     assert!(fixture.wait_for_slot_prepared(), "the edited buffer resolves");
     fixture.flush_server();
     let diagnostics = fixture.wait_for_diagnostics(&uri(&doc));
-    let approval = with_code(&diagnostics, "dm.schema.slot_approval_required");
+    let approval = with_code(&diagnostics, "schema/not-approved/non-interactive");
     assert_eq!(approval.iter().map(|diagnostic| diagnostic["range"].clone()).collect::<Vec<_>>(), vec![slot_range(&edited, 0)], "{diagnostics:#?}");
 }
 
@@ -1138,7 +1138,7 @@ fn a_trigger_slot_points_at_its_position_in_the_trigger_file() {
     fixture.initialize(params(&root));
 
     let diagnostics = open_and_resolve(&mut fixture, &doc, "---\ntopic: sandbox\nos: Windows\n---\n\n# Doc\n");
-    let approval = with_code(&diagnostics, "dm.schema.slot_approval_required");
+    let approval = with_code(&diagnostics, "schema/not-approved/non-interactive");
     assert_eq!(approval.len(), 1, "{diagnostics:#?}");
     let related = &approval[0]["relatedInformation"][0]["location"];
     assert_eq!(related["uri"], json!(uri(&root.join("schemas/a.trigger.yaml"))), "{:#?}", approval[0]);
@@ -1163,7 +1163,7 @@ fn a_trigger_slot_after_non_ascii_text_is_pointed_at_in_the_clients_encoding() {
         fixture.initialize(initialize);
 
         let diagnostics = open_and_resolve(&mut fixture, &doc, "---\ntopic: sandbox\nos: Windows\n---\n\n# Doc\n");
-        let approval = with_code(&diagnostics, "dm.schema.slot_approval_required");
+        let approval = with_code(&diagnostics, "schema/not-approved/non-interactive");
         assert_eq!(approval.len(), 1, "{encoding}: {diagnostics:#?}");
         let related = &approval[0]["relatedInformation"][0]["location"];
         assert_eq!(related["range"]["start"], json!({ "line": 3, "character": character }), "{encoding}: {:#?}", approval[0]);
@@ -1331,7 +1331,7 @@ mod stale_responses {
         let text = "---\n$schema:\n  os: literal({{ load_data(\"./os.yaml\", \"string[]\")[0] }}; required)\ntitle: Doc\n---\n";
         let (mut fixture, doc, data, diagnostics) = resolved(&workspace, text, "- Linux\n");
         let add_key = |fixture: &mut LspFixture, diagnostics: &[Value]| {
-            let missing = with_code(diagnostics, "dm.schema.missing_required");
+            let missing = with_code(diagnostics, "parameters/missing");
             assert_eq!(missing.len(), 1, "{diagnostics:#?}");
             let actions = fixture.request(
                 "textDocument/codeAction",
@@ -1407,7 +1407,7 @@ mod unsaved_buffers {
         assert!(fixture.wait_for_slot_prepared(), "the buffer edit refreshes the document");
         fixture.flush_server();
         let diagnostics = fixture.wait_for_diagnostics(&uri(doc));
-        assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.slot_")), "{diagnostics:#?}");
+        assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.slot_")), "{diagnostics:#?}");
         assert_eq!(invalid_os(&diagnostics), None, "the unsaved member is loaded: {diagnostics:#?}");
         assert_eq!(std::fs::read_to_string(data).unwrap(), case.disk, "the disk file is untouched");
     }
@@ -1549,7 +1549,7 @@ mod captured_functions {
         let mut fixture = LspFixture::start_with_snapshot(&workspace, snapshot(&root));
         fixture.initialize(params(&root));
         let diagnostics = open_and_resolve(&mut fixture, &doc, &text);
-        assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.slot_")), "{diagnostics:#?}");
+        assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.slot_")), "{diagnostics:#?}");
     }
 
     /// One `#[test]` per function, so each fails on its own.
@@ -1775,7 +1775,7 @@ mod template_types {
         assert!(fixture.wait_for_slot_prepared(), "the newer job is installed");
         fixture.flush_server();
         let diagnostics = fixture.wait_for_diagnostics(&uri(&doc));
-        assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.slot_")), "{diagnostics:#?}");
+        assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.slot_")), "{diagnostics:#?}");
         assert!(verdict_at(&diagnostics, "/status").is_none(), "bogus is a member of other.yaml's type: {diagnostics:#?}");
     }
 
@@ -1815,7 +1815,7 @@ mod template_types {
         assert!(fixture.wait_for_slot_prepared());
         fixture.flush_server();
         let failed = fixture.wait_for_diagnostics(&uri(&doc));
-        let errors = with_code(&failed, "dm.schema.slot_not_a_type");
+        let errors = with_code(&failed, "schema/malformed");
         assert_eq!(errors.len(), 1, "{failed:#?}");
         assert_eq!(errors[0]["severity"], json!(1), "{failed:#?}");
         assert!(verdict_at(&failed, "/status").is_none(), "nothing is judged against a failed type: {failed:#?}");
@@ -1858,7 +1858,7 @@ mod template_types {
         assert!(fixture.wait_for_slot_prepared(), "the unsaved edit refreshes the document");
         fixture.flush_server();
         let diagnostics = fixture.wait_for_diagnostics(&uri(&doc));
-        assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.slot_")), "{diagnostics:#?}");
+        assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.slot_")), "{diagnostics:#?}");
         assert!(verdict_at(&diagnostics, "/owner/role").is_none(), "the unsaved import is read: {diagnostics:#?}");
         assert_eq!(std::fs::read_to_string(&types).unwrap(), disk, "the disk file is untouched");
     }
@@ -1885,7 +1885,7 @@ mod template_types {
         let diagnostics =
             open_and_resolve(&mut fixture, &doc, &IMPORT_DOC.replace("Person@./types.yaml", "Person@lib/types.yaml"));
 
-        assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.slot_")), "{diagnostics:#?}");
+        assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.slot_")), "{diagnostics:#?}");
         assert!(verdict_at(&diagnostics, "/owner/role").is_none(), "the unsaved file admits guest: {diagnostics:#?}");
         assert!(!root.join("doc/lib/types.yaml").exists(), "the buffer is never saved");
     }
@@ -1909,7 +1909,7 @@ mod template_types {
         assert!(fixture.wait_for_slot_prepared(), "the created candidate refreshes the document");
         fixture.flush_server();
         let diagnostics = fixture.wait_for_diagnostics(&uri(&doc));
-        assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.slot_")), "{diagnostics:#?}");
+        assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.slot_")), "{diagnostics:#?}");
         let message = verdict_at(&diagnostics, "/owner/role")
             .and_then(|diagnostic| diagnostic["message"].as_str())
             .unwrap_or_else(|| panic!("guest is judged by the created import: {diagnostics:#?}"));
@@ -1931,7 +1931,7 @@ fn a_failed_slot_still_offers_the_template_literal_members() {
     fixture.initialize(params(&root));
     let diagnostics = open_and_resolve(&mut fixture, &doc, text);
     let errors: Vec<&Value> = diagnostics.iter().filter(|diagnostic| diagnostic["severity"] == json!(1)).collect();
-    assert_eq!(codes(&errors.into_iter().cloned().collect::<Vec<_>>()), ["dm.data.malformed"], "{diagnostics:#?}");
+    assert_eq!(codes(&errors.into_iter().cloned().collect::<Vec<_>>()), ["data/malformed"], "{diagnostics:#?}");
     let items = completion_items(&mut fixture, &doc, 3, 4);
     assert_eq!(labels(&items), ["Haiku"], "{items:#?}");
     assert!(items.iter().all(|item| item["detail"].as_str().is_some_and(|detail| detail.contains(PENDING_NOTE))), "{items:#?}");
@@ -1958,14 +1958,14 @@ fn a_resolved_local_slots_two_views_read_its_import_once() {
     params["capabilities"]["workspace"]["didChangeWatchedFiles"] = json!({ "dynamicRegistration": true });
     fixture.initialize(params);
     let diagnostics = open_and_resolve(&mut fixture, &doc, text);
-    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.")), "{diagnostics:#?}");
 
     let edited = text.replace("width: 1", "width: 2");
     save_at_open(&types, 2, BOX_SAVED);
     change(&fixture, &doc, &edited, 2);
     fixture.flush_server();
     let diagnostics = fixture.wait_for_diagnostics(&uri(&doc));
-    assert!(codes(&diagnostics).iter().all(|code| !code.starts_with("dm.schema.")), "{diagnostics:#?}");
+    assert!(codes(&diagnostics).iter().all(|code| !crate::common::matches_event_prefix(code, "dm.schema.")), "{diagnostics:#?}");
     assert_eq!(hover_text_at(&mut fixture, &doc, &edited, "\nsolo:"), INLINE_SOLO);
     assert_eq!(hover_text_at(&mut fixture, &doc, &edited, "width:"), NUMBER_HOVER);
     assert!(disarm(), "no second open saw a save");

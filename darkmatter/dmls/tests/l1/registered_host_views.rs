@@ -19,11 +19,11 @@ use crate::common::{LspFixture, LspWorkspace};
 use crate::host_fixtures::{Bundle, RELAY_TRIGGER, relay_files, relay_lifecycle_artifact};
 use crate::union_item_editor::{Document, initialize_params, offset_of, open_text, request};
 
-const AMBIGUOUS: &str = "dm.host.ambiguous";
+const AMBIGUOUS: &str = "integration/ambiguous";
 pub(crate) const REGISTRATION: &str = "dm.host.registration";
-pub(crate) const UNKNOWN_HOST: &str = "dm.lifecycle.unknown_host";
-pub(crate) const UNAVAILABLE: &str = "dm.expression.unavailable_global";
-pub(crate) const UNKNOWN_FUNCTION: &str = "dm.expression.unknown_function";
+pub(crate) const UNKNOWN_HOST: &str = "lifecycle/unknown";
+pub(crate) const UNAVAILABLE: &str = "expression/not-allowed";
+pub(crate) const UNKNOWN_FUNCTION: &str = "expression/unknown";
 
 pub(crate) fn write(root: &Path, relative: &str, text: &str) {
     let path = root.join(relative);
@@ -75,7 +75,7 @@ fn start(workspace: &LspWorkspace) -> LspFixture<'_> {
 }
 
 pub(crate) fn with_code<'d>(diagnostics: &'d [Value], code: &str) -> Vec<&'d Value> {
-    diagnostics.iter().filter(|diagnostic| diagnostic["code"] == json!(code)).collect()
+    diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, code)).collect()
 }
 
 pub(crate) fn line_containing(text: &str, needle: &str) -> u64 {
@@ -264,6 +264,9 @@ fn a_known_host_only_event_in_an_unidentified_document_names_its_host() {
     assert_eq!(unknown.len(), 1, "{diagnostics:#?}");
     assert_eq!(unknown[0]["range"]["start"]["line"].as_u64().unwrap(), line_containing(text, "success"));
     assert_eq!(unknown[0]["severity"], json!(2));
+    assert_eq!(unknown[0]["data"]["user_event"]["code"], unknown[0]["code"], "{unknown:#?}");
+    assert_eq!(unknown[0]["data"]["user_event"]["detail"]["host"], json!("relay"), "{unknown:#?}");
+    assert_eq!(unknown[0]["data"]["user_event"]["detail"]["event"], json!("success"), "{unknown:#?}");
     let message = unknown[0]["message"].as_str().unwrap();
     assert!(message.contains("`success`") && message.contains("`relay`"), "{message}");
     fixture.shutdown();
@@ -412,7 +415,7 @@ fn a_closed_document_schema_refuses_an_undeclared_key_over_a_registered_root_uni
     let text = "---\n$schema:\n  $constraints: { closed: true }\n  team: string\n  prompt: string\nteam: core\nprompt: hi\nextra: hi\n---\nBody\n";
     let (_, diagnostics) = open_text(&mut fixture, &workspace, "notes/inline.md", text);
 
-    let unknown = with_code(&diagnostics, "dm.schema.unknown_key");
+    let unknown = with_code(&diagnostics, "parameters/unknown");
     let [diagnostic] = unknown.as_slice() else { panic!("one unknown key: {diagnostics:#?}") };
     assert_eq!(diagnostic["range"]["start"]["line"], json!(line_containing(text, "extra: hi")), "{diagnostic:#?}");
     assert!(with_code(&diagnostics, REGISTRATION).is_empty(), "{diagnostics:#?}");

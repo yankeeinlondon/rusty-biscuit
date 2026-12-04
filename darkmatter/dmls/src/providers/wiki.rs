@@ -4,8 +4,9 @@
 //! resolved `references` edges at snapshot assembly, so backlinks to a heading
 //! or document already surface through the substrate provider's reverse-index
 //! query. This provider answers the *cursor-on-a-wiki-link* half: definition,
-//! hover, completion, document links, and the `wiki.*` diagnostic taxonomy —
-//! all read from the pre-computed resolution on each node, never by touching
+//! hover, completion, document links, and typed link events carried beside the
+//! native editor diagnostics — all read from the pre-computed resolution on
+//! each node, never by touching
 //! the filesystem.
 
 use lsp_types::{
@@ -415,7 +416,7 @@ pub fn diagnostics(ctx: &DocumentContext) -> Vec<Diagnostic> {
             continue;
         };
         push_resolution_diagnostic(ctx, payload, range, &mut out);
-        push_info_diagnostic(payload, range, &mut out);
+        push_info_diagnostic(ctx, payload, range, &mut out);
     }
     push_portability_diagnostic(ctx, doc_id, &mut out);
     out
@@ -428,17 +429,19 @@ fn push_resolution_diagnostic(
     range: Range,
     out: &mut Vec<Diagnostic>,
 ) {
-    let (severity, code_value, message, related) = match &payload.resolution {
+    let (severity, code_value, classification, message, related) = match &payload.resolution {
         WikiResolution::Resolved(_) | WikiResolution::OutsideGraph => return,
         WikiResolution::Unresolved => (
             DiagnosticSeverity::WARNING,
             code::WIKI_UNRESOLVED_TARGET,
+            "link/missing-file",
             format!("Unresolved wiki target: [[{}]]", payload.target),
             Vec::new(),
         ),
         WikiResolution::Ambiguous(candidates) => (
             DiagnosticSeverity::WARNING,
             code::WIKI_AMBIGUOUS_TARGET,
+            "link/malformed",
             format!(
                 "Ambiguous wiki target: [[{}]] resolves to multiple files",
                 payload.target
@@ -448,6 +451,7 @@ fn push_resolution_diagnostic(
         WikiResolution::HeadingMissing(file) => (
             DiagnosticSeverity::WARNING,
             code::WIKI_HEADING_MISSING,
+            "link/missing-anchor",
             format!(
                 "Heading not found in wiki target: #{}",
                 payload.heading.as_deref().unwrap_or_default()
@@ -457,23 +461,30 @@ fn push_resolution_diagnostic(
         WikiResolution::EmptyTarget => (
             DiagnosticSeverity::WARNING,
             code::WIKI_EMPTY_TARGET,
+            "link/empty",
             "Wiki link target is empty".to_string(),
             Vec::new(),
         ),
         WikiResolution::EmptyHeading(_) => (
             DiagnosticSeverity::WARNING,
             code::WIKI_EMPTY_HEADING,
+            "link/empty",
             "Wiki heading target is empty".to_string(),
             Vec::new(),
         ),
         WikiResolution::Unsupported => (
             DiagnosticSeverity::INFORMATION,
             code::WIKI_UNSUPPORTED_SYNTAX,
+            "link/malformed",
             "This wiki-link form is not supported by DMLS v1".to_string(),
             Vec::new(),
         ),
     };
-    out.push(Diagnostic {
+    let detail = serde_json::json!({
+        "reason": message, "reference": payload.target,
+        "property": "wiki link", "value": payload.heading,
+    });
+    out.push(crate::diagnostics::document_events::attach(ctx, Diagnostic {
         range,
         severity: Some(severity),
         code: Some(NumberOrString::String(code_value.to_string())),
@@ -481,12 +492,12 @@ fn push_resolution_diagnostic(
         message,
         related_information: (!related.is_empty()).then_some(related),
         ..Default::default()
-    });
+    }, classification, detail));
 }
 
 /// The low-severity info diagnostic (percent escape, confusing extension,
 /// heading spelling), when the link carries one.
-fn push_info_diagnostic(payload: &WikiLinkPayload, range: Range, out: &mut Vec<Diagnostic>) {
+fn push_info_diagnostic(ctx: &DocumentContext, payload: &WikiLinkPayload, range: Range, out: &mut Vec<Diagnostic>) {
     let Some(info) = payload.info else {
         return;
     };
@@ -495,14 +506,16 @@ fn push_info_diagnostic(payload: &WikiLinkPayload, range: Range, out: &mut Vec<D
         WikiInfo::ConfusingExtension => code::WIKI_CONFUSING_EXTENSION,
         WikiInfo::HeadingSpellingConflict => code::WIKI_HEADING_SPELLING,
     };
-    out.push(Diagnostic {
+    out.push(crate::diagnostics::document_events::attach(ctx, Diagnostic {
         range,
         severity: Some(DiagnosticSeverity::INFORMATION),
         code: Some(NumberOrString::String(code_value.to_string())),
         source: Some(source::WIKI.to_string()),
         message: info_message(info).to_string(),
         ..Default::default()
-    });
+    }, "link/malformed", serde_json::json!({
+        "reason": info_message(info), "reference": payload.target, "property": "wiki link",
+    })));
 }
 
 /// A workspace-scope portability collision diagnostic when this document's
@@ -517,7 +530,7 @@ fn push_portability_diagnostic(
         return;
     }
     let related = candidate_related_docs(ctx.graph, twins, "colliding file");
-    out.push(Diagnostic {
+    out.push(crate::diagnostics::document_events::project(ctx, Diagnostic {
         range: Range::new(Position::new(0, 0), Position::new(0, 0)),
         severity: Some(DiagnosticSeverity::WARNING),
         code: Some(NumberOrString::String(
@@ -529,7 +542,13 @@ fn push_portability_diagnostic(
             .to_string(),
         related_information: (!related.is_empty()).then_some(related),
         ..Default::default()
-    });
+    }, |finding| {
+        finding.source = Some(darkmatter::findings::DiagnosticSource::file_only(Some(ctx.path.to_path_buf())));
+        finding.display.excerpt = None;
+        darkmatter::user_events::document::attach(finding, "link/malformed", serde_json::json!({
+            "reason": finding.message, "property": "wiki path",
+        }), false);
+    }));
 }
 
 /// Related-information entries for a set of candidate document roots.
@@ -620,5 +639,103 @@ pub(crate) mod insertion {
             return None; // would require `..`
         }
         Some(target[common..].join("/"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::capabilities::ClientProfile;
+    use crate::config::DmlsConfig;
+    use crate::graph::substrate::index_document;
+    use crate::overlay::OverlayState;
+    use crate::source_map::{PositionEncoding, SourceMap};
+
+    #[test]
+    fn typed_wiki_verdicts_preserve_editor_envelopes_and_snapshot_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Case.md");
+        let text = "---\ntitle: Wiki\n---\n[[Missing]]\n[[Ambiguous]]\n[[Headed#Missing]]\n[[]]\n[[Headed#]]\n![[embed]]\n[[bad%2]]\n[[literal/note.md]]\n[[Headed#exact-heading]]\n";
+        let mut indices = BTreeMap::new();
+        for (file, source) in [
+            ("Case.md", text),
+            ("case.md", "# Case\n"),
+            ("one/Ambiguous.md", "# One\n"),
+            ("two/Ambiguous.md", "# Two\n"),
+            ("Headed.md", "# Headed\n\n## Exact Heading\n\n## exact-heading\n"),
+            ("literal/note.md.md", "# Literal\n"),
+        ] {
+            let file = dir.path().join(file);
+            indices.insert(file.clone(), index_document(&file, source));
+        }
+        let roots = vec![dir.path().to_path_buf()];
+        let universe = crate::wiki::WikiUniverse::new(indices.keys().cloned(), &roots);
+        let graph = WorkspaceGraph::build_with_roots(&indices, 1, universe, &crate::graph::NoContexts);
+        let uri = crate::workspace::file_path_to_uri(&path).unwrap();
+        let source_map = SourceMap::new(uri.clone(), 1, PositionEncoding::Utf16, Arc::from(text));
+        let config = DmlsConfig::default();
+        let mut profile = ClientProfile::from_initialize(&lsp_types::InitializeParams::default(), PositionEncoding::Utf16);
+        profile.supports_resource_operations = true;
+        let resolution = crate::context::test_support::resolution_in(dir.path(), &path);
+        let state = OverlayState::default();
+        let overlay = state.for_document(&uri, text, &path, &config, &roots, &resolution).unwrap();
+        let ctx = DocumentContext {
+            events: None,
+            uri: &uri, path: &path, text, source_map: &source_map, graph: &graph,
+            doc_id: graph.document_id(&path), config: &config, profile: &profile,
+            overlay: Some(&overlay), resolution: &resolution, host: None,
+        };
+        let diagnostics = diagnostics(&ctx);
+        let expected = [
+            (code::WIKI_UNRESOLVED_TARGET, "link/missing-file"),
+            (code::WIKI_AMBIGUOUS_TARGET, "link/malformed"),
+            (code::WIKI_HEADING_MISSING, "link/missing-anchor"),
+            (code::WIKI_EMPTY_TARGET, "link/empty"),
+            (code::WIKI_EMPTY_HEADING, "link/empty"),
+            (code::WIKI_UNSUPPORTED_SYNTAX, "link/malformed"),
+            (code::WIKI_INVALID_PERCENT_ESCAPE, "link/malformed"),
+            (code::WIKI_CONFUSING_EXTENSION, "link/malformed"),
+            (code::WIKI_HEADING_SPELLING, "link/malformed"),
+            (code::WIKI_PORTABILITY_COLLISION, "link/malformed"),
+        ];
+        for (native, canonical) in expected {
+            let found = diagnostics.iter().find(|diagnostic| diagnostic.code == Some(NumberOrString::String(native.into())))
+                .unwrap_or_else(|| panic!("missing {native}: {diagnostics:?}"));
+            let event = &found.data.as_ref().unwrap()["user_event"];
+            assert_eq!(event["code"], canonical, "{native}");
+            assert_eq!(event["detail"]["certain"], false);
+            let published = crate::diagnostics::user_events::publish(found.clone());
+            assert_eq!(published.code, Some(NumberOrString::String(canonical.into())));
+            assert_eq!(published.range, found.range);
+            assert_eq!(published.severity, found.severity);
+            assert_eq!(published.source, found.source);
+            assert_eq!(published.message, found.message);
+            assert_eq!(published.related_information, found.related_information);
+            if native == code::WIKI_PORTABILITY_COLLISION {
+                assert!(event["location"].get("line").is_none(), "{event}");
+                assert!(event["location"].get("column").is_none(), "{event}");
+                assert!(!found.related_information.as_ref().unwrap().is_empty());
+            } else {
+                assert!(event["detail"]["reference"].is_string(), "{event}");
+                assert_eq!(event["location"]["line"], found.range.start.line + 1);
+            }
+        }
+        assert_eq!(diagnostics, super::diagnostics(&ctx));
+        let unresolved = diagnostics.iter().find(|diagnostic| diagnostic.message == "Unresolved wiki target: [[Missing]]").unwrap();
+        let native_actions = super::super::code_actions::code_actions(&ctx, std::slice::from_ref(unresolved));
+        assert_eq!(native_actions.len(), 1);
+        let published = crate::diagnostics::user_events::publish(unresolved.clone());
+        let public_actions = super::super::code_actions::code_actions(&ctx, std::slice::from_ref(&published));
+        let (lsp_types::CodeActionOrCommand::CodeAction(native), lsp_types::CodeActionOrCommand::CodeAction(public)) =
+            (&native_actions[0], &public_actions[0]) else { panic!("expected quick fixes"); };
+        assert_eq!(public.title, "Create wiki note `Missing`");
+        assert_eq!(public.edit, native.edit);
+        assert_eq!(public.diagnostics, Some(vec![published.clone()]));
+        let mut unrelated = published;
+        unrelated.code = Some(NumberOrString::String("link/malformed".into()));
+        assert!(super::super::code_actions::code_actions(&ctx, &[unrelated]).is_empty());
     }
 }

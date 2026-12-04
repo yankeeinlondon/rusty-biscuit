@@ -516,7 +516,12 @@ fn advisory_warnings(markdown: &Markdown, options: &super::ComposeRequest, advis
             Some(document) => format!(" at {document}:{line}"),
             None => format!(" at line {line}"),
         };
+        crate::user_events::document::attach(&mut diagnostic, "collection/untyped-source", serde_json::json!({
+            "reason": found_message(&found.reference, found.kind),
+            "reference": found.reference, "directive": found.kind.opener(),
+        }), true);
         let warning = ComposeWarning {
+            event: diagnostic.event.clone(),
             source: Some(COLLECTION_SOURCE.to_string()),
             code: Some(diagnostic.code.clone()),
             identity: Some(WarningIdentity {
@@ -750,11 +755,7 @@ fn check_body(
                 &|span| expression_site.authored_range(span),
                 None,
                 None,
-                matches!(expression_site.role,
-                    super::collection_blocks::scopes::ExpressionRole::Gate
-                    | super::collection_blocks::scopes::ExpressionRole::Filter
-                    | super::collection_blocks::scopes::ExpressionRole::While
-                    | super::collection_blocks::scopes::ExpressionRole::Until),
+                expression_site.is_predicate(),
             );
             if let Some((check, at)) = rejected {
                 let start = expression_site.authored_range(at..at + 1).start;

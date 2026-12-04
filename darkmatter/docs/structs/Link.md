@@ -114,9 +114,9 @@ assert_eq!(link.prompt(), Some("Continue"));
 
 A title that was meant to be structured but is not stays plain text and sets
 `title_notice()`. `LinkTitleNotice::Malformed` (code
-`dm.link.malformed_structured_title`) covers a title that starts with `{` but is
+`link/malformed`) covers a title that starts with `{` but is
 not a JSON5 object, and an object with a value that had to be ignored.
-`LinkTitleNotice::Legacy` (code `dm.link.legacy_structured_title`) covers the
+`LinkTitleNotice::Legacy` (code `link/deprecated`) covers the
 removed `key=value` syntax, whose attributes are not applied; `md clean`
 migrates it. A valid JSON5 value that is not an object (`42`, `[1, 2]`) is plain
 text with no notice.

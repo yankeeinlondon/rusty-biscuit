@@ -4,6 +4,8 @@ severity: error
 $schema:
     detail:
         $constraints: {closed: true}
+        hint: string
+        notes: string[]
         reason: string
         property: string
         file: string
@@ -91,6 +93,16 @@ $schema:
         value: any
         context: any
         problems: any[]
+        reference_details:
+            $constraints: {closed: true}
+            reason: string
+            construct: string
+            reference: string
+            failure: string
+            base: string
+            resolved: string
+            searched: string[]
+            suggestions: string[]
 example:
     code: shell/failed
     origin: author
@@ -103,5 +115,7 @@ example:
 The shell command ran and failed.
 
 {{ detail.reason ? detail.reason : "" }}
+
+{{ detail.stderr ? "The command reported:\n\n" + detail.stderr : "" }}
 
 Inspect the command and its exit status before retrying.

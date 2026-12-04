@@ -111,6 +111,7 @@ impl Editor {
         let source_map = SourceMap::new(uri.clone(), 1, PositionEncoding::Utf16, Arc::from(text));
         let profile = ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path: document,
             text,

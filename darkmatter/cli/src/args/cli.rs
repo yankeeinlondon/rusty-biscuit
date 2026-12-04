@@ -59,6 +59,10 @@ pub struct Cli {
     )]
     pub width: Option<WidthRequest>,
 
+    /// Show local occurrence times in human-readable log entry headers.
+    #[arg(long, global = true, help_heading = SHARED_HEADING)]
+    pub timestamps: bool,
+
     /// Increase verbosity for styled user-facing output (-v summary, -vv detailed)
     #[arg(
         short = 'v',
@@ -434,7 +438,7 @@ mod tests {
             .map(|arg| arg.get_id().to_string())
             .filter(|id| !render.contains(id))
             .collect();
-        let expected = ["completions", "debug_level", "magic_roots", "verbose", "width"];
+        let expected = ["completions", "debug_level", "magic_roots", "timestamps", "verbose", "width"];
         assert_eq!(root, expected.iter().map(ToString::to_string).collect(), "root arguments");
     }
 

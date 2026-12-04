@@ -82,6 +82,13 @@ impl ValidationReportView {
         self
     }
 
+    /// Show the captured occurrence time on classified entries.
+    #[must_use]
+    pub fn with_timestamps(mut self, enabled: bool) -> Self {
+        self.presentation = self.presentation.with_timestamps(enabled);
+        self
+    }
+
     /// Adds every reference and non-blocking warning before the summary, and
     /// `references` to the data form.
     #[must_use]

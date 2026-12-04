@@ -1,9 +1,14 @@
-■ Error (dm.expression.parse_failure)
-┃ Page block error: Failed to parse condition 'name == ' at line 5: Expected
-┃ expression, found '<EOF>'
+■ Error: Malformed Expression (expression/malformed)
+┃ Expression: `name == `
+┃
+┃ Failed to parse condition 'name == ' at line 5: Expected expression, found
+┃ '<EOF>'
+┃
+┃ Correct the expression at the indicated position using the available values
+┃ and functions.
+┃
+┃ correct the `when=` condition's expression syntax
 ┃
 ┃ doc.md:5:1
 ┃ 5 │ ::block when="name == "
 ┃   │ ^
-┃
-┃ hint: correct the `when=` condition's expression syntax

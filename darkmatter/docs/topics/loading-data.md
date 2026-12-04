@@ -62,11 +62,11 @@ with the options is found before the file is read.
 flowchart TD
     A["passive call check<br/>(literal arguments, before anything runs)"] --> B{file is null?}
     B -->|yes| N[returns null, reads nothing]
-    B -->|no| O["read the options<br/>(dm.data.invalid_options)"]
+    B -->|no| O["read the options<br/>(data/invalid-option)"]
     O --> C["prepare the contract<br/>(resolve named imports)"]
     C --> D["resolve the file or URL<br/>and record it in the read set"]
     D --> E["choose the format:<br/>the format option, else the extension"]
-    E --> P["check the options apply to that format<br/>(dm.data.invalid_options)"]
+    E --> P["check the options apply to that format<br/>(data/invalid-option)"]
     P --> R["CSV/TSV: choose the row shape<br/>(from as, else from header)"]
     R --> F{"URL?"}
     F -->|yes| G["check host policy, then fetch<br/>(remote runtime and transport cache)"]
@@ -78,8 +78,8 @@ flowchart TD
     A -->|no| U[returns the value unconverted]
     A -->|yes| K["convert and validate against as"]
     K -->|fits| OK[returns the converted value]
-    K -->|does not fit| X["fails with dm.data.contract_mismatch<br/>located in the data file"]
-    I -->|cannot parse| M["fails with dm.data.malformed<br/>located in the data file"]
+    K -->|does not fit| X["fails with data/invalid-type<br/>located in the data file"]
+    I -->|cannot parse| M["fails with data/malformed<br/>located in the data file"]
 ```
 
 The [memo](#reading-a-file-once-per-command) and the
@@ -94,7 +94,7 @@ write `null` in its place: `load_data(file, null, options)`.
 The choice decides **when** the data is checked and converted:
 
 - **With `as`**, the call checks and converts the data before it returns. A
-  value that does not fit fails the call with `dm.data.contract_mismatch`.
+  value that does not fit fails the call with `data/invalid-type`.
   Every expression that uses the result, callbacks included, sees converted
   values.
 - **Without `as`**, the call checks nothing about the data's shape and
@@ -108,7 +108,7 @@ The choice decides **when** the data is checked and converted:
 ```mermaid
 flowchart LR
     L["load_data(file, as?)"] --> Q{as given?}
-    Q -->|yes| C["call converts and checks<br/>(dm.data.contract_mismatch)"]
+    Q -->|yes| C["call converts and checks<br/>(data/invalid-type)"]
     Q -->|no| R["raw parsed value<br/>(CSV cells are text)"]
     C --> E["the rest of the expression<br/>(callbacks, spreads, conditionals)"]
     R --> E
@@ -147,7 +147,7 @@ container:
 So `load_data("n.yaml", "number[]")` accepts a file holding `5`, and
 `load_data("n.yaml", "tuple([number, number])")` fails on it, at the file's
 root. Input a format cannot parse keeps its format's rule: an empty JSON
-file is still `dm.data.malformed`, not `[]` (see
+file is still `data/malformed`, not `[]` (see
 [What every format accepts](#what-every-format-accepts)).
 
 A `null` file argument is different: the call returns `null` before it reads
@@ -192,7 +192,7 @@ is a failure. See [conversion rules](../../../simplified-schema/docs/topics/conv
 
 `as` must describe an array, a tuple, an object, or a dictionary, or a union
 whose non-null arms all do. A scalar contract such as `"string"`,
-`"number"`, or `"enum(a, b)"` fails with `dm.data.not_a_container`, and so
+`"number"`, or `"enum(a, b)"` fails with `data/invalid-option`, and so
 do `"unknown"` and `"null"` alone. The full rule, with the union cases, is in
 [Container types](schemas/definition.md#container-types).
 
@@ -225,7 +225,7 @@ types:
   schema file. The import is resolved, and the container rule applied to
   it, when the call runs. A missing or broken import fails as an evaluation
   error naming the import, not as bad data.
-- `Name@this` is rejected with `dm.data.this_import_rejected`: an expression
+- `Name@this` is rejected with `data/not-allowed`: an expression
   argument has no schema document of its own for `this` to name. Inside an
   imported schema, `Name@this` keeps its ordinary meaning.
 
@@ -255,9 +255,9 @@ can each be read as any format.
 | `.toml` | one TOML document, always a table |
 | `.json5` | one JSON5 value, any top-level shape |
 
-Any other extension, or no extension, fails with `dm.data.unsupported_format`
+Any other extension, or no extension, fails with `data/unsupported`
 unless the call names a `format`. This holds whether or not the file exists:
-`load_data("notes.txt", "string[]")` reports `dm.data.unsupported_format`, not
+`load_data("notes.txt", "string[]")` reports `data/unsupported`, not
 a missing file, so `try` never mistakes the bad request for an absent source
 (see [Files that may be missing](#files-that-may-be-missing)).
 
@@ -269,7 +269,7 @@ a missing file, so `try` never mistakes the bad request for an absent source
 
 ### What every format accepts
 
-Input that a format cannot parse fails with `dm.data.malformed`. These rules
+Input that a format cannot parse fails with `data/malformed`. These rules
 decide the edge cases:
 
 | Input | Result |
@@ -371,7 +371,7 @@ Ada,36
 ```
 
 With `as`, the header mode must allow the row shape `as` asks for, or the call
-fails with `dm.data.row_shape_conflict` before the file is read:
+fails with `data/ambiguous` before the file is read:
 
 | `header` | Object-row `as` | List-row `as` |
 | --- | --- | --- |
@@ -389,7 +389,7 @@ happens whether or not `as` is given, and the contract names the converted
 keys.
 
 Two header names that convert to the same key (`First Name` and `first_name`)
-fail with `dm.data.malformed` on the header record, naming both columns, as
+fail with `data/malformed` on the header record, naming both columns, as
 does a name with no letters or digits (`!!!`), which converts to nothing.
 This holds even when the file has no data rows.
 
@@ -424,7 +424,7 @@ Without `as`, the `header` option picks the row shape (see
 [How columns are named](#how-columns-are-named)). With `as`, every non-null
 arm of `as` must be an array or tuple whose elements all pick the same row
 shape, and the `header` option must allow it. Anything else fails with
-`dm.data.row_shape_conflict`, which suggests `"{ <string>: string }[]"` or
+`data/ambiguous`, which suggests `"{ <string>: string }[]"` or
 `"tuple([…])[]"`:
 
 | `as` over a CSV | Result |
@@ -535,7 +535,7 @@ db,5432
 
 An object-row contract has no header names to use as keys, so
 `load_data("ports.csv", "{ name: string, port: number }[]", {header: false})`
-fails with `dm.data.row_shape_conflict`. When `as` is a literal, the call
+fails with `data/ambiguous`. When `as` is a literal, the call
 check reports it before anything runs, at `as`; a contract that imports a
 type from a file is checked when the call runs, before the data file is read.
 
@@ -570,15 +570,15 @@ Grace,85
 - **Names are used verbatim.** `[' Label ', 'port']` keys the first cell
   ` Label `, spaces included; nothing is converted to camelCase.
 - **Names must be usable.** An empty list, an empty name, or a name given
-  twice fails with `dm.data.invalid_options` on the options argument, before
+  twice fails with `data/invalid-option` on the options argument, before
   any file is read.
 - **The count must match the data.** The number of names must equal the
   number of cells in the first record, or the call fails with
-  `dm.data.malformed` at that record, naming both counts ("names 2 columns,
+  `data/malformed` at that record, naming both counts ("names 2 columns,
   but the first record on line 1 has 3 fields"). Every later record must have
   the same width, as usual.
 - **Object rows only.** With `as`, the contract must describe object rows;
-  a list-row contract fails with `dm.data.row_shape_conflict`.
+  a list-row contract fails with `data/ambiguous`.
 - A file with no records loads as `[]`, which a given `as` then judges.
 
 ### Another delimiter
@@ -611,7 +611,7 @@ accepted.
 ### Options that cannot apply
 
 `delimiter` and `header` only mean something for CSV and TSV. Either one on
-any other format fails with `dm.data.invalid_options`, even when its value is
+any other format fails with `data/invalid-option`, even when its value is
 the default; only `null`, which means "not given", is accepted:
 
 ```md
@@ -680,8 +680,8 @@ An existence check only answers whether the file is there:
 | --- | --- | --- |
 | missing | `[]` | `[]` |
 | present and valid | the data | the data |
-| present but malformed (`dm.data.malformed`) | fails | `[]` |
-| present but not a `string[]` (`dm.data.contract_mismatch`) | fails | `[]` |
+| present but malformed (`data/malformed`) | fails | `[]` |
+| present but not a `string[]` (`data/invalid-type`) | fails | `[]` |
 
 `try` recovers only failures of the data itself: a missing or unreadable
 file, a remote read that fails in transport, malformed data (header names
@@ -700,20 +700,20 @@ reports the miss. The extension is read after `{{VAR}}` environment
 placeholders are expanded, so `%{{DATA_FILE}}` with `DATA_FILE=optional.yaml`
 is judged as YAML, exactly as it would be read once the file exists:
 
-- an extension that names no format fails with `dm.data.unsupported_format`
+- an extension that names no format fails with `data/unsupported`
   (see [Formats](#formats)), for a `%` search too;
 - options that cannot apply to the format, such as a `delimiter` on YAML or a
-  `;` on TSV, fail with `dm.data.invalid_options`;
+  `;` on TSV, fail with `data/invalid-option`;
 - a CSV or TSV contract that cannot describe rows, or object rows with
-  `header: false`, fails with `dm.data.row_shape_conflict`.
+  `header: false`, fails with `data/ambiguous`.
 
 This holds when the file name, contract, or options come from frontmatter,
 which only composition can judge. Name a format the request suits, and a
 missing file becomes an ordinary miss:
 
 ```md
-{{ try(load_data("optional.xyz", "string[]"), []) }}                    <!-- fails: dm.data.unsupported_format -->
-{{ try(load_data("optional.yaml", "string[]", {delimiter: ";"}), []) }} <!-- fails: dm.data.invalid_options -->
+{{ try(load_data("optional.xyz", "string[]"), []) }}                    <!-- fails: data/unsupported -->
+{{ try(load_data("optional.yaml", "string[]", {delimiter: ";"}), []) }} <!-- fails: data/invalid-option -->
 {{ try(load_data("optional.xyz", "string[]", {format: "json"}), []) }}  <!-- []: the file is missing -->
 ```
 
@@ -768,7 +768,7 @@ The typing has limits:
   `"{ host: Host@./types.yaml, port: number }[]"` still knows `port`.
 - **A misspelled member is a warning, not an error.** `h.nmae` against
   `"{ name: string, port: number }[]"` reports
-  `dm.expression.undeclared_member` and still reads `null` at run time. A
+  `interpolate/undefined-untyped` or `condition/undefined-untyped` and still reads `null` at run time. A
   member read through a computed contract or a named reference is never
   reported, because its type is `unknown`. See
   [Misspelled members](./darkmatter-expressions.md#misspelled-members).
@@ -840,8 +840,8 @@ trigger, and imported types):
 ### Where a destination failure points
 
 Change Grace's age on line 4 to `"old"` and all three properties fail, each
-with a `dm.schema.*` code such as `dm.schema.type_mismatch`. A schema code,
-not `dm.data.contract_mismatch`, marks a failure of the destination's type
+with a `dm.schema.*` code such as `parameters/invalid-type`. A schema code,
+not `data/invalid-type`, marks a failure of the destination's type
 rather than of a contract the call was given.
 
 Every such failure is placed at the `{{ … }}` expression that produced the
@@ -909,8 +909,8 @@ md compose doc.md --allow host=data.example.com
   permission. A URL there is left for composition to read, not recorded as a
   failure.
 - Fetched text that is not valid UTF-8 is a transport failure, not
-  `dm.data.malformed`. Like a request that fails, it is
-  `dm.expression.evaluation_failure` with reason `unreachable` and failure
+  `data/malformed`. Like a request that fails, it is
+  `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown` with reason `unreachable` and failure
   `io` (see [File errors](../cli/data-contracts.md#file-errors)).
 
 ## Reading a file once per command
@@ -1076,7 +1076,7 @@ What matters for the call itself:
   and URLs the call itself may read; every read lands in the
   [read set](#the-read-set), even when rendering fails.
 - **`as` converts the rendered rows.** A mismatch is
-  `dm.data.contract_mismatch` and its `data_location` points at what
+  `data/invalid-type` and its `data_location` points at what
   produced the value: the row field as written (`/list/0/url`), the
   template key (`/template/slug`), or the row for a generated field. A
   destination schema failure is located the same way. An inline object in
@@ -1122,7 +1122,7 @@ and `$state` only validates a copy:
 | a `template` key, a field an inline `$state` declares, a host's execution key | `unknown`, possibly absent |
 
 A misspelled member (`app.slugg`) is reported as
-`dm.expression.undeclared_member` only when the row is closed: `$state` is
+`interpolate/undefined-untyped` or `condition/undefined-untyped` only when the row is closed: `$state` is
 an inline mapping with `$constraints: { closed: true }` (and no pattern key
 or `$extends`), or, for a `$state` that is a list of alternatives, every
 alternative is such a mapping and none declares the name. A `$state` that
@@ -1146,19 +1146,19 @@ Each problem has its own code:
 
 | Code | Meaning |
 | --- | --- |
-| `dm.data.not_a_container` | `as` is not a container |
-| `dm.data.row_shape_conflict` | `as` cannot choose a CSV/TSV row shape, describes object rows with `header: false`, or describes list rows with a `header` list |
-| `dm.data.invalid_options` | an option value is not usable (a bad delimiter; an empty `header` list, or an empty or repeated name in it), or an option does not apply to the format read |
-| `dm.data.this_import_rejected` | `as` uses `Name@this` |
-| `dm.data.unsupported_format` | the extension names no supported format, and no `format` option was given |
-| `dm.data.malformed` | the file cannot be parsed under its format's rules, including CSV/TSV header names that collide or convert to nothing, and a `header` list whose length is not the first record's width |
-| `dm.data.contract_mismatch` | the parsed data does not fit `as` |
+| `data/invalid-option` | `as` is not a container |
+| `data/ambiguous` | `as` cannot choose a CSV/TSV row shape, describes object rows with `header: false`, or describes list rows with a `header` list |
+| `data/invalid-option` | an option value is not usable (a bad delimiter; an empty `header` list, or an empty or repeated name in it), or an option does not apply to the format read |
+| `data/not-allowed` | `as` uses `Name@this` |
+| `data/unsupported` | the extension names no supported format, and no `format` option was given |
+| `data/malformed` | the file cannot be parsed under its format's rules, including CSV/TSV header names that collide or convert to nothing, and a `header` list whose length is not the first record's width |
+| `data/invalid-type` | the parsed data does not fit `as` |
 
 A value that fits the call but not the property it is stored in is not a
 `dm.data.*` problem: frontmatter validation reports it with a `dm.schema.*`
 code (see [Where a destination failure points](#where-a-destination-failure-points)).
 
-A `dm.data.invalid_options` message names the key and the fix, for example
+A `data/invalid-option` message names the key and the fix, for example
 ``load_data(): option `delimiter` is invalid: must be one ASCII character
 other than a double quote, CR, or LF (write a tab as "\t")``. When the
 options are literal, the call check reports it before anything runs, located
@@ -1169,10 +1169,10 @@ file is read, and the record has no `data_location`.
 
 An unknown key, a value of the wrong type, or a format name that is not in
 the list is an argument of the wrong type, reported before anything runs as
-`dm.expression.incompatible_call` at the options argument.
+`expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` at the options argument.
 
 A file that cannot be found or read, or a URL that cannot be fetched, keeps
-the general code `dm.expression.evaluation_failure`. When the file is
+the general code `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown`. When the file is
 missing or unreadable, a contract import is missing, or a URL's host is not
 allowed, its record in a data output carries the same fields as a reference
 failure: `construct`
@@ -1208,17 +1208,17 @@ reference as a `related` location (see
 
 | Code | What it identifies | `err.detail` fields |
 | --- | --- | --- |
-| `dm.list.invalid_root` | an unknown root key, or a missing, null, or wrong-shaped rows property | `source`, `property`, `key`, `reason` |
-| `dm.list.invalid_declaration` | a malformed `template` or schema declaration, or a schema reference that does not resolve | `source`, `property`, `key`, `reason` |
-| `dm.list.invalid_row` | a row of the wrong type | `source`, `property`, `row`, `id`, `key`, `reason` |
-| `dm.list.invalid_name` | a missing, blank, or non-string row `name` | `source`, `property`, `row`, `id`, `key`, `reason` |
-| `dm.list.reserved_field` | a reserved key written in a row or `template` | `source`, `property`, `row`, `id`, `key`, `reason` |
-| `dm.list.requirement` | a caller value that does not satisfy the list's `$schema` | `source`, `property`, `document`, `key`, `reason` |
-| `dm.list.state` | a finished row that does not satisfy `$state` | `source`, `property`, `row`, `id`, `key`, `reason` |
-| `dm.list.template_shell` | shell expansion (`$( … )`) written in a string template | `source`, `property`, `key`, `reason` |
-| `dm.list.template_expression` | a template expression that failed | `source`, `property`, `row`, `id`, `key`, `reason` |
-| `dm.list.cycle` | a list that reads itself, directly or through other lists | `source`, `property`, `key`, `trail` |
-| `dm.list.depth` | nested list reads deeper than the nesting limit | `source`, `property`, `key`, `trail`, `limit` |
+| `list/invalid-type`, `list/missing`, `list/unknown` | an unknown root key, or a missing, null, or wrong-shaped rows property | `source`, `property`, `key`, `reason` |
+| `list/malformed`, `schema/cycle`, `schema/malformed`, `schema/missing-file`, `schema/unknown` | a malformed `template` or schema declaration, or a schema reference that does not resolve | `source`, `property`, `key`, `reason` |
+| `list/invalid-type` | a row of the wrong type | `source`, `property`, `row`, `id`, `key`, `reason` |
+| `list/empty`, `list/invalid-type`, `list/missing` | a missing, blank, or non-string row `name` | `source`, `property`, `row`, `id`, `key`, `reason` |
+| `list/not-allowed` | a reserved key written in a row or `template` | `source`, `property`, `row`, `id`, `key`, `reason` |
+| `list/invalid-type`, `list/invalid-value` | a caller value that does not satisfy the list's `$schema` | `source`, `property`, `document`, `key`, `reason` |
+| `list/invalid-type`, `list/invalid-value` | a finished row that does not satisfy `$state` | `source`, `property`, `row`, `id`, `key`, `reason` |
+| `list/not-allowed` | shell expansion (`$( … )`) written in a string template | `source`, `property`, `key`, `reason` |
+| `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/unknown` | a template expression that failed | `source`, `property`, `row`, `id`, `key`, `reason` |
+| `list/cycle` | a list that reads itself, directly or through other lists | `source`, `property`, `key`, `trail` |
+| `list/runaway` | nested list reads deeper than the nesting limit | `source`, `property`, `key`, `trail`, `limit` |
 
 What each field holds:
 
@@ -1241,7 +1241,7 @@ checking that it exists:
 
 ```yaml
 failed:
-    - when: "err.code == 'dm.list.requirement'"
+    - when: "(err.code == 'list/invalid-type' || err.code == 'list/invalid-value')"
       then:
           - warn: "the roster needs `{{ err.detail.key }}`; set it before composing"
 ```
@@ -1320,7 +1320,7 @@ The call works as everywhere else, with these differences:
 - **A contract may name a type that holds slots.** Inside a slot, a contract
   such as `"os-list@./types.yaml"` whose type is itself a template resolves
   that type's slots in the same slot session; a contract that leads back to
-  a template already being resolved fails with `dm.schema.slot_cycle`.
+  a template already being resolved fails with `schema/cycle`.
   Outside a slot, in a document's own `load_data`, the same contract fails as
   unresolved.
 

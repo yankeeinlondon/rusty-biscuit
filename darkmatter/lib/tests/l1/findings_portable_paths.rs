@@ -69,14 +69,15 @@ fn human(finding: Diagnostic, launch: &Path) -> String {
 /// The reference path fields of `finding`'s data form, in field order.
 fn reference_paths(finding: &Diagnostic) -> Vec<String> {
     let value = serde_json::to_value(finding).unwrap();
+    let fields = value.pointer("/detail/reference_details").unwrap_or(&value);
     let mut paths = Vec::new();
     for key in ["base", "resolved"] {
-        if let Some(text) = value[key].as_str() {
+        if let Some(text) = fields[key].as_str() {
             paths.push(text.to_string());
         }
     }
     for key in ["searched", "suggestions"] {
-        if let Some(items) = value[key].as_array() {
+        if let Some(items) = fields[key].as_array() {
             paths.extend(items.iter().map(|item| item.as_str().unwrap().to_string()));
         }
     }
@@ -112,16 +113,17 @@ fn a_nested_relative_miss_is_portable_data_and_a_relative_slash_path_for_a_perso
     let finding = missing("./parts/notes.md", &context, &root)
         .with_source(DiagnosticSource::at(Some(docs.join("guide.md")), 3, 7));
     let value = serde_json::to_value(&finding).unwrap();
-    assert_eq!(value["resolved"], to_forward_slash_string(&docs.join("parts").join("notes.md")), "{value:#}");
-    assert_eq!(value["base"], to_forward_slash_string(&docs), "{value:#}");
-    assert_eq!(value["suggestions"][0], to_forward_slash_string(&docs.join("parts").join("notez.md")), "{value:#}");
+    assert_eq!(value["detail"]["reference_details"]["resolved"], to_forward_slash_string(&docs.join("parts").join("notes.md")), "{value:#}");
+    assert_eq!(value["detail"]["reference_details"]["base"], to_forward_slash_string(&docs), "{value:#}");
+    assert_eq!(value["detail"]["reference_details"]["suggestions"][0], to_forward_slash_string(&docs.join("parts").join("notez.md")), "{value:#}");
+    assert_eq!(reference_paths(&finding).len(), 3);
     assert!(reference_paths(&finding).iter().all(|path| !path.contains('\\')), "{value:#}");
 
     let shown = human(finding, &root);
     for expected in [
         "resolved to docs/parts/notes.md (relative to docs)",
-        "┃ docs/guide.md:3:7\n",
-        "hint: create docs/parts/notes.md before a real run",
+        "┃ docs/guide.md:3:7",
+        "create docs/parts/notes.md before a real run",
     ] {
         assert!(shown.contains(expected), "missing `{expected}` in:\n{shown}");
     }

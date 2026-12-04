@@ -135,7 +135,7 @@ unknown `ctx.*` key gives a warning with a "did you mean" suggestion.
 - Truthiness, `&&`, `||`, `!`, `== != < <= > >=`, arithmetic, and the ternary
   `?:` work as in JavaScript, with null propagation.
 - An undeclared name evaluates to `""`/`null` and adds the
-  `dm.expression.undeclared_property` warning.
+  `interpolate/undefined-untyped` or `condition/undefined-untyped` warning.
 - Function names are case-insensitive. The categories are: strings (`upper`,
   `lower`, `trim`, `replace`, `title_case`, `kebab_case`, …), collections
   (`map`, `filter`, `keys`, `values`, `length`, `contains`, `first`, `last`,
@@ -233,7 +233,7 @@ list:
 
 - The root is closed: `kind`, `list` (required, an array), `template`,
   `$state`, `$schema`, and the descriptive `title`, `description`, `tags`,
-  `metadata`. Anything else is `dm.list.invalid_root`.
+  `metadata`. Anything else is `list/invalid-type`, `list/missing`, `list/unknown`.
 - Each row gets the generated `id` (the name dasherized, `-2`, `-3`, … on a
   clash), `index` (1-based), `count`, `is_first`, `is_last`. No row or
   template may write them.
@@ -245,7 +245,7 @@ list:
 - Templates read the row, then the calling document's values; a key the
   caller's schema marks `isolated` is never visible. Relative paths resolve
   from the list file. Templates run no shell (`"$(…)"` is
-  `dm.list.template_shell`) and no effectful function, and read only what
+  `list/not-allowed`) and no effectful function, and read only what
   the call may read.
 - Only a local YAML file is rendered; a URL, or another format, is data.
   A registered host kind (Claudine's `kind: sequence`, rows under
@@ -261,7 +261,7 @@ list:
 
   ```yaml
   failed:
-      - when: "err.code == 'dm.list.requirement'"
+      - when: "(err.code == 'list/invalid-type' || err.code == 'list/invalid-value')"
         then:
             - warn: "the list needs `{{ err.detail.key }}`"
   ```
@@ -351,8 +351,8 @@ The other transclusion directives:
   `{{{ }}}`.
 - The source **must have a declared iterable type**. Declare it in `$schema`,
   for example `people: "{ name: string, active: boolean }[]"`. Without a
-  declaration, composition fails with `dm.collection.untyped_map_source` or
-  `dm.collection.untyped_filter_source`. This applies even to an array of
+  declaration, composition fails with `collection/untyped-source` or
+  `collection/untyped-source`. This applies even to an array of
   objects written in the frontmatter, and to any value supplied only at
   runtime. `--allow untyped-map-variables` or
   `--allow untyped-filter-variables` turns the failure into a warning.

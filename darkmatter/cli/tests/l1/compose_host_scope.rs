@@ -20,7 +20,6 @@ use crate::host_fixtures::{Bundle, MANIFEST_NAME, companion_of};
 use common::CliProcessFixture;
 use darkmatter::markdown::compose::expression::{HostFunctionCatalog, HostFunctions, HostHandler};
 use serde_json::{Value, json};
-use simplified_schema::SimplifiedSchema;
 use simplified_schema::coercion::ValueKind;
 use std::process::Output;
 
@@ -77,7 +76,7 @@ fn compose(fixture: &CliProcessFixture, file: &str) -> (Option<i32>, Value) {
     let output: Output = fixture.command().args(["compose", file, "--output", "json"]).output().expect("md runs");
     assert!(output.stderr.is_empty(), "a data output owns stderr too: {}", String::from_utf8_lossy(&output.stderr));
     let value: Value = serde_json::from_slice(&output.stdout).expect("one JSON value");
-    let schema = SimplifiedSchema::try_from(include_str!("../../schemas/output/compose.yaml")).expect("the schema parses");
+    let schema = crate::common::output_schema(include_str!("../../schemas/output/compose.yaml")).expect("the schema parses");
     if let Err(failure) = schema.validate_strict(&value) {
         panic!("{failure:?}\n{value:#}");
     }
@@ -93,8 +92,8 @@ fn located(value: &Value, code: &str) -> Vec<(Option<u64>, Option<u64>, String)>
     records(value, code)
         .iter()
         .map(|record| {
-            let source = &record["source"];
-            (source["line"].as_u64(), source["column"].as_u64(), record["message"].as_str().unwrap_or_default().to_string())
+            let source = &record["location"];
+            (source["line"].as_u64(), source["column"].as_u64(), record["detail"]["reason"].as_str().unwrap_or_default().to_string())
         })
         .collect()
 }
@@ -105,8 +104,8 @@ fn acme_document(body: &str) -> String {
 }
 
 const RUNTIME: &str = "host function acme_double() requires the host runtime";
-const INCOMPATIBLE: &str = "dm.expression.incompatible_call";
-const UNKNOWN: &str = "dm.expression.unknown_function";
+const INCOMPATIBLE: &str = "expression/arguments/invalid-type";
+const UNKNOWN: &str = "expression/unknown";
 
 #[test]
 fn a_call_that_cannot_bind_is_rejected_and_one_that_binds_needs_the_host_runtime() {
@@ -134,7 +133,7 @@ fn a_call_that_cannot_bind_is_rejected_and_one_that_binds_needs_the_host_runtime
     assert_eq!(valid_code, Some(1), "{valid:#}");
     assert!(valid["document"].is_null(), "nothing is written: {valid:#}");
     assert!(records(&valid, INCOMPATIBLE).is_empty(), "the call binds: {valid:#}");
-    let failures = located(&valid, "dm.expression.evaluation_failure");
+    let failures = located(&valid, "expression/arguments/invalid-value");
     assert_eq!(failures.len(), 1, "{valid:#}");
     assert_eq!((failures[0].0, failures[0].1), (Some(7), Some(1)), "{valid:#}");
     assert!(failures[0].2.contains(RUNTIME), "{valid:#}");
@@ -150,9 +149,9 @@ fn compose_dispatch_does_not_see_the_callable_names_of_a_refused_installation() 
 
     let (_, value) = compose(&fixture, "call.md");
     assert_eq!(records(&value, UNKNOWN).len(), 1, "{value:#}");
-    let refusals = records(&value, "dm.host.registration");
+    let refusals = records(&value, "integration/malformed");
     assert!(!refusals.is_empty(), "{value:#}");
-    assert!(refusals.iter().all(|record| record["message"].as_str().unwrap().contains("cannot be used as an expression call name")), "{value:#}");
+    assert!(refusals.iter().all(|record| record["detail"]["reason"].as_str().unwrap().contains("cannot be used as an expression call name")), "{value:#}");
     assert!(!value.to_string().contains(RUNTIME), "{value:#}");
 }
 
@@ -170,7 +169,7 @@ fn every_transcluded_child_of_a_host_document_inherits_its_functions() {
     let (_, value) = compose(&fixture, "parent.md");
 
     let text = value["diagnostics"].to_string();
-    assert_eq!(text.matches(RUNTIME).count(), 3, "each child sees the host function: {value:#}");
+    assert_eq!(value["diagnostics"].as_array().unwrap().iter().filter(|event| event["detail"]["reason"].as_str().is_some_and(|reason| reason.contains(RUNTIME))).count(), 3, "each child sees the host function: {value:#}");
     assert!(!text.contains("Unknown function"), "{value:#}");
 }
 
@@ -223,20 +222,20 @@ fn a_registration_notice_keeps_both_catalog_declarations_in_data_and_plain_outpu
         fixture.write_file("cwd/plain.md", "# Plain");
         let (status, output) = compose(&fixture, "plain.md");
         assert_eq!(status, Some(0));
-        let notices = records(&output, "dm.host.registration");
+        let notices = records(&output, "integration/malformed");
         assert_eq!(notices.len(), 1, "{output:#}");
         let notice = notices[0];
-        assert_eq!((&notice["source"]["line"], &notice["source"]["column"]), (&json!(later.0), &json!(later.1)));
+        assert_eq!((&notice["location"]["line"], &notice["location"]["column"]), (&json!(later.0), &json!(later.1)));
         let related = notice["related"].as_array().unwrap();
         assert_eq!(related.len(), 1, "{output:#}");
-        assert_eq!((&related[0]["source"]["line"], &related[0]["source"]["column"]), (&json!(earlier.0), &json!(earlier.1)));
-        assert_eq!(related[0]["source"]["file"], notice["source"]["file"]);
+        assert_eq!((&related[0]["line"], &related[0]["column"]), (&json!(earlier.0), &json!(earlier.1)));
+        assert_eq!(related[0]["file"], notice["location"]["file"]);
 
         let output = fixture.command().args(["compose", "plain.md", "--output", "markdown"]).output().unwrap();
         assert!(output.status.success());
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(stderr.contains(&format!("functions.yaml:{}:{}:", later.0, later.1)), "{stderr}");
-        assert!(stderr.contains(&format!("functions.yaml:{}:{}:", earlier.0, earlier.1)), "{stderr}");
+        assert!(stderr.contains(&format!("functions.yaml:{}:{}", later.0, later.1)), "{stderr}");
+        assert!(stderr.contains(&format!("functions.yaml:{}:{}", earlier.0, earlier.1)), "{stderr}");
     }
 }
 
@@ -248,14 +247,14 @@ fn a_cross_catalog_claim_keeps_the_earlier_file_in_the_compose_notice() {
     fixture.write_file("cwd/plain.md", "# Plain");
     let (status, output) = compose(&fixture, "plain.md");
     assert_eq!(status, Some(0));
-    let notices = records(&output, "dm.host.registration");
+    let notices = records(&output, "integration/conflict");
     assert_eq!(notices.len(), 1, "{output:#}");
     let notice = notices[0];
     let related = notice["related"].as_array().unwrap();
     assert_eq!(related.len(), 1, "{output:#}");
-    assert!(notice["source"]["file"].as_str().unwrap().ends_with("later.yaml"), "{output:#}");
-    assert!(related[0]["source"]["file"].as_str().unwrap().ends_with("functions.yaml"), "{output:#}");
-    for claim in [&notice["source"], &related[0]["source"]] {
+    assert!(notice["location"]["file"].as_str().unwrap().ends_with("later.yaml"), "{output:#}");
+    assert!(related[0]["file"].as_str().unwrap().ends_with("functions.yaml"), "{output:#}");
+    for claim in [&notice["location"], &related[0]] {
         assert_eq!(claim["line"], 5, "{output:#}");
         assert_eq!(claim["column"], "    acme_double: ".len() + 1, "{output:#}");
     }
@@ -274,10 +273,10 @@ fn a_catalog_without_its_companion_refuses_the_host_at_its_files_entry() {
     assert_eq!(value["document"], "# Widget\n\nBody.", "{value:#}");
     assert!(records(&value, "dm.host.foreign_document").is_empty(), "no host applies: {value:#}");
     assert_eq!(value["lifecycle_output"], json!([]), "nothing ran: {value:#}");
-    let refusals = records(&value, "dm.host.registration");
+    let refusals = records(&value, "integration/missing-file");
     assert_eq!(refusals.len(), 1, "{value:#}");
-    assert_eq!(refusals[0]["severity"], "warning", "{value:#}");
-    let source = &refusals[0]["source"];
+    assert_eq!(refusals[0]["severity"], "warn", "{value:#}");
+    let source = &refusals[0]["location"];
     assert!(
         std::path::Path::new(source["file"].as_str().expect("a file")).ends_with(format!(".acme/{MANIFEST_NAME}")),
         "located at the manifest: {value:#}"
@@ -285,7 +284,7 @@ fn a_catalog_without_its_companion_refuses_the_host_at_its_files_entry() {
     // `files[4]` (`- ./schemas/functions.yaml`) is line 10; its value starts
     // at column 7.
     assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(10), Some(7)), "{value:#}");
-    let message = refusals[0]["message"].as_str().unwrap();
+    let message = refusals[0]["detail"]["reason"].as_str().unwrap();
     assert!(message.contains("functions.facts.json"), "names the companion: {message}");
 }
 
@@ -312,10 +311,10 @@ fn compose_binds_the_installed_aliased_overload() {
     fixture.write_file("cwd/call.md", &acme_document("{{ acme_double(2) }}"));
     let (status, output) = compose(&fixture, "call.md");
     assert_eq!(status, Some(1), "{output:#}");
-    assert!(records(&output, "dm.host.registration").is_empty(), "{output:#}");
+    assert!(records(&output, "integration/malformed").is_empty(), "{output:#}");
     assert!(records(&output, UNKNOWN).is_empty(), "{output:#}");
     assert!(records(&output, INCOMPATIBLE).is_empty(), "{output:#}");
-    let failures = located(&output, "dm.expression.evaluation_failure");
+    let failures = located(&output, "expression/arguments/invalid-value");
     assert_eq!(failures.len(), 1, "{output:#}");
     assert!(failures[0].2.contains(RUNTIME), "{output:#}");
 }
@@ -327,13 +326,13 @@ fn compose_refuses_an_aliased_duplicate_with_both_locations() {
     let (status, output) = compose(&fixture, "call.md");
     assert_eq!(status, Some(1), "{output:#}");
     assert_eq!(records(&output, UNKNOWN).len(), 1, "{output:#}");
-    let notices = records(&output, "dm.host.registration");
+    let notices = records(&output, "integration/malformed");
     let [notice] = notices.as_slice() else { panic!("{output:#}") };
-    assert!(notice["message"].as_str().unwrap().contains("same binding contract"), "{output:#}");
-    assert_eq!((&notice["source"]["line"], &notice["source"]["column"]), (&json!(7), &json!(11)));
+    assert!(notice["detail"]["reason"].as_str().unwrap().contains("same binding contract"), "{output:#}");
+    assert_eq!((&notice["location"]["line"], &notice["location"]["column"]), (&json!(7), &json!(11)));
     let related = notice["related"].as_array().unwrap();
     let [first] = related.as_slice() else { panic!("{output:#}") };
-    assert_eq!((&first["source"]["line"], &first["source"]["column"]), (&json!(6), &json!(19)));
-    assert_eq!(first["source"]["file"], notice["source"]["file"]);
+    assert_eq!((&first["line"], &first["column"]), (&json!(6), &json!(19)));
+    assert_eq!(first["file"], notice["location"]["file"]);
     assert!(!output.to_string().contains(RUNTIME), "{output:#}");
 }

@@ -83,7 +83,7 @@ fn dsl_requests_spawn_no_processes_and_open_no_sockets() {
     let diagnostics = fixture.wait_for_diagnostics(doc_uri.as_str());
     let has_security = diagnostics
         .iter()
-        .any(|diagnostic| diagnostic["code"] == json!("dm.security.disallowed_command"));
+        .any(|diagnostic| crate::common::matches_event_code(diagnostic, "shell/not-approved/rejected"));
     assert!(
         has_security,
         "the dangerous ::shell must be diagnosed: {diagnostics:?}"
@@ -276,7 +276,7 @@ fn expression_validation_runs_no_actions_shells_file_effects_or_lazy_providers()
     let reported = |code: &str| -> Vec<String> {
         diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic["code"] == json!(code))
+            .filter(|diagnostic| crate::common::matches_event_code(diagnostic, code))
             .map(|diagnostic| diagnostic["message"].as_str().unwrap().to_string())
             .collect()
     };
@@ -285,7 +285,7 @@ fn expression_validation_runs_no_actions_shells_file_effects_or_lazy_providers()
         reported("dm.expression.undeclared_property").iter().any(|message| message.starts_with("`undeclared_prop`")),
         "{diagnostics:#?}"
     );
-    let unknown = reported("dm.expression.unknown_function");
+    let unknown = reported("expression/unknown");
     for name in ["missing_gate_fn", "no_such_fn"] {
         assert!(unknown.iter().any(|message| message.starts_with(&format!("`{name}`"))), "{name}: {diagnostics:#?}");
     }
@@ -402,9 +402,9 @@ fn lifecycle_stacks_are_analyzed_and_never_run() {
         "---\n\
          title: Stacks\n\
          initialize:\n  - ensure_file: {ensured}\n\
-         composed:\n  - shell: \"touch {touched}\"\n  - stdout: hi\n  - when: err\n    then:\n      - info: \"{{{{ err.msg }}}}\"\n\
+         composed:\n  - shell: \"touch {touched}\"\n  - stdout: hi\n  - when: err\n    then:\n      - info: \"{{{{ err.message }}}}\"\n\
          finalize:\n  - set:\n      x: 1\n\
-         failed:\n  - say: hi\n  - info: \"{{{{ err.msg }}}} {{{{ timing.document_ms }}}}\"\n\
+         failed:\n  - say: hi\n  - info: \"{{{{ err.message }}}} {{{{ timing.document_ms }}}}\"\n\
          ---\n\n\
          # Stacks\n\n{{{{ title }}}}\n"
     );
@@ -423,12 +423,12 @@ fn lifecycle_stacks_are_analyzed_and_never_run() {
     let diagnostics = fixture.wait_for_diagnostics(doc_uri.as_str());
     // Analysis ran: the `composed` guard's `err` read is diagnosed.
     assert!(
-        diagnostics.iter().any(|diagnostic| diagnostic["code"] == json!("dm.expression.unavailable_global")),
+        diagnostics.iter().any(|diagnostic| crate::common::matches_event_code(diagnostic, "expression/not-allowed")),
         "{diagnostics:#?}"
     );
 
     let mut positions = Vec::new();
-    for needle in ["ensure_file", "touch", "stdout", "when: err", "{{ err.msg", "x: 1", "say: hi", "{{ timing.doc"] {
+    for needle in ["ensure_file", "touch", "stdout", "when: err", "{{ err.message", "x: 1", "say: hi", "{{ timing.doc"] {
         let mut start = 0;
         while let Some(found) = text[start..].find(needle) {
             let offset = start + found + needle.len();
@@ -521,7 +521,7 @@ fn schema_slot_requests_evaluate_no_slot_before_or_after_the_worker_resolves_it(
     fixture.flush_server();
     let diagnostics = fixture.wait_for_diagnostics(doc_uri.as_str());
     assert!(
-        diagnostics.iter().all(|diagnostic| !diagnostic["code"].as_str().unwrap_or("").starts_with("dm.schema.slot_")),
+        diagnostics.iter().all(|diagnostic| !crate::common::matches_event_prefix(diagnostic["code"].as_str().unwrap_or(""), "dm.schema.slot_")),
         "{diagnostics:#?}"
     );
     assert_eq!(evaluated(), resolved, "requests serve the installed snapshot without evaluating");

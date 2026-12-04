@@ -45,7 +45,7 @@ pub struct LifecycleHost {
 impl LifecycleHost {
     /// The `md` host.
     pub fn md() -> Self {
-        Self { registry: md_host::registry().clone(), profile: None, error_codes: KnownCodes::open() }
+        Self { registry: md_host::registry().clone(), profile: None, error_codes: KnownCodes::builtin("md") }
     }
 
     /// The lifecycle host of the document's selected host view
@@ -61,7 +61,11 @@ impl LifecycleHost {
         profile: Arc<HostLifecycleProfile>,
         states: Option<&darkmatter::config::registration::MarkdownSequenceStates>,
     ) -> Self {
-        let error_codes = KnownCodes::for_host_with_states(profile.error_codes(), states);
+        let error_codes = if matches!(profile.registry().host(), "md" | "claudine") {
+            KnownCodes::builtin_with_states(profile.registry().host(), states)
+        } else {
+            KnownCodes::for_host_with_states(profile.error_codes(), states)
+        };
         Self { registry: profile.registry().clone(), profile: Some(profile), error_codes }
     }
 
@@ -134,8 +138,7 @@ impl StackEvent {
         self.registry.globals(self.id)
     }
 
-    /// The error codes the host's stacks know: the shared `dm.list.*` codes
-    /// for every host, plus those its lifecycle artifact publishes.
+    /// Active built-in classifications or the external host's published codes.
     pub fn error_codes(&self) -> &KnownCodes {
         &self.error_codes
     }

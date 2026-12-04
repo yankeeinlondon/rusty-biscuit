@@ -64,9 +64,9 @@ before it (an earlier call in the same expression included) are reported
 with the rejection:
 
 ```markdown
-{{ file_exists("") }}   ← dm.expression.always_false_call, reported first
+{{ file_exists("") }}   ← expression/arguments/invalid-value, reported first
 
-{{ min(true, 5) }}      ← dm.expression.incompatible_call rejects the document
+{{ min(true, 5) }}      ← expression/arguments/invalid-type rejects the document
 ```
 
 The pre-flight walk that `md compose` runs before approving shell commands
@@ -98,7 +98,7 @@ $schema:
 | 5 | Can never bind | `min(flag, 5)`, `min("pear", 5)`, `min(1)` | **rejected** | error |
 
 By default, only category 5 stops `md compose`. Category 3 composes too, but each such
-argument is reported as a `dm.expression.uncertain_call` warning on stderr,
+argument is reported as a `expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` warning on stderr,
 exactly as the editor shows it. Categories 1, 2, and 4 are silent; the editor's
 strict setting also warns for 2 and 4. A [blocking policy](../cli/policy.md)
 can make warnings stop composition without changing their severity (see
@@ -111,7 +111,7 @@ For `{{ min(count, 5) }}` on line 6 of `doc.md`, with `count: string` and
 ```text
 $ md compose doc.md
 4
-■ Warning (dm.expression.uncertain_call)
+■ Warning (expression/arguments/invalid-type)
 ┃ min: argument 1 (`a`) is string | null, expected number (category 3: some values of that type convert and others do not)
 ┃
 ┃ doc.md:6:8
@@ -129,7 +129,7 @@ same fields, decided once by the Darkmatter library:
 
 | Field | Example |
 |---|---|
-| code | `dm.expression.uncertain_call` |
+| code | `expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` |
 | severity | `warning` (`error` for category 5) |
 | message | ``min: argument 1 (`a`) is string \| null, expected number (category 3: …)`` |
 | source | the file, and the one-based line and column where the argument starts |
@@ -237,7 +237,7 @@ with its own type error, for example a constraint the value does not meet.
 An object literal can copy another object's fields with a spread,
 `{ ...base, color: 'blue' }`. Its operand must be an object or `null`. When
 the operand's type proves it is neither, the check rejects the document under
-`dm.expression.invalid_spread_operand`, ranged on the operand alone:
+`expression/invalid-type`, ranged on the operand alone:
 
 | Expression (with `size: number(required)`, `maybe: number`) | Verdict |
 |---|---|

@@ -78,3 +78,22 @@ fn editor_codes_have_exact_replacements_and_no_table_entry_is_unchecked() {
         assert!(darkmatter::user_events::migration::replacement(code).is_some(), "unmapped editor code: {code}");
     }
 }
+
+#[test]
+fn editor_bookkeeping_and_typed_projection_crosswalk_match_live_routes() {
+    use darkmatter::user_events::migration::replacement;
+    for code in ["dm.expression.unavailable_global", "dm.expression.nested_span_in_literal"] {
+        assert_eq!(replacement(code).unwrap().classifications, &["expression/not-allowed"]);
+    }
+    for code in ["dm.expression.unknown_current_member", "composition.unknown_current_member"] {
+        assert_eq!(replacement(code).unwrap().classifications, &["expression/unknown"]);
+    }
+    assert!(replacement("dm.schema.invalid_type_definition").unwrap().classifications.contains(&"schema/missing-file"));
+    assert!(crate::common::matches_event_prefix("sequence/missing", "composition.no_executable"));
+    assert!(crate::common::matches_event_prefix("composition.no_executable", "composition.no_executable"));
+    assert!(!crate::common::matches_event_prefix("sequence/conflict", "composition.no_executable"));
+    for code in ["dm.schema.slot_pending", "dm.expression.incomplete_analysis"] {
+        let entry = replacement(code).unwrap();
+        assert!(entry.classifications.is_empty() && entry.routine.is_some());
+    }
+}

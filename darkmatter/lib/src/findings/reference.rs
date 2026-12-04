@@ -314,7 +314,14 @@ fn missing_document_admitted(
         before_run: true,
         shown_from: construct.launch_dir,
     };
-    missing_finding(construct.host.property, wording, resolution, memo, may_list)
+    let mut finding = missing_finding(construct.host.property, wording, resolution, memo, may_list)?;
+    let caller_argument = construct.host.property == "file";
+    let detail = serde_json::json!({"reason": finding.message, "reference": resolution.raw(),
+        "property": construct.host.property, "failure": "no-match"});
+    crate::user_events::document::attach_with_origin(&mut finding,
+        if caller_argument { "parameters/missing-file" } else { "sequence/missing-file" }, detail, false,
+        Some(if caller_argument { crate::user_events::EventOrigin::Caller } else { crate::user_events::EventOrigin::Author }));
+    Some(finding)
 }
 
 fn missing_finding(

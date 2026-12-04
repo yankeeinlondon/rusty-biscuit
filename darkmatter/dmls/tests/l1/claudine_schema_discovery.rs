@@ -131,9 +131,8 @@ impl Fixture {
                 "action-keys": ["prompt", "task", "sequence", "group", "shell", "side_effect", "compose", "inline-compose"],
                 "task-option-keys": ["with", "when"],
                 "errors": {
-                    "composition.markdown_row_action": details(&[("document", "string", false), ("source", "string", false), ("property", "string", false), ("row", "number", true), ("name", "string", true)]),
-                    "composition.markdown_sequence_without_action": details(&[("document", "string", false), ("property", "string", false)]),
-                    "composition.list_not_runnable": details(&[("source", "string", false), ("document", "string", true), ("property", "string", true)])
+                    "sequence/not-allowed": details(&[("document", "string", true), ("source", "string", true), ("property", "string", true), ("row", "number", true), ("name", "string", true)]),
+                    "sequence/missing": details(&[("document", "string", false), ("property", "string", false)])
                 }
             });
             write(&repo.join(".claudine").join(MANIFEST_NAME), &format!("{}markdown-sequence-states: {descriptor}\n", bundle.manifest()));
@@ -208,7 +207,7 @@ pub(crate) fn open(session: &LspFixture<'_>, uri: &str, text: &str) {
 fn schema_diagnostics(diagnostics: &[Value]) -> Vec<(String, String)> {
     diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| code.starts_with("dm.schema.")))
+        .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| crate::common::matches_event_prefix(code, "dm.schema.")))
         .map(|diagnostic| {
             (
                 diagnostic["data"]["instance_path"].as_str().unwrap_or_default().to_string(),
@@ -671,7 +670,7 @@ fn a_trigger_declared_property_is_not_an_undeclared_expression_root() {
 
     let undeclared: Vec<&str> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == "dm.expression.undeclared_property")
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.expression.undeclared_property"))
         .map(|diagnostic| diagnostic["message"].as_str().unwrap_or_default())
         .collect();
     assert_eq!(undeclared.len(), 1, "{undeclared:?}");
@@ -801,21 +800,27 @@ fn markdown_states_reports_authored_null_action_and_missing_action() {
     session.initialize(initialize_params(&fixture.repo()));
     open(&session, &uri, text);
     let diagnostics = session.wait_for_diagnostics(&uri);
-    let action = diagnostics.iter().find(|d| d["code"] == "composition.markdown_row_action").expect("row action");
+    let action = diagnostics.iter().find(|d| crate::common::matches_event_code(d, "sequence/not-allowed")).expect("row action");
     assert_eq!(action["range"]["start"], json!({"line": 3, "character": 4}));
     assert_eq!(action["data"]["detail"]["row"], 1);
     assert_eq!(action["data"]["detail"]["property"], "shell");
     assert_eq!(action["data"]["detail"]["name"], "draft");
-    let missing = diagnostics.iter().find(|d| d["code"] == "composition.markdown_sequence_without_action").expect("missing action");
+    let event = &action["data"]["user_event"];
+    assert_eq!(event["code"], "sequence/not-allowed");
+    assert_eq!(event["detail"]["certain"], false);
+    assert_eq!(event["detail"]["row"], 1);
+    assert_eq!(event["location"]["line"], 4);
+    assert!(!event["message"].as_str().unwrap().contains("could not be prepared"));
+    let missing = diagnostics.iter().find(|d| crate::common::matches_event_code(d, "sequence/missing")).expect("missing action");
     assert_eq!(missing["range"]["start"], json!({"line": 1, "character": 0}));
     let empty = "---\nprompt: null\nsequence: []\n---\n";
     let uri = uri_of(&fixture.document("empty.md", empty));
     open(&session, &uri, empty);
     let diagnostics = session.wait_for_diagnostics(&uri);
-    let missing = diagnostics.iter().find(|d| d["code"] == "composition.markdown_sequence_without_action").expect("empty list still needs an action");
+    let missing = diagnostics.iter().find(|d| crate::common::matches_event_code(d, "sequence/missing")).expect("empty list still needs an action");
     assert_eq!(missing["range"]["start"], json!({"line": 2, "character": 0}));
     assert_eq!(missing["data"]["detail"]["property"], "sequence");
-    assert!(diagnostics.iter().all(|d| d["code"] != "composition.markdown_row_action"));
+    assert!(diagnostics.iter().all(|d| d["data"]["user_event"]["detail"]["what"] != "markdown-row-action"));
     session.shutdown();
 }
 
@@ -861,7 +866,7 @@ fn markdown_states_observes_a_list_and_retires_stale_findings_after_an_unsaved_c
     session.flush_server();
     let referred = session.wait_for_diagnostics(&owner);
     let primary = session.wait_for_diagnostics(&source);
-    let action = |diagnostics: &[Value]| diagnostics.iter().find(|d| d["code"] == "composition.markdown_row_action").cloned();
+    let action = |diagnostics: &[Value]| diagnostics.iter().find(|d| crate::common::matches_event_code(d, "sequence/not-allowed")).cloned();
     let referred = action(&referred).expect("referral");
     let primary = action(&primary).expect("source");
     assert_eq!(referred["data"], primary["data"]);
@@ -900,14 +905,14 @@ fn markdown_states_diagnostics_follow_yaml_dispatch_and_keep_selected_data_raw()
         "textDocument": { "uri": yaml_owner, "version": 1, "languageId": "yaml", "text": yaml }
     }));
     let diagnostics = session.wait_for_diagnostics(&yaml_owner);
-    let finding = diagnostics.iter().find(|d| d["code"] == "composition.list_not_runnable").expect("list dispatch");
+    let finding = diagnostics.iter().find(|d| crate::common::matches_event_code(d, "sequence/not-allowed")).expect("list dispatch");
     assert_eq!(finding["data"]["detail"]["property"], "sequence[0].prompt");
     assert_eq!(finding["relatedInformation"][0]["location"]["uri"], uri_of(&list));
 
     open(&session, &markdown_owner, markdown);
     while !session.wait_for_slot_prepared() {}
     session.flush_server();
-    assert!(session.wait_for_diagnostics(&markdown_owner).iter().all(|d| d["code"] != "composition.markdown_row_action"));
+    assert!(session.wait_for_diagnostics(&markdown_owner).iter().all(|d| !crate::common::matches_event_code(d, "sequence/not-allowed")));
     session.shutdown();
 }
 
@@ -939,19 +944,22 @@ fn markdown_states_completes_declared_template_and_observed_state_fields() {
 fn markdown_states_types_lifecycle_detail_and_leaves_computed_rows_unavailable() {
     let workspace = LspWorkspace::new();
     let fixture = Fixture::with_sequence_states(workspace.path());
-    let content = "---\nsequence: '{{ runtime_rows }}'\nfailure:\n  - when: \"err.code == 'composition.markdown_row_action'\"\n    then:\n      - warn: '{{ err.detail.row }} {{ err.detail.not_a_field }}'\n---\nReview.\n";
+    let content = "---\nsequence: '{{ runtime_rows }}'\nfailure:\n  - when: \"err.code == 'sequence/not-allowed'\"\n    then:\n      - warn: '{{ err.detail.row }} {{ err.detail.not_a_field }}'\n---\nReview.\n";
     let uri = uri_of(&fixture.document("computed.md", content));
     let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
     session.initialize(initialize_params(&fixture.repo()));
     open(&session, &uri, content);
     let diagnostics = session.wait_for_diagnostics(&uri);
-    assert!(diagnostics.iter().any(|d| d["code"] == "dm.expression.undeclared_member" && d["message"].as_str().unwrap().contains("not_a_field")));
-    assert!(diagnostics.iter().all(|d| d["code"] != "composition.markdown_row_action" && d["code"] != "dm.expression.unknown_error_code"));
+    assert!(diagnostics.iter().any(|d| crate::common::matches_event_code(d, "expression/unknown")
+        && d["data"]["user_event"]["detail"]["what"] == "member"
+        && d["data"]["user_event"]["detail"]["name"] == "err.detail.not_a_field"), "{diagnostics:#?}");
+    assert!(diagnostics.iter().all(|d| !crate::common::matches_event_code(d, "sequence/not-allowed")
+        && d["data"]["user_event"]["detail"]["what"] != "error-code"));
     let items = editor_items(&mut session, &uri, content, "err.detail.");
     let row = items.iter().find(|item| item["label"] == "err.detail.row").expect("typed row detail");
     assert!(row["detail"].as_str().unwrap().starts_with("number | null"), "{row}");
-    let items = editor_items(&mut session, &uri, content, "'composition.markdown_row");
-    assert!(items.iter().any(|item| item["label"] == "composition.markdown_row_action"), "{items:?}");
+    let items = editor_items(&mut session, &uri, content, "'sequence/not-");
+    assert!(items.iter().any(|item| item["label"] == "sequence/not-allowed"), "{items:?}");
     session.shutdown();
 }
 
@@ -970,7 +978,7 @@ fn markdown_states_projects_a_literal_map_action_at_the_operator() {
     while !session.wait_for_slot_prepared() {}
     session.flush_server();
     let diagnostics = session.wait_for_diagnostics(&uri);
-    let finding = diagnostics.iter().find(|d| d["code"] == "composition.markdown_row_action").expect("projected action");
+    let finding = diagnostics.iter().find(|d| crate::common::matches_event_code(d, "sequence/not-allowed")).expect("projected action");
     assert_eq!(finding["range"]["start"], json!({"line": 1, "character": source_line.find("::").unwrap()}));
     assert_eq!(finding["data"]["detail"]["property"], "shell");
     assert_eq!(finding["data"]["detail"]["row"], 1);
@@ -1004,7 +1012,7 @@ fn markdown_states_observes_all_authored_actions_without_evaluating_templates() 
     let primary = session.wait_for_diagnostics(&source);
     let referred = session.wait_for_diagnostics(&owner);
     let matching = |records: Vec<Value>| records.into_iter()
-        .filter(|record| record["code"] == "composition.markdown_row_action")
+        .filter(|record| crate::common::matches_event_code(record, "sequence/not-allowed"))
         .collect::<Vec<_>>();
     let primary = matching(primary);
     let referred = matching(referred);
@@ -1019,6 +1027,14 @@ fn markdown_states_observes_all_authored_actions_without_evaluating_templates() 
         let action = primary.iter().find(|d| d["data"]["detail"]["property"] == property).unwrap();
         let reference = referred.iter().find(|d| d["data"]["detail"]["property"] == property).unwrap();
         assert_eq!(action["data"], reference["data"]);
+        let event = &action["data"]["user_event"];
+        assert_eq!(event["detail"]["certain"], false);
+        assert_eq!(event["location"]["line"], line + 1);
+        for (key, value) in [("row", &row), ("name", &name)] {
+            if value.is_null() { assert!(event["detail"].get(key).is_none(), "unknown {key}: {event}"); }
+            else { assert_eq!(&event["detail"][key], value); }
+        }
+        assert!(!event["message"].as_str().unwrap().contains("could not be prepared"));
         assert_eq!(action["data"]["detail"], json!({
             "document": owner_path.to_string_lossy().replace('\\', "/"),
             "source": source_path.to_string_lossy().replace('\\', "/"),
@@ -1053,11 +1069,11 @@ fn selected_states_missing_action(source: &str) {
         session.flush_server();
     }
     let diagnostics = session.wait_for_diagnostics(&uri);
-    let missing = diagnostics.iter().find(|d| d["code"] == "composition.markdown_sequence_without_action")
+    let missing = diagnostics.iter().find(|d| crate::common::matches_event_code(d, "sequence/missing"))
         .unwrap_or_else(|| panic!("missing action for {source}: {diagnostics:?}"));
     assert_eq!(missing["range"]["start"], json!({"line": 1, "character": 0}));
     assert_eq!(missing["data"]["detail"]["property"], "sequence");
-    assert!(diagnostics.iter().all(|d| d["code"] != "composition.list_not_runnable"));
+    assert!(diagnostics.iter().all(|d| d["data"]["user_event"]["detail"]["what"] != "list-dispatch"));
     session.shutdown();
 }
 
@@ -1083,7 +1099,7 @@ fn selected_states_observation(source: &str, expected_name: Value) {
     }
     session.flush_server();
     let diagnostics = session.wait_for_diagnostics(&owner);
-    let actions: Vec<_> = diagnostics.iter().filter(|d| d["code"] == "composition.markdown_row_action").collect();
+    let actions: Vec<_> = diagnostics.iter().filter(|d| crate::common::matches_event_code(d, "sequence/not-allowed")).collect();
     assert_eq!(actions.len(), 1, "selected rows only: {diagnostics:?}");
     let action = actions[0];
     assert_eq!(action["data"]["detail"], json!({
@@ -1094,11 +1110,11 @@ fn selected_states_observation(source: &str, expected_name: Value) {
     assert_eq!(action["range"]["start"], json!({"line": 1, "character": 0}));
     assert_eq!(action["relatedInformation"][0]["location"]["uri"], source_uri);
     assert_eq!(action["relatedInformation"][0]["location"]["range"]["start"], json!({"line": 4, "character": 4}));
-    assert!(diagnostics.iter().all(|d| d["code"] != "composition.list_not_runnable"));
+    assert!(diagnostics.iter().all(|d| d["data"]["user_event"]["detail"]["what"] != "list-dispatch"));
 
     edit(&session, &source_uri, good);
     session.flush_server();
-    assert!(session.wait_for_diagnostics(&owner).iter().all(|d| d["code"] != "composition.markdown_row_action"));
+    assert!(session.wait_for_diagnostics(&owner).iter().all(|d| !crate::common::matches_event_code(d, "sequence/not-allowed")));
     let items = editor_items(&mut session, &owner, &content, "{{ seq.");
     assert!(items.iter().all(|item| item["label"] != "seq.heading"), "stale fields are withdrawn: {items:?}");
     session.release_slot_job();
@@ -1107,7 +1123,7 @@ fn selected_states_observation(source: &str, expected_name: Value) {
     }
     session.flush_server();
     let diagnostics = session.wait_for_diagnostics(&owner);
-    assert!(diagnostics.iter().all(|d| d["code"] != "composition.markdown_row_action" && d["code"] != "composition.list_not_runnable"));
+    assert!(diagnostics.iter().all(|d| !crate::common::matches_event_code(d, "sequence/not-allowed") && !crate::common::matches_event_code(d, "sequence/missing")));
     let items = editor_items(&mut session, &owner, &content, "{{ seq.");
     assert!(items.iter().any(|item| item["label"] == "seq.heading"), "observed field for {source}: {items:?}");
     assert!(items.iter().all(|item| item["label"] != "seq.shell" && item["label"] != "seq.task"));
@@ -1159,7 +1175,7 @@ fn unavailable_selected_states(source: &str) {
     open(&session, &uri, &content);
     session.flush_server();
     let diagnostics = session.wait_for_diagnostics(&uri);
-    assert!(diagnostics.iter().all(|d| d["code"] != "composition.markdown_row_action" && d["code"] != "composition.list_not_runnable"), "{source}: {diagnostics:?}");
+    assert!(diagnostics.iter().all(|d| !crate::common::matches_event_code(d, "sequence/not-allowed") && !crate::common::matches_event_code(d, "sequence/missing")), "{source}: {diagnostics:?}");
     let items = editor_items(&mut session, &uri, &content, "{{ seq.");
     assert!(items.iter().all(|item| item["label"] != "seq.heading"), "unavailable rows for {source}: {items:?}");
     session.shutdown();

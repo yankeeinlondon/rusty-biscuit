@@ -1,5 +1,4 @@
-//! The classified projection of passive expression evidence. Legacy protocol
-//! fields remain in use until the coordinated public contract switch.
+//! The classified projection of passive expression evidence.
 
 use std::num::NonZeroUsize;
 
@@ -30,10 +29,7 @@ pub(crate) fn attach(ctx: &DocumentContext, range: Range, mut diagnostic: Diagno
     let capture = || detail.occurrence(Some(location.clone())).with_evidence(DiagnosticDisplay {
         excerpt: excerpt.clone(), ..Default::default()
     });
-    let occurrence = match ctx.overlay {
-        Some(overlay) => overlay.analysis.user_event(key, capture),
-        None => capture(),
-    };
+    let occurrence = ctx.user_event(key, capture);
     let record = Finding::actionable(
         match &diagnostic.code {
             Some(lsp_types::NumberOrString::String(code)) => code.as_str(),
@@ -50,5 +46,15 @@ pub(crate) fn attach(ctx: &DocumentContext, range: Range, mut diagnostic: Diagno
     let event = record.user_event().expect("attached event");
     data.as_object_mut().expect("expression diagnostic data is an object")
         .insert("user_event".to_string(), serde_json::to_value(event.as_ref()).expect("admitted event"));
+    diagnostic
+}
+
+/// Switch only the public envelope; internal identities still select code actions.
+pub(crate) fn publish(mut diagnostic: Diagnostic) -> Diagnostic {
+    if let Some(event) = diagnostic.data.as_ref().and_then(|data| data.get("user_event"))
+        && let Some(code) = event.get("code").and_then(serde_json::Value::as_str)
+    {
+        diagnostic.code = Some(lsp_types::NumberOrString::String(code.to_string()));
+    }
     diagnostic
 }

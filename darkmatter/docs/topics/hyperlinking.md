@@ -100,9 +100,9 @@ looks like it was meant to be structured but is not:
 
 | Title | Read as | Warning |
 | --- | --- | --- |
-| `'{ class: "docs" }'`, a JSON or JSON5 object | structured | `dm.link.malformed_structured_title` when a value had to be ignored (`{ class: ["a"] }`); the rest of the object still applies |
-| `"{ class: "`, starts with `{` but is not a JSON5 object | plain text | `dm.link.malformed_structured_title` |
-| `"class='docs'"`, a leftover `key=value` title | plain text; nothing is applied | `dm.link.legacy_structured_title` |
+| `'{ class: "docs" }'`, a JSON or JSON5 object | structured | `link/malformed` when a value had to be ignored (`{ class: ["a"] }`); the rest of the object still applies |
+| `"{ class: "`, starts with `{` but is not a JSON5 object | plain text | `link/malformed` |
+| `"class='docs'"`, a leftover `key=value` title | plain text; nothing is applied | `link/deprecated` |
 | `"42"`, `"[1, 2]"`, or `"'quoted'"`, valid JSON5 that is not an object | plain text | none |
 | anything else | plain text | none |
 
@@ -112,7 +112,7 @@ includes the same location in `diagnostics`. To make either warning stop a run,
 name its code.
 
 ```sh
-md render guide.md --deny dm.link.legacy_structured_title
+md render guide.md --deny link/deprecated
 ```
 
 The legacy warning fires on an unquoted `=` straight after a word, so a tooltip
@@ -150,7 +150,7 @@ is a separate serialization format.
 as the line and column a report's location link points at. It is an object whose
 values are strings, finite numbers, or booleans. Any other value (`null`, an
 array, a nested object, `Infinity`) is dropped with the
-`dm.link.malformed_structured_title` warning, and the other entries still apply.
+`link/malformed` warning, and the other entries still apply.
 
 ```md
 [Types](https://example.com/types.md?keep=1#setup '{ qp: { line: 14, column: 83, review: true } }')

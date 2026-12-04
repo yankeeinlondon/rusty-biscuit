@@ -124,7 +124,7 @@ Running it on a file you already have is safe:
   added, at its default;
 - a second run writes nothing;
 - it never resets a policy and never replaces a `permissions` reference;
-- an invalid file is reported (`dm.config.invalid`) and left alone.
+- an invalid file is reported (`config/invalid-value`) and left alone.
 
 `md init --inline` is the one repair: it replaces a `permissions` reference
 with the block the referenced file holds. When that file cannot be read (it
@@ -218,7 +218,7 @@ The reference is then followed, once per file:
   takes the **referring** file's scope defaults for anything it omits.
 - A missing, unreadable, or invalid-YAML target, one without a
   `permissions` mapping, or one whose `permissions` is another reference (no
-  chains) is an error (`dm.config.reference`) naming both files and
+  chains) is an error (`config/malformed-path`, `config/missing-file`, `shell/allowlist/malformed`, `shell/allowlist/missing-file`) naming both files and
   suggesting a repair in the referring file's own scope. It is never
   replaced by defaults or an empty policy; a command that needs the policy
   stops. The suggested repair:
@@ -379,7 +379,7 @@ Failures are attributed as narrowly as the file allows:
 Every problem names its file, which revision (user, repository `HEAD`, or
 repository working copy), a JSON pointer such as `/permissions/file-read/2`,
 and a 1-based line and column when the text has one. A reference problem has
-the code `dm.config.reference`; every other problem `dm.config.invalid`.
+the code `config/malformed-path`, `config/missing-file`, `shell/allowlist/malformed`, `shell/allowlist/missing-file`; every other problem `config/invalid-value`.
 
 `diagnostics()` returns everything a caller should report:
 `dm.config.created` when the load created the user file,
@@ -389,7 +389,7 @@ error, and each registration finding. `md` and Claudine report the missing file 
 in [How `md` and Claudine report configuration](#how-md-and-claudine-report-configuration);
 DMLS reports it as described in [How DMLS reports configuration](#how-dmls-reports-configuration).
 The same module defines the codes
-`dm.config.not_saved` and `dm.config.migration` for saving approvals and
+`system/file/not-writable` and `dm.config.migration` for saving approvals and
 migrating legacy files.
 
 ## Migrating Legacy Policy Files (Temporary)
@@ -584,12 +584,12 @@ When no home directory can be found for the process, there is no user file
 to read. Every command still runs with the
 user defaults and reports one `dm.config.missing` warning saying that no home
 directory is available. Nothing is created or ever written there: `md init` fails with
-`dm.config.not_saved`, and an "always allow" approval applies to the current
+`system/file/not-writable`, and an "always allow" approval applies to the current
 run only.
 
 A user or repository file that does not load stops each command that reads the
 configuration (`md compose`, `md graph`, `md validate refs`) with exit status 1
-and a located error: `dm.config.invalid` (or `dm.config.reference`) with the
+and a located error: `config/invalid-value` (or `config/malformed-path`, `config/missing-file`, `shell/allowlist/malformed`, `shell/allowlist/missing-file`) with the
 file, line, and column. A command that reads no configuration still runs.
 
 ```text
@@ -728,7 +728,7 @@ fn keep(snapshot: &ConfigSnapshot) -> Result<(), Box<dyn std::error::Error>> {
     let rule = parse_rule_entry("prefix ls")?;
     match save_user_approval(snapshot.policy()?, &PersistentApproval::ShellRule { rule, command: None }) {
         Ok(saved) => println!("saved `{}` to {}", saved.entry, saved.file.display()),
-        Err(not_saved) => eprintln!("{}: {not_saved}", not_saved.code()), // dm.config.not_saved
+        Err(not_saved) => eprintln!("{}: {not_saved}", not_saved.code()), // system/file/not-writable
     }
     Ok(())
 }
@@ -768,7 +768,7 @@ What it does:
   one-line `[a, b]` list) or that would leave the block invalid is refused
   and the file is untouched.
 
-A not-saved result (`NotSaved`, code `dm.config.not_saved`) never cancels the
+A not-saved result (`NotSaved`, code `system/file/not-writable`) never cancels the
 approval for the current run, and a saved one does not change the snapshot
 already captured: the new entry takes effect in the snapshot of the next run.
 
@@ -776,5 +776,5 @@ Composition does this for you when a shell prompt's "always allow" choice is
 picked: it saves the rule, adds it to the run's own approvals (so a later
 command it covers is not asked about again, unless an exclusion matches that
 command), and reports a rule that could not be saved as a
-`dm.config.not_saved` warning while the command still runs. See
+`system/file/not-writable` warning while the command still runs. See
 [Pre-Flight Shell Approval](../inline/preflight-checks.md#interactive-approval).

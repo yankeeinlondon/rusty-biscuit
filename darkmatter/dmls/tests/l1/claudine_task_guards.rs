@@ -280,7 +280,7 @@ fn task_guards_malformed_yaml_expression_has_one_diagnostic() {
     let (_, diagnostics) = session.open("malformed.yaml", text);
     session.lsp.shutdown();
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert_eq!(diagnostics[0]["code"], "dm.expression.malformed");
+    assert_eq!(diagnostics[0]["code"], "expression/malformed");
     assert_eq!(diagnostics[0]["range"]["start"]["line"], 4);
 }
 
@@ -289,7 +289,7 @@ fn task_guards_malformed_yaml_expression_has_one_diagnostic() {
 fn incompatible_lines(diagnostics: &[Value]) -> Vec<u64> {
     diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"].as_str() == Some("dm.expression.incompatible_call"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.expression.incompatible_call"))
         .filter_map(|diagnostic| diagnostic["range"]["start"]["line"].as_u64())
         .collect()
 }
@@ -316,7 +316,7 @@ fn task_guards_check_pid_arguments_and_group_when_stays_unknown() {
     let (_, diagnostics) = session.open("group-when.yaml", misplaced);
     session.lsp.shutdown();
     assert!(
-        diagnostics.iter().any(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| code.starts_with("dm.schema."))
+        diagnostics.iter().any(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| crate::common::matches_event_prefix(code, "dm.schema."))
             && diagnostic["message"].as_str().is_some_and(|message| message.contains("when"))),
         "a misplaced `group.when` is an unknown key: {diagnostics:#?}"
     );

@@ -108,14 +108,9 @@ fn test_compose_frontmatter_nested_quotes_in_interpolation() {
         .stdout(predicate::str::contains("---\n---").not());
 }
 
-/// The real-errors reference failure, through the binary (non-TTY → optimistic
-/// render keeps SGR/OSC8): a present-but-missing file reference is
-/// authoring-fatal, so `md compose` exits non-zero and renders the cause-driven
-/// report — root-cause headline, the receiving key, and the focused excerpt that
-/// includes the involved keys (`spec`, `iteration`) but not unrelated ones.
-///
-/// Composing a real file (not stdin) so the `frontmatter()` call resolves its
-/// path argument against the file's directory.
+/// A missing `frontmatter()` file retains its written reference, resolution
+/// failure, and the receiving key's authored line. The argument resolves beside
+/// the source document.
 #[test]
 fn test_compose_invalid_file_reference_reports_cause_not_mechanism() {
     let fixture =
@@ -133,8 +128,9 @@ fn test_compose_invalid_file_reference_reports_cause_not_mechanism() {
         .args(["compose", path.to_str().unwrap()])
         .assert()
         .failure()
-        // Root cause, not the mechanism word.
-        .stderr(predicate::str::contains("invalid file path"))
+        .stderr(predicate::str::contains("(transclude/missing-file)"))
+        .stderr(predicate::str::contains("does-not-exist-spec.md"))
+        .stderr(predicate::str::contains("failure: no-match"))
         .stderr(predicate::str::contains("transform failed").not())
         // Shows the receiving frontmatter key's authored line, which names
         // the sibling key it reads.

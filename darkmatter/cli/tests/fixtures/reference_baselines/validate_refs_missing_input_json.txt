@@ -4,16 +4,28 @@ exit: 1
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "dm.input.read_failure",
+      "code": "parameters/missing-file",
+      "type": "parameters",
+      "subtype": "missing-file",
       "severity": "error",
-      "message": "Failed to load file: \"<WS>/cwd/docs/missing.md\"",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "reference": "<WS>/cwd/docs/missing.md",
-      "failure": "no-match"
+      "at": "<at>",
+      "origin": "caller",
+      "disposition": "correctable",
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "Failed to load file: \"<WS>/cwd/docs/missing.md\"",
+        "reference": "<WS>/cwd/docs/missing.md",
+        "failure": "no-match",
+        "via": "caller",
+        "certain": true,
+        "reference_details": {
+          "reference": "<WS>/cwd/docs/missing.md",
+          "failure": "no-match"
+        }
+      },
+      "title": "Missing File for Parameter: <WS>/cwd/docs/missing.md",
+      "message": "Failed to load file: \"<WS>/cwd/docs/missing.md\"\n\nCorrect the indicated input or its declaration; check which source supplied the value."
     }
   ],
   "value": null

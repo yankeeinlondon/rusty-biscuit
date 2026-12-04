@@ -98,7 +98,7 @@ fn published(documents: &[(&str, &str)]) -> Vec<Vec<Value>> {
 }
 
 fn is_schema(diagnostic: &Value) -> bool {
-    diagnostic["code"].as_str().is_some_and(|code| code.starts_with("dm.schema."))
+    diagnostic["code"].as_str().is_some_and(|code| common::matches_event_prefix(code, "dm.schema."))
 }
 
 /// Asserts DMLS publishes no schema diagnostic for any of `documents`.
@@ -585,6 +585,7 @@ fn assert_editor_requests_run_no_actions(
     let overlay = OverlayState::default().for_document(&uri, text, &path, &config, &repo, &resolution);
     let source_map = SourceMap::new(uri.clone(), 1, PositionEncoding::Utf16, Arc::from(text));
     let ctx = DocumentContext {
+            events: None,
         uri: &uri,
         path: &path,
         text,
@@ -601,7 +602,10 @@ fn assert_editor_requests_run_no_actions(
     if name == "nullable.md" {
         // Validation ran: the trigger typed the document and rejected it.
         assert!(
-            diagnostics.iter().any(|diagnostic| matches!(&diagnostic.code, Some(lsp_types::NumberOrString::String(code)) if code.starts_with("dm.schema."))),
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.data.as_ref().and_then(|data| data["user_event"]["code"].as_str())
+                    .is_some_and(|code| common::matches_event_prefix(code, "dm.schema."))
+            }),
             "{diagnostics:#?}"
         );
     }

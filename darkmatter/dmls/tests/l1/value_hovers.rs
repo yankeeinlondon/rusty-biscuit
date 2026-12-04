@@ -131,6 +131,7 @@ impl Hovers {
         let source_map = SourceMap::new(uri.clone(), 1, encoding, Arc::from(text));
         let profile = ClientProfile::from_initialize(&InitializeParams::default(), encoding);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path: document,
             text,

@@ -179,6 +179,7 @@ fn run() -> Result<()> {
 
     reject_removed_flags(std::env::args_os());
     let cli = Cli::parse();
+    darkmatter_cli::output::set_timestamps(cli.timestamps);
     // A data output says everything in its one value; stderr stays empty.
     if !cli.requests_data_output() {
         init_tracing(cli.debug_level);

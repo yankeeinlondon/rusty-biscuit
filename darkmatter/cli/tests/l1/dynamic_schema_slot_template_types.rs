@@ -17,7 +17,6 @@ use crate::common;
 
 use common::CliProcessFixture;
 use serde_json::{Value, json};
-use simplified_schema::SimplifiedSchema;
 use std::path::PathBuf;
 use std::process::Output;
 
@@ -31,7 +30,7 @@ const DOCUMENT: &str = "---\n$schema: ../schemas/schema.yaml\nstatus: draft\n---
 const SCHEMA_FILE: &str = "schemas/schema.yaml";
 const STATUS_FILE: &str = "schemas/status.yaml";
 const DOCUMENT_FILE: &str = "docs/doc.md";
-const APPROVAL_REQUIRED: &str = "dm.schema.slot_approval_required";
+const APPROVAL_REQUIRED: &str = "schema/not-approved/non-interactive";
 /// A `permissions` block pre-approving no read.
 const NO_READS: &str = "permissions:\n    file-read: []\n";
 
@@ -87,7 +86,7 @@ fn report(output: &Output, status: i32) -> Value {
     assert_eq!(output.status.code(), Some(status), "{stdout}\n{stderr}");
     assert!(output.stderr.is_empty(), "a data output owns stderr: {stderr}");
     let value: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
-    let schema = SimplifiedSchema::try_from(include_str!("../../schemas/output/schema-validate.yaml")).expect("the output schema parses");
+    let schema = crate::common::output_schema(include_str!("../../schemas/output/schema-validate.yaml")).expect("the output schema parses");
     if let Err(failure) = schema.validate_strict(&value) {
         panic!("{failure:?}\n{value:#}");
     }
@@ -108,11 +107,11 @@ fn assert_unavailable(fixture: &CliProcessFixture, record: &Value, code: &str, f
     assert!(record.get("slots").is_none(), "{record:#}");
     assert_eq!(diagnostic_codes(record), [code], "{record:#}");
     assert_eq!(
-        record["diagnostics"][0]["source"]["file"],
+        record["diagnostics"][0]["location"]["file"],
         json!(biscuit_file::to_forward_slash_string(std::path::Path::new(&canonical(fixture, file)))),
         "{record:#}"
     );
-    assert_eq!(record["diagnostics"][0]["source"]["line"], json!(line), "{record:#}");
+    assert_eq!(record["diagnostics"][0]["location"]["line"], json!(line), "{record:#}");
 }
 
 #[test]
@@ -137,7 +136,7 @@ fn a_schema_file_with_an_unpermitted_template_type_read_is_unavailable() {
     assert_eq!(report["outcome"], "failure", "{report:#}");
     let record = &report["files"][0];
     assert_unavailable(&fixture, record, APPROVAL_REQUIRED, SCHEMA_FILE, 3);
-    let targets: Vec<&str> = record["grants_needed"].as_array().expect("grants").iter().filter_map(|grant| grant["target"].as_str()).collect();
+    let targets: Vec<&str> = record["diagnostics"][0]["detail"]["grants_needed"].as_array().expect("grants").iter().filter_map(|grant| grant["target"].as_str()).collect();
     assert!(targets.contains(&canonical(&fixture, STATUS_FILE).as_str()), "{report:#}");
 }
 
@@ -160,7 +159,7 @@ fn a_schema_file_whose_returned_definition_is_malformed_is_unavailable() {
         return;
     };
     let report = report(&validate(&fixture, &[SCHEMA_FILE]), 1);
-    assert_unavailable(&fixture, &report["files"][0], "dm.schema.slot_not_a_type", SCHEMA_FILE, 4);
+    assert_unavailable(&fixture, &report["files"][0], "schema/malformed", SCHEMA_FILE, 4);
 }
 
 #[test]

@@ -7,8 +7,8 @@ use crate::common;
 use common::CliProcessFixture;
 use serde_json::Value;
 
-const LEGACY: &str = "dm.link.legacy_structured_title";
-const MALFORMED: &str = "dm.link.malformed_structured_title";
+const LEGACY: &str = "link/deprecated";
+const MALFORMED: &str = "link/malformed";
 const BOTH_TITLES: &str = "---\nkey: value\n---\n\n[Docs](https://example.com/a \"class='x'\")\n\nThen [Bad](https://example.com/b \"{ class: \").\n";
 
 fn report_of(output: &std::process::Output) -> Value {
@@ -34,14 +34,14 @@ fn json_output_locates_both_warnings_and_succeeds() {
     assert_eq!(report["outcome"], "success", "{report:#}");
 
     let legacy = diagnostic(&report, LEGACY);
-    assert_eq!(legacy["severity"], "warning");
-    assert!(legacy["message"].as_str().unwrap().contains("[Docs](https://example.com/a)"), "{legacy:#}");
-    assert!(legacy["message"].as_str().unwrap().contains("md clean"), "{legacy:#}");
-    assert_eq!((&legacy["source"]["line"], &legacy["source"]["column"]), (&Value::from(5), &Value::from(1)), "{legacy:#}");
+    assert_eq!(legacy["severity"], "warn");
+    assert!(legacy["detail"]["reason"].as_str().unwrap().contains("[Docs](https://example.com/a)"), "{legacy:#}");
+    assert!(legacy["detail"]["reason"].as_str().unwrap().contains("md clean"), "{legacy:#}");
+    assert_eq!((&legacy["location"]["line"], &legacy["location"]["column"]), (&Value::from(5), &Value::from(1)), "{legacy:#}");
 
     let malformed = diagnostic(&report, MALFORMED);
-    assert!(malformed["message"].as_str().unwrap().contains("[Bad](https://example.com/b)"), "{malformed:#}");
-    assert_eq!((&malformed["source"]["line"], &malformed["source"]["column"]), (&Value::from(7), &Value::from(6)), "{malformed:#}");
+    assert!(malformed["detail"]["reason"].as_str().unwrap().contains("[Bad](https://example.com/b)"), "{malformed:#}");
+    assert_eq!((&malformed["location"]["line"], &malformed["location"]["column"]), (&Value::from(7), &Value::from(6)), "{malformed:#}");
 }
 
 #[test]
@@ -62,8 +62,8 @@ fn render_human_link_title_warnings_keep_both_locations() {
     assert!(stdout.contains("[Docs]") && stdout.contains("[Bad]"), "{stdout}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!stderr.contains('\x1b'), "{stderr:?}");
-    assert_eq!(stderr.matches(&format!("■ Warning ({LEGACY})\n")).count(), 1, "{stderr}");
-    assert_eq!(stderr.matches(&format!("■ Warning ({MALFORMED})\n")).count(), 1, "{stderr}");
+    assert_eq!(stderr.lines().filter(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({LEGACY})"))).count(), 1, "{stderr}");
+    assert_eq!(stderr.lines().filter(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({MALFORMED})"))).count(), 1, "{stderr}");
     assert_eq!(stderr.matches("┃ doc.md:5:1\n┃ 5 │ [Docs]").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("┃ doc.md:7:6\n┃ 7 │ Then [Bad]").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("run `md clean` to migrate it").count(), 1, "{stderr}");
@@ -132,7 +132,7 @@ fn render_denied_link_title_warning(code: &str) {
     let stderr = common::unwrapped(&raw);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    assert_eq!(raw.matches(&format!("■ Warning ({code})\n")).count(), 1, "{raw}");
+    assert_eq!(raw.lines().filter(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({code})"))).count(), 1, "{raw}");
     assert_eq!(raw.matches("■ ").count(), 2, "{raw}");
     for location in ["doc.md:5:1", "doc.md:7:6"] {
         assert_eq!(stderr.matches(location).count(), 1, "{stderr}");
@@ -157,7 +157,7 @@ fn denied_link_title_warning(command: &str, code: &str) {
     let stderr = common::unwrapped(&raw);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    assert_eq!(raw.matches(&format!("■ Warning ({code})\n")).count(), 1, "{raw}");
+    assert_eq!(raw.lines().filter(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({code})"))).count(), 1, "{raw}");
     assert_eq!(raw.matches("■ ").count(), 2, "{raw}");
     for location in ["doc.md:5:1", "doc.md:7:6"] {
         assert_eq!(stderr.matches(location).count(), 1, "{stderr}");

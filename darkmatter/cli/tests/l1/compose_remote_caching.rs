@@ -132,7 +132,8 @@ fn test_compose_remote_expression_function_denied_host_fails() {
         .assert()
         .failure()
         .stdout(predicate::str::contains("Exists: false").not())
-        .stderr(predicate::str::contains("remote read denied"));
+        .stderr(predicate::str::contains("(transclude/not-approved/rejected)"))
+        .stderr(predicate::str::contains(url.as_str()));
 
     assert_eq!(server.request_count(), 0);
     assert!(server.requests().is_empty());
@@ -739,7 +740,8 @@ fn test_compose_denied_host_never_reads_a_seeded_cache_entry() {
             .assert()
             .failure()
             .stdout(predicate::str::contains("Exists:").not())
-            .stderr(predicate::str::contains("remote read denied"));
+            .stderr(predicate::str::contains("(transclude/not-approved/rejected)"))
+            .stderr(predicate::str::contains(url.as_str()));
 
         assert_eq!(server.request_count(), 1, "{flags:?}: a denied host reached the network");
         assert_eq!(snapshot_tree(cache_dir.path()), seeded, "{flags:?}: the seeded cache changed");

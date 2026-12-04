@@ -261,7 +261,7 @@ fn assert_broken_baseline(schema_flag: bool, no_baseline_env: Option<&str>, base
     let report: Value = serde_json::from_slice(&output.stdout).expect("one JSON report");
     assert_eq!(report["files"], serde_json::json!([]), "{report}");
     assert_eq!(report["outcome"], "failure", "{report}");
-    assert_eq!(report["diagnostics"][0]["code"], "dm.schema.baseline", "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "schema/malformed", "{report}");
 }
 
 /// A terminal sees the same coded record as one entry on stderr.
@@ -282,7 +282,7 @@ fn a_broken_baseline_is_one_coded_entry_on_stderr() {
     assert!(output.stdout.is_empty(), "{}", String::from_utf8_lossy(&output.stdout));
     assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
     assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
-    assert!(stderr.starts_with("■ Error (dm.schema.baseline)\n"), "{stderr}");
+    assert!(stderr.lines().next().is_some_and(|line| line.starts_with("■ Error: ") && line.ends_with("(schema/malformed)")), "{stderr}");
     assert!(common::unwrapped(&stderr).contains("it has no `$schema` property"), "{stderr}");
 }
 

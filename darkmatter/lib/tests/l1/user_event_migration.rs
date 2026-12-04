@@ -17,7 +17,11 @@ fn live_compose_render_finding_and_list_codes_have_exact_replacements() {
 fn crosswalk_is_unique_sorted_and_every_replacement_is_registered() {
     assert!(CROSSWALK.windows(2).all(|pair| pair[0].legacy < pair[1].legacy));
     for entry in CROSSWALK {
-        assert_ne!(entry.routine.is_some(), !entry.classifications.is_empty(), "{} must be a routine record or have replacements", entry.legacy);
+        assert!(entry.routine.is_some() || !entry.classifications.is_empty(), "{} must explain its routine cases or have replacements", entry.legacy);
+        if entry.routine.is_some() && !entry.classifications.is_empty() {
+            assert_eq!(entry.legacy, "composition.no_executable", "only the mixed success/failure legacy code has both");
+            assert_eq!(entry.classifications, &["sequence/missing"]);
+        }
         for code in entry.classifications {
             assert!(code.parse::<darkmatter::user_events::Classification>().is_ok(), "{}: {code}", entry.legacy);
         }

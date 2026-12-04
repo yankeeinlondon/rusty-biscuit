@@ -53,11 +53,18 @@ fn detect_value(files: &[PathBuf], output: SchemaDetectOutput, merge: bool, requ
             Err(LoadError::Unopened(err)) => {
                 failures.push(match err.chain().find_map(|cause| cause.downcast_ref::<DocumentArgumentError>()) {
                     Some(argument) => argument.diagnostic(),
-                    None => output_diagnostic(INPUT_READ_CODE, Severity::Error, &format!("{}: {err:#}", file.display())),
+                    None => {
+                        let mut record = output_diagnostic(INPUT_READ_CODE, Severity::Error, &format!("{}: {err:#}", file.display()));
+                        darkmatter::user_events::document::attach(&mut record, "system/file/not-readable", serde_json::json!({"reason": err.to_string(), "file": biscuit_file::to_forward_slash_string(file)}), true);
+                        record
+                    },
                 });
             }
             Err(LoadError::Parse(err)) => {
-                failures.push(output_diagnostic(FRONTMATTER_PARSE_CODE, Severity::Error, &format!("{}: {err}", file.display())));
+                let mut record = output_diagnostic(FRONTMATTER_PARSE_CODE, Severity::Error, &format!("{}: {err}", file.display()));
+                record.source = Some(darkmatter::findings::DiagnosticSource::file_only(Some(file.clone())));
+                darkmatter::markdown::compose::report_diagnostics::document_events::attach_error(&err, std::slice::from_mut(&mut record));
+                failures.push(record);
             }
         }
     }
@@ -117,7 +124,7 @@ enum LoadError {
     /// opened document's context could not be built.
     Unopened(color_eyre::eyre::Report),
     /// The opened file did not parse.
-    Parse(String),
+    Parse(darkmatter::markdown::MarkdownError),
 }
 
 /// Opens one argument and returns the document with the context its own
@@ -133,7 +140,7 @@ fn load_document(
     let document_path = biscuit_file::canonicalize_simplified(opened.path())
         .unwrap_or_else(|_| opened.path().to_path_buf());
     let markdown =
-        Markdown::try_from(document_path.as_path()).map_err(|e| LoadError::Parse(e.to_string()))?;
+        Markdown::try_from(document_path.as_path()).map_err(LoadError::Parse)?;
     let context = request
         .document_context(Some(opened.reference()), &document_path)
         .map_err(LoadError::Unopened)?;

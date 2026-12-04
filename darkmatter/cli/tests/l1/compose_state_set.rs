@@ -254,7 +254,7 @@ fn test_compose_shorthand_numeric_leading_key_is_treated_as_input_path() {
 
     assert!(!output.status.success(), "expected a failure exit status");
     let stderr = strip_ansi_codes(&String::from_utf8_lossy(&output.stderr));
-    assert!(stderr.contains("■ Error (dm.input.read_failure)"), "stderr: {stderr}");
+    assert!(stderr.lines().any(|line| line.trim_start().starts_with("■ Error: ") && line.ends_with("(parameters/missing-file)")), "stderr: {stderr}");
     assert!(stderr.contains("Failed to load file: \"9key=value\""), "stderr: {stderr}");
     assert!(stderr.contains("failure: no-match"), "stderr: {stderr}");
 }

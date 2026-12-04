@@ -189,6 +189,15 @@ impl EventFacts {
     #[allow(missing_docs)]
     pub fn detail(&self) -> &Value { &self.detail }
 
+    pub(crate) fn extend_detail(&mut self, fields: serde_json::Map<String, Value>) {
+        self.detail.as_object_mut().expect("event detail was admitted as an object").extend(fields);
+    }
+
+    pub(crate) fn record_property(&mut self, property: &str) {
+        self.detail.as_object_mut().expect("event detail was admitted as an object")
+            .insert("property".into(), property.into());
+    }
+
     fn severity(&self, template: Option<EventSeverity>) -> EventSeverity {
         self.severity_override.or(template).unwrap_or(self.producer_severity)
     }

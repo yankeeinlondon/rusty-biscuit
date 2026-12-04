@@ -196,7 +196,7 @@ fn test_get_malformed_frontmatter_shows_its_entry_with_the_offending_line() {
     let raw = String::from_utf8_lossy(&output.stderr);
     assert!(!raw.contains('\x1b'), "`--output plain` keeps stderr plain: {raw:?}");
     let stderr = strip_ansi_codes(&raw);
-    assert!(stderr.starts_with("■ Error (dm.frontmatter.yaml_parse)\n"), "stderr: {stderr}");
+    assert!(stderr.lines().next().is_some_and(|line| line.starts_with("■ Error: ") && line.ends_with("(frontmatter/malformed)")), "stderr: {stderr}");
     assert_eq!(stderr.matches("■ ").count(), 1, "one entry. stderr: {stderr}");
     assert!(
         stderr.contains("┃ 4 │   - id: '@' magic lookup emits results\n┃   │             ^"),
@@ -241,8 +241,8 @@ fn test_get_malformed_frontmatter_reports_the_failure_in_the_default_json_payloa
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("one JSON report");
     assert_eq!(report["outcome"], "failure", "{report:#}");
     assert_eq!(report["value"], serde_json::Value::Null, "{report:#}");
-    assert_eq!(report["diagnostics"][0]["code"], "dm.frontmatter.yaml_parse", "{report:#}");
-    assert_eq!(report["diagnostics"][0]["source"]["line"], 4, "{report:#}");
+    assert_eq!(report["diagnostics"][0]["code"], "frontmatter/malformed", "{report:#}");
+    assert!(report["diagnostics"][0].get("location").is_none(), "stdin has no document file to claim: {report:#}");
 }
 
 #[test]
@@ -1036,8 +1036,8 @@ mod set_values {
         assert_eq!(report["document"], serde_json::Value::Null);
         assert_eq!(report["saved"], false);
         assert_eq!(report["property"], "count");
-        assert!(report["diagnostics"][0]["code"].as_str().unwrap().starts_with("dm.schema."), "{report:#}");
-        assert_eq!(report["diagnostics"][0]["source"]["line"], serde_json::Value::Null, "never the old on-disk scalar: {report:#}");
+        assert_eq!(report["diagnostics"][0]["code"], "parameters/invalid-type", "{report:#}");
+        assert_eq!(report["diagnostics"][0]["location"]["line"], serde_json::Value::Null, "never the old on-disk scalar: {report:#}");
         assert_eq!(read_document(&fixture), TYPED);
     }
 
@@ -1205,7 +1205,7 @@ mod set_validation {
         let (code, stdout, stderr) = run_md(&fixture, &["set", "doc.md", "other", "1", "--output", "json"]);
         assert_eq!(code, Some(0), "{stdout}{stderr}");
         let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-        assert_eq!(report["diagnostics"][0]["code"], "dm.schema.invalid_trigger", "{report:#}");
+        assert_eq!(report["diagnostics"][0]["code"], "schema/malformed", "{report:#}");
     }
 }
 
@@ -1603,7 +1603,7 @@ mod set_declared_values {
             let document = "---\n$schema: ./schema.json\n---\n";
             let fixture = with_undeclared_required(document);
             let code = refusal_code(&fixture, &["set", "doc.md", "by_ref", "not-a-number", "--save"]);
-            assert_eq!(code, json!("dm.schema.type_mismatch"));
+            assert_eq!(code, json!("parameters/invalid-type"));
             assert_eq!(std::fs::read_to_string(fixture.cwd().join("doc.md")).unwrap(), document);
         }
 
@@ -1633,7 +1633,7 @@ mod set_declared_values {
             fixture.write_file("cwd/schema.json", SCHEMA);
             fixture.write_file("cwd/doc.md", RAW_DOCUMENT);
             let code = refusal_code(&fixture, &["set", "doc.md", "all_of", r#""5""#]);
-            assert_eq!(code, json!("dm.schema.type_mismatch"));
+            assert_eq!(code, json!("parameters/invalid-type"));
 
             fixture.write_file("cwd/authored.md", "---\n$schema: ./schema.json\nabsent: x\nall_of: \"5\"\n---\n");
             let authored = fixture.command().args(["schema", "validate", "authored.md"]).output().unwrap();
@@ -1724,7 +1724,7 @@ mod set_declared_values {
             fixture.write_file("cwd/schema.json", CONSTRAINED);
             fixture.write_file("cwd/doc.md", "---\n$schema: ./schema.json\n---\n");
             let code = refusal_code(&fixture, &["set", "doc.md", "version", "abc"]);
-            assert_eq!(code, json!("dm.schema.constraint"));
+            assert_eq!(code, json!("parameters/invalid-value"));
         }
     }
 }

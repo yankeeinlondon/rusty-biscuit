@@ -185,10 +185,10 @@ rows! {
     /// in `md`'s `failed`; reading it is no expression diagnostic.
     claudine_error_events_read_err: Host::Claudine(Artifact::Shipped) => ["blocked", "failure"]
         .into_iter()
-        .map(|event| Case { quiet: true, ..case(format!("---\n{event}:\n  - stdout: \"{{{{ err.msg }}}}\"\n---\nBody\n"), &[]) })
+        .map(|event| Case { quiet: true, ..case(format!("---\n{event}:\n  - stdout: \"{{{{ err.message }}}}\"\n---\nBody\n"), &[]) })
         .collect();
     md_failed_reads_err: Host::Md =>
-        vec![Case { quiet: true, ..case("---\nfailed:\n  - stdout: \"{{ err.msg }}\"\n---\nBody\n".to_string(), &[]) }];
+        vec![Case { quiet: true, ..case("---\nfailed:\n  - stdout: \"{{ err.message }}\"\n---\nBody\n".to_string(), &[]) }];
 
     /// R1-F1.8: every other host-only verb's expression operand takes the
     /// guarded scope: the communication verbs.
@@ -287,7 +287,7 @@ fn check(host: Host, cases: Vec<Case>) {
         if case.quiet {
             let expression: Vec<&Value> = diagnostics
                 .iter()
-                .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| code.starts_with("dm.expression.")))
+                .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| crate::common::matches_event_prefix(code, "dm.expression.")))
                 .collect();
             assert!(expression.is_empty(), "{label}\n{expression:#?}");
         }
@@ -314,7 +314,7 @@ fn line_of(text: &str, needle: &str) -> u64 {
 fn call_lines(diagnostics: &[Value]) -> Vec<u64> {
     let mut lines: Vec<u64> = diagnostics
         .iter()
-        .filter(|diagnostic| CALL_CODES.iter().any(|code| diagnostic["code"] == json!(code)))
+        .filter(|diagnostic| CALL_CODES.iter().any(|code| crate::common::matches_event_code(diagnostic, code)))
         .map(|diagnostic| diagnostic["range"]["start"]["line"].as_u64().unwrap())
         .collect();
     lines.sort_unstable();

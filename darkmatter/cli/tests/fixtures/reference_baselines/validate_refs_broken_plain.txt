@@ -3,36 +3,39 @@ exit: 1
 Broken references in root.md
 
 docs/root.md
-  ■ Error (dm.reference.missing_hyperlink)
-  ┃ Missing local target: ./gone.md
-  ┃
+  ■ Error: Missing File for Link: hyperlink (link/missing-file)
   ┃ file not found
+  ┃
+  ┃ Correct the link target or the heading it names.
+  ┃
+  ┃ create gone.md, or correct the hyperlink reference
   ┃ hyperlink ./gone.md
+  ┃ resolved to docs/gone.md (relative to docs)
   ┃ failure: no-match
   ┃
   ┃ docs/root.md:3:1
   ┃ 3 │ [gone](./gone.md)
   ┃   │ ^
-  ┃
-  ┃ hint: create gone.md, or correct the hyperlink reference
 
-  ■ Error (dm.reference.missing_image)
-  ┃ Missing local target: ./image.png
-  ┃
+  ■ Error: Missing File for Image: image (image/missing-file)
   ┃ file not found
+  ┃
+  ┃ Correct the image target or provide a supported image file.
+  ┃
+  ┃ create image.png, or correct the image reference
   ┃ image ./image.png
+  ┃ resolved to docs/image.png (relative to docs)
   ┃ failure: no-match
   ┃
   ┃ docs/root.md:7:1
   ┃ 7 │ ![image](./image.png)
   ┃   │ ^
-  ┃
-  ┃ hint: create image.png, or correct the image reference
 
-  ■ Info (dm.reference.failure)
-  ┃ Unsupported scheme: mailto
-  ┃
+  ■ Info: Malformed URL for Link: hyperlink (link/malformed-url)
   ┃ unsupported scheme
+  ┃
+  ┃ Correct the link target or the heading it names.
+  ┃
   ┃ hyperlink mailto:a@example.com
   ┃
   ┃ docs/root.md:8:1
@@ -40,18 +43,19 @@ docs/root.md
   ┃   │ ^
 
 docs/child.md (transcluded at root.md:5)
-  ■ Error (dm.reference.missing_hyperlink)
-  ┃ Missing local target: ./child-gone.md
-  ┃
+  ■ Error: Missing File for Link: hyperlink (link/missing-file)
   ┃ file not found
+  ┃
+  ┃ Correct the link target or the heading it names.
+  ┃
+  ┃ create child-gone.md, or correct the hyperlink reference
   ┃ hyperlink ./child-gone.md
+  ┃ resolved to docs/child-gone.md (relative to docs)
   ┃ failure: no-match
   ┃
   ┃ docs/child.md:3:1
   ┃ 3 │ [gone](./child-gone.md)
   ┃   │ ^
-  ┃
-  ┃ hint: create child-gone.md, or correct the hyperlink reference
 
 Checked 5 references across 2 documents: 2 ok, 3 broken
   1 info

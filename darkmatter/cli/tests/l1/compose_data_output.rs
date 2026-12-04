@@ -26,20 +26,20 @@ fn report_of(output: &std::process::Output) -> Value {
     let keys: Vec<&str> = report.as_object().expect("an object").keys().map(String::as_str).collect();
     assert_eq!(keys, ["file", "outcome", "document", "diagnostics", "summary", "lifecycle_output", "read_set"], "{report:#}");
     for diagnostic in report["diagnostics"].as_array().expect("an array") {
-        let keys: Vec<&str> = diagnostic.as_object().expect("an object").keys().map(String::as_str).collect();
-        let (shared, details) = keys.split_at(8);
-        assert_eq!(
-            shared,
-            ["code", "severity", "message", "source", "expected_type", "actual_type", "span", "iteration_path"],
-            "{diagnostic:#}"
-        );
-        assert!(
-            details.iter().all(|key| ["reason", "construct", "reference", "failure", "included_via", "base", "resolved", "searched", "suggestions", "data_location", "hint", "notes"].contains(key)),
-            "{diagnostic:#}"
-        );
-        if let Some(source) = diagnostic["source"].as_object() {
-            let keys: Vec<&str> = source.keys().map(String::as_str).filter(|key| *key != "section").collect();
-            assert_eq!(keys, ["file", "line", "column", "inserted"], "{diagnostic:#}");
+        let code = diagnostic["code"].as_str().expect("a code");
+        if code.starts_with("dm.") {
+            assert!(diagnostic["source"].is_object() || diagnostic["source"].is_null(), "{diagnostic:#}");
+            continue;
+        }
+        let parts: Vec<_> = code.split('/').collect();
+        assert_eq!(diagnostic["type"], parts[0], "{diagnostic:#}");
+        assert_eq!(diagnostic["subtype"], parts[1], "{diagnostic:#}");
+        assert!(diagnostic["title"].as_str().is_some_and(|text| !text.is_empty()), "{diagnostic:#}");
+        assert!(diagnostic["message"].is_string() && diagnostic["detail"].is_object(), "{diagnostic:#}");
+        assert!(diagnostic["at"].as_str().is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok()), "{diagnostic:#}");
+        assert!(diagnostic["trail"].is_array() && diagnostic["related"].is_array(), "{diagnostic:#}");
+        for old in ["source", "span", "iteration_path", "expected_type", "actual_type"] {
+            assert!(diagnostic.get(old).is_none(), "{old} is not a public user-event field: {diagnostic:#}");
         }
     }
     report
@@ -65,7 +65,7 @@ fn given(path: &Path) -> String {
     path.display().to_string()
 }
 
-/// `path` as a diagnostic's `source.file` publishes it: `/` on every OS.
+/// `path` as an event's `location.file` publishes it: `/` on every OS.
 fn published(path: &Path) -> String {
     biscuit_file::to_forward_slash_string(path)
 }
@@ -115,19 +115,19 @@ fn a_category_3_warning_is_reported_once_with_every_field() {
     let report = report_of(&output);
     assert_eq!(report["outcome"], "success");
     assert_eq!(report["document"], "Body 5");
-    assert_eq!(
-        report["diagnostics"][0],
-        json!({
-            "code": "dm.expression.uncertain_call",
-            "severity": "warning",
-            "message": report["diagnostics"][0]["message"],
-            "source": { "file": published(&document), "line": 6, "column": 13, "inserted": false },
-            "expected_type": "number",
-            "actual_type": "string | null",
-            "span": null,
-            "iteration_path": [],
-        })
-    );
+    let event = &report["diagnostics"][0];
+    assert_eq!(event["code"], "expression/arguments/invalid-type", "{event:#}");
+    assert_eq!(event["type"], "expression", "{event:#}");
+    assert_eq!(event["subtype"], "arguments", "{event:#}");
+    assert_eq!(event["kind"], "invalid-type", "{event:#}");
+    assert_eq!(event["severity"], "warn", "{event:#}");
+    assert_eq!(event["origin"], "author", "{event:#}");
+    assert_eq!(event["disposition"], "correctable", "{event:#}");
+    assert_eq!(event["location"], json!({ "file": published(&document), "line": 6, "column": 13 }), "{event:#}");
+    assert_eq!(event["detail"]["expected_type"], "number", "{event:#}");
+    assert_eq!(event["detail"]["actual_type"], "string | null", "{event:#}");
+    assert_eq!(event["trail"], json!([]), "{event:#}");
+    assert_eq!(event["related"], json!([]), "{event:#}");
     assert_eq!(codes(&report).len(), 1, "{report:#}");
     assert!(!stderr.contains("category 3"), "no human footer repeats the report: {stderr}");
 }
@@ -148,7 +148,9 @@ fn a_rejected_call_reports_the_shared_record() {
     let options = ComposeOptions::new_with_context(ComposeContext::capture_for_content(dir, "")).with_source_file(&document);
     let request = ComposeRequest::prepare(options, &RequestSnapshot::new(dir)).unwrap();
     let error = Markdown::try_from(document.as_path()).unwrap().compose_with(&request).expect_err("rejected");
-    let expected = serde_json::to_value(error_diagnostics(&error)).unwrap();
+    let mut expected = serde_json::to_value(error_diagnostics(&error)).unwrap();
+    // These are separate invocations; each captures its own occurrence time.
+    expected[0]["at"] = report["diagnostics"][0]["at"].clone();
 
     assert_eq!(
         report,
@@ -162,10 +164,10 @@ fn a_rejected_call_reports_the_shared_record() {
             "read_set": [],
         })
     );
-    assert_eq!(report["diagnostics"][0]["code"], "dm.expression.incompatible_call");
-    assert_eq!(report["diagnostics"][0]["expected_type"], "number");
-    assert_eq!(report["diagnostics"][0]["actual_type"], "boolean");
-    assert_eq!(report["diagnostics"][0]["source"], json!({ "file": published(&document), "line": 6, "column": 13, "inserted": false }));
+    assert_eq!(report["diagnostics"][0]["code"], "expression/arguments/invalid-type");
+    assert_eq!(report["diagnostics"][0]["detail"]["expected_type"], "number");
+    assert_eq!(report["diagnostics"][0]["detail"]["actual_type"], "boolean");
+    assert_eq!(report["diagnostics"][0]["location"], json!({ "file": published(&document), "line": 6, "column": 13 }));
 }
 
 /// The lifecycle leg of criterion 19: a lifecycle rejection reports the
@@ -199,7 +201,9 @@ fn a_rejected_lifecycle_call_reports_the_shared_record() {
         None,
     )
     .expect_err("rejected");
-    let expected = serde_json::to_value(error_diagnostics(&error)).unwrap();
+    let mut expected = serde_json::to_value(error_diagnostics(&error)).unwrap();
+    // These are separate invocations; each captures its own occurrence time.
+    expected[0]["at"] = report["diagnostics"][0]["at"].clone();
 
     // The rejection precedes the reference check, which a lifecycle run defers.
     assert_eq!(
@@ -214,10 +218,10 @@ fn a_rejected_lifecycle_call_reports_the_shared_record() {
             "read_set": [],
         })
     );
-    assert_eq!(report["diagnostics"][0]["code"], "dm.expression.incompatible_call");
-    assert_eq!(report["diagnostics"][0]["expected_type"], "number");
-    assert_eq!(report["diagnostics"][0]["actual_type"], "literal true");
-    assert_eq!(report["diagnostics"][0]["source"], json!({ "file": published(&document), "line": 3, "column": 37, "inserted": false }));
+    assert_eq!(report["diagnostics"][0]["code"], "expression/arguments/invalid-type");
+    assert_eq!(report["diagnostics"][0]["detail"]["expected_type"], "number");
+    assert_eq!(report["diagnostics"][0]["detail"]["actual_type"], "literal true");
+    assert_eq!(report["diagnostics"][0]["location"], json!({ "file": published(&document), "line": 3, "column": 37 }));
     assert!(!document.with_file_name("marker").exists(), "no lifecycle effect ran");
 }
 
@@ -232,7 +236,7 @@ fn an_unreadable_input_is_one_failure_with_null_fields() {
     assert_eq!(report["file"], "missing.md");
     assert_eq!(report["summary"], Value::Null, "the check did not run");
     let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["code"], "dm.input.read_failure");
+    assert_eq!(diagnostic["code"], "parameters/missing-file");
     assert_eq!(diagnostic["severity"], "error");
     assert!(diagnostic["message"].as_str().unwrap().contains("missing.md"), "{diagnostic:#}");
     for field in ["source", "expected_type", "actual_type"] {
@@ -244,8 +248,8 @@ fn an_unreadable_input_is_one_failure_with_null_fields() {
 fn schema_and_parse_failures_are_located_in_the_frontmatter() {
     let fixture = CliProcessFixture::named("report_json_schema");
     for (name, content, code, line, column) in [
-        ("schema.md", "---\ncount: hello\n$schema:\n  count: number(required)\n---\nbody\n", "dm.schema.type_mismatch", 2, 8),
-        ("yaml.md", "---\ntitle: [unclosed\n---\nbody\n", "dm.frontmatter.yaml_parse", 3, 1),
+        ("schema.md", "---\ncount: hello\n$schema:\n  count: number(required)\n---\nbody\n", "parameters/invalid-type", 2, 8),
+        ("yaml.md", "---\ntitle: [unclosed\n---\nbody\n", "frontmatter/malformed", 3, 1),
     ] {
         let document = fixture.write_file(cwd_file(name), content);
         let output = run_report(&fixture, &document);
@@ -254,7 +258,7 @@ fn schema_and_parse_failures_are_located_in_the_frontmatter() {
         let report = report_of(&output);
         assert_eq!(report["document"], Value::Null, "{name}");
         assert_eq!(codes(&report), [code], "{name}: {report:#}");
-        assert_eq!(report["diagnostics"][0]["source"], json!({ "file": published(&document), "line": line, "column": column, "inserted": false }), "{name}");
+        assert_eq!(report["diagnostics"][0]["location"], json!({ "file": published(&document), "line": line, "column": column }), "{name}");
     }
 }
 
@@ -269,9 +273,9 @@ fn an_earlier_warning_survives_a_runtime_failure() {
     assert_eq!(output.status.code(), Some(1));
     let report = report_of(&output);
     assert_eq!(report["document"], Value::Null);
-    assert_eq!(codes(&report), ["dm.expression.uncertain_call", "dm.expression.evaluation_failure"], "{report:#}");
-    assert_eq!(report["diagnostics"][1]["source"], json!({ "file": published(&document), "line": 8, "column": 1, "inserted": false }));
-    assert_eq!(report["diagnostics"][1]["expected_type"], Value::Null);
+    assert_eq!(codes(&report), ["expression/arguments/invalid-type", "expression/arguments/invalid-value"], "{report:#}");
+    assert_eq!(report["diagnostics"][1]["location"], json!({ "file": published(&document), "line": 8, "column": 1 }));
+    assert_eq!(report["diagnostics"][1]["detail"]["expected_type"], Value::Null);
 }
 
 /// `(code, line)` of every diagnostic, in report order.
@@ -280,7 +284,7 @@ fn code_lines(report: &Value) -> Vec<(&str, Option<u64>)> {
         .as_array()
         .unwrap()
         .iter()
-        .map(|diagnostic| (diagnostic["code"].as_str().unwrap(), diagnostic["source"]["line"].as_u64()))
+        .map(|diagnostic| (diagnostic["code"].as_str().unwrap(), diagnostic["location"]["line"].as_u64()))
         .collect()
 }
 
@@ -296,25 +300,25 @@ fn passive_warnings_keep_their_authored_order_through_a_rejection() {
             "rejected.md",
             "{{ file_exists(\"\") }}\n\n{{ min(true, 5) }}\n",
             "failure",
-            vec![("dm.expression.always_false_call", Some(1)), ("dm.expression.incompatible_call", Some(3))],
+            vec![("expression/arguments/invalid-value", Some(1)), ("expression/arguments/invalid-type", Some(3))],
         ),
         (
             "block_then_rejected.md",
             "::block when='file_exists(\"\")'\nx\n::end-block\n\n{{ min(true, 5) }}\n",
             "failure",
-            vec![("dm.expression.always_false_call", Some(1)), ("dm.expression.incompatible_call", Some(5))],
+            vec![("expression/arguments/invalid-value", Some(1)), ("expression/arguments/invalid-type", Some(5))],
         ),
         (
             "ordered.md",
             "{{ file_exists(\"\") }}\n\n::block when='file_exists(\"\")'\nx\n::end-block\n",
             "success",
-            vec![("dm.expression.always_false_call", Some(1)), ("dm.expression.always_false_call", Some(3))],
+            vec![("expression/arguments/invalid-value", Some(1)), ("expression/arguments/invalid-value", Some(3))],
         ),
         (
             "lifecycle.md",
             "---\ncomposed:\n  - stdout: '{{ file_exists(\"\") }}'\n  - stdout: '{{ min(true, 5) }}'\n---\nBody\n",
             "failure",
-            vec![("dm.expression.always_false_call", Some(3)), ("dm.expression.incompatible_call", Some(4))],
+            vec![("expression/arguments/invalid-value", Some(3)), ("expression/arguments/invalid-type", Some(4))],
         ),
     ] {
         let document = fixture.write_file(format!("cwd/{name}"), content);
@@ -331,7 +335,7 @@ fn transcluded_findings_are_located_in_the_child() {
     let fixture = CliProcessFixture::named("report_json_transcluded");
     let parent = fixture.write_file("cwd/parent.md", "# Parent\n\n::file ./child.md\n");
     for (content, outcome, code) in
-        [(CATEGORY_3, "success", "dm.expression.uncertain_call"), (CATEGORY_5, "failure", "dm.expression.incompatible_call")]
+        [(CATEGORY_3, "success", "expression/arguments/invalid-type"), (CATEGORY_5, "failure", "expression/arguments/invalid-type")]
     {
         let child = fixture.write_file("cwd/child.md", content);
         let report = report_of(&run_report(&fixture, &parent));
@@ -339,9 +343,9 @@ fn transcluded_findings_are_located_in_the_child() {
         assert_eq!(codes(&report), [code], "{report:#}");
         // The reference check names a child by its reference, which composition
         // canonicalizes; they differ under a symlinked directory.
-        let source = &report["diagnostics"][0]["source"];
+        let source = &report["diagnostics"][0]["location"];
         assert_eq!(resolved(Path::new(source["file"].as_str().unwrap())), resolved(&child), "{report:#}");
-        assert_eq!((&source["line"], &source["column"], &source["inserted"]), (&json!(6), &json!(13), &json!(false)), "{report:#}");
+        assert_eq!((&source["line"], &source["column"]), (&json!(6), &json!(13)), "{report:#}");
     }
 }
 
@@ -370,8 +374,8 @@ fn a_rejected_child_keeps_its_parent_warnings_first() {
             .map(|diagnostic| {
                 (
                     diagnostic["code"].as_str().unwrap(),
-                    resolved(Path::new(diagnostic["source"]["file"].as_str().unwrap())),
-                    diagnostic["source"]["line"].as_u64().unwrap(),
+                    resolved(Path::new(diagnostic["location"]["file"].as_str().unwrap())),
+                    diagnostic["location"]["line"].as_u64().unwrap(),
                 )
             })
             .collect();
@@ -379,10 +383,10 @@ fn a_rejected_child_keeps_its_parent_warnings_first() {
         assert_eq!(
             records,
             [
-                ("dm.expression.always_false_call", parent.clone(), 1 + offset),
-                ("dm.expression.always_false_call", parent.clone(), 5 + offset),
-                ("dm.expression.always_false_call", child.clone(), 1),
-                ("dm.expression.incompatible_call", child.clone(), 3),
+                ("expression/arguments/invalid-value", parent.clone(), 1 + offset),
+                ("expression/arguments/invalid-value", parent.clone(), 5 + offset),
+                ("expression/arguments/invalid-value", child.clone(), 1),
+                ("expression/arguments/invalid-type", child.clone(), 3),
             ],
             "{name}: {report:#}"
         );
@@ -410,8 +414,8 @@ fn deny_all_reports_the_blocking_warning_once_and_no_document() {
         let report = report_of(&output);
         assert_eq!(report["outcome"], "failure", "{name}");
         assert_eq!(report["document"], Value::Null, "{name}");
-        assert_eq!(codes(&report), ["dm.expression.uncertain_call"], "{name}: {report:#}");
-        assert_eq!(report["diagnostics"][0]["severity"], "warning", "{name}");
+        assert_eq!(codes(&report), ["expression/arguments/invalid-type"], "{name}: {report:#}");
+        assert_eq!(report["diagnostics"][0]["severity"], "warn", "{name}");
         assert!(output.stderr.is_empty(), "{name}: {}", String::from_utf8_lossy(&output.stderr));
     }
 }
@@ -453,7 +457,7 @@ fn a_blocking_runtime_warning_stops_the_later_shell() {
         let report = report_of(&output);
         assert_eq!(report["outcome"], "failure", "{name}");
         assert_eq!(report["document"], Value::Null, "{name}");
-        assert_eq!(codes(&report), ["dm.expression.undeclared_property"], "{name}: {report:#}");
+        assert_eq!(codes(&report), ["interpolate/undefined-untyped"], "{name}: {report:#}");
         assert!(!marker.exists(), "{name}: the shell after the blocking warning ran");
         assert!(!composed.exists(), "{name}: `composed` ran after the blocking warning");
 
@@ -493,8 +497,8 @@ fn a_lifecycle_run_writes_only_the_envelope_to_stdout() {
     assert_eq!(output.status.code(), Some(1));
     let report = report_of(&output);
     assert_eq!(report["document"], Value::Null);
-    assert_eq!(codes(&report), ["dm.lifecycle.failure"]);
-    assert_eq!(report["diagnostics"][0]["message"], "the gate refused");
+    assert_eq!(codes(&report), ["lifecycle/failed"]);
+    assert_eq!(report["diagnostics"][0]["detail"]["reason"], "the gate refused");
     assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
 
     // A long multi-line error reaches the envelope folded onto one line, whole.
@@ -504,10 +508,10 @@ fn a_lifecycle_run_writes_only_the_envelope_to_stdout() {
     let output = run_report(&fixture, &long);
     assert_eq!(output.status.code(), Some(1));
     let report = report_of(&output);
-    assert_eq!(codes(&report), ["dm.lifecycle.failure"]);
+    assert_eq!(codes(&report), ["lifecycle/failed"]);
     let expected = lines.map(str::trim_end).join(" ");
     assert!(expected.chars().count() > 240, "the error must exceed the old limit");
-    assert_eq!(report["diagnostics"][0]["message"], expected.as_str());
+    assert_eq!(report["diagnostics"][0]["detail"]["reason"], expected.as_str());
     assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
@@ -521,7 +525,7 @@ fn an_unresolved_reference_is_a_failure_that_exits_1() {
     assert_eq!(report["document"], Value::Null);
     assert_eq!(report["outcome"], "failure");
     assert_eq!(report["summary"], json!({ "references": 1, "documents": 1, "ok": 0, "broken": 1 }));
-    assert_eq!(codes(&report), ["dm.reference.missing_hyperlink"]);
+    assert_eq!(codes(&report), ["link/missing-file"]);
     assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
@@ -540,7 +544,7 @@ fn the_report_holds_no_value_or_file_content() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{stdout}");
     // The parent's passive warning, then the child's rejection.
-    assert_eq!(codes(&report_of(&output)), ["dm.expression.uncertain_call", "dm.expression.incompatible_call"], "{stdout}");
+    assert_eq!(codes(&report_of(&output)), ["expression/arguments/invalid-type", "expression/arguments/invalid-type"], "{stdout}");
     assert!(!stdout.contains(SECRET), "{stdout}");
 }
 
@@ -606,10 +610,10 @@ fn the_terminal_entries_show_the_records_the_data_output_carries() {
     assert_eq!(stderr.matches("■ ").count(), records.len(), "one entry per record: {stderr}");
     for record in records {
         let grade = if record["severity"] == "error" { "Error" } else { "Warning" };
-        let header = format!("■ {grade} ({})", record["code"].as_str().unwrap());
-        assert!(stderr.lines().any(|line| line == header), "{header:?} in: {stderr}");
-        assert!(unspaced(&stderr.replace('┃', "")).contains(&unspaced(record["message"].as_str().unwrap())), "{record:#}\n{stderr}");
-        let location = format!("┃ doc.md:{}:{}", record["source"]["line"], record["source"]["column"]);
+        let header = format!("■ {grade}: {} ({})", record["title"].as_str().unwrap(), record["code"].as_str().unwrap());
+        assert!(unspaced(&stderr).contains(&unspaced(&header)), "{header:?} in: {stderr}");
+        assert!(unspaced(&stderr.replace('┃', "")).contains(&unspaced(record["detail"]["reason"].as_str().unwrap())), "{record:#}\n{stderr}");
+        let location = format!("┃ doc.md:{}:{}", record["location"]["line"], record["location"]["column"]);
         assert!(stderr.lines().any(|line| line == location), "{location:?} in: {stderr}");
     }
     assert!(stderr.lines().any(|line| line.starts_with("┃ 6 │ Body {{ min(flag, 5) }}")), "the authored line: {stderr}");

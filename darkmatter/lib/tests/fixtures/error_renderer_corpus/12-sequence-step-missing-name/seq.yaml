@@ -1,0 +1,3 @@
+kind: sequence
+sequence:
+  - prompt: ./plan.md

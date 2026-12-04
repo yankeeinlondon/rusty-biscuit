@@ -278,7 +278,8 @@ fn assert_error_at(call: &str, argument: &str, code: &str) {
     let session = Session::open(&workspace, &text);
     let start = text.find(argument).unwrap_or_else(|| panic!("no `{argument}` in {text}"));
     let error = session.error_on_line_of(start);
-    assert_eq!(error["code"], json!(code), "{error:#?}");
+    assert!(crate::common::matches_event_code(error, code), "{error:#?}");
+    assert_eq!(error["data"]["user_event"]["code"], error["code"], "{error:#?}");
     let (line, character) = position(&text, start);
     assert_eq!(error["range"]["start"], json!({ "line": line, "character": character }), "{error:#?}");
     session.shutdown();
@@ -289,7 +290,7 @@ fn invalid_delimiter_is_ranged_on_the_third_argument() {
     assert_error_at(
         r#"load_data("rows.csv", "tuple([string, string])[]", {delimiter: ";;"})"#,
         r#"{delimiter"#,
-        "dm.data.invalid_options",
+        "data/invalid-option",
     );
 }
 
@@ -300,7 +301,7 @@ fn unknown_option_key_is_ranged_on_the_third_argument() {
 
 #[test]
 fn tabular_option_on_json_is_ranged_on_the_third_argument() {
-    assert_error_at(r#"load_data("rows.json", "string[]", {header: false})"#, "{header", "dm.data.invalid_options");
+    assert_error_at(r#"load_data("rows.json", "string[]", {header: false})"#, "{header", "data/invalid-option");
 }
 
 #[test]
@@ -308,7 +309,7 @@ fn header_false_with_object_contract_is_ranged_on_as() {
     assert_error_at(
         r#"load_data("rows.csv", "{ name: string }[]", {header: false})"#,
         r#""{ name"#,
-        "dm.data.row_shape_conflict",
+        "data/ambiguous",
     );
 }
 
@@ -318,10 +319,10 @@ fn header_false_with_object_contract_is_ranged_on_as() {
 fn coerced_literal_options_are_ranged_like_composition() {
     let workspace = LspWorkspace::new();
     let cases = [
-        (r#"load_data("rows.csv", "{ name: string, port: number }[]", {header: "false"})"#, r#""{ name: string, port: number }[]""#, "dm.data.row_shape_conflict"),
-        (r#"load_data("rows.csv", "tuple([string, number])[]", {delimiter: 10})"#, "{delimiter: 10}", "dm.data.invalid_options"),
-        (r#"load_data("rows.json", "string[]", {header: "true"})"#, r#"{header: "true"}"#, "dm.data.invalid_options"),
-        (r#"load_data("rows.tsv", "tuple([string, number])[]", {delimiter: 5})"#, "{delimiter: 5}", "dm.data.invalid_options"),
+        (r#"load_data("rows.csv", "{ name: string, port: number }[]", {header: "false"})"#, r#""{ name: string, port: number }[]""#, "data/ambiguous"),
+        (r#"load_data("rows.csv", "tuple([string, number])[]", {delimiter: 10})"#, "{delimiter: 10}", "data/invalid-option"),
+        (r#"load_data("rows.json", "string[]", {header: "true"})"#, r#"{header: "true"}"#, "data/invalid-option"),
+        (r#"load_data("rows.tsv", "tuple([string, number])[]", {delimiter: 5})"#, "{delimiter: 5}", "data/invalid-option"),
     ];
     let mut text = String::from("# Doc\n\n");
     for (call, _, _) in &cases {
@@ -365,7 +366,7 @@ fn computed_contract_keeps_option_applicability_diagnostics() {
     for (call, argument) in cases {
         let start = text.find(call).unwrap() + call.find(argument).unwrap();
         let error = session.error_on_line_of(start);
-        assert_eq!(error["code"], json!("dm.data.invalid_options"), "{call}: {error:#?}");
+        assert_eq!(error["code"], json!("data/invalid-option"), "{call}: {error:#?}");
         assert_eq!(error["range"], session.range(start..start + argument.len()), "{call}: {error:#?}");
     }
     let errors = session.diagnostics.iter().filter(|diagnostic| diagnostic["severity"] == json!(1)).count();
@@ -464,7 +465,7 @@ fn an_omitted_or_null_contract_is_no_diagnostic() {
 /// A `null` contract still gets the options checks, on the options.
 #[test]
 fn options_after_a_null_contract_are_ranged_on_the_third_argument() {
-    assert_error_at(r#"load_data("rows.json", null, {header: false})"#, "{header", "dm.data.invalid_options");
+    assert_error_at(r#"load_data("rows.json", null, {header: false})"#, "{header", "data/invalid-option");
 }
 
 /// A header list is checked before anything runs: names that cannot key
@@ -472,12 +473,12 @@ fn options_after_a_null_contract_are_ranged_on_the_third_argument() {
 #[test]
 fn header_list_problems_are_ranged_like_composition() {
     for (call, argument, code) in [
-        (r#"load_data("rows.csv", null, {header: []})"#, "{header", "dm.data.invalid_options"),
-        (r#"load_data("rows.csv", null, {header: ["a", ""]})"#, "{header", "dm.data.invalid_options"),
-        (r#"load_data("rows.csv", null, {header: ["a", "a"]})"#, "{header", "dm.data.invalid_options"),
+        (r#"load_data("rows.csv", null, {header: []})"#, "{header", "data/invalid-option"),
+        (r#"load_data("rows.csv", null, {header: ["a", ""]})"#, "{header", "data/invalid-option"),
+        (r#"load_data("rows.csv", null, {header: ["a", "a"]})"#, "{header", "data/invalid-option"),
         (r#"load_data("rows.csv", null, {header: ["a", {}]})"#, "{header", "dm.expression.incompatible_call"),
-        (r#"load_data("rows.csv", "tuple([string])[]", {header: ["a"]})"#, r#""tuple"#, "dm.data.row_shape_conflict"),
-        (r#"load_data("rows.json", null, {header: ["a"]})"#, "{header", "dm.data.invalid_options"),
+        (r#"load_data("rows.csv", "tuple([string])[]", {header: ["a"]})"#, r#""tuple"#, "data/ambiguous"),
+        (r#"load_data("rows.json", null, {header: ["a"]})"#, "{header", "data/invalid-option"),
     ] {
         assert_error_at(call, argument, code);
     }

@@ -29,8 +29,9 @@ fn published(name: &str, text: &str, setup: impl FnOnce(&std::path::Path)) -> (s
 }
 
 fn event<'a>(found: &'a [Value], legacy: &str, classification: &str) -> &'a Value {
-    let diagnostic = found.iter().find(|row| row["code"] == legacy).unwrap_or_else(|| panic!("missing {legacy}: {found:#?}"));
+    let diagnostic = found.iter().find(|row| crate::common::matches_event_code(row, classification)).unwrap_or_else(|| panic!("missing {legacy}: {found:#?}"));
     let event = &diagnostic["data"]["user_event"];
+    assert_eq!(diagnostic["code"], event["code"]);
     assert_eq!(event["code"], classification, "{diagnostic:#?}");
     assert_eq!(event["detail"]["certain"], false, "passive outcomes never claim execution: {diagnostic:#?}");
     assert!(event["title"].as_str().is_some_and(|title| !title.is_empty()));
@@ -41,7 +42,7 @@ fn event<'a>(found: &'a [Value], legacy: &str, classification: &str) -> &'a Valu
 #[test]
 fn malformed_yaml_keeps_its_parse_location_and_adds_a_passive_event() {
     let (path, found) = published("doc.md", "---\nname: [\n---\nbody\n", |_| {});
-    let row = event(&found, "dm.frontmatter.yaml_parse", "frontmatter/malformed");
+    let row = event(&found, "frontmatter/malformed", "frontmatter/malformed");
     assert_eq!(row["severity"], 1);
     assert_eq!(row["data"]["user_event"]["location"]["file"], biscuit_file::to_forward_slash_string(&path));
     assert_eq!(row["data"]["user_event"]["location"]["line"], row["range"]["start"]["line"].as_u64().unwrap() + 1);
@@ -53,7 +54,7 @@ macro_rules! expression_case {
         fn $test() {
             let text = concat!("---\n$schema:\n  check: expression\ncheck: ", $value, "\n---\nbody\n");
             let (_, found) = published("doc.md", text, |_| {});
-            let row = event(&found, "dm.expression.malformed", "expression/malformed");
+            let row = event(&found, "expression/malformed", "expression/malformed");
             assert_eq!(row["range"]["start"]["line"], 3);
             assert_eq!(row["data"]["user_event"]["detail"]["expression"], "name +");
             assert_eq!(row["data"]["user_event"]["detail"]["property"], "/check");
@@ -69,11 +70,11 @@ fn schema_problems_keep_validation_order_pointer_and_related_declaration() {
     let (_, found) = published("doc.md", text, |root| {
         std::fs::write(root.join("shape.yaml"), "kind: schema\n$schema:\n  age: number\n  active: boolean\n").unwrap();
     });
-    let rows: Vec<_> = found.iter().filter(|row| row["code"] == "dm.schema.type_mismatch").collect();
+    let rows: Vec<_> = found.iter().filter(|row| crate::common::matches_event_code(row, "parameters/invalid-type")).collect();
     assert_eq!(rows.len(), 2, "{found:#?}");
     for (row, pointer, line) in [(rows[0], "/age", 2), (rows[1], "/active", 3)] {
         let one = vec![row.clone()];
-        event(&one, "dm.schema.type_mismatch", "parameters/invalid-type");
+        event(&one, "parameters/invalid-type", "parameters/invalid-type");
         assert_eq!(row["data"]["instance_path"], pointer);
         assert_eq!(row["range"]["start"]["line"], line);
         assert!(row["relatedInformation"].as_array().is_some_and(|related| !related.is_empty()), "{row:#?}");
@@ -84,7 +85,7 @@ fn schema_problems_keep_validation_order_pointer_and_related_declaration() {
 #[test]
 fn unknown_function_retains_its_name_and_function_discriminator() {
     let (_, found) = published("doc.md", "---\n$schema:\n  check: expression\ncheck: never_registered(1)\n---\nbody\n", |_| {});
-    let row = event(&found, "dm.expression.unknown_function", "expression/unknown");
+    let row = event(&found, "expression/unknown", "expression/unknown");
     assert_eq!(row["data"]["user_event"]["detail"]["name"], "never_registered");
     assert_eq!(row["data"]["user_event"]["detail"]["what"], "function");
 }
@@ -92,7 +93,7 @@ fn unknown_function_retains_its_name_and_function_discriminator() {
 #[test]
 fn duplicate_yaml_key_preserves_the_first_location_as_event_evidence() {
     let (_, found) = published("data.yaml", "name: Ada\nname: Grace\n", |_| {});
-    let row = event(&found, "dm.frontmatter.yaml_parse", "frontmatter/malformed");
+    let row = event(&found, "frontmatter/malformed", "frontmatter/malformed");
     assert_eq!(row["range"]["start"]["line"], 1);
     assert_eq!(row["relatedInformation"][0]["location"]["range"]["start"]["line"], 0);
     assert_eq!(row["data"]["user_event"]["related"][0]["line"], 1);
@@ -115,7 +116,7 @@ fn accepted_values_have_no_document_events() {
 #[test]
 fn body_parse_failure_keeps_warning_grade_and_does_not_become_an_undefined_read() {
     let (_, found) = published("doc.md", "---\nname: Ada\n---\n{{ name + }}\n", |_| {});
-    let row = event(&found, "dm.expression.malformed", "expression/malformed");
+    let row = event(&found, "expression/malformed", "expression/malformed");
     assert_eq!(row["severity"], 2);
     assert_eq!(row["data"]["user_event"]["severity"], "warn");
     assert!(!found.iter().any(|row| row["data"]["user_event"]["code"] == "interpolate/undefined-untyped"));
@@ -124,7 +125,7 @@ fn body_parse_failure_keeps_warning_grade_and_does_not_become_an_undefined_read(
 #[test]
 fn unknown_fence_language_preserves_its_token_range() {
     let (_, found) = published("doc.md", "```rustttt\nlet x = 1;\n```\n", |_| {});
-    let row = event(&found, "dm.fence.unknown_language", "code-block/unknown");
+    let row = event(&found, "code-block/unknown", "code-block/unknown");
     assert_eq!(row["range"]["start"], json!({"line":0,"character":3}));
     assert_eq!(row["data"]["user_event"]["detail"]["name"], "rustttt");
 }
@@ -132,11 +133,11 @@ fn unknown_fence_language_preserves_its_token_range() {
 #[test]
 fn duplicate_heading_keeps_each_twin_and_its_related_location() {
     let (_, found) = published("doc.md", "# Repeat\n\n# Repeat\n", |_| {});
-    let rows: Vec<_> = found.iter().filter(|row| row["code"] == "dm.links.duplicate_heading").collect();
+    let rows: Vec<_> = found.iter().filter(|row| crate::common::matches_event_code(row, "heading/conflict")).collect();
     assert_eq!(rows.len(), 2, "{found:#?}");
     for row in rows {
         let one = vec![row.clone()];
-        event(&one, "dm.links.duplicate_heading", "heading/conflict");
+        event(&one, "heading/conflict", "heading/conflict");
         assert_eq!(row["data"]["user_event"]["detail"]["name"], "Repeat");
         assert_eq!(row["data"]["user_event"]["detail"]["slug"], "repeat");
         assert_eq!(row["relatedInformation"].as_array().unwrap().len(), 1);
@@ -147,7 +148,7 @@ fn duplicate_heading_keeps_each_twin_and_its_related_location() {
 #[test]
 fn broken_link_preserves_exact_reference_and_typed_failure() {
     let (_, found) = published("doc.md", "[missing](./absent.md)\n", |_| {});
-    let row = event(&found, "dm.links.broken_path", "link/missing-file");
+    let row = event(&found, "link/missing-file", "link/missing-file");
     assert_eq!(row["data"]["user_event"]["detail"]["reference"], "./absent.md");
     assert_eq!(row["data"]["user_event"]["detail"]["failure"], "no-match");
     assert_eq!(row["data"]["resolution_failure"], "NoMatch");
@@ -159,7 +160,7 @@ fn wrong_call_argument_keeps_its_declared_and_actual_types() {
     let row = event(&found, "dm.expression.incompatible_call", "expression/arguments/invalid-type");
     assert_eq!(row["data"]["user_event"]["detail"]["name"], "min");
     assert_eq!(row["data"]["user_event"]["detail"]["expected_type"], row["data"]["expected_type"]);
-    assert_eq!(row["data"]["user_event"]["detail"]["actual_type"], "boolean");
+    assert_eq!(row["data"]["user_event"]["detail"]["actual_type"], row["data"]["actual_type"]);
     assert_eq!(row["data"]["user_event"]["detail"]["value"], true);
     assert_eq!(row["data"]["actual_type"], "literal true");
 }
@@ -168,13 +169,13 @@ fn wrong_call_argument_keeps_its_declared_and_actual_types() {
 fn collection_keeps_its_typed_not_iterable_verdict() {
     let text = "---\n$schema:\n  rows: number\nrows: 5\n---\n::map rows \"row => row\"\n{{ row }}\n::end-map\n";
     let (_, found) = published("doc.md", text, |_| {});
-    event(&found, "dm.collection.invalid_source", "collection/not-iterable");
+    event(&found, "collection/not-iterable", "collection/not-iterable");
 }
 
 #[test]
 fn unknown_style_property_remains_a_warning_with_the_authored_path() {
     let (_, found) = published("doc.md", "---\nstyle:\n  bogus: true\n---\nbody\n", |_| {});
-    let row = event(&found, "dm.style.unknown_key", "style/unknown");
+    let row = event(&found, "style/unknown", "style/unknown");
     assert_eq!(row["severity"], 2);
     assert_eq!(row["data"]["user_event"]["detail"]["property"], "style.bogus");
 }
@@ -187,7 +188,7 @@ fn slot_approval_event_preserves_grants_choices_and_the_unresolved_schema_bounda
         std::fs::create_dir_all(root.join("home")).unwrap();
         std::fs::write(root.join("home/.darkmatter.yaml"), "permissions:\n    file-read: []\n").unwrap();
     });
-    let row = event(&found, "dm.schema.slot_approval_required", "schema/not-approved/non-interactive");
+    let row = event(&found, "schema/not-approved/non-interactive", "schema/not-approved/non-interactive");
     assert_eq!(row["severity"], 2);
     assert!(row["data"]["choices"].as_array().unwrap().iter().any(|choice| choice["decision"] == "allow"));
     assert!(!row["data"]["user_event"]["detail"]["grants_needed"].as_array().unwrap().is_empty());
@@ -203,17 +204,17 @@ macro_rules! directive_case {
         }
     };
 }
-directive_case!(unknown_directive_uses_the_registered_keyword_verdict, "::imaginary\n", "dm.directive.unknown", "directive/unknown");
-directive_case!(unclosed_block_uses_the_pairing_verdict, "::block when=\"true\"\nbody\n", "dm.directive.unclosed_block", "directive/unclosed");
-directive_case!(unopened_closer_uses_the_pairing_verdict, "::end-block\n", "dm.directive.unmatched_end", "directive/unopened");
-directive_case!(invalid_interpolate_option_keeps_its_authored_value_verdict, "::file ./absent.md interpolate=3\n", "dm.directive.invalid_option_value", "directive/invalid-option");
-directive_case!(missing_transclusion_preserves_its_typed_resolution, "::file ./absent.md\n", "dm.transclusion.broken_path", "transclude/missing-file");
-directive_case!(deprecated_style_property_keeps_its_alias_verdict, "---\nstyle:\n  page:\n    max_width: 80\n---\nbody\n", "dm.style.deprecated_key", "style/deprecated");
+directive_case!(unknown_directive_uses_the_registered_keyword_verdict, "::imaginary\n", "directive/unknown", "directive/unknown");
+directive_case!(unclosed_block_uses_the_pairing_verdict, "::block when=\"true\"\nbody\n", "directive/unclosed", "directive/unclosed");
+directive_case!(unopened_closer_uses_the_pairing_verdict, "::end-block\n", "directive/unopened", "directive/unopened");
+directive_case!(invalid_interpolate_option_keeps_its_authored_value_verdict, "::file ./absent.md interpolate=3\n", "directive/invalid-option", "directive/invalid-option");
+directive_case!(missing_transclusion_preserves_its_typed_resolution, "::file ./absent.md\n", "transclude/missing-file", "transclude/missing-file");
+directive_case!(deprecated_style_property_keeps_its_alias_verdict, "---\nstyle:\n  page:\n    max_width: 80\n---\nbody\n", "style/deprecated", "style/deprecated");
 
 #[test]
 fn a_repository_link_without_context_is_not_a_missing_file() {
     let (_, found) = published("doc.md", "[Guide](&gone.md)\n", |_| {});
-    let record = event(&found, "dm.links.broken_path", "link/malformed");
+    let record = event(&found, "link/missing-file", "link/malformed");
     assert_eq!(record["data"]["resolution_failure"], "MissingContext");
     assert_eq!(record["data"]["user_event"]["detail"]["failure"], "missing-context");
     assert_eq!(record["data"]["user_event"]["detail"]["reference"], "&gone.md");

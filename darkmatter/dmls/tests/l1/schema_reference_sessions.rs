@@ -26,7 +26,7 @@ const CREATED: u32 = 1;
 const CHANGED: u32 = 2;
 const DELETED: u32 = 3;
 
-const TYPE_MISMATCH: &str = "dm.schema.type_mismatch";
+const TYPE_MISMATCH: &str = "parameters/invalid-type";
 const PREPARE: &str = "dm.schema.prepare";
 
 fn write(path: &Path, text: &str) {
@@ -265,7 +265,7 @@ impl Observation {
     fn messages(&self, code: &str) -> Vec<&str> {
         self.diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic["code"] == json!(code))
+            .filter(|diagnostic| crate::common::matches_event_code(diagnostic, code))
             .filter_map(|diagnostic| diagnostic["message"].as_str())
             .collect()
     }
@@ -283,7 +283,9 @@ impl Observation {
         let [diagnostic] = self.diagnostics.as_slice() else {
             panic!("{step}: one missing-schema diagnostic expected: {self:#?}");
         };
-        assert_eq!(diagnostic["code"], json!(PREPARE), "{step}");
+        assert_eq!(diagnostic["code"], json!("schema/missing-file"), "{step}");
+        assert_eq!(diagnostic["code"], diagnostic["data"]["user_event"]["code"], "{step}");
+        assert_eq!(diagnostic["data"]["user_event"]["detail"]["reference"], json!(reference), "{step}");
         assert_eq!(
             diagnostic["message"],
             json!(format!("could not resolve $schema reference `{reference}`")),
@@ -300,7 +302,8 @@ impl Observation {
     /// Asserts the only diagnostic is a load failure of the selected file.
     fn assert_invalid_target(&self, step: &str) {
         let messages = self.messages(PREPARE);
-        assert_eq!(self.codes(), [PREPARE], "{step}: {self:#?}");
+        assert_eq!(self.codes(), ["schema/malformed"], "{step}: {self:#?}");
+        assert_eq!(self.diagnostics[0]["code"], self.diagnostics[0]["data"]["user_event"]["code"], "{step}");
         assert!(messages[0].starts_with("invalid "), "{step}: a load failure, not a miss: {messages:?}");
         assert_eq!(self.diagnostics[0]["range"], self.value_range, "{step}: ranged on the value");
         assert!(self.hover.contains("could not be used as a schema"), "{step}: {}", self.hover);

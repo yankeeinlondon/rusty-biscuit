@@ -1,5 +1,10 @@
-■ Warning (dm.expression.undeclared_property)
-┃ `nmae` at [ROOT]/cwd/doc.md:5 is an undeclared document property (unknown type; `null` unless supplied at runtime)
+■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)
+┃ While substituting values into the document, Darkmatter found a variable with
+┃ no value at run time and no type in the document's schema.
+┃
+┃ - Check the spelling.
+┃ - If the variable is optional, declare it in the document's `$schema` so
+┃   Darkmatter knows an empty value is allowed.
 ┃
 ┃ doc.md:5
 ┃ 5 │ Hello {{ nmae }}.

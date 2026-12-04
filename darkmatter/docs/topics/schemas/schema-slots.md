@@ -56,7 +56,7 @@ command decides how far it goes:
 
 | Command | What happens to a template |
 | --- | --- |
-| `md compose` | resolves with the reads `permissions.file-read` pre-approves and this run's approvals; on a terminal, asks about the rest before anything runs; a data output fails with `dm.schema.slot_approval_required` |
+| `md compose` | resolves with the reads `permissions.file-read` pre-approves and this run's approvals; on a terminal, asks about the rest before anything runs; a data output fails with `schema/not-approved/non-interactive` |
 | `md schema validate <document>` | the same gate as `md compose`; an unapproved read makes the file's check unavailable (`error: slots`, exit 1), never a success |
 | `md schema validate <schema file>` | the same gate as `md schema validate <document>`: every slot in the file resolves before the file is judged, and an unapproved or failed read makes the check unavailable (`error: slots`, exit 1) |
 | `md clean` | the same gate; an unapproved read fails the run with the slot's diagnostic, and the document is never reported clean |
@@ -84,9 +84,9 @@ is refused, after imports are expanded (so a slot reached through
 
 | Where | Result |
 | --- | --- |
-| a kind definition (a `kind:` claim of a YAML document kind) | the claim is broken: `dm.schema.slot_not_allowed_in_kind` |
-| the baseline, a global catalog, an editor extension layer | `dm.schema.slot_not_allowed_in_baseline` |
-| a schema trigger's `match` conditions | the trigger is invalid (`dm.schema.invalid_trigger`), its message naming the slot |
+| a kind definition (a `kind:` claim of a YAML document kind) | the claim is broken: `schema/not-allowed` |
+| the baseline, a global catalog, an editor extension layer | `schema/not-allowed` |
+| a schema trigger's `match` conditions | the trigger is invalid (the typed cause classification), its message naming the slot |
 
 A trigger whose payload holds slots is **pending**, not invalid: matching it
 reads nothing, and `md schema triggers` lists it as `pending: true`. Its
@@ -169,9 +169,9 @@ owner:
 | Approvals in force | Outcome |
 | --- | --- |
 | `permissions.file-read` pre-approves `types.yaml` (the user default `./*.yaml` does: it lies beside the document), or it was allowed for this run | `owner` validates exactly as `owner: Person@./types.yaml` would |
-| `types.yaml` was denied for this run | fails with `dm.schema.slot_denied` at the slot |
+| `types.yaml` was denied for this run | fails with `schema/not-approved/rejected` at the slot |
 | none, on a terminal | asks about `types.yaml` when the definition is expanded, then continues |
-| none, with a data output, in the editor, or in a reference check | fails with `dm.schema.slot_approval_required`; a reference check defers it instead |
+| none, with a data output, in the editor, or in a reference check | fails with `schema/not-approved/non-interactive`; a reference check defers it instead |
 
 The file a returned definition names is a computed target: it is known only
 after the slot ran, so it is never part of the batch of questions asked
@@ -195,7 +195,7 @@ expression, including both branches of `?:`, every `||` operand, and every
 callback body, whether or not evaluation would reach them. One forbidden
 read anywhere refuses the slot, and no slot of the schema is evaluated.
 
-| Allowed | Refused (`dm.schema.slot_forbidden_binding`) |
+| Allowed | Refused (`expression/not-allowed`) |
 | --- | --- |
 | `ctx.<key>` (`ctx.today`, `ctx.repo_root`, …) | `fm.*`, and any bare name such as `title` (it reads the document) |
 | `env.NAME`, `env`, `env[...]` | host globals such as `loop` or `err` |
@@ -219,7 +219,7 @@ Every expression function declares what it may do in a slot:
 | captured | the date functions (`is_today`, `date`, `older_than`, …), `has_command`, `has_binary`, `package`, `package_area`, `ipv4`, `ipv6`, `has_agentic_cli` | allowed; they read values the request captured once, and a later command reuses the result only if each call answers the same for it |
 | input-reading | `load_data`, `frontmatter` and its family, `file_exists`, `validate_schema`, `find_files`, the path functions (`absolute`, `basename`, `join`, `link`, …), `has_skill` | allowed; every read is checked against the slot's approvals |
 | volatile | `recent_commits`, `predict_conflicts`, `branch_exists_on_remote`, `remote_vendor` | allowed; never reused across commands |
-| rejected | `as_markdown`, `pr`, `pr_list`, `cicd`, `cicd_list`, `ping`, `ping_under`, `has_alias`, `has_builtin_function`, `has_user_function`, `can_execute` | refused (`dm.schema.slot_forbidden_function`) |
+| rejected | `as_markdown`, `pr`, `pr_list`, `cicd`, `cicd_list`, `ping`, `ping_under`, `has_alias`, `has_builtin_function`, `has_user_function`, `can_execute` | refused (`expression/not-allowed`) |
 
 A host function registered by an embedding program is pure: its handler
 sees only its arguments. A `try(expr, fallback)` call takes the class of its
@@ -258,7 +258,7 @@ $schema:
   its options in `app`), the other values the way the request captures a
   `ctx.*` group. A library
   caller that composes with a fixed context of its own gets no new capture,
-  and the slot fails with `dm.schema.slot_failed`, as a document expression
+  and the slot fails with the typed cause classification, as a document expression
   reading that value would.
 - `md schema validate`, `md clean`, and the editor capture from the context
   they validate in: its environment and its repository. Outside a
@@ -268,7 +268,7 @@ $schema:
 
 Each slot gets its own work budget, the default iteration limits (100 000
 item visits, 16 MiB of expansion). A runaway expression stops with the
-ordinary `dm.iteration.visit_limit` or `dm.iteration.expansion_limit`
+ordinary `expression/runaway` or `expression/runaway`
 failure, positioned at the slot.
 
 A slot's `load_data` reads share the command's memo and are listed in its
@@ -310,7 +310,7 @@ frontmatter expression, so a slot's read is never made, and its list never
 turned into text, before the slot's approvals are checked.
 
 For example, with a user `file-read: []`, outside any repository, this
-document fails with `dm.schema.slot_approval_required` when nothing can ask,
+document fails with `schema/not-approved/non-interactive` when nothing can ask,
 and its read set stays empty: neither `names.yaml` nor `types.yaml` is
 opened.
 
@@ -333,9 +333,9 @@ this order, and the first step that applies wins:
 ```mermaid
 flowchart TD
     R[a slot is about to read a file] --> P{the configuration's permissions load?}
-    P -- no --> E["refused: dm.config.invalid or dm.config.reference"]
+    P -- no --> E["refused: config/invalid-value or config/missing-file"]
     P -- yes --> D{denied for this run?}
-    D -- yes --> X[refused: dm.schema.slot_denied]
+    D -- yes --> X[refused: schema/not-approved/rejected]
     D -- no --> A{allowed for this run?}
     A -- yes --> OK[read]
     A -- no --> F{permissions.file-read pre-approves it?}
@@ -343,15 +343,15 @@ flowchart TD
     F -- no --> H{an approval handler is present?}
     H -- "yes, and it allows" --> OK
     H -- "yes, and it denies" --> X
-    H -- no --> N[refused: dm.schema.slot_approval_required]
+    H -- no --> N[refused: schema/not-approved/non-interactive]
 ```
 
 1. **Invalid permissions refuse everything.** When the configuration's
    `permissions` block fails to load, every slot read fails with that
-   configuration error's own code (`dm.config.invalid` or
-   `dm.config.reference`); nothing is allowed and nothing is asked.
+   configuration error's own code (`config/invalid-value` or
+   `config/malformed-path`, `config/missing-file`, `shell/allowlist/malformed`, `shell/allowlist/missing-file`); nothing is allowed and nothing is asked.
 2. **This run's answers come next.** A "deny for this run" refuses the read
-   (`dm.schema.slot_denied`), and an "allow for this run" allows it, even
+   (`schema/not-approved/rejected`), and an "allow for this run" allows it, even
    when a `!` exclusion in `file-read` matches the file.
 3. **`permissions.file-read` pre-approves.** The user scope's entries, or
    the repository's entries when both its committed (`HEAD`) and working-copy
@@ -366,7 +366,7 @@ flowchart TD
 4. **Otherwise the approval handler is asked** (see
    [Prompts](#prompts)). With no handler (a data output, `md graph`,
    `md validate refs`, the editor) the read fails with
-   `dm.schema.slot_approval_required`, whose data-output record lists the
+   `schema/not-approved/non-interactive`, whose data-output record lists the
    approvals that would allow it (see [Failures](#failures)).
 
 For example, with the user defaults and a schema at `/home/me/schemas/os.yaml`:
@@ -374,9 +374,9 @@ For example, with the user defaults and a schema at `/home/me/schemas/os.yaml`:
 | The slot reads | Outcome |
 | --- | --- |
 | `./os-list.yaml` (beside the schema) | read: the user default `./*.yaml` pre-approves it |
-| `../data/os-list.yaml` | asked about on a terminal; `dm.schema.slot_approval_required` elsewhere |
+| `../data/os-list.yaml` | asked about on a terminal; `schema/not-approved/non-interactive` elsewhere |
 | `./os-list.yaml`, with a user entry `!./os-list.yaml` | asked about, because the exclusion removes pre-approval |
-| `./os-list.yaml`, denied earlier in this run | `dm.schema.slot_denied` |
+| `./os-list.yaml`, denied earlier in this run | `schema/not-approved/rejected` |
 
 ### URL reads
 
@@ -389,10 +389,10 @@ run, never by a saved approval:
   [Remote URL References](../remote-url-references.md#allowed-hosts));
 - under `permissions.network: ask`, a URL without that consent is asked
   about with two choices, allow this URL for this run or deny it for this
-  run, and fails with `dm.schema.slot_approval_required` where nothing can
+  run, and fails with `schema/not-approved/non-interactive` where nothing can
   ask; a dry run sends no request and reports the schema as not checked;
 - under `permissions.network: deny` (the default), a URL without that
-  consent is refused without asking, with `dm.schema.slot_network_denied`.
+  consent is refused without asking, with `schema/not-approved/rejected`.
 
 ```yaml
 # ~/.darkmatter.yaml
@@ -457,14 +457,14 @@ asks with a numbered prompt:
 | --- | --- |
 | Allow this file for this run | the read happens; nothing is saved |
 | Always allow this file | the read happens for the rest of this run, and the file is saved to your `permissions.file-read` for later runs; offered only when the permissions loaded |
-| Deny for this run | the slot fails with `dm.schema.slot_denied`; nothing is saved |
+| Deny for this run | the slot fails with `schema/not-approved/rejected`; nothing is saved |
 | Allow this URL for this run (a URL) | the fetch happens; nothing is saved |
 
 Ended input is "deny for this run". There is no folder, site, or saved deny
 choice. A read whose target is computed (from `env`, say) is asked about
 when the slot evaluates, through the same handler. Without a terminal, and
 for a data output (`--output json`, …), nothing is asked and an unapproved
-read is `dm.schema.slot_approval_required`; a library caller that passes no
+read is `schema/not-approved/non-interactive`; a library caller that passes no
 approval handler gets the same.
 
 **What "always allow" saves.** The file is added to the user scope's
@@ -477,7 +477,7 @@ because a written list replaces them. The configuration this run captured is
 never reloaded, so the saved entry takes effect from the next run; the run
 itself keeps the file allowed. When the entry cannot be saved, the read is
 still allowed for this run and the composition report carries a
-`dm.config.not_saved` warning. That happens when:
+`system/file/not-writable` warning. That happens when:
 
 - a `!` exclusion still matches the file (an exclusion is never removed);
 - the file is outside the home, or there is no home;
@@ -517,7 +517,7 @@ $schema:
   beside the schema is pre-approved by the default `./*.yaml` and recovers
   to the fallback. A missing file that nothing pre-approves is still a read
   that needs approval, so where nothing can ask the slot fails with
-  `dm.schema.slot_approval_required`, not the fallback.
+  `schema/not-approved/non-interactive`, not the fallback.
 - **Refusals are never recovered.** An approval or deny refusal, and a
   forbidden binding or function in either argument, fail the slot as they
   would without `try`. A forbidden fallback is refused before anything is
@@ -529,7 +529,7 @@ $schema:
   `suggest(...)` list, a fallback `[]` contributes nothing, and the final list
   must still not be empty: above, a missing `extra.yaml` leaves `macOS`, but
   `enum({{ try(load_data("./extra.yaml", "string[]"), []) }})` alone fails
-  with `dm.schema.slot_empty`.
+  with `schema/empty`.
 
 Once the file is created, the next command reads it rather than reusing
 the recovered result.
@@ -553,7 +553,7 @@ use darkmatter::markdown::schemas::slots::SlotSession;
 let session = Arc::new(SlotSession::for_request(&request).with_run_grants(approvals.slot_grants));
 let options = ComposeOptions::new().with_slot_session(Arc::clone(&session));
 // after composing: "always allow" choices that could not be saved
-let warnings = session.take_not_saved_warnings(); // dm.config.not_saved
+let warnings = session.take_not_saved_warnings(); // system/file/not-writable
 ```
 
 `SlotSession::for_request` judges reads with the request's captured
@@ -655,14 +655,14 @@ read) or on invalid permissions is never kept.
 
 A slot whose `load_data` contract names a type holding slots resolves that
 type's slots too, in the same session. When that leads back to a template
-being resolved, the outer slot fails with `dm.schema.slot_cycle`. When one
+being resolved, the outer slot fails with `schema/cycle`. When one
 of the type's own slots fails, the outer slot reports that failure with the
 code and fields it would have in a slot of its own (see the table under
 [Failures](#failures)). The record is
 positioned at the outer slot, the one that read the data; the inner slot's
 own position is not published. For example, with `Os: enum({{ 123 }})[]`
 in `types.yaml`, a document slot `{{ load_data("./os.yaml",
-"Os@./types.yaml") }}` fails with `dm.schema.slot_wrong_shape` at that
+"Os@./types.yaml") }}` fails with `schema/invalid-type`, `schema/malformed` at that
 document slot. Outside a slot (in a document's own `load_data`), a contract
 naming a type with slots fails as unresolved.
 
@@ -692,7 +692,7 @@ What you see while you work:
 | not resolved yet (just opened) | `dm.schema.slot_pending` (information) at the slot; the frontmatter is not judged | the template's literal parts: `enum(Haiku, {{ … }})` offers `Haiku`; each candidate and the hover say the slots are pending |
 | resolved | ordinary schema diagnostics against the loaded values | the loaded values |
 | an input changed, a refresh is running | the last resolution's verdict, plus one `dm.schema.slot_pending` (information) saying it is being refreshed | the last resolution's values; each candidate and the hover say they are stale |
-| a read needs approval | `dm.schema.slot_approval_required` (warning) at the slot, with quick fixes | the template's literal parts, said to be pending |
+| a read needs approval | `schema/not-approved/non-interactive` (warning) at the slot, with quick fixes | the template's literal parts, said to be pending |
 | a slot failed | the slot's own code (see [Failures](#failures)) at the slot | the template's literal parts, said to be pending |
 
 **A property whose whole type is a slot.** When a slot supplies a
@@ -816,7 +816,7 @@ and beside it a `people.yaml` that `permissions.file-read` pre-approves:
   age: "old"
 ```
 
-`people` gets a `dm.schema.type_mismatch` error at its `{{ … }}`, with a
+`people` gets a `parameters/invalid-type` error at its `{{ … }}`, with a
 related location at `age: "old"` on line 4 of `people.yaml`. Hover on
 `people` shows the declared type followed by a preview of the loaded rows,
 and completion after `i.` in `{{ map(load_data('people.yaml'), i => i.) }}`
@@ -924,7 +924,7 @@ fall back to the declared type. The editor never reports a schema error from
 types alone; compose remains the check.
 
 **A missing file.** An executed `load_data` of a local file that provably
-does not exist is a `dm.expression.evaluation_failure` **warning** at the
+does not exist is a `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown` **warning** at the
 expression; the same document fails `md compose` with an error there. It is
 reported only when the read runs and nothing recovers it:
 
@@ -940,7 +940,7 @@ exists, or at compose. A file that exists but cannot be read (an I/O error, a
 file that vanished during the read) is pending rather than missing. Creating
 the file refreshes the property. Any other evaluation failure (malformed data,
 a contract that does not match) is an error with its own code, such as
-`dm.data.malformed`, unless the passive call check already reports that
+`data/malformed`, unless the passive call check already reports that
 code at the same place.
 
 **What is checked, and what is deferred.** An observed value is checked by
@@ -1028,23 +1028,23 @@ The cause the expression failed with is kept:
 
 | Failure | Code | Also carries |
 | --- | --- | --- |
-| the slot text is not an expression | `dm.schema.slot_syntax` | |
-| a refused binding or function | `dm.schema.slot_forbidden_binding`, `dm.schema.slot_forbidden_function` | the refused read's position |
-| a read no approval covers, or one denied for this run | `dm.schema.slot_approval_required`, `dm.schema.slot_denied` | `grants_needed` (approval only): the approvals any one of which would allow the read |
-| a URL read under `permissions.network: deny` that no `--allow host` covers | `dm.schema.slot_network_denied` | |
-| the configuration's `permissions` failed to load | `dm.config.invalid`, `dm.config.reference` | the configuration error's own fields |
-| a malformed data file, a contract mismatch | the `load_data` code (`dm.data.malformed`, …) | `data_location`, the position inside the data file |
-| a missing or unreadable file | `dm.schema.slot_failed` | the reference fields (`construct`, `reference`, `failure`) |
-| an exhausted work budget | `dm.iteration.visit_limit`, `dm.iteration.expansion_limit` | |
-| a value of the wrong shape, an empty list | `dm.schema.slot_wrong_shape`, `dm.schema.slot_empty` | |
-| a slot pattern the linear regex engine must not take | `dm.schema.slot_pattern_rejected` | |
-| a template type's value that is not a type definition (not a string or a list, or text the definition parser rejects) | `dm.schema.slot_not_a_type` | the parser's own error in the message |
-| a template type's definition that holds a `{{ … }}` slot of its own | `dm.schema.slot_nested` | |
-| a template type's definition that imports a type holding a slot | `dm.schema.slot_reachable` | the file holding that slot |
-| a template type's definition naming a local type (`Name`, `Name@this`) | `dm.schema.slot_local_reference` | |
-| a template type's definition that conflicts with the suffix written after the slot | `dm.schema.slot_suffix_conflict` | |
-| a template type's definition that cannot stand at the slot's position once expanded | `dm.schema.slot_invalid_expansion` | |
-| a contract that leads back to a template being resolved | `dm.schema.slot_cycle` | |
+| the slot text is not an expression | `expression/malformed` | |
+| a refused binding or function | `expression/not-allowed`, `expression/not-allowed` | the refused read's position |
+| a read no approval covers, or one denied for this run | `schema/not-approved/non-interactive`, `schema/not-approved/rejected` | `grants_needed` (approval only): the approvals any one of which would allow the read |
+| a URL read under `permissions.network: deny` that no `--allow host` covers | `schema/not-approved/rejected` | |
+| the configuration's `permissions` failed to load | `config/invalid-value`, `config/malformed-path`, `config/missing-file`, `shell/allowlist/malformed`, `shell/allowlist/missing-file` | the configuration error's own fields |
+| a malformed data file, a contract mismatch | the `load_data` code (`data/malformed`, …) | `data_location`, the position inside the data file |
+| a missing or unreadable file | the typed cause classification | the reference fields (`construct`, `reference`, `failure`) |
+| an exhausted work budget | `expression/runaway`, `expression/runaway` | |
+| a value of the wrong shape, an empty list | `schema/invalid-type`, `schema/malformed`, `schema/empty` | |
+| a slot pattern the linear regex engine must not take | `schema/malformed` | |
+| a template type's value that is not a type definition (not a string or a list, or text the definition parser rejects) | `schema/malformed` | the parser's own error in the message |
+| a template type's definition that holds a `{{ … }}` slot of its own | `schema/malformed` | |
+| a template type's definition that imports a type holding a slot | `schema/malformed` | the file holding that slot |
+| a template type's definition naming a local type (`Name`, `Name@this`) | `schema/malformed` | |
+| a template type's definition that conflicts with the suffix written after the slot | `schema/conflict` | |
+| a template type's definition that cannot stand at the slot's position once expanded | `schema/malformed` | |
+| a contract that leads back to a template being resolved | `schema/cycle` | |
 | the schema's slots were not resolved for this surface | `dm.schema.slot_pending` | the property holding the slot, and whether its whole type is pending (a template type) or one constraint is (a template constraint) |
 
 The full family of slot codes is `SLOT_DIAGNOSTIC_CODES` in
@@ -1059,7 +1059,7 @@ file to `permissions.file-read` and running again:
 
 ```json
 {
-  "code": "dm.schema.slot_approval_required",
+  "code": "schema/not-approved/non-interactive",
   "source": { "file": "/repo/claudine/docs/research/providers/sandboxing/providers/sandboxing.yaml", "line": 8, "column": 14, "inserted": false },
   "grants_needed": [
     { "kind": "file", "target": "/repo/claudine/docs/os.yaml", "scope": "once" },

@@ -71,6 +71,8 @@ impl ExpressionRole {
 /// One authored expression of a region with the scope it is evaluated in.
 #[derive(Debug, Clone)]
 pub struct ExpressionSite<'d> {
+    /// The enclosing collection operation distinguishes a positional mapper from a predicate.
+    pub kind: CollectionKind,
     /// Which expression.
     pub role: ExpressionRole,
     /// The span of the region it belongs to, opener through closer.
@@ -92,6 +94,12 @@ pub struct ExpressionSite<'d> {
 }
 
 impl ExpressionSite<'_> {
+    /// Whether this expression decides inclusion or iteration rather than producing a value.
+    pub fn is_predicate(&self) -> bool {
+        matches!(self.role, ExpressionRole::Gate | ExpressionRole::Filter | ExpressionRole::While | ExpressionRole::Until)
+            || (self.role == ExpressionRole::Positional && self.kind == CollectionKind::Filter)
+    }
+
     /// The authored span of a decoded span of [`text`](Self::text), accurate
     /// across escaped quotes and multibyte text.
     pub fn authored_range(&self, decoded: Range<usize>) -> Range<usize> {
@@ -515,6 +523,7 @@ impl BodyScopes {
             let outer = self.scope_at(site.clone(), plan.span.start);
             if let Some(gate) = &plan.gate {
                 sites.push(ExpressionSite {
+                    kind: plan.kind,
                     role: ExpressionRole::Gate,
                     region: plan.span.clone(),
                     text: gate.quoted.text.clone(),
@@ -532,6 +541,7 @@ impl BodyScopes {
                     continue;
                 };
                 sites.push(ExpressionSite {
+                    kind: plan.kind,
                     role,
                     region: plan.span.clone(),
                     text: callback.quoted.text.clone(),

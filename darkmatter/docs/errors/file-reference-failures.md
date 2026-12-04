@@ -42,11 +42,11 @@ Every surface that reports a failed file reference names the class, as a
 [reference report](#the-reference-report) also states it as a reason phrase.
 
 A **`md` argument** that resolves to nothing is one error entry, coded
-`dm.input.read_failure`:
+the typed cause classification:
 
 ```text
 $ md compose '&/nothing.md'
-■ Error (dm.input.read_failure)
+■ Error (parameters/missing-file)
 ┃ Failed to load file: "&/nothing.md"
 ┃
 ┃ failure: no-match
@@ -59,7 +59,7 @@ including a malformed one:
 
 ```text
 $ md toc '@'
-■ Error (dm.input.read_failure)
+■ Error (parameters/missing-file)
 ┃ Failed to load file: "@"
 ┃
 ┃ file reference syntax is invalid: the `@` sigil requires a relative payload: `@`
@@ -75,7 +75,7 @@ on a document outside every repository prints `failure: missing-context`.
 
 `md schema detect`'s formatted output is the exception: it prints
 `Error: Failed to load file: "@"` with no row. In a data output, every other command
-reports such an argument as a `dm.input.read_failure` diagnostic whose `failure` field
+reports such an argument as a typed failure diagnostic whose `failure` field
 is the class and whose `reference` field is the argument as written.
 
 A **schema `file` value**, both in `md compose`'s entry and in
@@ -85,7 +85,7 @@ is the start of that value:
 
 ```text
 $ md compose docs/schema.md
-■ Error (dm.schema.invalid_file_reference)
+■ Error (schema/malformed-path)
 ┃ no existing file matched reference `./nope.md` while resolving from `/work/repo/docs`
 ┃
 ┃ property: target
@@ -118,7 +118,7 @@ its warning's entry, and so does a `find_files()` expression's error:
 
 ```text
 $ md compose ff.md
-■ Error (dm.expression.evaluation_failure)
+■ Error (expression/arguments/invalid-value)
 ┃ interpolation of `find_files('../../**/*.md')` failed: find_files(): glob reference `../../**/*.md` leaves file tree `/work/repo` through `/work`
 ┃
 ┃ failure: invalid-reference
@@ -152,7 +152,7 @@ $ md compose guide.md
 Broken references in guide.md
 
 guide.md
-  ■ Error (dm.reference.missing_hyperlink)
+  ■ Error (link/missing-file)
   ┃ Missing local target: ./missing.md
   ┃
   ┃ file not found
@@ -167,7 +167,7 @@ guide.md
   ┃ hint: create missing.md, or correct the hyperlink reference
 
 shared/intro.md (transcluded at guide.md:8)
-  ■ Error (dm.reference.missing_transclusion)
+  ■ Error (transclude/missing-file)
   ┃ Missing local target: ./examples/basic.rs
   ┃
   ┃ file not found
@@ -208,7 +208,7 @@ pointing at a form that accepts a glob reference:
 
 ```text
 $ md compose 'docs/*.md'
-■ Error (dm.input.read_failure)
+■ Error (parameters/missing-file)
 ┃ Failed to load file: "docs/*.md"
 ┃ hint: `*`, `?`, and `[` are literal in a file reference; to match a set of files, use a form that accepts a glob reference (for example `::file-links`)
 ┃

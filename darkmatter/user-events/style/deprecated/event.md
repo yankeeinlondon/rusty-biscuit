@@ -4,6 +4,8 @@ severity: warn
 $schema:
     detail:
         $constraints: {closed: true}
+        hint: string
+        notes: string[]
         reason: string(required)
         name: string
         property: string

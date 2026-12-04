@@ -943,7 +943,21 @@ impl ComposeWarning {
     pub(crate) fn with_recovery_hint(mut self, hint: &str) -> Self {
         if let Some(failure) = self.failure.as_deref_mut() {
             failure.record.hint = Some(hint.to_string());
+            if let Some(occurrence) = failure.record.event.occurrence() {
+                let fields = serde_json::json!({"hint": hint}).as_object().expect("typed recovery fields").clone();
+                failure.record.event = occurrence.with_detail_fields(fields).into();
+            }
             failure.remedy = crate::markdown::errors::Remedy::fix(hint);
+        }
+        self
+    }
+
+    pub(crate) fn with_recovery_consequence(mut self, consequence: &str) -> Self {
+        if let Some(failure) = self.failure.as_deref_mut()
+            && let Some(occurrence) = failure.record.event.occurrence()
+        {
+            let fields = serde_json::json!({"consequence": consequence}).as_object().expect("typed recovery fields").clone();
+            failure.record.event = occurrence.with_detail_fields(fields).into();
         }
         self
     }
@@ -1071,7 +1085,7 @@ impl ComposeWarning {
             display: Default::default(),
             event: Default::default(),
         };
-        crate::user_events::document_schema::schema_error(&mut diagnostic, finding.cause(), true);
+        crate::user_events::document_schema::trigger_finding(&mut diagnostic, finding, true);
         let event = diagnostic.event.clone();
         Self {
             stage: "schema_validation".to_string(),

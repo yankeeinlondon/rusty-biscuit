@@ -41,59 +41,46 @@ fn snapshot(code: &str, message: String) -> DiagnosticSnapshot {
 }
 
 #[test]
-fn an_uncoded_failure_projects_only_the_legacy_aliases() {
+fn an_action_failure_projects_a_finished_event_without_legacy_aliases() {
     let info = LifecycleErrorInfo::from_action_failure_with(&OneCode, "shell", "command `x` exited with code 2");
-
     assert!(info.snapshot.is_none());
-    assert_eq!(
-        info.to_value(),
-        json!({ "kind": "LifecycleAction", "variant": "shell", "msg": "command `x` exited with code 2" })
-    );
+    let value = info.to_value();
+    assert_eq!(value["code"], "lifecycle/failed");
+    assert_eq!(value["detail"]["action"], "shell");
+    assert_eq!(value["detail"]["reason"], "command `x` exited with code 2");
+    for retired in ["msg", "variant", "category", "is_transient", "reset_at", "retry_after_ms"] {
+        assert!(value.get(retired).is_none(), "{retired}");
+    }
 }
 
 #[test]
-fn a_coded_failure_projects_its_facets_conveniences_and_a_null_cause() {
+fn an_internal_snapshot_remains_available_without_leaking_its_old_fields() {
     let info = LifecycleErrorInfo::from_action_failure_with(&OneCode, "timeout", "provider timed out");
-
-    assert_eq!(
-        info.to_value(),
-        json!({
-            "kind": "provider",
-            "variant": "provider.timeout",
-            "msg": "provider timed out",
-            "code": "provider.timeout",
-            "category": "provider",
-            "disposition": "transient",
-            "origin": "provider",
-            "severity": "error",
-            "detail": { "retry_after_ms": 500, "reset_at": null },
-            "is_transient": true,
-            "is_throttled": false,
-            "is_correctable": false,
-            "reset_at": null,
-            "retry_after_ms": 500,
-            "cause": null,
-        })
-    );
+    assert_eq!(info.snapshot.as_ref().unwrap().code, "provider.timeout");
+    assert_eq!(info.to_value()["code"], "lifecycle/failed");
+    assert!(info.to_value().get("is_throttled").is_none());
 }
 
 #[test]
-fn a_registered_cause_projects_one_level_under_cause() {
+fn a_registered_cause_is_retained_for_existing_snapshot_consumers() {
     let mut coded = snapshot("provider.timeout", "outer".to_string());
     coded.cause = Some(DiagnosticCause {
-        category: "io".to_string(),
-        code: "io.read".to_string(),
-        disposition: "transient".to_string(),
-        origin: "environment".to_string(),
-        severity: "error".to_string(),
-        detail: Value::Null,
-        message: "inner".to_string(),
+        category: "io".to_string(), code: "io.read".to_string(),
+        disposition: "transient".to_string(), origin: "environment".to_string(),
+        severity: "error".to_string(), detail: Value::Null, message: "inner".to_string(),
     });
     let info = LifecycleErrorInfo::from_snapshot("HostError", "Timeout".to_string(), coded);
-
     assert_eq!(info.msg, "outer");
-    assert_eq!(info.to_value()["cause"]["code"], "io.read");
-    assert_eq!(info.to_value()["cause"]["message"], "inner");
+    assert_eq!(info.snapshot.as_ref().unwrap().cause.as_ref().unwrap().code, "io.read");
+    let value = info.to_value();
+    assert_eq!(value["cause"]["code"], "io.read");
+    assert_eq!(value["cause"]["message"], "inner");
+    assert_eq!(value["cause"]["detail"], Value::Null);
+    for record in [&value, &value["cause"]] {
+        for field in ["category", "type", "subtype", "kind"] {
+            assert!(record.get(field).is_none(), "a foreign snapshot cannot manufacture {field}");
+        }
+    }
 }
 
 #[test]

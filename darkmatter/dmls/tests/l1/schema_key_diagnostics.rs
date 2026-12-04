@@ -44,7 +44,7 @@ fn published(text: &str, encoding: &str) -> Vec<Value> {
 fn by_code<'a>(diagnostics: &'a [Value], code: &str) -> &'a Value {
     diagnostics
         .iter()
-        .find(|diagnostic| diagnostic["code"] == code)
+        .find(|diagnostic| crate::common::matches_event_code(diagnostic, code))
         .unwrap_or_else(|| panic!("no `{code}` in {diagnostics:#?}"))
 }
 
@@ -69,7 +69,7 @@ macro_rules! removed_key_cases {
             let text = if $crlf { DOCUMENT.replace('\n', "\r\n") } else { DOCUMENT.to_string() };
             let diagnostics = published(&text, $encoding);
 
-            let removed = by_code(&diagnostics, "dm.schema.removed_key");
+            let removed = by_code(&diagnostics, "parameters/removed");
             assert_eq!(removed["severity"], 1, "{removed:#}");
             assert_eq!(
                 removed["message"],
@@ -80,7 +80,7 @@ macro_rules! removed_key_cases {
             // The second `setup` is the authored key (the first is the schema's).
             assert_eq!(removed["range"], range_of(&text, "setup", 1, $encoding), "{removed:#}");
 
-            let unknown = by_code(&diagnostics, "dm.schema.unknown_key");
+            let unknown = by_code(&diagnostics, "parameters/unknown");
             assert!(unknown["message"].as_str().unwrap().ends_with("; did you mean `name`?"), "{unknown:#}");
             assert_eq!(unknown["data"]["hint"], "did you mean `name`?");
             assert_eq!(unknown["range"], range_of(&text, "nmae", 0, $encoding), "{unknown:#}");
@@ -99,7 +99,7 @@ removed_key_cases! {
 fn an_occupied_key_gets_removal_advice_at_the_typo() {
     let text = DOCUMENT.replace("\nnmae:", "\nname: x\nnmae:");
     let diagnostics = published(&text, "utf-16");
-    let unknown = by_code(&diagnostics, "dm.schema.unknown_key");
+    let unknown = by_code(&diagnostics, "parameters/unknown");
     let hint = unknown["data"]["hint"].as_str().unwrap();
     assert!(hint.starts_with("remove `nmae`"), "{unknown:#}");
     assert!(!hint.contains("`name`"), "{unknown:#}");
@@ -111,7 +111,7 @@ fn an_occupied_key_gets_removal_advice_at_the_typo() {
 fn near_miss_advice_is_a_warning_at_the_key_and_an_excluded_key_is_silent() {
     let diagnostics = published(OPEN, "utf-16");
     let advice: Vec<&Value> =
-        diagnostics.iter().filter(|diagnostic| diagnostic["code"] == "dm.schema.near_miss_key").collect();
+        diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, "parameters/unknown")).collect();
     let [advice] = advice.as_slice() else { panic!("{diagnostics:#?}") };
     assert_eq!(advice["severity"], 2, "{advice:#}");
     assert!(advice["message"].as_str().unwrap().contains("`promt`"), "{advice:#}");

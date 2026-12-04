@@ -13,6 +13,8 @@
 //! A deliberate diagnostic change on these documents must re-bless the baseline
 //! with `DMLS_BLESS_MAPPING_CORPUS=1` and record why in the fix's verification
 //! record; the bless run still fails so it can never pass silently.
+//! This baseline observes provider checker identities before the LSP publisher's
+//! active classification projection; its historical code spellings stay intact.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -68,6 +70,7 @@ fn diagnostics_json(path: &Path, config: &DmlsConfig, contexts: &RepositoryConte
     let graph = WorkspaceGraph::build(&BTreeMap::new(), 1, &NoContexts);
     let profile = ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
     let ctx = DocumentContext {
+            events: None,
         uri: &uri,
         path,
         text: &text,

@@ -4,11 +4,11 @@
 //! layers its triggers into `md schema validate`, `md clean`, `md compose`,
 //! and `md schema triggers`, and a registration that does not load (missing,
 //! an unsupported format version, or a member that fails its digest) is one located
-//! `dm.host.registration` warning per run (stderr for a formatted output,
+//! typed registration warning per run (stderr for a formatted output,
 //! `diagnostics` for a data output, whose stderr stays empty) and no host
 //! applies. A whole YAML document whose `kind` a registered host defines is
 //! judged by that definition, and two matched triggers of one host that
-//! disagree on a property are one `dm.host.trigger_conflict` record naming
+//! disagree on a property are one `integration/conflict` record naming
 //! both trigger files.
 
 use crate::common;
@@ -16,14 +16,13 @@ use crate::host_fixtures::{Bundle, MANIFEST_NAME, companion_of};
 
 use common::CliProcessFixture;
 use serde_json::Value;
-use simplified_schema::SimplifiedSchema;
 use std::process::Output;
 
 /// Matched by the `widget` trigger; `size: big` breaks the host's `size: number`.
 const WIDGET_DOCUMENT: &str = "---\nwidget:\n  size: big\n---\n# Widget\n\nBody.\n";
 /// No host's trigger matches it.
 const NOTES: &str = "---\ntitle: Notes\n---\n# Notes\n\nBody.\n";
-const REGISTRATION: &str = "dm.host.registration";
+const REGISTRATION: &str = "integration/malformed";
 
 /// The `acme` bundle without its expression catalog and companion, so the
 /// manifest lines these tests locate refusals at stay fixed; host function
@@ -66,7 +65,7 @@ fn stderr_of(output: &Output) -> String {
 fn data_value(output: &Output, schema_text: &str) -> Value {
     assert!(output.stderr.is_empty(), "a data output owns stderr too: {}", stderr_of(output));
     let value: Value = serde_json::from_slice(&output.stdout).expect("one JSON value");
-    let schema = SimplifiedSchema::try_from(schema_text).expect("the schema file parses");
+    let schema = crate::common::output_schema(schema_text).expect("the schema file parses");
     if let Err(failure) = schema.validate_strict(&value) {
         panic!("{failure:?}\n{value:#}");
     }
@@ -74,7 +73,7 @@ fn data_value(output: &Output, schema_text: &str) -> Value {
 }
 
 fn registration_records(diagnostics: &Value) -> usize {
-    diagnostics.as_array().expect("diagnostics").iter().filter(|record| record["code"] == REGISTRATION).count()
+    diagnostics.as_array().expect("diagnostics").iter().filter(|record| record["code"] == "integration/missing-file").count()
 }
 
 #[test]
@@ -152,7 +151,7 @@ fn a_registration_that_does_not_load_warns_once_in_a_formatted_run() {
     let output = run(&fixture, &["schema", "validate", "notes.md", "widget.md"]);
 
     let stderr = stderr_of(&output);
-    assert_eq!(stderr.matches("is not loaded").count(), 1, "one warning: {stderr}");
+    assert_eq!(stderr.matches("■ Warning: ").count(), 1, "one warning: {stderr}");
     assert!(stderr.contains(".missing/darkmatter-host.yaml"), "{stderr}");
     let text = format!("{}{stderr}", String::from_utf8_lossy(&output.stdout));
     assert!(text.contains("size"), "the loaded host still applies: {text}");
@@ -206,14 +205,14 @@ fn a_lifecycle_binding_no_namespace_declares_refuses_the_host_at_the_binding_in_
 
     let value = data_value(&output, include_str!("../../schemas/output/schema-validate.yaml"));
     assert!(output.status.success(), "no host judges the widget: {value:#}");
-    assert!(records(&value, "dm.schema.type_mismatch").is_empty(), "no host schema applies: {value:#}");
+    assert!(records(&value, "parameters/invalid-type").is_empty(), "no host schema applies: {value:#}");
     let refusals = records(&value, REGISTRATION);
     assert_eq!(refusals.len(), 1, "{value:#}");
-    let source = &refusals[0]["source"];
+    let source = &refusals[0]["location"];
     let file = source["file"].as_str().expect("the refusal names a file");
     assert!(std::path::Path::new(file).ends_with(".acme/schemas/globals.lifecycle.json"), "in the artifact: {value:#}");
     assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(line), Some(column)), "{value:#}");
-    assert!(refusals[0]["message"].as_str().is_some_and(|message| message.contains("binds `typo_root`")), "{value:#}");
+    assert!(refusals[0]["detail"]["reason"].as_str().is_some_and(|message| message.contains("binds `typo_root`")), "{value:#}");
 }
 
 /// A malformed member the widget trigger imports (an unknown type in the
@@ -238,18 +237,18 @@ fn a_malformed_imported_member_is_located_in_both_output_families() {
     let value = data_value(&data, include_str!("../../schemas/output/schema-validate.yaml"));
     // The library is refused for itself and for its importer, both at the
     // failed declaration.
-    let refusals = records(&value, REGISTRATION);
+    let refusals = records(&value, "schema/unknown");
     assert_eq!(refusals.len(), 2, "{value:#}");
     for refusal in &refusals {
-        let source = &refusal["source"];
+        let source = &refusal["location"];
         let file = source["file"].as_str().expect("the refusal names a file");
         assert!(std::path::Path::new(file).ends_with(".acme/schemas/library.yaml"), "in the library: {value:#}");
         assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(line), Some(column)), "{value:#}");
     }
     let stderr = stderr_of(&formatted);
     assert!(formatted.status.success(), "{stderr}");
-    assert_eq!(stderr.matches("is not loaded").count(), 2, "one warning per refusal: {stderr}");
-    let located = format!(".acme/schemas/library.yaml:{line}:{column}: host registration");
+    assert_eq!(stderr.matches("■ Warning: ").count(), 2, "one warning per refusal: {stderr}");
+    let located = format!(".acme/schemas/library.yaml:{line}:{column}");
     assert!(stderr.contains(&located), "led by `{located}`: {stderr}");
 }
 
@@ -271,9 +270,9 @@ fn a_failing_grouped_match_condition_is_located_at_its_value() {
     let data = run(&fixture, &["schema", "validate", "notes.md", "--output", "json"]);
 
     let value = data_value(&data, include_str!("../../schemas/output/schema-validate.yaml"));
-    let refusals = records(&value, REGISTRATION);
+    let refusals = records(&value, "schema/malformed");
     assert_eq!(refusals.len(), 1, "{value:#}");
-    let source = &refusals[0]["source"];
+    let source = &refusals[0]["location"];
     let file = source["file"].as_str().expect("the refusal names a file");
     assert!(std::path::Path::new(file).ends_with(".acme/schemas/gadget.yaml"), "in the trigger: {value:#}");
     assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(line), Some(column)), "{value:#}");
@@ -290,9 +289,9 @@ fn a_named_refused_trigger_shows_its_label_in_both_output_families() {
 
     let data = run(&fixture, &["schema", "validate", "notes.md", "--output", "json"]);
     let value = data_value(&data, include_str!("../../schemas/output/schema-validate.yaml"));
-    let refusals = records(&value, REGISTRATION);
+    let refusals = records(&value, "schema/malformed");
     assert_eq!(refusals.len(), 1, "{value:#}");
-    assert!(refusals[0]["message"].as_str().is_some_and(|message| message.contains(label)), "{value:#}");
+    assert!(refusals[0]["detail"]["reason"].as_str().is_some_and(|message| message.contains(label)), "{value:#}");
 
     let formatted = run(&fixture, &["schema", "validate", "notes.md"]);
     let stderr = stderr_of(&formatted);
@@ -322,12 +321,12 @@ fn an_unlisted_payload_reference_repeated_in_prose_is_located_at_its_carrier() {
     let formatted = run(&fixture, &["schema", "validate", "notes.md"]);
 
     let value = data_value(&data, include_str!("../../schemas/output/schema-validate.yaml"));
-    let refusals = records(&value, REGISTRATION);
+    let refusals = records(&value, "schema/not-allowed");
     assert_eq!(refusals.len(), 1, "{value:#}");
-    let source = &refusals[0]["source"];
+    let source = &refusals[0]["location"];
     assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(line), Some(column)), "{value:#}");
     let stderr = stderr_of(&formatted);
-    let located = format!(".acme/schemas/gadget.yaml:{line}:{column}: host registration");
+    let located = format!(".acme/schemas/gadget.yaml:{line}:{column}");
     assert!(stderr.contains(&located), "led by `{located}`: {stderr}");
 }
 
@@ -355,12 +354,12 @@ fn an_unlisted_import_after_a_sibling_description_is_located_at_the_import() {
     let formatted = run(&fixture, &["schema", "validate", "notes.md"]);
 
     let value = data_value(&data, include_str!("../../schemas/output/schema-validate.yaml"));
-    let refusals = records(&value, REGISTRATION);
+    let refusals = records(&value, "schema/not-allowed");
     assert_eq!(refusals.len(), 1, "{value:#}");
-    let source = &refusals[0]["source"];
+    let source = &refusals[0]["location"];
     assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(line), Some(column)), "{value:#}");
     let stderr = stderr_of(&formatted);
-    let located = format!(".acme/schemas/gadget.yaml:{line}:{column}: host registration");
+    let located = format!(".acme/schemas/gadget.yaml:{line}:{column}");
     assert!(stderr.contains(&located), "led by `{located}`: {stderr}");
 }
 
@@ -377,8 +376,8 @@ fn a_trigger_without_match_is_rendered_at_its_mapping() {
 
     let stderr = stderr_of(&formatted);
     assert!(formatted.status.success(), "{stderr}");
-    assert_eq!(stderr.matches("is not loaded").count(), 1, "one warning: {stderr}");
-    let located = ".acme/schemas/gadget.yaml:3:1: host registration";
+    assert_eq!(stderr.matches("■ Warning: ").count(), 1, "one warning: {stderr}");
+    let located = ".acme/schemas/gadget.yaml:3:1";
     assert!(stderr.contains(located), "led by `{located}`: {stderr}");
     assert!(stderr.contains("`match`"), "names the missing field: {stderr}");
 }
@@ -434,15 +433,15 @@ fn assert_refused_at(code: Option<i32>, value: &Value, line: u64, column: u64) -
     assert_eq!(code, Some(0), "no host types the widget: {value:#}");
     assert_eq!(value["document"], "# Widget\n\nBody.", "{value:#}");
     assert!(records(value, "dm.host.foreign_document").is_empty(), "no host applies: {value:#}");
-    assert!(records(value, "dm.schema.type_mismatch").is_empty(), "no host schema judges it: {value:#}");
+    assert!(records(value, "parameters/invalid-type").is_empty(), "no host schema judges it: {value:#}");
     assert_eq!(value["lifecycle_output"], serde_json::json!([]), "nothing ran: {value:#}");
     let refusals = records(value, REGISTRATION);
     assert_eq!(refusals.len(), 1, "{value:#}");
-    let source = &refusals[0]["source"];
+    let source = &refusals[0]["location"];
     let file = source["file"].as_str().expect("the refusal names a file");
     assert!(std::path::Path::new(file).ends_with(format!(".acme/{MANIFEST_NAME}")), "located at the manifest: {value:#}");
     assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(line), Some(column)), "{value:#}");
-    refusals[0]["message"].as_str().expect("a message").to_string()
+    refusals[0]["detail"]["reason"].as_str().expect("a message").to_string()
 }
 
 #[test]
@@ -456,9 +455,9 @@ fn a_format_3_bundle_types_the_document_its_trigger_matches() {
     assert!(value["document"].is_null(), "nothing is written: {value:#}");
     assert!(records(&value, REGISTRATION).is_empty(), "the bundle loads: {value:#}");
     assert_eq!(records(&value, "dm.host.foreign_document").len(), 1, "the acme host applies: {value:#}");
-    let mismatches: Vec<(u64, u64)> = records(&value, "dm.schema.type_mismatch")
+    let mismatches: Vec<(u64, u64)> = records(&value, "parameters/invalid-type")
         .iter()
-        .map(|record| (record["source"]["line"].as_u64().unwrap(), record["source"]["column"].as_u64().unwrap()))
+        .map(|record| (record["location"]["line"].as_u64().unwrap(), record["location"]["column"].as_u64().unwrap()))
         .collect();
     assert_eq!(mismatches, [(3, 9)], "located at `size: big`: {value:#}");
     assert_eq!(value["lifecycle_output"], serde_json::json!([]), "nothing ran: {value:#}");
@@ -494,7 +493,7 @@ fn a_member_that_fails_its_digest_is_refused_at_its_files_entry() {
     // column 7.
     let message = assert_refused_at(code, &value, 6, 7);
     assert!(
-        message.contains("at `files[0]`") && message.contains("`./schemas/widget.yaml` does not match its digest"),
+        records(&value, REGISTRATION)[0]["detail"]["property"] == "files[0]" && message.contains("`./schemas/widget.yaml` does not match its digest"),
         "names the member field and file: {message}"
     );
 }
@@ -592,7 +591,7 @@ fn two_matched_triggers_that_disagree_are_one_coded_conflict_naming_both() {
     let compose = run(&fixture, &["compose", "team.md", "--output", "json"]);
     let value: Value = serde_json::from_slice(&compose.stdout).expect("one JSON value");
     let codes: Vec<&str> = value["diagnostics"].as_array().into_iter().flatten().filter_map(|record| record["code"].as_str()).collect();
-    assert!(codes.contains(&"dm.host.trigger_conflict"), "{value:#}");
+    assert!(codes.contains(&"schema/conflict"), "{value:#}");
     assert!(!compose.status.success(), "{value:#}");
 }
 
@@ -637,13 +636,13 @@ fn schema_triggers_reports_conflicting_registered_matches_as_a_failed_preparatio
     assert!(ends("first", "schemas/a.yaml") && ends("second", "schemas/b.yaml"), "{value:#}");
     assert_eq!(conflict["subject"], "agent", "{value:#}");
     let records: Vec<&Value> =
-        value["diagnostics"].as_array().expect("diagnostics").iter().filter(|record| record["code"] == "dm.host.trigger_conflict").collect();
+        value["diagnostics"].as_array().expect("diagnostics").iter().filter(|record| record["code"] == "schema/conflict").collect();
     assert_eq!(records.len(), 1, "{value:#}");
     assert_eq!(records[0]["severity"], "error", "{value:#}");
 
     let stdout = String::from_utf8_lossy(&formatted.stdout).replace('\\', "/");
     assert_eq!(formatted.status.code(), Some(1), "{stdout}{}", stderr_of(&formatted));
-    assert!(stdout.contains("dm.host.trigger_conflict"), "{stdout}");
+    assert!(stdout.contains("schema/conflict"), "{stdout}");
     assert!(stdout.contains("schemas/a.yaml") && stdout.contains("schemas/b.yaml"), "both files are named: {stdout}");
 }
 
@@ -665,8 +664,8 @@ fn schema_triggers_names_conflicting_named_triggers_by_their_labels() {
     let conflict = &value["registered"]["conflict"];
     assert_eq!((conflict["first_name"].as_str(), conflict["second_name"].as_str()), (Some("alpha-schema"), Some("beta-schema")), "{value:#}");
     let first = conflict["first"].as_str().expect("the first file");
-    let record = value["diagnostics"].as_array().expect("diagnostics").iter().find(|record| record["code"] == "dm.host.trigger_conflict");
-    let message = record.and_then(|record| record["message"].as_str()).unwrap_or_default();
+    let record = value["diagnostics"].as_array().expect("diagnostics").iter().find(|record| record["code"] == "schema/conflict");
+    let message = record.and_then(|record| record["detail"]["reason"].as_str()).unwrap_or_default();
     assert!(message.contains(&format!("`alpha-schema ({first})`")), "{value:#}");
 
     let formatted = run(&fixture, &["schema", "triggers", "team.md"]);
@@ -710,7 +709,7 @@ fn a_narrowing_that_moves_rules_between_alternatives_conflicts_on_every_route() 
         let compose = run(&fixture, &["compose", "team.md", "--output", "json"]);
         let value: Value = serde_json::from_slice(&compose.stdout).expect("one JSON value");
         let codes: Vec<&str> = value["diagnostics"].as_array().into_iter().flatten().filter_map(|record| record["code"].as_str()).collect();
-        assert!(codes.contains(&"dm.host.trigger_conflict"), "{name}: {value:#}");
+        assert!(codes.contains(&"schema/conflict"), "{name}: {value:#}");
         assert!(!compose.status.success(), "{name}: {value:#}");
 
         let triggers = run(&fixture, &["schema", "triggers", "team.md", "--output", "json"]);
@@ -748,12 +747,12 @@ fn a_list_narrowing_shared_by_a_root_union_prepares_on_every_route() {
     let bad = run(&fixture, &["schema", "validate", "--output", "json", "bad.md"]);
     let value = data_value(&bad, include_str!("../../schemas/output/schema-validate.yaml"));
     assert_eq!(bad.status.code(), Some(1), "the narrowed list judges the item: {value:#}");
-    assert!(!codes(&value, "files").iter().any(|code| code == "dm.host.trigger_conflict"), "{value:#}");
+    assert!(!codes(&value, "files").iter().any(|code| code == "integration/conflict"), "{value:#}");
 
     let compose = run(&fixture, &["compose", "team.md", "--output", "json"]);
     let value: Value = serde_json::from_slice(&compose.stdout).expect("one JSON value");
     assert!(compose.status.success(), "{value:#}");
-    assert!(!codes(&value, "diagnostics").iter().any(|code| code == "dm.host.trigger_conflict"), "{value:#}");
+    assert!(!codes(&value, "diagnostics").iter().any(|code| code == "integration/conflict"), "{value:#}");
 
     let triggers = run(&fixture, &["schema", "triggers", "team.md", "--output", "json"]);
     let value = data_value(&triggers, include_str!("../../schemas/output/schema-triggers.yaml"));
@@ -795,12 +794,12 @@ fn a_stored_list_compared_with_its_inline_spelling_prepares_on_every_route() {
         let refused = run(&fixture, &["schema", "validate", "--output", "json", "bad.md"]);
         let value = data_value(&refused, include_str!("../../schemas/output/schema-validate.yaml"));
         assert_eq!(refused.status.code(), Some(1), "{name}: the layer judges the item: {value:#}");
-        assert!(!codes(&value, "files").iter().any(|code| code == "dm.host.trigger_conflict"), "{name}: {value:#}");
+        assert!(!codes(&value, "files").iter().any(|code| code == "integration/conflict"), "{name}: {value:#}");
 
         let compose = run(&fixture, &["compose", "team.md", "--output", "json"]);
         let value: Value = serde_json::from_slice(&compose.stdout).expect("one JSON value");
         assert!(compose.status.success(), "{name}: {value:#}");
-        assert!(!codes(&value, "diagnostics").iter().any(|code| code == "dm.host.trigger_conflict"), "{name}: {value:#}");
+        assert!(!codes(&value, "diagnostics").iter().any(|code| code == "integration/conflict"), "{name}: {value:#}");
 
         let triggers = run(&fixture, &["schema", "triggers", "team.md", "--output", "json"]);
         let value = data_value(&triggers, include_str!("../../schemas/output/schema-triggers.yaml"));
@@ -811,7 +810,7 @@ fn a_stored_list_compared_with_its_inline_spelling_prepares_on_every_route() {
         let clean = run(&fixture, &["clean", "team.md", "--output", "json"]);
         let value = data_value(&clean, include_str!("../../schemas/output/clean.yaml"));
         assert_eq!(clean.status.code(), Some(0), "{name}: {value:#}");
-        assert!(!value.to_string().contains("dm.host.trigger_conflict"), "{name}: {value:#}");
+        assert!(!value.to_string().contains("integration/conflict"), "{name}: {value:#}");
     }
 }
 
@@ -843,12 +842,12 @@ fn a_recursive_reference_and_its_inline_unfolding_prepare_on_every_route() {
     let refused = run(&fixture, &["schema", "validate", "--output", "json", "bad.md"]);
     let value = data_value(&refused, include_str!("../../schemas/output/schema-validate.yaml"));
     assert_eq!(refused.status.code(), Some(1), "the layer judges the child: {value:#}");
-    assert!(!codes(&value, "files").iter().any(|code| code == "dm.host.trigger_conflict"), "{value:#}");
+    assert!(!codes(&value, "files").iter().any(|code| code == "integration/conflict"), "{value:#}");
 
     let compose = run(&fixture, &["compose", "team.md", "--output", "json"]);
     let value: Value = serde_json::from_slice(&compose.stdout).expect("one JSON value");
     assert!(compose.status.success(), "{value:#}");
-    assert!(!codes(&value, "diagnostics").iter().any(|code| code == "dm.host.trigger_conflict"), "{value:#}");
+    assert!(!codes(&value, "diagnostics").iter().any(|code| code == "integration/conflict"), "{value:#}");
 
     let triggers = run(&fixture, &["schema", "triggers", "team.md", "--output", "json"]);
     let value = data_value(&triggers, include_str!("../../schemas/output/schema-triggers.yaml"));
@@ -859,7 +858,7 @@ fn a_recursive_reference_and_its_inline_unfolding_prepare_on_every_route() {
     let clean = run(&fixture, &["clean", "team.md", "--output", "json"]);
     let value = data_value(&clean, include_str!("../../schemas/output/clean.yaml"));
     assert_eq!(clean.status.code(), Some(0), "{value:#}");
-    assert!(!value.to_string().contains("dm.host.trigger_conflict"), "{value:#}");
+    assert!(!value.to_string().contains("integration/conflict"), "{value:#}");
 }
 
 #[test]
@@ -884,13 +883,13 @@ fn a_narrower_registered_list_item_type_prepares_on_every_route() {
         let output = run(&fixture, args);
         let value: Value = serde_json::from_slice(&output.stdout).expect("one JSON value");
         assert!(output.status.success(), "{args:?}: {value:#}");
-        assert!(!value.to_string().contains("dm.host.trigger_conflict"), "{args:?}: {value:#}");
+        assert!(!value.to_string().contains("integration/conflict"), "{args:?}: {value:#}");
     }
     let refused = run(&fixture, &["schema", "validate", "bad.md", "--output", "json"]);
     let value = data_value(&refused, include_str!("../../schemas/output/schema-validate.yaml"));
     assert_eq!(refused.status.code(), Some(1), "{value:#}");
     assert!(value.to_string().contains("/review-model/0"), "{value:#}");
-    assert!(!value.to_string().contains("dm.host.trigger_conflict"), "{value:#}");
+    assert!(!value.to_string().contains("integration/conflict"), "{value:#}");
 }
 
 #[test]
@@ -904,7 +903,7 @@ fn schema_triggers_reports_compatible_registered_matches_as_success() {
     assert!(value["registered"]["conflict"].is_null(), "{value:#}");
     let stdout = String::from_utf8_lossy(&formatted.stdout);
     assert!(formatted.status.success(), "{stdout}{}", stderr_of(&formatted));
-    assert!(!stdout.contains("dm.host.trigger_conflict"), "{stdout}");
+    assert!(!stdout.contains("schema/conflict"), "{stdout}");
 }
 
 #[test]
@@ -970,15 +969,15 @@ fn an_example_refusal_is_located_at_the_declaration_that_writes_it_in_both_outpu
         let formatted = run(&fixture, &["schema", "validate", "notes.md"]);
 
         let value = data_value(&data, include_str!("../../schemas/output/schema-validate.yaml"));
-        let refusals = records(&value, REGISTRATION);
+        let refusals = records(&value, "schema/malformed");
         assert!(!refusals.is_empty(), "{name}: {value:#}");
         for refusal in &refusals {
-            let source = &refusal["source"];
+            let source = &refusal["location"];
             assert!(source["file"].as_str().is_some_and(|path| path.ends_with(file)), "{name}: {value:#}");
             assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(line), Some(column)), "{name}: {value:#}");
         }
         let stderr = stderr_of(&formatted);
-        let located = format!(".acme/schemas/{file}:{line}:{column}: host registration");
+        let located = format!(".acme/schemas/{file}:{line}:{column}");
         assert!(stderr.contains(&located), "{name}: led by `{located}`: {stderr}");
         if file == "library.yaml" {
             assert!(stderr.contains("imported by `files[0]`") && stderr.contains("imported by `files[1]`"), "{name}: {stderr}");
@@ -998,25 +997,25 @@ fn a_target_refused_for_its_role_is_located_at_the_declaration_that_names_it_in_
     let arm = format!("{head}$schema:\n    - gadget: string\n    - ./widget.yaml\n");
     let library = format!("{head}$schema: ./library.yaml\n");
     let cases = [
-        ("host-role-scalar", &scalar, (4, 10), "resolved to a schema-trigger envelope"),
-        ("host-role-arm", &arm, (6, 7), "resolved to a schema-trigger envelope"),
-        ("host-role-library", &library, (4, 10), "it declares only `types`"),
+        ("host-role-scalar", &scalar, (4, 10), "schema/cycle", "resolved to a schema-trigger envelope"),
+        ("host-role-arm", &arm, (6, 7), "schema/cycle", "resolved to a schema-trigger envelope"),
+        ("host-role-library", &library, (4, 10), "schema/malformed", "it declares only `types`"),
     ];
-    for (name, trigger, (line, column), reason) in cases {
+    for (name, trigger, (line, column), code, reason) in cases {
         let fixture = registered_bundle(name, &acme().with_member("schemas/gadget.yaml", trigger), false);
 
         let data = run(&fixture, &["schema", "validate", "notes.md", "--output", "json"]);
         let formatted = run(&fixture, &["schema", "validate", "notes.md"]);
 
         let value = data_value(&data, include_str!("../../schemas/output/schema-validate.yaml"));
-        let refusals = records(&value, REGISTRATION);
+        let refusals = records(&value, code);
         let [refusal] = refusals.as_slice() else { panic!("{name}: {value:#}") };
-        let source = &refusal["source"];
+        let source = &refusal["location"];
         assert!(source["file"].as_str().is_some_and(|path| path.ends_with("gadget.yaml")), "{name}: {value:#}");
         assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(line), Some(column)), "{name}: {value:#}");
-        assert!(refusal["message"].as_str().is_some_and(|message| message.contains(reason)), "{name}: {value:#}");
+        assert!(refusal["detail"]["reason"].as_str().is_some_and(|message| message.contains(reason)), "{name}: {value:#}");
         let stderr = stderr_of(&formatted);
-        let located = format!(".acme/schemas/gadget.yaml:{line}:{column}: host registration");
+        let located = format!(".acme/schemas/gadget.yaml:{line}:{column}");
         assert!(stderr.contains(&located), "{name}: led by `{located}`: {stderr}");
     }
 }

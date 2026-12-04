@@ -145,7 +145,7 @@ fn initialize_never_admits_shell_whatever_a_host_declares() {
 #[test]
 fn the_shell_audit_refuses_a_late_root_and_admits_document_data() {
     let bindings = MdShellAuditBindings;
-    for (raw, root) in [("echo {{ err.msg }}", "err"), ("echo {{ timing.total_ms }}", "timing"), ("echo {{ current.os }}", "current")] {
+    for (raw, root) in [("echo {{ err.message }}", "err"), ("echo {{ timing.total_ms }}", "timing"), ("echo {{ current.os }}", "current")] {
         let findings = bindings.approval_findings(raw);
         let roots: Vec<_> = findings.iter().filter_map(super::super::preflight::unavailable_root).collect();
         assert_eq!(roots, [root], "{raw}");
@@ -583,8 +583,7 @@ fn refused_under_a_long_root(action: impl Fn(&str) -> Value) -> (LifecycleErrorI
     (error, root.display().to_string(), target.display().to_string())
 }
 
-/// `err.msg` itself is the refusal's complete text: it names the whole target
-/// and root, is projected unchanged, and is what `md compose` publishes.
+/// The refusal retains complete target and root evidence in the finished event.
 fn assert_full_refusal(error: &LifecycleErrorInfo, root: &str, target: &str) {
     let full = error.msg.as_str();
     assert!(full.contains("outside the mutation root"), "{full}");
@@ -592,7 +591,9 @@ fn assert_full_refusal(error: &LifecycleErrorInfo, root: &str, target: &str) {
     assert!(full.contains(&format!("(root: {root})")), "names the whole root {root}: {full}");
     assert!(full.chars().count() > 240, "the fixture is longer than the removed 240-character limit: {full}");
     assert!(!full.contains('…'), "nothing is cut: {full}");
-    assert_eq!(error.to_value()["msg"], json!(full), "`err.msg` projects the complete text");
+    let value = error.to_value();
+    assert_eq!(value["detail"]["reason"], full, "the finished event keeps complete refusal evidence");
+    assert!(value.get("msg").is_none());
     let diagnostics = crate::markdown::compose::report_diagnostics::lifecycle_failure_diagnostics(error);
     assert_eq!(diagnostics.iter().map(|diagnostic| diagnostic.message.as_str()).collect::<Vec<_>>(), [full]);
 }

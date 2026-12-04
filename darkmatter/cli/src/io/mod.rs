@@ -70,7 +70,10 @@ pub fn read_markdown_text(resolved: &Path) -> Result<(String, Markdown)> {
     let source = std::fs::read_to_string(resolved)
         .wrap_err_with(|| format!("Failed to read file: {:?}", resolved))
         .map_err(DocumentInputFailure::wrap)?;
-    let markdown = Markdown::try_from_content(source.clone())
+    let captured = simplified_schema::resolve::buffers::ReadSource {
+        bytes: source.as_bytes().into(), modified: None,
+    };
+    let markdown = Markdown::from_read_source(resolved, &captured)
         .wrap_err_with(|| format!("Failed to read file: {:?}", resolved))?;
     Ok((source, markdown))
 }
@@ -79,23 +82,43 @@ pub fn read_markdown_text(resolved: &Path) -> Result<(String, Markdown)> {
 /// terminal finding delivery while preserving the error chain and the
 /// message the data output projects, including any later caller context.
 #[derive(Debug)]
-pub(crate) struct DocumentInputFailure(Report);
+pub(crate) struct DocumentInputFailure {
+    error: Report,
+    diagnostics: std::sync::OnceLock<Vec<darkmatter::findings::Diagnostic>>,
+}
 
 impl DocumentInputFailure {
     pub(crate) fn wrap(error: Report) -> Report {
-        Self(error).into()
+        Self { error, diagnostics: std::sync::OnceLock::new() }.into()
+    }
+
+    pub(crate) fn diagnostics(&self, message: &str) -> Vec<darkmatter::findings::Diagnostic> {
+        self.diagnostics.get_or_init(|| {
+            let mut records = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(self.error.as_ref());
+            if self.error.chain().any(|cause| cause.downcast_ref::<std::io::Error>().is_some()) {
+                for record in &mut records {
+                    if record.event.occurrence().is_none() {
+                        record.message = message.to_owned();
+                        darkmatter::user_events::document::attach(record, "system/file/not-readable", serde_json::json!({
+                            "reason": message, "operation": "read",
+                        }), true);
+                    }
+                }
+            }
+            records
+        }).clone()
     }
 }
 
 impl std::fmt::Display for DocumentInputFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.0, f)
+        std::fmt::Display::fmt(&self.error, f)
     }
 }
 
 impl std::error::Error for DocumentInputFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(self.0.as_ref())
+        Some(self.error.as_ref())
     }
 }
 
@@ -212,6 +235,7 @@ pub struct DocumentArgumentError {
     source: Option<FileReferenceError>,
     /// The style setter the argument was probably meant to be.
     setter_hint: Option<String>,
+    event: darkmatter::user_events::catalog::EventAttachment,
 }
 
 impl std::fmt::Display for DocumentArgumentError {
@@ -234,7 +258,7 @@ impl std::error::Error for DocumentArgumentError {
 impl DocumentArgumentError {
     /// The error for `argument`, classed by `source`.
     pub fn new(argument: String, source: FileReferenceError) -> Self {
-        Self { argument, failure: source.resolution_failure(), source: Some(source), setter_hint: None }
+        Self { argument, failure: source.resolution_failure(), source: Some(source), setter_hint: None, event: Default::default() }
     }
 
     /// This error with `setter` suggested: the argument looks like a
@@ -247,7 +271,16 @@ impl DocumentArgumentError {
 
     /// A reference that resolved without error but matched no file.
     pub fn no_match(argument: String) -> Self {
-        Self { argument, failure: ResolutionFailure::NoMatch, source: None, setter_hint: None }
+        Self { argument, failure: ResolutionFailure::NoMatch, source: None, setter_hint: None, event: Default::default() }
+    }
+
+    /// Preserve the resolver verdict when the argument supplies a schema.
+    /// Only a no-match verdict has no underlying resolver error.
+    pub(crate) fn into_schema_error(self) -> simplified_schema::SchemaError {
+        match self.source {
+            Some(source) => simplified_schema::SchemaError::Unresolved { reference: self.argument, source, site: None },
+            None => simplified_schema::SchemaError::NoMatch { reference: self.argument, bare_name: false, site: None },
+        }
     }
 
     /// The failure class.
@@ -263,6 +296,19 @@ impl DocumentArgumentError {
             failure: Some(resolution_failure_name(self.failure).to_string()),
             ..ReferenceDetails::default()
         });
+        let code = match self.failure {
+            ResolutionFailure::NoMatch => "parameters/missing-file",
+            ResolutionFailure::Io => "system/file/not-readable",
+            ResolutionFailure::InvalidReference | ResolutionFailure::MissingContext | ResolutionFailure::UnsupportedRemote => "parameters/malformed-path",
+        };
+        self.event.get_or_init(|| {
+            darkmatter::user_events::document::attach(&mut diagnostic, code, serde_json::json!({
+                "reason": self.to_string(), "reference": self.argument,
+                "failure": resolution_failure_name(self.failure), "via": "caller",
+            }), true);
+            diagnostic.event.occurrence().expect("argument failure captured").clone()
+        });
+        diagnostic.event = self.event.clone();
         diagnostic
     }
 
@@ -280,7 +326,9 @@ impl DocumentArgumentError {
         entry = entry.with_display_note(format!("failure: {}", resolution_failure_name(self.failure)));
         // A literal-glob hint is already part of the message.
         let hint = self.hint();
-        if entry.message.contains(&hint) { entry } else { entry.with_display_note(format!("hint: {hint}")) }
+        if !entry.message.contains(&hint) { entry = entry.with_display_note(format!("hint: {hint}")); }
+        darkmatter::user_events::document::refresh(&mut entry);
+        entry
     }
 
     fn hint(&self) -> String {

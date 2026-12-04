@@ -31,7 +31,7 @@ fn published(text: &str, encoding: &str) -> Vec<Value> {
     session.shutdown();
     diagnostics
         .into_iter()
-        .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| code.starts_with("dm.schema.")))
+        .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| crate::common::matches_event_prefix(code, "dm.schema.")))
         .collect()
 }
 
@@ -57,7 +57,7 @@ fn assert_parity(encoding: &str, line_ending: &str) {
         let diagnostic = published
             .iter()
             .find(|diagnostic| {
-                diagnostic["code"] == finding["code"]
+                common::matches_event_code(diagnostic, finding["code"].as_str().unwrap())
                     && diagnostic["data"]["hint"] == finding["hint"]
                     && diagnostic["data"]["instance_path"] == finding["instance_path"]
             })
@@ -108,12 +108,12 @@ fn assert_referenced_role_parity(
         }
         let diagnostics = session.wait_for_diagnostics(&uri);
         let schema: Vec<_> = diagnostics.iter()
-            .filter(|row| row["code"].as_str().is_some_and(|code| code.starts_with("dm.schema.")))
+            .filter(|row| row["code"].as_str().is_some_and(|code| crate::common::matches_event_prefix(code, "dm.schema.")))
             .collect();
         assert_eq!(schema.len(), expected.len(), "{file}: {schema:#?}");
         for &(code, line, column, message) in expected {
             assert!(schema.iter().any(|row| {
-                row["code"] == code && row["message"].as_str().is_some_and(|found| found.contains(message))
+                crate::common::matches_event_code(row, code) && row["message"].as_str().is_some_and(|found| found.contains(message))
                     && row["range"]["start"] == json!({"line": line + extra_line, "character": column})
             }), "{file}: {code} at {line}:{column} with {message:?} in {schema:#?}");
         }
@@ -125,7 +125,7 @@ fn assert_referenced_role_parity(
 fn referenced_markdown_task_and_yaml_use_the_same_closed_role() {
     assert_referenced_role_parity(
         "kind: task\nname: leg\nprompt: ./x.md\nwhem: 'true'\nwth: {}\n",
-        &[("dm.schema.unknown_key", 3, 0, "'whem', 'wth'")],
+        &[("parameters/unknown", 3, 0, "'whem', 'wth'")],
     );
 }
 
@@ -133,7 +133,7 @@ fn referenced_markdown_task_and_yaml_use_the_same_closed_role() {
 fn a_task_containers_schema_does_not_declare_task_file_keys() {
     assert_referenced_role_parity(
         "kind: task\nname: child\n$schema:\n  wth: object\nsequence: [{name: ask, prompt: ./x.md}]\nwth: {}\n",
-        &[("dm.schema.unknown_key", 5, 0, "wth")],
+        &[("parameters/unknown", 5, 0, "wth")],
     );
 }
 
@@ -141,7 +141,7 @@ fn a_task_containers_schema_does_not_declare_task_file_keys() {
 fn a_group_schema_cannot_declare_closed_group_keys() {
     assert_referenced_role_parity(
         "kind: group\nmax_paralel: 2\n$schema: {max_paralel: number}\ntasks: [{name: leg, prompt: ./x.md}]\n",
-        &[("dm.schema.unknown_key", 1, 0, "'max_paralel', '$schema'")],
+        &[("parameters/unknown", 1, 0, "'max_paralel', '$schema'")],
     );
 }
 
@@ -158,8 +158,8 @@ fn referenced_markdown_group_and_yaml_publish_group_and_leg_keys() {
     assert_referenced_role_parity(
         "kind: group\nmax_paralel: 2\ntasks:\n  - name: leg\n    prompt: ./x.md\n    whem: 'true'\n    wth: {}\n",
         &[
-            ("dm.schema.unknown_key", 1, 0, "max_paralel"),
-            ("dm.schema.unknown_key", 5, 4, "'whem', 'wth'"),
+            ("parameters/unknown", 1, 0, "max_paralel"),
+            ("parameters/unknown", 5, 4, "'whem', 'wth'"),
         ],
     );
 }
@@ -169,9 +169,9 @@ fn referenced_markdown_catalog_and_yaml_publish_keys_from_each_entry() {
     assert_referenced_role_parity(
         "kind: group-catalog\ngroups:\n  - name: unused\n    execution: null\n    tasks: [{name: other, prompt: ./x.md}]\n  - name: picked\n    max_paralel: 2\n    tasks: [{name: leg, prompt: ./x.md, whem: 'true', wth: {}}]\n",
         &[
-            ("dm.schema.removed_key", 3, 4, "execution"),
-            ("dm.schema.unknown_key", 6, 4, "max_paralel"),
-            ("dm.schema.unknown_key", 7, 40, "'whem', 'wth'"),
+            ("parameters/removed", 3, 4, "execution"),
+            ("parameters/unknown", 6, 4, "max_paralel"),
+            ("parameters/unknown", 7, 40, "'whem', 'wth'"),
         ],
     );
 }

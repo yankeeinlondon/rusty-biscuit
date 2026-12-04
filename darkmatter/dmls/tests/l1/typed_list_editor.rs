@@ -160,7 +160,7 @@ fn open_and_observe(fixture: &mut LspFixture, doc: &Path, text: &str) -> Vec<Val
 }
 
 fn with_code<'d>(diagnostics: &'d [Value], code: &str) -> Vec<&'d Value> {
-    diagnostics.iter().filter(|diagnostic| diagnostic["code"] == json!(code)).collect()
+    diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, code)).collect()
 }
 
 fn completion_labels(fixture: &mut LspFixture, doc: &Path, line: usize, character: usize) -> Vec<String> {
@@ -591,5 +591,5 @@ fn rows_under_list_in_a_registered_list_kind_publish_the_migration_at_the_key() 
     assert_eq!(record["range"]["start"], json!({ "line": 1, "character": 0 }), "{diagnostics:#?}");
     let message = record["message"].as_str().unwrap_or_default();
     assert!(message.contains("Rename `list:` to `members:`") && message.contains("set `kind: list`"), "{message}");
-    assert!(with_code(&diagnostics, "dm.schema.missing_required").is_empty(), "{diagnostics:#?}");
+    assert!(with_code(&diagnostics, "parameters/missing").is_empty(), "{diagnostics:#?}");
 }

@@ -27,7 +27,7 @@ fn session<'w>(workspace: &'w LspWorkspace, catalogs: &[(&str, &str)]) -> LspFix
 }
 
 fn with_code<'d>(diagnostics: &'d [Value], code: &str) -> Vec<&'d Value> {
-    diagnostics.iter().filter(|diagnostic| diagnostic["code"] == json!(code)).collect()
+    diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, code)).collect()
 }
 
 fn line_of(diagnostic: &Value) -> u64 {
@@ -104,7 +104,7 @@ fn err_reads_follow_each_events_view() {
     let mut fixture = session(&workspace, &[]);
     let (_, diagnostics) = open_text(&mut fixture, &workspace, "views.md", text);
 
-    let unavailable = with_code(&diagnostics, "dm.expression.unavailable_global");
+    let unavailable = with_code(&diagnostics, "expression/not-allowed");
     assert_eq!(unavailable.len(), 2, "{diagnostics:#?}");
     for (needle, event) in [("  - when: err\n    then:\n      - info: guarded", "initialize"), ("composed {{", "composed")] {
         let line = line_containing(text, needle);
@@ -117,7 +117,7 @@ fn err_reads_follow_each_events_view() {
     // `err`: no unavailable read and no undeclared property.
     let expression_codes: Vec<&Value> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| code.starts_with("dm.expression.")))
+        .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| matches!(code, "expression/not-allowed" | "interpolate/undefined-untyped" | "condition/undefined-untyped")))
         .collect();
     assert_eq!(expression_codes.len(), 2, "{expression_codes:#?}");
     fixture.shutdown();
@@ -132,11 +132,11 @@ fn hover_on_a_stack_global_shows_the_events_availability() {
         "err: shadow\n",
         "notes: \"{{ err }}\"\n",
         "composed:\n",
-        "  - info: \"composed {{ err.msg }}\"\n",
+        "  - info: \"composed {{ err.message }}\"\n",
         "failed:\n",
         "  - when: err\n",
         "    then:\n",
-        "      - info: \"failed {{ err.msg }}\"\n",
+        "      - info: \"failed {{ err.message }}\"\n",
         "---\n\n",
         "Body {{ err }}\n",
     );
@@ -145,10 +145,10 @@ fn hover_on_a_stack_global_shows_the_events_availability() {
     let (document, _) = open_text(&mut fixture, &workspace, "hover.md", text);
 
     let composed = hover_text(&mut fixture, &document, offset_of(text, "composed {{ e", true));
-    assert!(composed.contains("In `composed`: unavailable") && composed.contains(&err_reason("composed")), "{composed}");
+    assert!(composed.contains("Unavailable Expression") && composed.contains("md.composed") && composed.contains(&err_reason("composed")), "{composed}");
     assert!(!composed.contains("shadow"), "{composed}");
     let member = hover_text(&mut fixture, &document, offset_of(text, "composed {{ err.m", true));
-    assert!(member.contains("**`err.msg`**"), "{member}");
+    assert!(member.contains("Unavailable Expression: err.message"), "{member}");
 
     let failed = hover_text(&mut fixture, &document, offset_of(text, "failed {{ e", true));
     assert!(failed.contains("In `failed`: available"), "{failed}");
@@ -170,7 +170,7 @@ fn completion_offers_only_the_globals_an_event_may_read() {
         "composed:\n",
         "  - info: \"composed {{ er }} {{ tim }}\"\n",
         "failed:\n",
-        "  - info: \"failed {{ er }} {{ err.ms }}\"\n",
+        "  - info: \"failed {{ er }} {{ err.mes }}\"\n",
         "---\n\n",
         "Body {{ er }}\n",
     );
@@ -182,7 +182,7 @@ fn completion_offers_only_the_globals_an_event_may_read() {
     assert!(!at("composed {{ er").contains(&"err".to_string()));
     assert!(at("{{ tim").contains(&"timing".to_string()));
     assert!(at("failed {{ er").contains(&"err".to_string()));
-    assert!(at("{{ err.ms").contains(&"err.msg".to_string()));
+    assert!(at("{{ err.mes").contains(&"err.message".to_string()));
     assert!(!at("Body {{ er").contains(&"err".to_string()));
     fixture.shutdown();
 }
@@ -204,7 +204,7 @@ fn host_findings(diagnostics: &[Value]) -> Vec<&Value> {
         .filter(|diagnostic| {
             matches!(
                 diagnostic["code"].as_str(),
-                Some("dm.expression.undeclared_property" | "dm.expression.unavailable_global")
+                Some("interpolate/undefined-untyped" | "condition/undefined-untyped" | "expression/not-allowed")
             )
         })
         .collect()

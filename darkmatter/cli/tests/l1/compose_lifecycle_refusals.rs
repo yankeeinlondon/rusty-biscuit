@@ -101,7 +101,7 @@ fn json_failure(status: Option<i32>, stdout: &str, stderr: &str) -> String {
     let envelope: Value = serde_json::from_str(stdout).expect("one JSON envelope");
     let diagnostics = envelope["diagnostics"].as_array().expect("diagnostics");
     assert_eq!(diagnostics.len(), 1, "{envelope}");
-    diagnostics[0]["message"].as_str().expect("a failure message").to_string()
+    diagnostics[0]["detail"]["reason"].as_str().expect("a failure message").to_string()
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn a_document_failure_is_one_entry_before_the_failed_and_finalize_output() {
     let fixture = CliProcessFixture::named("lifecycle-document-failure-entry");
     fixture.write_file(
         "cwd/doc.md",
-        "---\ntitle: t\nfailed:\n  - message: \"failed saw {{ err.variant }}: {{ err.msg }}\"\nfinalize:\n  - message: finalized\n---\nHello {{ 3 / 0 }}\n",
+        "---\ntitle: t\nfailed:\n  - message: \"failed saw {{ err.code }}: {{ err.detail.reason }}\"\nfinalize:\n  - message: finalized\n---\nHello {{ 3 / 0 }}\n",
     );
     let run = |extra: &[&str]| {
         fixture
@@ -186,9 +186,9 @@ fn a_document_failure_is_one_entry_before_the_failed_and_finalize_output() {
     assert_eq!(plain.status.code(), Some(1), "{stderr}");
     assert!(plain.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&plain.stdout));
     assert!(!stderr.contains('\x1b'), "a piped stderr is plain: {stderr:?}");
-    assert_eq!(stderr.matches("■ Error (").count(), 1, "the error is shown once: {stderr}");
-    let entry = stderr.find("■ Error (dm.expression.evaluation_failure)").expect("the failure's entry");
-    for row in ["┃ doc.md:8:7", "┃ 8 │ Hello {{ 3 / 0 }}", "┃   │       ^", "┃ hint: review the expression and the values it references"] {
+    assert_eq!(stderr.matches("■ Error: ").count(), 1, "the error is shown once: {stderr}");
+    let entry = stderr.find("(expression/arguments/invalid-value)").expect("the failure's entry");
+    for row in ["┃ doc.md:8:7", "┃ 8 │ Hello {{ 3 / 0 }}", "┃   │       ^", "┃ review the expression and the values it references"] {
         assert!(stderr.lines().any(|line| line == row), "{row:?} in: {stderr}");
     }
     let failed = stderr.find("failed saw ").expect("`failed` ran");

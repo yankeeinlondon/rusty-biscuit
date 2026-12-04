@@ -182,13 +182,15 @@ macro_rules! refused_install {
 
             // One warning per refusal: a broken library is refused for
             // itself and for each importer, all at the same declaration.
-            let warnings = registration_on(&mut fixture, $warned_on).unwrap_or_default();
-            assert!(!warnings.is_empty(), "the file is warned");
+            let published = fixture.take_latest_diagnostics_ending($warned_on).unwrap_or_default();
+            let warnings = with_code(&published, REGISTRATION);
+            assert!(!warnings.is_empty(), "the file is warned: {published:#?}");
             let declaring = std::fs::read_to_string(root.join($warned_on)).unwrap();
             let needle: Option<&str> = $needle;
             let line = needle.map_or(0, |needle| line_containing(&declaring, needle));
             for warning in &warnings {
                 assert_eq!(warning["range"]["start"]["line"], json!(line), "{warnings:#?}");
+                assert_eq!(warning["data"]["user_event"]["code"], warning["code"], "{warning:#?}");
             }
             assert_eq!(registration_warnings(&mut fixture), [], "no other file is warned");
             fixture.shutdown();
@@ -381,7 +383,7 @@ fn a_registered_hosts_required_defaults_are_pending_not_missing() {
 
     let text = "---\nsequence:\n  - name: one\n    prompt: hi\n---\n{{ timeout }} {{ seq.name }}\n";
     let (document, diagnostics) = open_text(&mut fixture, &workspace, "notes/relay.md", text);
-    let missing: Vec<&str> = with_code(&diagnostics, "dm.schema.missing_required")
+    let missing: Vec<&str> = with_code(&diagnostics, "parameters/missing")
         .iter()
         .map(|diagnostic| diagnostic["message"].as_str().unwrap())
         .collect();

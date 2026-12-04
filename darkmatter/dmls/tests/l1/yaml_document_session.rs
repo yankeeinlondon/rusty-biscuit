@@ -96,12 +96,12 @@ pub(crate) fn latest_diagnostics(fixture: &mut LspFixture<'_>, uri: &str) -> Vec
     latest["diagnostics"].as_array().cloned().unwrap_or_default()
 }
 
-/// The `dm.schema.*` codes among `diagnostics`.
+/// The active schema-definition and parameter codes among `diagnostics`.
 fn schema_codes(diagnostics: &[Value]) -> Vec<String> {
     diagnostics
         .iter()
         .filter_map(|diagnostic| diagnostic["code"].as_str())
-        .filter(|code| code.starts_with("dm.schema."))
+        .filter(|code| crate::common::matches_event_prefix(code, "dm.schema."))
         .map(str::to_string)
         .collect()
 }
@@ -145,7 +145,7 @@ fn an_unsaved_definition_edit_refreshes_an_open_document_until_the_definition_cl
     open(&fixture, &uri(&definition), ROSTER_DEFINITION);
     edit(&fixture, &uri(&definition), 2, &ROSTER_DEFINITION.replace("owner: string", "owner: number"));
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{diagnostics:#?}");
     assert_eq!(diagnostics[0]["range"]["start"], json!({ "line": 2, "character": 7 }), "{diagnostics:#?}");
 
     // Closing it unsaved restores the file on disk.
@@ -175,7 +175,7 @@ fn a_definition_created_on_disk_starts_claiming_and_deleting_it_clears_the_resul
     write(&definition, ROSTER_DEFINITION);
     changed(&fixture, &[(&definition, 1)]);
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{diagnostics:#?}");
     let body = hover(&mut fixture, &uri(&document), 1, 2);
     assert!(body.contains("roster_version"), "{body}");
 
@@ -200,7 +200,7 @@ fn an_edited_root_schema_file_refreshes_the_document_that_names_it() {
     fixture.initialize(watched_params(&[root]));
 
     open(&fixture, &uri(&document), text);
-    assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&document))), vec!["dm.schema.type_mismatch".to_string()]);
+    assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&document))), vec!["parameters/invalid-type".to_string()]);
 
     write(&contract, "$schema:\n    port: string\n");
     changed(&fixture, &[(&contract, 2)]);
@@ -231,7 +231,7 @@ fn each_workspace_folder_selects_from_its_own_definitions() {
     assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&first.join("team.yaml")))), Vec::<String>::new());
     assert_eq!(
         schema_codes(&latest_diagnostics(&mut fixture, &uri(&second.join("team.yaml")))),
-        vec!["dm.schema.type_mismatch".to_string()]
+        vec!["parameters/invalid-type".to_string()]
     );
     fixture.shutdown();
 }
@@ -255,7 +255,7 @@ fn a_yaml_documents_kinds_are_prepared_off_the_dispatch_thread() {
     // The prepared kinds judge the document: an error proves the
     // definition was found by that preparation.
     edit(&fixture, &uri(&document), 2, &ROSTER.replace("roster_version: 1", "roster_version: 2"));
-    assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&document))), vec!["dm.schema.constraint".to_string()]);
+    assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&document))), vec!["parameters/invalid-value".to_string()]);
     fixture.shutdown();
 }
 
@@ -299,7 +299,7 @@ fn a_yaml_documents_contract_is_prepared_and_compiled_off_the_dispatch_thread() 
     for (path, text) in &documents {
         open(&fixture, &uri(path), text);
         let diagnostics = latest_diagnostics(&mut fixture, &uri(path));
-        assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{}: {diagnostics:#?}", path.display());
+        assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{}: {diagnostics:#?}", path.display());
     }
     open(&fixture, &uri(&library_user), library_text);
     assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&library_user))), Vec::<String>::new());
@@ -339,7 +339,7 @@ fn a_data_only_edit_reuses_the_prepared_contract_and_reads_no_schema_file() {
     let documents = contract_documents(root, "ops");
     let mut fixture = LspFixture::start(&workspace);
     fixture.initialize(watched_params(&[root]));
-    let mismatch = vec!["dm.schema.type_mismatch".to_string()];
+    let mismatch = vec!["parameters/invalid-type".to_string()];
 
     for (path, text) in &documents {
         open(&fixture, &uri(path), text);
@@ -393,13 +393,13 @@ fn deleting_the_last_data_property_of_a_root_schema_document_reports_the_missing
 
     open(&fixture, &uri(&document), &with_data);
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{diagnostics:#?}");
     let body = hover(&mut fixture, &uri(&document), 2, 2);
     assert!(body.contains("the owning team"), "a data key hovers its selected declaration: {body}");
 
     edit(&fixture, &uri(&document), 2, schema);
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.missing_required".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/missing".to_string()], "{diagnostics:#?}");
     assert_eq!(diagnostics[0]["severity"], json!(1), "{diagnostics:#?}");
     assert!(diagnostics[0]["message"].as_str().is_some_and(|message| message.contains("owner")), "{diagnostics:#?}");
 
@@ -435,7 +435,7 @@ fn an_invalid_declaration_of_a_root_schema_document_is_published_once() {
 
     open(&fixture, &uri(&document), text);
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.invalid_type_definition".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["schema/malformed".to_string()], "{diagnostics:#?}");
     assert_eq!(diagnostics[0]["range"]["start"], json!({ "line": 1, "character": 18 }), "{diagnostics:#?}");
 
     // A buffer that does not load is one parse problem, the loader's.
@@ -482,7 +482,7 @@ fn a_bare_root_schema_searches_the_schema_roots_only_inside_a_workspace_folder()
         })
         .collect();
     assert_eq!(codes[0], Vec::<String>::new(), "inside the folder `~/schemas` is searched");
-    let prepare = "dm.schema.prepare".to_string();
+    let prepare = "schema/missing-file".to_string();
     assert_eq!(codes[1], vec![prepare.clone()], "outside every folder no root is searched");
     assert!(codes[2].contains(&prepare), "a Markdown document outside every folder resolves the same way: {codes:?}");
     assert_eq!(codes[3], Vec::<String>::new(), "an explicit path resolves anywhere");
@@ -514,7 +514,7 @@ fn assert_unsaved_source_refreshes(
     saved: &str,
     edited: &str,
 ) {
-    let mismatch = vec!["dm.schema.type_mismatch".to_string()];
+    let mismatch = vec!["parameters/invalid-type".to_string()];
     open(fixture, &uri(dependent), dependent_text);
     assert_eq!(schema_codes(&latest_diagnostics(fixture, &uri(dependent))), Vec::<String>::new(), "saved control");
     let saved_hover = hover(fixture, &uri(dependent), owner_line, 2);
@@ -626,7 +626,7 @@ fn an_unsaved_new_definition_in_a_schema_root_claims_its_kind_until_it_closes() 
     assert!(!definition.exists());
     open(&fixture, &uri(&definition), &ROSTER_DEFINITION.replace("owner: string", "owner: number"));
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{diagnostics:#?}");
     let body = hover(&mut fixture, &uri(&document), 1, 2);
     assert!(body.contains("roster_version"), "{body}");
 
@@ -650,12 +650,12 @@ fn an_unsaved_file_at_a_missing_root_schema_target_is_selected_until_it_closes()
     fixture.initialize(watched_params(&[root]));
 
     open(&fixture, &uri(&document), text);
-    let prepare = vec!["dm.schema.prepare".to_string()];
+    let prepare = vec!["schema/missing-file".to_string()];
     assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&document))), prepare, "saved control: missing");
 
     open(&fixture, &uri(&contract), "$schema:\n    owner: number\n");
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{diagnostics:#?}");
 
     fixture.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri(&contract) } }));
     assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&document))), prepare, "closed unsaved");
@@ -680,7 +680,7 @@ fn an_unsaved_file_at_a_missing_import_of_a_definition_is_read_until_it_closes()
     let library = root.join("shared/types.yaml");
     open(&fixture, &uri(&library), &type_library("number"));
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{diagnostics:#?}");
 
     fixture.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri(&library) } }));
     assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&document))), missing, "closed unsaved");
@@ -764,7 +764,7 @@ fn an_unsaved_edit_of_an_imported_type_library_refreshes_an_open_schema_document
     // schema document, the route of the root-`$schema` contract.
     for (path, _, line) in &documents {
         let diagnostics = latest_diagnostics(&mut fixture, &uri(path));
-        assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.invalid_type_definition".to_string()], "{diagnostics:#?}");
+        assert_eq!(schema_codes(&diagnostics), vec!["schema/unknown".to_string()], "{diagnostics:#?}");
         assert_eq!(diagnostics[0]["range"]["start"], json!({ "line": line, "character": 11 }), "{diagnostics:#?}");
         let message = diagnostics[0]["message"].as_str().unwrap_or_default();
         assert!(message.contains("unknown named type `Owner`"), "{diagnostics:#?}");
@@ -801,7 +801,7 @@ fn an_unsaved_edit_of_a_json_schema_target_refreshes_the_document_that_names_it(
 
     // Raw JSON Schema has no SimplifiedSchema hover, so only the judgment is
     // compared (the YAML targets' probe also compares hover).
-    let mismatch = vec!["dm.schema.type_mismatch".to_string()];
+    let mismatch = vec!["parameters/invalid-type".to_string()];
     open(&fixture, &uri(&document), text);
     assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&document))), Vec::<String>::new(), "saved control");
 
@@ -841,7 +841,7 @@ fn an_unsaved_definition_in_a_schema_root_folder_that_does_not_exist_claims_its_
     assert!(!definition.parent().unwrap().exists(), "the schema root is absent");
     open(&fixture, &uri(&definition), &ROSTER_DEFINITION.replace("owner: string", "owner: number"));
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{diagnostics:#?}");
     let body = hover(&mut fixture, &uri(&document), 1, 2);
     assert!(body.contains("roster_version"), "{body}");
 
@@ -888,7 +888,7 @@ fn metadata_named_fields_of_a_root_schema_document_are_judged_by_its_contract_al
 
     edit(&fixture, &uri(&document), 20, "$schema:\n    categories: number[]\ncategories: [ops]\n");
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{diagnostics:#?}");
     fixture.shutdown();
 }
 
@@ -914,7 +914,7 @@ fn an_unfinished_kind_in_a_schema_root_publishes_only_whole_document_results() {
     edit(&fixture, &uri(&document), 3, "kind:\n$schema: ./missing.yaml\nowner: ops\n");
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert_eq!(diagnostics[0]["code"], "dm.schema.prepare", "{diagnostics:#?}");
+    assert_eq!(diagnostics[0]["code"], "schema/missing-file", "{diagnostics:#?}");
     assert_eq!(diagnostics[0]["range"]["start"], json!({ "line": 1, "character": 9 }), "{diagnostics:#?}");
 
     edit(&fixture, &uri(&document), 4, "kind:\n$schema:\n    owner: string\nowner: ops\n");

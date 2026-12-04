@@ -37,7 +37,7 @@ Shell approval checks the contents of each `prologue:` and `epilogue:`
 before any frontmatter command runs. Use a known target such as
 `prologue: ./intro.md`. A target that depends on a frontmatter command,
 such as `prologue: '$(echo ./intro.md)'`, stops at preflight with
-`dm.transclusion.pending_section_target`. The same check applies to
+`transclude/not-ready`. The same check applies to
 `md compose --shell`, which lists commands without running them.
 
 ## Reporting
@@ -130,7 +130,7 @@ Name a file that looks like a setter with `./` in front. On native Windows, wher
 - A setter's `{{ ... }}` stays authored text, evaluated by composition as `--set` values are.
 - A file value resolves from the directory you ran `md` in, at any depth. Run from `work/` with `work/assets/me.png` present, `md compose sub/doc.md author.avatar=assets/me.png` stores the absolute path of that file, and `sub/`'s own `assets/me.png` is not a fallback. The same holds for each file inside a whole object, whether written `'author={avatar:"assets/me.png"}'` or through `--set`. A value the document itself wrote beside it, such as `author.cover: ./cover.png`, still resolves from the document's folder. A `--state` default counts as the document's own value, so it resolves from the document's folder too.
 
-The schema composition selected decides how a setter's value is read and whether it is allowed: the baseline from `--baseline-schema` or `--disable baseline-schema`, matching triggers, and the document's `$schema`. With `--baseline-schema base.yaml` declaring `version: string`, `version=1.10` stays the text `1.10`, and a key declared `unknown` keeps its text too: `x=1.10` is `"1.10"` under `x: unknown`. The frontmatter root is open by default, so an undeclared top-level key is fine. A declared nested object is closed by default, so `author.mistake=1` fails with `dm.schema.unknown_key`, unless the schema opens it with a pattern key such as `"<string>": unknown`.
+The schema composition selected decides how a setter's value is read and whether it is allowed: the baseline from `--baseline-schema` or `--disable baseline-schema`, matching triggers, and the document's `$schema`. With `--baseline-schema base.yaml` declaring `version: string`, `version=1.10` stays the text `1.10`, and a key declared `unknown` keeps its text too: `x=1.10` is `"1.10"` under `x: unknown`. The frontmatter root is open by default, so an undeclared top-level key is fine. A declared nested object is closed by default, so `author.mistake=1` fails with `parameters/unknown`, unless the schema opens it with a pattern key such as `"<string>": unknown`.
 
 If `base.yaml` cannot be read or contains invalid YAML, composition stops with exit status `1` and reports the failure as an entry on stderr. A data output includes the failure in `diagnostics`.
 
@@ -145,7 +145,7 @@ md compose doc.md author=7 author.name=Bob
 # fails in either order: a scalar or null cannot also hold a child
 ```
 
-**A failing setter** reports `dm.setter.invalid` when it cannot be applied, and a `dm.schema.*` code when its value breaks the schema. Either way the message names your argument and has no line or column, because the value is on the command line, not in the file. See [Composition Problems](../errors/composition-problems.md#how-a-problem-is-located).
+**A failing setter** reports `command/malformed`, `parameters/ambiguous`, `parameters/invalid-type`, `parameters/invalid-value` when it cannot be applied, and a `dm.schema.*` code when its value breaks the schema. Either way the message names your argument and has no line or column, because the value is on the command line, not in the file. See [Composition Problems](../errors/composition-problems.md#how-a-problem-is-located).
 
 #### Migrating older calls
 
@@ -183,7 +183,7 @@ md compose doc.md author=7 author.name=Bob
     - `shell-timeout`: replace a timed-out shell command's output with an empty string and a warning.
     - `untyped-map-variables`, `untyped-filter-variables`: accept a `::map` or `::filter` source that has no iterable declaration, reporting a warning instead of failing. Only the static typing requirement is waived; a source known to be unsuitable still fails, and shell approval still applies.
     - `host=HOST`: grant network access to a host or address (see below).
-- `--deny <ID|all>`: make the selected diagnostics blocking, so compose fails and writes no document. Repeatable. Takes any recovery identifier above, `style` (unknown or deprecated `style:` keys and inline horizontal-rule deprecations), a diagnostic code such as `dm.reference.missing_hyperlink` (`md compose --help` lists them), or `all`. Informational notices never block, and `--deny all` never revokes an `--allow host=HOST`.
+- `--deny <ID|all>`: make the selected diagnostics blocking, so compose fails and writes no document. Repeatable. Takes any recovery identifier above, `style` (unknown or deprecated `style:` keys and inline horizontal-rule deprecations), a diagnostic code such as `link/empty`, `link/missing-file` (`md compose --help` lists them), or `all`. Informational notices never block, and `--deny all` never revokes an `--allow host=HOST`.
 - `--disable <ID>`: stop a feature from running. Repeatable; there is no `all`.
     - `baseline-schema`: validate without the default Darkmatter baseline frontmatter schema.
     - `schema-triggers`: skip repository schema-trigger discovery. A bare `$schema` name is still looked up in the schema roots.
@@ -225,7 +225,7 @@ before that event's and `finalize`'s output:
 
 ```text
 $ md compose lc.md      # line 7 is `Hi {{ 1 / 0 }}`; `finalize` writes "finalize ran"
-■ Error (dm.expression.evaluation_failure)
+■ Error (expression/arguments/invalid-value)
 ┃ interpolation of `1 / 0` failed: division(): Division by zero
 ┃
 ┃ lc.md:7:4
@@ -309,7 +309,7 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
   Broken references in broken.md
 
   broken.md
-    ■ Error (dm.reference.missing_hyperlink)
+    ■ Error (link/missing-file)
     ┃ Missing local target: ./missing.md
     ┃
     ┃ file not found
@@ -324,7 +324,7 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
     ┃ hint: create missing.md, or correct the hyperlink reference
 
   child.md (transcluded at broken.md:5)
-    ■ Error (dm.reference.missing_image)
+    ■ Error (image/missing-file)
     ┃ Missing local target: ./nope.png
     ┃
     ┃ file not found
@@ -353,13 +353,13 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
 - **An empty body** warns. When the composed body has nothing visible (the
   document has no body, the body is only whitespace, every block was left out
   by a false `when=` condition, or the body rendered to nothing), stderr
-  carries a `dm.compose.empty_body` warning after the document. It reports the
+  carries a `body/empty` warning after the document. It reports the
   proven cause, names the file and any proven position, and suggests an edit.
   When all composition established is that the result has no visible text,
   add text to the body, `prologue:`, or `epilogue:`.
 
   ```text
-  ■ Warning (dm.compose.empty_body)
+  ■ Warning (body/empty)
   ┃ the composed body is empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
   ┃
   ┃ notes.md:5:1
@@ -368,13 +368,13 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
   ```
 
   The document is still written and the exit status is 0.
-  `--deny dm.compose.empty_body` (or `--deny all`) makes the warning fail the
+  `--deny body/empty` (or `--deny all`) makes the warning fail the
   run with status 1 and no document.
 
-- **An empty link target** (`[text]()` or `![alt]()`) only warns: the document composes, the link keeps its text, and stderr names the link and where it is. `--deny missing-hyperlinks` (or `--deny missing-image-refs` for an image, or `--deny all`) makes the warning fail the run with status 1. In a data output it is a `warning` diagnostic with code `dm.reference.missing_hyperlink` (or `dm.reference.missing_image`) and reason `no target`.
+- **An empty link target** (`[text]()` or `![alt]()`) only warns: the document composes, the link keeps its text, and stderr names the link and where it is. `--deny missing-hyperlinks` (or `--deny missing-image-refs` for an image, or `--deny all`) makes the warning fail the run with status 1. In a data output it is a `warning` diagnostic with code `link/empty`, `link/missing-file` (or `image/empty`, `image/missing-file`) and reason `no target`.
 
   ```text
-  ■ Warning (dm.reference.missing_hyperlink)
+  ■ Warning (link/missing-file)
   ┃ hyperlink `[Expression Engine]()` has no target
   ┃
   ┃ hyperlink [Expression Engine]()
@@ -399,7 +399,7 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
 
 - **`--deny` selections** make diagnostics blocking. One found by passive analysis (the call check, reference validation, the lifecycle call check) stops compose before anything runs; one found by shell preparation, which walks every transcluded document whatever its `when=` (such as an invalid schema trigger only a skipped child holds), stops compose before any shell command is approved or runs; one found while composing stops compose before the document is written, without undoing effects that already ran. See [Policy Flags](./policy.md).
 
-- **Schema templates.** A document whose `$schema` (or matching trigger payload) holds `{{ … }}` [slots](../topics/schemas/schema-slots.md) is validated against the resolved schema. A data file committed, unchanged, in the schema's repository is read without asking; on a terminal, any other read whose target is written in the slot is asked about before anything runs, in the same batch as shell commands and before them (and on its own when no shell operation is enabled), with a numbered prompt offering this file or its folder, for this run or always, or a denial (see [Prompts](../topics/schemas/schema-slots.md#prompts)). A read whose target is computed (from `env`, say) is asked about when its slot evaluates. `--allow host=HOST` also allows a slot's reads of `http` and `https` URLs on that host for the run, unless a deny grant covers them. A data output never asks: an unapproved read fails the run (exit 1) with `dm.schema.slot_approval_required`, whose `grants_needed` names the grants that would allow it. The data files a slot read are in the envelope's `read_set`.
+- **Schema templates.** A document whose `$schema` (or matching trigger payload) holds `{{ … }}` [slots](../topics/schemas/schema-slots.md) is validated against the resolved schema. A data file committed, unchanged, in the schema's repository is read without asking; on a terminal, any other read whose target is written in the slot is asked about before anything runs, in the same batch as shell commands and before them (and on its own when no shell operation is enabled), with a numbered prompt offering this file or its folder, for this run or always, or a denial (see [Prompts](../topics/schemas/schema-slots.md#prompts)). A read whose target is computed (from `env`, say) is asked about when its slot evaluates. `--allow host=HOST` also allows a slot's reads of `http` and `https` URLs on that host for the run, unless a deny grant covers them. A data output never asks: an unapproved read fails the run (exit 1) with `schema/not-approved/non-interactive`, whose `grants_needed` names the grants that would allow it. The data files a slot read are in the envelope's `read_set`.
 - **List documents.** A `load_data` call that reads a [list document](../topics/list-documents.md) (`kind: list`, or a registered list kind such as Claudine's `kind: sequence`) returns its rendered rows, rendered for that call with the document's values and the run's read permissions; its templates run no shell command and no effect. A list that cannot be rendered fails the run (exit 1) with a `dm.list.*` code, located at the call (`source`) and in the list file (`data_location`), and runs the `failed` event, where `err.code` and `err.detail` identify it (see [Handling a list failure](../topics/list-documents.md#handling-a-list-failure)). The list file and everything its templates read are in the envelope's `read_set`.
 - Invalid JSON/JSON5 in `--state` returns an error.
 - Non-object JSON (array/string/number/etc.) in `--state` returns an error.
@@ -408,7 +408,7 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
   `--allow host=HOST` or the configuration says `network: allow` (see
   [Remote URL References](../topics/remote-url-references.md#allowed-hosts)).
   Denied hosts are rejected before any network request is attempted; under
-  `network: ask`, the failure is `dm.transclusion.remote_needs_approval`,
+  `network: ask`, the failure is `transclude/not-approved`,
   since composition does not ask.
 
 ### The combined report
@@ -452,7 +452,7 @@ draft: false
 
 ```text
 notes.md
-  ■ Error (dm.reference.missing_transclusion)
+  ■ Error (transclude/missing-file)
   ┃ file not found in `::file`
   ┃
   ┃ ::file ./missing.md
@@ -465,7 +465,7 @@ notes.md
   ┃
   ┃ hint: create missing.md, or correct the `::file` reference
 
-  ■ Warning (dm.compose.empty_body)
+  ■ Warning (body/empty)
   ┃ the body would be empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
   ┃
   ┃ notes.md:5:1
@@ -497,7 +497,7 @@ flowchart TD
     body -->|yes| none[no finding]
     body -->|only what the dry run left as written| unchecked[empty body not checked]
     body -->|nothing, but a broken inclusion was left out| none
-    body -->|nothing| empty[dm.compose.empty_body warning]
+    body -->|nothing| empty[body/empty warning]
 ```
 
 - A value or condition that waits on a command (`draft: $(…)`) is never
@@ -521,7 +521,7 @@ flowchart TD
 
   ```text
   call.md
-    ■ Error (dm.reference.missing_transclusion)
+    ■ Error (transclude/missing-file)
     ┃ file not found in `::file`
     ┃
     ┃ ::file ./missing.md
@@ -534,7 +534,7 @@ flowchart TD
     ┃
     ┃ hint: create missing.md, or correct the `::file` reference
 
-    ■ Error (dm.expression.incompatible_call)
+    ■ Error (expression/arguments/invalid-type)
     ┃ upper: no signature takes 3 arguments; expected upper(x: string | null): string | null
     ┃
     ┃ call.md:4:4
@@ -554,7 +554,7 @@ flowchart TD
 
   ```text
   doc.md
-    ■ Warning (dm.reference.missing_hyperlink)
+    ■ Warning (link/missing-file)
     ┃ no target in hyperlink
     ┃
     ┃ hyperlink [x]()
@@ -563,7 +563,7 @@ flowchart TD
     ┃ 4 │ See [x]().
     ┃   │     ^
 
-    ■ Error (dm.reference.missing_transclusion)
+    ■ Error (transclude/missing-file)
     ┃ file not found in `::file`
     …
   ```
@@ -596,7 +596,7 @@ flowchart TD
   `initialize`, and prints the combined report there, before its `failed`
   stack runs.
 - `--output json` carries every finding of the report in `diagnostics`, in
-  the same order, with `dm.compose.empty_body` and `dm.check.not_checked`
+  the same order, with `body/empty` and `dm.check.not_checked`
   records beside the reference ones (see
   [Data Contracts](./data-contracts.md#finding-codes-for-checks-that-keep-going)).
 

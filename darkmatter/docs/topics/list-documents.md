@@ -83,10 +83,10 @@ The root is closed: only these keys are allowed.
 
 A list has no input values and no execution controls of its own. Any other
 key, such as a typo, a lifecycle event (`failed:`), or `loop:`, is
-`dm.list.invalid_root` at that key. A missing or `null` `list`, or one that
-is not an array, is `dm.list.invalid_root` too. An empty `template: {}` or
+`list/invalid-type`, `list/missing`, `list/unknown` at that key. A missing or `null` `list`, or one that
+is not an array, is `list/invalid-type`, `list/missing`, `list/unknown` too. An empty `template: {}` or
 `$state: {}` is valid and declares nothing; `template: null` or
-`$state: null` is `dm.list.invalid_declaration` (remove the key instead).
+`$state: null` is `list/malformed` (remove the key instead).
 
 Each row is one of:
 
@@ -95,8 +95,8 @@ Each row is one of:
 - a **mapping**, which must end up with a nonblank string `name`, written
   in the row or supplied by a `template` default.
 
-Any other row (a number, a list, `null`) is `dm.list.invalid_row`, and a
-missing, blank, or non-string name is `dm.list.invalid_name`.
+Any other row (a number, a list, `null`) is `list/invalid-type`, and a
+missing, blank, or non-string name is `list/empty`, `list/invalid-type`, `list/missing`.
 
 `$state` is an inline schema mapping, a reference to a schema file
 (`$state: ./row.yaml`), or a root union of those (a YAML list of
@@ -107,7 +107,7 @@ root union (a SimplifiedSchema `$schema` list, or a JSON Schema whose root
 is `anyOf` or `oneOf`), or to a JSON Schema whose root `type` is not
 `object`. For a JSON Schema the check also follows the root's `allOf` arms
 and any `$ref` into the same file (`#/$defs/...`), so a union named
-indirectly is refused too. The list is refused as `dm.list.invalid_declaration` at its
+indirectly is refused too. The list is refused as `list/malformed`, `schema/cycle`, `schema/malformed`, `schema/missing-file`, `schema/unknown` at its
 `/$schema` reference before any caller value is checked:
 
 ```yaml
@@ -152,8 +152,8 @@ list:
 - A slot that reads nothing, such as `{{ ['WezTerm', 'Ghostty'] }}`,
   always runs.
 - A slot whose read the request has not granted fails the call with the
-  slot's own code, such as `dm.schema.slot_approval_required` (with its
-  `grants_needed`), never as `dm.list.invalid_declaration`; the file is
+  slot's own code, such as `schema/not-approved/non-interactive` (with its
+  `grants_needed`), never as `list/malformed`, `schema/cycle`, `schema/malformed`, `schema/missing-file`, `schema/unknown`; the file is
   not opened. Granting the list file grants nothing the slot reads.
 - A dry run runs what it may and defers a slot read that would need
   approval: the call stays unchecked instead of failing.
@@ -172,11 +172,11 @@ parsed only once per command.
 flowchart TD
     A["load_data reads a local YAML file<br/>whose kind is a list kind"] --> B["prepare the declarations:<br/>enter the list (cycle and depth check),<br/>parse template strings,<br/>resolve $state and $schema through the caller's read gates"]
     B --> C{"caller's values satisfy<br/>the list's $schema?"}
-    C -- no --> F1["dm.list.requirement"]
+    C -- no --> F1["parameters/missing"]
     C -- yes --> D["for each row, in authored order:<br/>check its type and keys,<br/>expand string shorthand,<br/>fill missing template keys in template order,<br/>check its name"]
     D --> E["add id, index, count,<br/>is_first, is_last"]
     E --> G["check each row's $state view<br/>on a working copy"]
-    G -- fails --> F2["dm.list.state"]
+    G -- fails --> F2["list/invalid-value"]
     G -- passes --> H["return the rows<br/>(converted by as, when given)"]
 ```
 
@@ -208,7 +208,7 @@ before any template runs. Then each row goes through these steps:
    rule without the suffix, so a template such as
    `file: "{{ dasherize(name) }}.md"` matches a unique row's `id`
    (`kebab_case` differs: it splits `iTerm2` into `i-term2`). No row or template may write a generated field, not
-   even as `null` (`dm.list.reserved_field`).
+   even as `null` (`list/not-allowed`).
 4. **Row validation.** `$state` checks a working copy of the finished row.
    A conversion or a schema default can help the copy pass, but the
    returned row keeps its own values and keys: `rank: "3"` passes
@@ -297,7 +297,7 @@ template:
 list: [claude, codex]
 ```
 
-A caller without `research_prompt` fails with `dm.list.requirement`, whose
+A caller without `research_prompt` fails with `list/invalid-type`, `list/invalid-value`, whose
 `key` is `research_prompt`, whose `property` is `/$schema/research_prompt`,
 and whose `document` is the calling file. A conversion or default the
 requirement applies never changes the caller's values.
@@ -323,8 +323,8 @@ Rendering a list is passive. A template:
 - cannot run an effect. A function with an effect (`as_markdown`, a shell
   probe, a provider call, a network probe) is refused before its arguments
   are evaluated, inside callbacks too, and fails as
-  `dm.list.template_expression`. A string default that is shell expansion
-  (`"$(git --version)"`) is refused as `dm.list.template_shell` without
+  `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/unknown`. A string default that is shell expansion
+  (`"$(git --version)"`) is refused as `list/not-allowed` without
   being offered for approval; shell-looking text inside a longer string,
   such as `"a $(echo hi)"`, is just text.
 
@@ -334,9 +334,9 @@ A template may read another list. Each list on the current path is
 tracked by its resolved file:
 
 - a list that reads itself, directly or through other lists
-  (`a.yaml → b.yaml → a.yaml`), fails with `dm.list.cycle`;
+  (`a.yaml → b.yaml → a.yaml`), fails with `list/cycle`;
 - a chain of more than eight lists rendering inside one another fails with
-  `dm.list.depth` before the ninth renders (its file has already been read, so it appears in the read set).
+  `list/runaway` before the ninth renders (its file has already been read, so it appears in the read set).
 
 Both errors are reported by the innermost list whose template made the
 read: `source` is that list, `property` and `key` name the template field
@@ -347,50 +347,48 @@ expression iteration budget, so a wide fan of nested lists stops too.
 ## Handling a list failure
 
 A list that cannot be rendered fails the `load_data` call with one of the
-eleven `dm.list.*` codes, each with typed detail fields; the full table is
+typed list, expression, or schema classification. The full table is
 in [List errors](./loading-data.md#list-errors).
 
 | Code | Typical cause |
 | --- | --- |
-| `dm.list.invalid_root` | an unknown root key, or a missing, `null`, or non-array rows property |
-| `dm.list.invalid_declaration` | a malformed `template`, `$state`, or `$schema`, or a schema reference that does not resolve |
-| `dm.list.invalid_row` | a row that is neither a name nor a mapping |
-| `dm.list.invalid_name` | a missing, blank, or non-string `name` |
-| `dm.list.reserved_field` | a generated or host-reserved key written in a row or `template` |
-| `dm.list.requirement` | the caller does not satisfy the list's `$schema` |
-| `dm.list.state` | a finished row does not satisfy `$state` |
-| `dm.list.template_shell` | a template string that is shell expansion |
-| `dm.list.template_expression` | a template default whose expression failed (its typed cause is kept) |
-| `dm.list.cycle` | a list that reads itself |
-| `dm.list.depth` | lists nested more than eight deep |
+| `list/invalid-type`, `list/missing`, `list/unknown` | an unknown root key, or a missing, `null`, or non-array rows property |
+| `list/malformed`, `schema/cycle`, `schema/malformed`, `schema/missing-file`, `schema/unknown` | a malformed `template`, `$state`, or `$schema`, or a schema reference that does not resolve |
+| `list/invalid-type` | a row that is neither a name nor a mapping |
+| `list/empty`, `list/invalid-type`, `list/missing` | a missing, blank, or non-string `name` |
+| `list/not-allowed` | a generated or host-reserved key written in a row or `template` |
+| `list/invalid-type`, `list/invalid-value` | the caller does not satisfy the list's `$schema` |
+| `list/invalid-type`, `list/invalid-value` | a finished row does not satisfy `$state` |
+| `list/not-allowed` | a template string that is shell expansion |
+| `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/unknown` | a template default whose expression failed (its typed cause is kept) |
+| `list/cycle` | a list that reads itself |
+| `list/runaway` | lists nested more than eight deep |
 
 ### In a lifecycle handler
 
-A document's `failed` event (Claudine calls it `blocked`) can branch on the
-code and read the detail. Every field a code declares is present in
-`err.detail`, `null` when it is not known, so a handler never has to test
-whether a field exists:
+A document's `failed` event (Claudine uses `failure`) can branch on a
+classification and read its typed detail. Unknown optional facts are omitted.
+`detail.reason` retains the validator's reason, while `detail.explanation`
+retains its actionable description:
 
 ```yaml
 failed:
-    - when: "err.code == 'dm.list.requirement'"
+    - when: "err.type == 'list' && err.detail.position == 'requirements'"
       then:
-          - warn: "{{ err.detail.source }} needs `{{ err.detail.key }}` ({{ err.detail.reason }}); set it in {{ err.detail.document }}"
-    - when: "err.code == 'dm.list.state'"
+          - warn: "{{ err.message }}"
+    - when: "err.type == 'list' && err.detail.position == 'state'"
       then:
-          - warn: "row {{ err.detail.row }} ({{ err.detail.id }}) breaks `$state` at {{ err.detail.property }}"
-    - when: "err.code == 'dm.list.cycle' || err.code == 'dm.list.depth'"
+          - warn: "row {{ err.detail.row }} breaks `$state` at {{ err.detail.property }}"
+    - when: "err.code == 'list/cycle' || err.code == 'list/runaway'"
       then:
-          - warn: "lists read each other too deeply, from {{ err.detail.source }}: {{ err.msg }}"
+          - warn: "{{ err.message }}"
 ```
 
-`err.category` is `dm.list`, `err.disposition` is `correctable`, and
-`err.origin` is `author`. Under `md`, these are the only failures with a
-code; other failures leave `err.code` `null` (see
-[The `err` global](./lifecycle/error-handling.md#the-err-global)). The
-editor completes these codes in an `err.code` comparison and each code's
-fields after `err.detail.` (see
-[Error codes in a handler](./lifecycle/host-artifact.md#error-codes-in-a-handler)).
+List events use `err.type == 'list'`, correctable disposition, and author
+origin. A list's schema or expression failure retains that construct's own
+classification. Other document failures also have codes; see
+[The `err` global](./lifecycle/error-handling.md#the-err-global). The editor
+completes active codes and narrows their fields after a classification guard.
 
 ### With `try`
 
@@ -399,15 +397,15 @@ row is at fault:
 
 | Recovered by `try` | Always stops the composition |
 | --- | --- |
-| `dm.list.invalid_row`, `dm.list.invalid_name`, `dm.list.state`, and `dm.list.reserved_field` in a row | `dm.list.invalid_root`, `dm.list.invalid_declaration`, `dm.list.reserved_field` in `template`, `dm.list.requirement`, `dm.list.template_shell`, `dm.list.template_expression`, `dm.list.cycle`, `dm.list.depth` |
+| `list/invalid-type`, `list/empty`, `list/invalid-type`, `list/missing`, `list/invalid-type`, `list/invalid-value`, and `list/not-allowed` in a row | `list/invalid-type`, `list/missing`, `list/unknown`, `list/malformed`, `schema/cycle`, `schema/malformed`, `schema/missing-file`, `schema/unknown`, `list/not-allowed` in `template`, `list/invalid-type`, `list/invalid-value`, `list/not-allowed`, `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/unknown`, `list/cycle`, `list/runaway` |
 
 The call is atomic: `try` returns its fallback, never a partial list. A
 read that a dry run or the editor has to defer, a schema slot's read that
 needs approval, and an exhausted iteration budget keep their own outcome
-and never become the fallback or `dm.list.template_expression`. That holds
+and never become the fallback or `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/unknown`. That holds
 inside a callback too: a template default
 `"{{ map([name], n => load_data('./secret.yaml')) }}"` whose read needs
-approval fails with the slot's `dm.schema.slot_approval_required`, as the
+approval fails with the slot's `schema/not-approved/non-interactive`, as the
 bare `load_data('./secret.yaml')` does, and with `try(…, '')` around it as
 well.
 
@@ -417,12 +415,12 @@ A list failure points at two places:
 
 - `source` is the `load_data` call in the calling document, as for any
   expression failure;
-- `data_location` is the list file and the
+- `detail.data_location` is the list file and the
   [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) of the authored
   value at fault, with a `line` and `column` when the pointer names a value
   written in that file. A row failure adds the note `row N of the list`.
 
-| Problem | `data_location.pointer` |
+| Problem | `detail.data_location.pointer` |
 | --- | --- |
 | a bad row | the row, `/list/1` |
 | a bad written field | the field, `/list/1/name` |
@@ -435,7 +433,7 @@ A list failure points at two places:
 | a `$schema` reference that resolves to a union or a non-object | the reference, `/$schema` |
 
 A failure inside a schema file the list's `$state` or `$schema` names is in
-that file, not the list: `data_location` is the schema file, the pointer of
+that file, not the list: `detail.data_location` is the schema file, the pointer of
 the declaration it refused (`/$schema/name`), and its `line` and `column` in
 the text that was read. The list's reference is kept as a `related`
 location, so you can see which declaration named the file:
@@ -455,19 +453,28 @@ $schema:
 
 ```json
 {
-  "code": "dm.list.invalid_declaration",
-  "data_location": { "file": "state.yaml", "pointer": "/$schema/name", "line": 2, "column": 11 },
+  "code": "schema/malformed",
   "related": [
     {
-      "message": "the list names the schema file at `/$state`",
-      "source": { "file": "roster.yaml", "line": 2, "column": 9 }
+      "file": "roster.yaml",
+      "line": 2,
+      "column": 9,
+      "note": "the list names the schema file at `/$state`"
     }
-  ]
+  ],
+  "detail": {
+    "data_location": {
+      "file": "state.yaml",
+      "pointer": "/$schema/name",
+      "line": 2,
+      "column": 11
+    }
+  }
 }
 ```
 
-In a lifecycle handler, `err.detail.source` and `err.detail.property` name
-the same schema file and pointer.
+In a lifecycle handler, `err.detail.data_location.file` and
+`err.detail.data_location.pointer` name the same schema file and pointer.
 
 The same rule places an `as` mismatch and a destination schema failure on
 a value `load_data` returned from a list: a field the row wrote points into
@@ -477,11 +484,24 @@ value at its row. See
 
 ```json
 {
-  "code": "dm.list.invalid_row",
+  "code": "list/invalid-type",
   "severity": "error",
-  "source": { "file": "doc.md", "line": 1, "column": 1 },
-  "data_location": { "file": "rows.yaml", "pointer": "/list/1", "line": 4, "column": 7 },
-  "notes": ["row 2 of the list"]
+  "location": {
+    "file": "doc.md",
+    "line": 1,
+    "column": 1
+  },
+  "detail": {
+    "data_location": {
+      "file": "rows.yaml",
+      "pointer": "/list/1",
+      "line": 4,
+      "column": 7
+    },
+    "notes": [
+      "row 2 of the list"
+    ]
+  }
 }
 ```
 
@@ -492,21 +512,21 @@ value at its row. See
 
 `md schema validate roster.yaml` and the editor (DMLS) check a list's
 structure without rendering it: they read no file a declaration names and
-run no template. Each problem is reported under the same `dm.list.*` code
+run no template. Each problem is reported under the same classification
 and pointer a call would fail with, at the line and column of the token it
 is about (the key of an unknown or reserved key, the mapping that lacks a
 missing value, otherwise the value):
 
 ```text
 - ✗ the document roster.yaml failed schema validation:
-    - list/1 [dm.list.invalid_row] row 2 must be a name or a mapping, got a number (at line 4, column 7)
+    - list/1 [list/invalid-type] row 2 must be a name or a mapping, got a number (at line 4, column 7)
 ```
 
 The check covers the root keys, the rows property, each row's type, its
 reserved keys and `name` (a missing `name` only when `template` supplies
 none), and the shape of `template`, `$state`, and `$schema`, even for an
 empty list. An inline `$state` or `$schema` mapping is parsed as written,
-and a field that does not parse is one `dm.list.invalid_declaration` at that
+and a field that does not parse is one `list/malformed`, `schema/cycle`, `schema/malformed`, `schema/missing-file`, `schema/unknown` at that
 field; each bad union arm is one problem at that arm. Neither is repeated
 as a general problem on `$state` or `$schema`. A `{{ … }}` slot is judged
 as written and never evaluated. What only a call can judge (a `$schema` requirement, a row
@@ -533,10 +553,10 @@ The declaration names the rows property and classifies row keys:
   Claudine task's `prompt`. They stay in the rendered row and are left out
   of the view `$state` checks;
 - **reserved keys** no row or template may write
-  (`dm.list.reserved_field`, reason `reserved`), and **reserved template
+  (`list/not-allowed`, reason `reserved`), and **reserved template
   keys** only a template may not write;
 - **execution-only keys**, reserved keys only the host's runner supplies.
-  A `$state` that requires one fails a data read with `dm.list.state`,
+  A `$state` that requires one fails a data read with `list/invalid-type`, `list/invalid-value`,
   reason `execution_only`, because `load_data` is not a run.
 
 Claudine registers `kind: sequence`, whose rows live under `sequence:`:
@@ -573,12 +593,12 @@ differences:
   including one inside a schema slot or the editor. Deciding it lists the
   list file's schema roots and reads their definitions, so a slot or the
   editor must be allowed to read those definitions too: a slot without the
-  permission fails with `dm.schema.slot_approval_required`, and the editor
+  permission fails with `schema/not-approved/non-interactive`, and the editor
   leaves the read pending, rather than either guessing that the file is a
   list. Two registered definitions claiming one kind fail the call with
-  `dm.list.invalid_root` at `/kind`, naming both.
+  `list/invalid-type`, `list/missing`, `list/unknown` at `/kind`, naming both.
 - Rows written under the built-in `list:` key, with the host's rows
-  property absent, are refused at `list:` with `dm.list.invalid_root`,
+  property absent, are refused at `list:` with `list/invalid-type`, `list/missing`, `list/unknown`,
   reason `wrong_rows_key`. The message offers both fixes: rename the key
   to the host's rows property, or set `kind: list` when the file is a data
   list whose root a `kind: list` admits. `md schema validate`, the editor,

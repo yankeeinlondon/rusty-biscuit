@@ -17,6 +17,22 @@ pub fn validation_problem(record: &mut Diagnostic, problem: &ValidationProblem, 
     validation_problem_with_supplier(record, problem, None, certain);
 }
 
+/// An aggregate report keeps every retained problem in its message. The first
+/// problem supplies its classification and primary property; the host decides
+/// which problems remain after reconciling duplicate reports.
+pub fn validation_problems<'a>(record: &mut Diagnostic, problems: impl IntoIterator<Item = &'a ValidationProblem>, certain: bool) {
+    let problems: Vec<_> = problems.into_iter().collect();
+    let Some(first) = problems.first() else { return };
+    validation_problem(record, first, certain);
+    let reason = problems.iter().map(|problem| {
+        let property = property_pointer(problem);
+        if property.is_empty() { problem.message.clone() } else { format!("{property}: {}", problem.message) }
+    }).collect::<Vec<_>>().join("; ");
+    let mut fields = json!({"reason":reason}).as_object().expect("typed aggregate reason").clone();
+    if let Some(context) = &record.detail { fields.insert("context".into(), context.clone()); }
+    record.event = record.event.occurrence().expect("a retained validator problem was attached").with_detail_fields(fields).into();
+}
+
 /// A supplied value carries the operation and authored location its producer proved.
 pub fn validation_problem_with_supplier(
     record: &mut Diagnostic,
@@ -105,9 +121,22 @@ pub fn schema_error(record: &mut Diagnostic, error: &SchemaError, certain: bool)
         if let Some(file) = file { placed.source = Some(DiagnosticSource::file_only(Some(file))); }
     }
     attach(&mut placed, code, detail, certain);
-    record.event = if placed.source != record.source {
+    // A rejected file role belongs at its requesting declaration; a host
+    // may prove that carrier after this file-only fallback.
+    record.event = if placed.source != record.source && !matches!(error, SchemaError::NotASchemaDocument { .. }) {
         placed.event.occurrence().expect("the schema's typed event").pin_location().into()
     } else { placed.event };
+}
+
+/// Preserve the author's trigger label independently of its typed schema cause.
+pub fn trigger_finding(record: &mut Diagnostic, finding: &simplified_schema::triggers::InvalidTriggerFinding, certain: bool) {
+    schema_error(record, finding.cause(), certain);
+    if let Some(name) = finding.name()
+        && let Some(occurrence) = record.event.occurrence()
+    {
+        let fields = json!({"name": name}).as_object().expect("typed trigger label").clone();
+        record.event = occurrence.with_detail_fields(fields).into();
+    }
 }
 
 /// Independent definition problems become entries in their existing order.
@@ -183,7 +212,9 @@ pub fn list_error(record: &mut Diagnostic, error: &ListError, certain: bool) {
     };
     let mut detail = json!({});
     list_detail(error, &mut detail);
+    if code.starts_with("list/") { detail["explanation"] = error.message().into(); }
     if let Some(cause) = error.source().and_then(|cause| cause.downcast_ref::<SchemaError>()) {
+        detail["reason"] = cause.to_string().into();
         schema_detail(cause, &mut detail);
         // The list's authored pointer remains primary when its schema cause
         // names a property inside the referenced definition.
@@ -328,7 +359,11 @@ fn schema_detail(error: &SchemaError, detail: &mut Value) {
         | BundleBoundary { reference, .. } | BareNameSiblingExists { reference, .. }
         | TriggerSchemaReferenced { reference, .. } | InvalidExample { reference, .. } | RecursiveDefault { reference, .. }
         | UnresolvedReference { reference, .. } => detail["reference"] = reference.clone().into(),
-        Io { path, .. } | NotASchemaDocument { path, .. } | UnsupportedJsonDialect { path, .. }
+        Io { path, source } => {
+            detail["file"] = biscuit_file::to_forward_slash_string(path).into();
+            detail["reason"] = format!("{error}: {source}").into();
+        }
+        NotASchemaDocument { path, .. } | UnsupportedJsonDialect { path, .. }
         | InvalidJsonSchema { path, .. } | CallableCatalog { path, .. } | SchemaDocument { path, .. } => {
             detail["file"] = biscuit_file::to_forward_slash_string(path).into();
         }

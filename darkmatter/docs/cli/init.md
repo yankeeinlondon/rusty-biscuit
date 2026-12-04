@@ -75,7 +75,7 @@ already has both settings is not written at all, and its modification time
 does not change.
 
 An invalid file is not repaired: the command fails with the file's located
-problems (`dm.config.invalid`, or `dm.config.reference` for a malformed
+problems (`config/invalid-value`, or `config/malformed-path`, `config/missing-file`, `shell/allowlist/malformed`, `shell/allowlist/missing-file` for a malformed
 reference) and writes nothing. Fix it by hand, or use `--inline` when the
 problem is a reference.
 
@@ -127,5 +127,5 @@ The schema is `cli/schemas/output/init.yaml`.
 | Status | When |
 |---|---|
 | 0 | every file was created, completed, or already complete |
-| 1 | nothing was written: `--repo` outside a repository, no home directory (`dm.config.not_saved`), an invalid existing file, or a failed write |
+| 1 | nothing was written: `--repo` outside a repository, no home directory (`system/file/not-writable`), an invalid existing file, or a failed write |
 | 2 | a usage error |

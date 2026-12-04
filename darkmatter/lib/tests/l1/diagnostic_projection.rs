@@ -9,7 +9,7 @@ use darkmatter::markdown::compose::report_diagnostics::reference_issue_diagnosti
 use darkmatter::markdown::compose::{ComposeContext, ComposeOptions, ComposeRequest, ComposeSource, RequestSnapshot};
 use darkmatter::markdown::reference::ReferenceGraphOptions;
 use darkmatter::markdown::reference::validate::ReferenceValidationOptions;
-use serde_json::{Value, json};
+use serde_json::json;
 
 fn the_record(markdown: Markdown, dir: &Path) -> Diagnostic {
     let options = ComposeOptions::new_with_context(ComposeContext::capture_for_content(dir, ""));
@@ -21,18 +21,18 @@ fn the_record(markdown: Markdown, dir: &Path) -> Diagnostic {
 }
 
 #[test]
-fn an_in_memory_document_has_no_file_and_null_positions() {
+fn an_in_memory_document_omits_unproved_location() {
     let dir = tempfile::tempdir().unwrap();
 
     let record = the_record(Markdown::from("# Top\n\n[bad](http://[)\n".to_string()), dir.path());
 
     let value = serde_json::to_value(&record).unwrap();
-    assert_eq!(value["source"]["file"], Value::Null, "{value:#}");
-    assert_eq!(value["source"]["line"], Value::Null, "{value:#}");
-    assert_eq!(value["source"]["column"], Value::Null, "{value:#}");
-    assert_eq!(value["source"]["inserted"], false, "{value:#}");
-    assert_eq!(value["span"], Value::Null, "{value:#}");
-    assert_eq!(value["reason"], "malformed URL", "{value:#}");
+    assert_eq!(value["code"], "link/malformed-url", "{value:#}");
+    assert!(value.get("location").is_none(), "{value:#}");
+    assert!(value.get("source").is_none() && value.get("span").is_none(), "{value:#}");
+    assert_eq!(value["detail"]["reason"], "invalid IPv6 address", "{value:#}");
+    assert_eq!(value["detail"]["reference_details"]["reason"], "malformed URL", "{value:#}");
+    assert_eq!(value["detail"]["reference"], "http://[", "{value:#}");
 }
 
 /// A name gives the document a frame of its own, which its text indexes.
@@ -59,9 +59,9 @@ fn a_remote_documents_file_is_its_url() {
     let record = the_record(markdown, dir.path());
 
     let value = serde_json::to_value(&record).unwrap();
-    assert_eq!(value["source"]["file"], url, "{value:#}");
-    assert_eq!(value["source"]["line"], Value::Null, "{value:#}");
-    assert_eq!(value["source"]["column"], Value::Null, "{value:#}");
+    assert_eq!(value["location"]["file"], url, "{value:#}");
+    assert!(value["location"].get("line").is_none(), "{value:#}");
+    assert!(value["location"].get("column").is_none(), "{value:#}");
 }
 
 /// Null, omitted, and `false` follow the data contract: positions are always

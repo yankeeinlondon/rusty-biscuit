@@ -55,11 +55,13 @@ pub const CATALOG_PATH: &str = "darkmatter/schemas/darkmatter.yaml";
 
 /// The catalog's other partials, relative to the repository root, in the
 /// order a caller passes their texts.
-pub const OTHER_PARTIAL_PATHS: [&str; 4] = [
+pub const OTHER_PARTIAL_PATHS: [&str; 6] = [
     "darkmatter/schemas/partials/style.yaml",
     "darkmatter/schemas/partials/context-variables.yaml",
     "darkmatter/schemas/partials/error.yaml",
     "darkmatter/schemas/partials/timing.yaml",
+    "darkmatter/schemas/partials/classification.yaml",
+    "darkmatter/schemas/partials/user-event.yaml",
 ];
 
 /// Where Content Policy's editor schema lives, relative to the repository

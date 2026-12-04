@@ -111,12 +111,12 @@ The principles worth carrying around:
   `::map`/`::filter` scope is a document property; when nothing
   supplies it, it evaluates to `null` and renders empty. When no frontmatter
   key, caller input, or schema property declares its root, composition adds
-  the advisory `dm.expression.undeclared_property` once, unless the expression
+  the advisory `interpolate/undefined-untyped` or `condition/undefined-untyped` once, unless the expression
   handles the absence (`x || "d"`, `x ? … : …`, `is_null(x)`). See
   [Interpolation § Missing Variables](../inline/interpolation.md#missing-variables).
   A **member** that a value's known object type does not declare
   (`server.nmae` when `server` is `{ name: string }`) is also `null`, with its
-  own advisory, `dm.expression.undeclared_member`; see
+  own advisory, `interpolate/undefined-untyped` or `condition/undefined-untyped`; see
   [Misspelled members](#misspelled-members).
 
 Full detail lives under [Parsing](./schemas/parsing/index.md):
@@ -188,7 +188,7 @@ flowchart TD
     L -- yes --> LV["the nearest binding's value<br/>(possibly null)"]
     L -- no --> D{"document property<br/>present?"}
     D -- yes --> DV["the property's value"]
-    D -- no --> DN["null<br/>(advisory dm.expression.undeclared_property)"]
+    D -- no --> DN["null<br/>(advisory interpolate/undefined-untyped)"]
 ```
 
 The diagram classifies the **root** only. Each member selected after the root
@@ -199,7 +199,7 @@ A missing document property is a valid lookup, not an error, so an optional
 input needs no `||` fallback to be legal: `{{ plan ? 'plan: ' + plan : '' }}`
 renders empty when `plan` is unset. Use a fallback only to choose a default
 (`{{ title || 'Untitled' }}`). Compose reports an unhandled read of a property
-nothing declares as the advisory `dm.expression.undeclared_property`; it is a
+nothing declares as the advisory `interpolate/undefined-untyped` or `condition/undefined-untyped`; it is a
 warning and stops composition only when `--deny` selects it.
 
 An expression is evaluated once, where it is written. Whatever it returns is
@@ -573,7 +573,7 @@ access returns `null` and never errors.
 When a value's type is known, Darkmatter checks each member you select from
 it. A name the type does not declare is almost always a typo, so composition
 and the editor (DMLS) report it as the advisory
-`dm.expression.undeclared_member`:
+`interpolate/undefined-untyped` or `condition/undefined-untyped`:
 
 ```markdown
 ---
@@ -593,7 +593,7 @@ span renders empty, exactly as it did before the check existed. The message
 says the **known type** does not declare the member; it does not promise the
 lookup always fails, because data supplied at run time can differ from its
 declared type. Under the default policy the warning never stops composition;
-`md compose --deny dm.expression.undeclared_member` (or `--deny all`) makes it
+`md compose --deny condition/undefined-untyped --deny interpolate/undefined-untyped` (or `--deny all`) makes it
 block (see [Policy](../cli/policy.md#diagnostics---deny)).
 
 The same check covers every value with a known type, not only frontmatter:
@@ -662,7 +662,7 @@ Every way of selecting a constant member is checked the same way:
 | `hosts[0].nmae`, `load_data("h.yaml", "{ name: string }[]")[0].nmae` | `nmae`: an index on an array keeps its element type |
 | `server.nmae.length` | `nmae` only: after an undeclared step the type is unknown, so later names are not reported |
 | `server[key].nmae` | nothing for `server[key]` (a computed key is not checked); `key` itself is an ordinary read |
-| `sever.name` | only the root advisory `dm.expression.undeclared_property` for `sever` |
+| `sever.name` | only the root advisory `interpolate/undefined-untyped` or `condition/undefined-untyped` for `sever` |
 
 #### Handled absence
 
@@ -773,7 +773,7 @@ A member read before a failure is still reported with the failure. That holds
 when the failure is in the same expression, a later expression in the same
 text, a later frontmatter key, or a later stage. Here `nmae` is read before the
 data file turns out to be missing, so the failed composition carries one
-`dm.expression.undeclared_member` warning beside its error:
+`interpolate/undefined-untyped` or `condition/undefined-untyped` warning beside its error:
 
 ```markdown
 ::file ./notes.md when="[server.nmae, load_data('absent.yaml', 'string[]')]"
@@ -810,7 +810,7 @@ unresolved schema as soon as you type, before any resolved schema exists. A
 property whose whole type is still waiting on a slot is unknown and stays
 silent. Composition always resolves the schema before it evaluates any
 expression, so it checks members against the resolved schema; a composition
-that cannot resolve its schema fails with `dm.schema.slot_pending` before any
+that cannot resolve its schema fails with `internal/bug` before any
 member warning exists.
 
 ## Namespaces
@@ -849,7 +849,7 @@ There is no nesting: `current.ctx.x` and
 `current.env.x` name no member and fail as unknown paths.
 
 A dotted read of a member the document's host does not have fails when it is
-evaluated, reported under the code `dm.expression.unknown_current_member`
+evaluated, reported under the code `expression/unknown`
 wherever it is read, a `::map`/`::filter` callback included
 (`md compose --output json` shows it in `diagnostics`), and DMLS marks the
 same error on the member name as you type:
@@ -915,7 +915,7 @@ old expression still parses but reads the document.
 
 Rewrite `current_env.` to `env.` to read the document's captured environment.
 An old `current_env.X` with no `current_env` property renders empty and is
-reported as the advisory `dm.expression.undeclared_property`.
+reported as the advisory `interpolate/undefined-untyped` or `condition/undefined-untyped`.
 
 ### The `fm` namespace
 
@@ -999,7 +999,7 @@ value. Nothing rewrites documents automatically, because a property named
 
 Rewrite `doc.` to `fm.` where it meant the frontmatter, and `doc.doc` to `doc`
 (or `fm.doc`). An old `doc.x` with no `doc` property renders empty and is
-reported as the advisory `dm.expression.undeclared_property`.
+reported as the advisory `interpolate/undefined-untyped` or `condition/undefined-untyped`.
 
 ### The `local` namespace
 
@@ -1226,9 +1226,9 @@ recovered; everything else propagates:
 | --- | --- |
 | a data source names a file that does not exist | a malformed file reference, or an `as` type that is not valid |
 | an ordinary local read fails (the file cannot be read) | an imported contract that is missing or invalid: the schema `as` imports is not the data source |
-| an allowed remote read fails in transport: an HTTP error status such as `500`, a refused connection, a body that is not valid UTF-8 | `dm.data.unsupported_format`, `dm.data.invalid_options`, `dm.data.not_a_container`, `dm.data.row_shape_conflict`, `dm.data.this_import_rejected` |
-| `dm.data.malformed`: the file cannot be parsed, or its CSV/TSV header names cannot key rows | parse errors, unknown functions, invalid callbacks, and calls the [call check](../inline/call-check.md) rejects |
-| `dm.data.contract_mismatch`: the data does not fit `as` | policy refusals: a denied remote host (even when a cached copy exists), a redirect to a denied host, a warning made blocking by `--deny`, and schema slot refusals (approval required, denied, forbidden binding or function) |
+| an allowed remote read fails in transport: an HTTP error status such as `500`, a refused connection, a body that is not valid UTF-8 | `data/unsupported`, `data/invalid-option`, `data/invalid-option`, `data/ambiguous`, `data/not-allowed` |
+| `data/malformed`: the file cannot be parsed, or its CSV/TSV header names cannot key rows | parse errors, unknown functions, invalid callbacks, and calls the [call check](../inline/call-check.md) rejects |
+| `data/invalid-type`: the data does not fit `as` | policy refusals: a denied remote host (even when a cached copy exists), a redirect to a denied host, a warning made blocking by `--deny`, and schema slot refusals (approval required, denied, forbidden binding or function) |
 | | iteration and nested-composition limits, missing request context, unavailable host bindings |
 | | arithmetic failures, provider failures (such as `pr_list` with no remote), path-boundary refusals, glob failures, and a failure inside a nested composition such as `as_markdown` |
 
@@ -1240,14 +1240,14 @@ kind of failure that is not on the left is not recovered.
 A value that a call returns successfully but that does not fit the type its
 frontmatter property declares is judged later, by frontmatter validation, so
 `try` around the call never sees that failure. Give the call an `as` to make
-the shape a recoverable `dm.data.contract_mismatch`; see
+the shape a recoverable `data/invalid-type`; see
 [Typing data with the destination schema](./loading-data.md#typing-data-with-the-destination-schema).
 
 A request that is invalid for the format it asks for fails the same way
 when the file is missing: an extension that names no readable format
-(`dm.data.unsupported_format`), options that cannot apply to the format
-(`dm.data.invalid_options`), and a contract that cannot describe CSV or TSV
-rows (`dm.data.row_shape_conflict`). So
+(`data/unsupported`), options that cannot apply to the format
+(`data/invalid-option`), and a contract that cannot describe CSV or TSV
+rows (`data/ambiguous`). So
 `try(load_data("optional.xyz", "string[]"), [])` is still an error. Name the
 format to make a missing file an ordinary miss; see
 [Loading Data](./loading-data.md#files-that-may-be-missing).
@@ -1822,9 +1822,9 @@ is not a well-formed reference can only return `false`:
 {{ file_exists(path) }}         ← no warning, even with `path: string`
 ```
 
-Composition reports a `dm.expression.always_false_call` warning for it, with
+Composition reports a `expression/arguments/invalid-value` warning for it, with
 the file and line. The document still composes under the default policy;
-`--deny all` or `--deny dm.expression.always_false_call` makes the warning
+`--deny all` or `--deny expression/arguments/invalid-value` makes the warning
 blocking. DMLS shows the same warning at the literal. Only an authored literal
 is judged; a variable of type `string` never is. Finding it reads no file and
 runs no function.
@@ -2528,7 +2528,7 @@ for a direct `evaluate`.
 ```rust
 use darkmatter::markdown::compose::subtree::{InjectedGlobal, SubtreeCompose};
 
-let rendered = SubtreeCompose::new(&json!("{{ err.msg }}: {{ missing }}"), &document)
+let rendered = SubtreeCompose::new(&json!("{{ err.message }}: {{ missing }}"), &document)
     .with_global("err", InjectedGlobal::eager(json!({ "msg": "boom" })))
     .compose()?;
 assert_eq!(rendered, json!("boom: ")); // an absent property renders empty

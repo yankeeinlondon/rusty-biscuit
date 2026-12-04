@@ -4,10 +4,22 @@ severity: warn
 $schema:
     detail:
         $constraints: {closed: true}
+        hint: string
+        notes: string[]
         context: any
         name: string(required)
         host: string(required)
         reason: string(required)
+        reference_details:
+            $constraints: {closed: true}
+            reason: string
+            construct: string
+            reference: string
+            failure: string
+            base: string
+            resolved: string
+            searched: string[]
+            suggestions: string[]
 example:
     code: interpolate/not-allowed
     origin: caller

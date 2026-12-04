@@ -53,6 +53,11 @@ fn link_diagnostics(ctx: &DocumentContext, doc_id: crate::graph::DocumentId, out
         let Some(link) = node.as_link() else {
             continue;
         };
+        // A declared schema type is not Markdown, even when its syntax resembles an autolink.
+        if ctx.overlay.is_some_and(|overlay| {
+            crate::overlay::schema::standalone_semantic_region_covers(&overlay.schema_authoring, node.span.start)
+                || overlay.yaml_contract_covers(node.span.start)
+        }) { continue; }
         let Some(kind) = ctx.graph.diagnose_unresolved(doc_id, &link.target, ctx.file_context())
         else {
             continue;

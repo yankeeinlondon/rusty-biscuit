@@ -21,7 +21,7 @@ composed:
     - info: "composed {{ title }}"
     - shell: "git status --short"
 failed:
-    - warn: "could not compose {{ title }}: {{ err.msg }}"
+    - warn: "could not compose {{ title }}: {{ err.message }}"
 finalize:
     - info: "done"
 ---
@@ -194,7 +194,7 @@ deep; a sixth level is a parse error.
 finalize:
     - when: "err"
       then:
-          - warn: "failed: {{ err.msg }}"
+          - warn: "failed: {{ err.message }}"
       else:
           - success: "composed {{ title }}"
 ```
@@ -497,7 +497,7 @@ refusing to write outside the mutation root: /Users/me/notes.md (root: /Users/me
 
 The command reports this line whole, in its terminal output and in the JSON
 diagnostic alike, however long the paths are, and a later event reads the same
-complete line as `err.msg`.
+complete line as `err.message`.
 
 ### A prompt in a subfolder
 
@@ -945,7 +945,7 @@ An explicit `error` in `success` or `blocked` downgrades the terminal slot to
 composed:                       # start:
     - info: "composed"          #     - say: "starting the review"
 failed:                         # blocked:
-    - warn: "{{ err.msg }}"     #     - warn: "{{ err.msg }}"
+    - warn: "{{ err.message }}"     #     - warn: "{{ err.message }}"
                                 # success:
                                 #     - say: "review finished"
 finalize:                       # finalize:

@@ -13,9 +13,9 @@ use serde_json::Value;
 
 const DOCUMENT: &str = "---\nstyle:\n  magin: 4\n  page:\n    max_width: 50\n---\n# Notes\n";
 
-const TRIGGER: &str = "dm.schema.invalid_trigger";
-const UNKNOWN: &str = "dm.style.unknown_key";
-const DEPRECATED: &str = "dm.style.deprecated";
+const TRIGGER: &str = "schema/malformed";
+const UNKNOWN: &str = "style/unknown";
+const DEPRECATED: &str = "style/deprecated";
 
 /// A repository holding `doc.md` (`document`) and the invalid trigger.
 fn fixture(name: &str, document: &str) -> CliProcessFixture {
@@ -54,22 +54,22 @@ fn record<'v>(value: &'v Value, code: &str, severity: &str) -> &'v Value {
 /// The document's two style warnings, at their authored lines, and the
 /// trigger warning.
 fn assert_document_and_trigger_warnings(value: &Value) {
-    record(value, TRIGGER, "warning");
-    assert_at(record(value, UNKNOWN, "warning"), 3, 3);
-    assert_at(record(value, DEPRECATED, "warning"), 5, 5);
+    record(value, TRIGGER, "warn");
+    assert_at(record(value, UNKNOWN, "warn"), 3, 3);
+    assert_at(record(value, DEPRECATED, "warn"), 5, 5);
 }
 
 fn assert_at(record: &Value, line: u64, column: u64) {
-    assert_eq!(record["source"]["line"], line, "{record:#}");
-    assert_eq!(record["source"]["column"], column, "{record:#}");
-    assert!(record["source"]["file"].as_str().is_some_and(|file| file.ends_with("doc.md")), "{record:#}");
+    assert_eq!(record["location"]["line"], line, "{record:#}");
+    assert_eq!(record["location"]["column"], column, "{record:#}");
+    assert!(record["location"]["file"].as_str().is_some_and(|file| file.ends_with("doc.md")), "{record:#}");
 }
 
 #[test]
 fn a_missing_style_file_keeps_the_document_and_trigger_warnings() {
     let fixture = fixture("carried-missing", DOCUMENT);
     let value = failure(&fixture, &["--style", "missing.yaml"]);
-    record(&value, "dm.input.read_failure", "error");
+    record(&value, "parameters/missing-file", "error");
     assert_document_and_trigger_warnings(&value);
 }
 
@@ -78,7 +78,7 @@ fn a_malformed_style_file_keeps_the_document_and_trigger_warnings() {
     let fixture = fixture("carried-malformed", DOCUMENT);
     fixture.write_file("cwd/bad.yaml", "margin: [\n");
     let value = failure(&fixture, &["--style", "bad.yaml"]);
-    record(&value, "dm.data.malformed", "error");
+    record(&value, "data/malformed", "error");
     assert_document_and_trigger_warnings(&value);
 }
 
@@ -87,7 +87,7 @@ fn an_offset_that_is_not_a_mapping_keeps_the_document_and_trigger_warnings() {
     let fixture = fixture("carried-offset", DOCUMENT);
     fixture.write_file("cwd/offset.yaml", "theme: 2\n");
     let value = failure(&fixture, &["--style", "theme@offset.yaml"]);
-    record(&value, "dm.style.invalid_root", "error");
+    record(&value, "style/invalid-type", "error");
     assert_document_and_trigger_warnings(&value);
 }
 
@@ -96,7 +96,7 @@ fn a_remote_style_reference_keeps_the_document_and_trigger_warnings() {
     let fixture = fixture("carried-remote", DOCUMENT);
     // No `--allow host=`: a fetch would be refused, never attempted.
     let value = failure(&fixture, &["--style", "https://example.com/s.yaml"]);
-    record(&value, "dm.input.read_failure", "error");
+    record(&value, "parameters/malformed-path", "error");
     assert_document_and_trigger_warnings(&value);
 }
 
@@ -105,7 +105,7 @@ fn an_unsupported_style_extension_keeps_the_document_and_trigger_warnings() {
     let fixture = fixture("carried-css", DOCUMENT);
     fixture.write_file("cwd/s.css", "body {}\n");
     let value = failure(&fixture, &["--style", "s.css"]);
-    record(&value, "dm.input.read_failure", "error");
+    record(&value, "style/invalid-value", "error");
     assert_document_and_trigger_warnings(&value);
 }
 
@@ -113,7 +113,7 @@ fn an_unsupported_style_extension_keeps_the_document_and_trigger_warnings() {
 fn a_setter_that_is_not_a_property_path_keeps_the_document_and_trigger_warnings() {
     let fixture = fixture("carried-setter-path", DOCUMENT);
     let value = failure(&fixture, &["style..x=1"]);
-    record(&value, "dm.style.invalid_setter", "error");
+    record(&value, "style/invalid-value", "error");
     assert_document_and_trigger_warnings(&value);
 }
 
@@ -123,41 +123,41 @@ fn a_later_failing_file_keeps_an_earlier_files_warning() {
     fixture.write_file("cwd/good.yaml", "margin: 2\nbogus: 1\n");
     fixture.write_file("cwd/bad.yaml", "margin: [\n");
     let value = failure(&fixture, &["--style", "good.yaml", "--style", "bad.yaml"]);
-    record(&value, "dm.data.malformed", "error");
-    record(&value, TRIGGER, "warning");
+    record(&value, "data/malformed", "error");
+    record(&value, TRIGGER, "warn");
     let records = value["diagnostics"].as_array().expect("diagnostics");
-    let unknown: Vec<&Value> = records.iter().filter(|record| record["code"] == UNKNOWN && record["severity"] == "warning").collect();
+    let unknown: Vec<&Value> = records.iter().filter(|record| record["code"] == UNKNOWN && record["severity"] == "warn").collect();
     assert_eq!(unknown.len(), 2, "the document's and good.yaml's: {value:#}");
     assert!(
-        unknown.iter().any(|record| record["source"]["file"].as_str().is_some_and(|file| file.ends_with("good.yaml"))),
+        unknown.iter().any(|record| record["location"]["file"].as_str().is_some_and(|file| file.ends_with("good.yaml"))),
         "{value:#}"
     );
-    assert_at(record(&value, DEPRECATED, "warning"), 5, 5);
+    assert_at(record(&value, DEPRECATED, "warn"), 5, 5);
 }
 
 #[test]
 fn denying_the_unknown_key_code_keeps_the_other_warnings() {
     let fixture = fixture("carried-deny-unknown", DOCUMENT);
     let value = failure(&fixture, &["--deny", UNKNOWN]);
-    assert_at(record(&value, UNKNOWN, "error"), 3, 3);
-    assert_at(record(&value, DEPRECATED, "warning"), 5, 5);
-    record(&value, TRIGGER, "warning");
+    assert_at(record(&value, UNKNOWN, "warn"), 3, 3);
+    assert_at(record(&value, DEPRECATED, "warn"), 5, 5);
+    record(&value, TRIGGER, "warn");
 }
 
 #[test]
 fn denying_the_deprecation_code_keeps_the_other_warnings() {
     let fixture = fixture("carried-deny-deprecated", DOCUMENT);
     let value = failure(&fixture, &["--deny", DEPRECATED]);
-    assert_at(record(&value, DEPRECATED, "error"), 5, 5);
-    assert_at(record(&value, UNKNOWN, "warning"), 3, 3);
-    record(&value, TRIGGER, "warning");
+    assert_at(record(&value, DEPRECATED, "warn"), 5, 5);
+    assert_at(record(&value, UNKNOWN, "warn"), 3, 3);
+    record(&value, TRIGGER, "warn");
 }
 
 #[test]
 fn a_setter_type_error_keeps_the_document_and_trigger_warnings() {
     let fixture = fixture("carried-setter-type", DOCUMENT);
     let value = failure(&fixture, &["style.margin=abc"]);
-    record(&value, "dm.schema.type_mismatch", "error");
+    record(&value, "parameters/invalid-type", "error");
     assert_document_and_trigger_warnings(&value);
 }
 
@@ -165,7 +165,7 @@ fn a_setter_type_error_keeps_the_document_and_trigger_warnings() {
 fn a_duplicate_key_setter_value_keeps_the_document_and_trigger_warnings() {
     let fixture = fixture("carried-setter-duplicate", DOCUMENT);
     let value = failure(&fixture, &["style={margin:2,margin:3}"]);
-    record(&value, "dm.style.invalid_setter", "error");
+    record(&value, "style/invalid-value", "error");
     assert_document_and_trigger_warnings(&value);
 }
 
@@ -175,7 +175,7 @@ fn denying_style_makes_both_document_warnings_errors() {
     let value = failure(&fixture, &["--deny", "style"]);
     assert_at(record(&value, UNKNOWN, "error"), 3, 3);
     assert_at(record(&value, DEPRECATED, "error"), 5, 5);
-    record(&value, TRIGGER, "warning");
+    record(&value, TRIGGER, "warn");
 }
 
 #[test]
@@ -211,9 +211,9 @@ fn a_document_schema_that_fails_keeps_the_document_and_trigger_warnings() {
     let document = "---\n$schema: ./missing-schema.yaml\nstyle:\n  magin: 4\n  page:\n    max_width: 50\n---\n# Notes\n";
     let fixture = fixture("carried-schema", document);
     let value = failure(&fixture, &["style.margin=2"]);
-    record(&value, TRIGGER, "warning");
-    assert_at(record(&value, UNKNOWN, "warning"), 4, 3);
-    assert_at(record(&value, DEPRECATED, "warning"), 6, 5);
+    record(&value, TRIGGER, "warn");
+    assert_at(record(&value, UNKNOWN, "warn"), 4, 3);
+    assert_at(record(&value, DEPRECATED, "warn"), 6, 5);
     let errors = value["diagnostics"].as_array().expect("diagnostics").iter().filter(|record| record["severity"] == "error").count();
     assert_eq!(errors, 1, "{value:#}");
 }
@@ -237,20 +237,21 @@ fn allowed_warnings_are_coded_entries_at_their_lines() {
     let fixture = fixture("carried-entries-allowed", DOCUMENT);
     let (code, stderr) = plain_entries(&fixture, &[]);
     assert_eq!(code, Some(0), "{stderr}");
-    assert!(stderr.contains(&format!("■ Warning ({DEPRECATED})\n┃ deprecated style key `style.page.max_width`")), "{stderr}");
+    assert!(stderr.lines().any(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({DEPRECATED})"))) && stderr.contains("deprecated style key `style.page.max_width`"), "{stderr}");
     assert!(stderr.contains("┃ doc.md:5:5\n"), "{stderr}");
-    assert!(stderr.contains(&format!("■ Warning ({UNKNOWN})\n┃ unknown style key `style.magin`\n┃\n┃ doc.md:3:3\n")), "{stderr}");
-    assert!(stderr.contains(&format!("■ Warning ({TRIGGER})")), "{stderr}");
+    assert!(stderr.lines().any(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({UNKNOWN})"))) && stderr.contains("unknown style key `style.magin`") && stderr.contains("┃ doc.md:3:3\n"), "{stderr}");
+    assert!(stderr.lines().any(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({TRIGGER})"))), "{stderr}");
     assert!(!stderr.contains("■ Error"), "{stderr}");
 }
 
 #[test]
-fn a_denied_warning_is_an_error_entry_beside_the_allowed_ones() {
+fn a_denied_warning_keeps_its_warning_entry_beside_the_allowed_ones() {
     let fixture = fixture("carried-entries-denied", DOCUMENT);
     let (code, stderr) = plain_entries(&fixture, &["--deny", UNKNOWN]);
     assert_eq!(code, Some(1), "{stderr}");
-    assert_eq!(stderr.matches(&format!("■ Error ({UNKNOWN})\n┃ unknown style key `style.magin`\n┃\n┃ doc.md:3:3\n")).count(), 1, "{stderr}");
-    assert!(!stderr.contains(&format!("■ Warning ({UNKNOWN})")), "{stderr}");
-    assert!(stderr.contains(&format!("■ Warning ({DEPRECATED})")), "{stderr}");
-    assert!(stderr.contains(&format!("■ Warning ({TRIGGER})")), "{stderr}");
+    assert_eq!(stderr.lines().filter(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({UNKNOWN})"))).count(), 1, "{stderr}");
+    assert!(stderr.contains("unknown style key `style.magin`") && stderr.contains("┃ doc.md:3:3\n"), "{stderr}");
+    assert!(!stderr.contains("■ Error: "), "{stderr}");
+    assert!(stderr.lines().any(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({DEPRECATED})"))), "{stderr}");
+    assert!(stderr.lines().any(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({TRIGGER})"))), "{stderr}");
 }

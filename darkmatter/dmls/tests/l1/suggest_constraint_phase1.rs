@@ -68,7 +68,7 @@ fn open(fixture: &LspFixture<'_>, uri: &str, language_id: &str, text: &str) {
 fn assert_invalid_suggestion(diagnostic: &Value, line: u32, start: u32, end: u32) {
     assert_eq!(diagnostic["severity"], json!(2));
     assert_eq!(diagnostic["source"], json!("darkmatter.schema"));
-    assert_eq!(diagnostic["code"], json!("dm.schema.invalid_suggestion"));
+    assert_eq!(diagnostic["code"], json!("schema/malformed"));
     assert_eq!(
         diagnostic["range"],
         json!({
@@ -95,7 +95,7 @@ fn suggest_phase1_inline_warning_has_exact_argument_range() {
     let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
     let suggestion = diagnostics
         .iter()
-        .find(|diagnostic| diagnostic["code"] == json!("dm.schema.invalid_suggestion"))
+        .find(|diagnostic| crate::common::matches_event_code(diagnostic, "schema/malformed"))
         .expect("invalid suggestion diagnostic");
     assert_invalid_suggestion(suggestion, 2, 35, 39);
     fixture.shutdown();
@@ -116,7 +116,7 @@ fn suggest_phase1_decoy_field_does_not_steal_diagnostic_span() {
 
     let suggestions: Vec<&Value> = diagnostics
         .iter()
-        .filter(|d| d["code"] == json!("dm.schema.invalid_suggestion"))
+        .filter(|d| crate::common::matches_event_code(d, "schema/malformed"))
         .collect();
     assert_eq!(
         suggestions.len(),
@@ -149,14 +149,14 @@ fn suggest_phase1_standalone_ranges() {
     let pure_diagnostics = fixture.wait_for_diagnostics(pure_uri.as_str());
     let pure_suggestion = pure_diagnostics
         .iter()
-        .find(|diagnostic| diagnostic["code"] == json!("dm.schema.invalid_suggestion"))
+        .find(|diagnostic| crate::common::matches_event_code(diagnostic, "schema/malformed"))
         .expect("pure-envelope warning");
     assert_invalid_suggestion(pure_suggestion, 2, 35, 39);
 
     let tagged_diagnostics = fixture.wait_for_diagnostics(tagged_uri.as_str());
     let tagged_suggestion = tagged_diagnostics
         .iter()
-        .find(|diagnostic| diagnostic["code"] == json!("dm.schema.invalid_suggestion"))
+        .find(|diagnostic| crate::common::matches_event_code(diagnostic, "schema/malformed"))
         .expect("tagged-envelope warning");
     assert_invalid_suggestion(tagged_suggestion, 3, 35, 39);
     fixture.shutdown();
@@ -483,7 +483,7 @@ fn suggest_phase5_inline_warning_removed_after_correction() {
     let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
     let suggestion = diagnostics
         .iter()
-        .find(|d| d["code"] == json!("dm.schema.invalid_suggestion"))
+        .find(|d| crate::common::matches_event_code(d, "schema/malformed"))
         .expect("invalid suggestion diagnostic before correction");
     assert_invalid_suggestion(suggestion, 2, 35, 39);
 
@@ -500,7 +500,7 @@ fn suggest_phase5_inline_warning_removed_after_correction() {
     let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
     let has_suggestion = diagnostics
         .iter()
-        .any(|d| d["code"] == json!("dm.schema.invalid_suggestion"));
+        .any(|d| crate::common::matches_event_code(d, "schema/malformed"));
     assert!(!has_suggestion, "warning must be removed after correction: {diagnostics:?}");
 
     fixture.shutdown();
@@ -528,7 +528,7 @@ fn suggest_phase5_standalone_warning_not_duplicated_on_consumer() {
     let schema_diagnostics = fixture.wait_for_diagnostics(schema_uri.as_str());
     let schema_suggestion = schema_diagnostics
         .iter()
-        .find(|d| d["code"] == json!("dm.schema.invalid_suggestion"))
+        .find(|d| crate::common::matches_event_code(d, "schema/malformed"))
         .expect("standalone schema document owns the warning");
     assert_invalid_suggestion(schema_suggestion, 2, 35, 39);
 
@@ -536,7 +536,7 @@ fn suggest_phase5_standalone_warning_not_duplicated_on_consumer() {
     let consumer_diagnostics = fixture.wait_for_diagnostics(consumer_uri.as_str());
     let consumer_has_suggestion = consumer_diagnostics
         .iter()
-        .any(|d| d["code"] == json!("dm.schema.invalid_suggestion"));
+        .any(|d| crate::common::matches_event_code(d, "schema/malformed"));
     assert!(
         !consumer_has_suggestion,
         "consumer must not carry the standalone schema's suggestion warning: {consumer_diagnostics:?}"
@@ -563,7 +563,7 @@ fn suggest_phase5_malformed_tagged_envelope_error() {
     let [malformed] = diagnostics.as_slice() else {
         panic!("one malformed envelope diagnostic: {diagnostics:#?}");
     };
-    assert!(malformed["code"].as_str().is_some_and(|code| code.starts_with("dm.schema.")), "{malformed:#?}");
+    assert!(malformed["code"].as_str().is_some_and(|code| crate::common::matches_event_prefix(code, "dm.schema.")), "{malformed:#?}");
     assert_eq!(malformed["severity"], json!(1), "must be ERROR severity");
     assert_eq!(malformed["source"], json!("darkmatter.schema"));
 
@@ -586,7 +586,7 @@ fn suggest_phase5_close_clears_diagnostics() {
     assert!(
         diagnostics
             .iter()
-            .any(|d| d["code"] == json!("dm.schema.invalid_suggestion")),
+            .any(|d| crate::common::matches_event_code(d, "schema/malformed")),
         "expected warning before close"
     );
 
@@ -623,7 +623,7 @@ fn suggest_phase5_schema_remains_active_alongside_warnings() {
     assert!(
         diagnostics
             .iter()
-            .any(|d| d["code"] == json!("dm.schema.invalid_suggestion")),
+            .any(|d| crate::common::matches_event_code(d, "schema/malformed")),
         "expected invalid suggestion warning"
     );
 
@@ -641,8 +641,8 @@ fn suggest_phase5_schema_remains_active_alongside_warnings() {
     assert!(
         diagnostics
             .iter()
-            .any(|d| d["code"] == json!("dm.schema.constraint")
-                || d["code"] == json!("dm.schema.type_mismatch")),
+            .any(|d| crate::common::matches_event_code(d, "parameters/invalid-value")
+                || crate::common::matches_event_code(d, "parameters/invalid-type")),
         "schema validation must remain active alongside warnings: {diagnostics:?}"
     );
 
@@ -650,7 +650,7 @@ fn suggest_phase5_schema_remains_active_alongside_warnings() {
     assert!(
         diagnostics
             .iter()
-            .any(|d| d["code"] == json!("dm.schema.invalid_suggestion")),
+            .any(|d| crate::common::matches_event_code(d, "schema/malformed")),
         "suggestion warning must persist alongside validation: {diagnostics:?}"
     );
 

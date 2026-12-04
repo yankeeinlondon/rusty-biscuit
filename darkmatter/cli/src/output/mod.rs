@@ -62,7 +62,7 @@ impl OutputEnvironment {
             stderr_columns: test_stderr_columns()
                 .or_else(|| stderr_is_terminal.then(|| columns.or_else(stderr_terminal_columns)).flatten()),
             stdin_is_terminal: std::io::stdin().is_terminal(),
-            timestamps: test_timestamps(),
+            timestamps: TIMESTAMPS.load(std::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -127,16 +127,15 @@ fn test_stderr_columns() -> Option<u32> {
     }
 }
 
-/// Private invocation input until the public timestamp flag switches on.
-fn test_timestamps() -> bool {
-    #[cfg(feature = "test-fixtures")]
-    {
-        std::env::var("MD_TEST_TIMESTAMPS").is_ok_and(|value| value == "1")
-    }
-    #[cfg(not(feature = "test-fixtures"))]
-    {
-        false
-    }
+static TIMESTAMPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Capture the parsed invocation's human timestamp preference before delivery.
+pub fn set_timestamps(enabled: bool) {
+    TIMESTAMPS.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn timestamps_enabled() -> bool {
+    TIMESTAMPS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Every record in `records` as a log entry for `terminal`, one blank line
@@ -147,7 +146,7 @@ pub fn document_entries_text(records: &[Diagnostic], launch_dir: Option<&std::pa
 }
 
 /// Entry rendering with the resolved human timestamp preference.
-/// Untimed entries preserve the legacy projection until public cutover.
+/// Classified records reuse the same prepared occurrence as data and lifecycle readers.
 #[must_use]
 pub fn document_entries_text_with_timestamps(
     records: &[Diagnostic],
@@ -159,9 +158,9 @@ pub fn document_entries_text_with_timestamps(
     records
         .iter()
         .map(|record| {
-            if timestamps && let Some(occurrence) = record.event.occurrence() {
+            if let Some(occurrence) = record.event.occurrence() {
                 darkmatter::user_events::presentation::LogEntry::new(occurrence, launch_dir)
-                    .with_timestamps(true).render(terminal)
+                    .with_timestamps(timestamps).render(terminal)
             } else {
                 darkmatter::findings::DiagnosticEntry::new(record, launch_dir).render(terminal)
             }
@@ -285,10 +284,9 @@ pub fn stderr_text(text: String) -> String {
 /// user configuration), waiting for the first data output to carry them.
 static RUN_NOTICES: std::sync::Mutex<Vec<Diagnostic>> = std::sync::Mutex::new(Vec::new());
 
-/// Reports run-level `notices` once for the invocation: on stderr as status
-/// rows for a formatted output (an `info` notice as an info row, every other
-/// one as a warning row), each led by its `file:line:column` when the notice
-/// has a position ([`notice_text`]), or held for the data output's
+/// Reports run-level `notices` once for the invocation: classified entries
+/// use the shared event renderer, routine notices retain status rows and
+/// proven positions ([`notice_text`]), or are held for the data output's
 /// `diagnostics` (the first [`command::CommandRun`] or [`report::ReportSink`]
 /// to begin takes them), keeping stderr empty.
 pub fn report_run_notices(notices: Vec<Diagnostic>, data_output: bool) {
@@ -296,6 +294,10 @@ pub fn report_run_notices(notices: Vec<Diagnostic>, data_output: bool) {
         RUN_NOTICES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(notices);
     } else {
         for notice in &notices {
+            if notice.event.occurrence().is_some() {
+                emit_document_entries(std::slice::from_ref(notice), None, false);
+                continue;
+            }
             let text = notice_text(notice);
             match notice.severity {
                 Severity::Info => stderr_status(&text, biscuit_terminal::prelude::StatusState::Info),

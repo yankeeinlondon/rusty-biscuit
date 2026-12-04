@@ -8,6 +8,7 @@ use crate::markdown::reference::validate::{ReferenceIssue, ReferenceIssueCode};
 
 /// Routine context/remote-check availability notices remain outside the catalog.
 pub fn classification(issue: &ReferenceIssue) -> Option<&'static str> {
+    if let Some(facts) = issue.event.pending_facts() { return Some(facts.classification.as_str()); }
     use ReferenceIssueCode as Code;
     use biscuit_file::ResolutionFailure;
     let image = issue.kind == ReferenceKind::Image;
@@ -36,18 +37,25 @@ pub fn classification(issue: &ReferenceIssue) -> Option<&'static str> {
 
 /// Capture after candidate evidence, supplier attribution, and source placement.
 pub fn attach(issue: &ReferenceIssue, record: &mut Diagnostic) {
+    let code = classification(issue);
+    if issue.event.occurrence().is_none() && code.is_none() { return; }
+    if let Some(supplier) = &issue.supplier {
+        let note = format!("the value came from {supplier}");
+        if !record.display.notes.contains(&note) { record.display.notes.push(note); }
+    }
     if issue.event.occurrence().is_some() { record.event = issue.event.clone(); return; }
-    let Some(code) = classification(issue) else { return; };
-    let mut detail = json!({
-        "reason": issue.code.reason_phrase(), "reference": issue.reference_display,
-        "property": issue.origin.syntax.construct_phrase().trim_start_matches("in "),
-    });
+    let code = code.expect("classified reference verdict or retained occurrence");
+    let mut detail = issue.event.pending_facts().map_or_else(|| json!({ "reason": issue.detail.as_deref().unwrap_or(issue.code.reason_phrase()) }), |facts| facts.detail().clone());
+    detail["reference"] = issue.reference_display.clone().into();
+    detail["property"] = issue.origin.syntax.construct_phrase().trim_start_matches("in ").into();
     if let Some(failure) = issue.resolution_failure() {
         detail["failure"] = crate::markdown::errors::resolution_failure_name(failure).into();
     }
     if let Some(supplier) = &issue.supplier { detail["via"] = supplier.clone().into(); }
     let mut captured = record.clone();
     captured.event = Default::default();
+    if let Some(facts) = issue.event.pending_facts() { captured.event.defer(facts.clone()); }
+    captured.display.notes.retain(|note| Some(note) != issue.detail.as_ref());
     super::document::attach(&mut captured, code, detail, true);
     if let Some(error) = &issue.target_error {
         let cause = crate::markdown::compose::report_diagnostics::error_diagnostics(error.as_ref())

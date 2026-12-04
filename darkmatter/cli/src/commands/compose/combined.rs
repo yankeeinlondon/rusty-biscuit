@@ -462,7 +462,7 @@ pub(crate) fn empty_body_finding(cause: &EmptyBodyCause, document: Option<std::p
         EmptyBodyCause::ExcludedBlocks { blocks } => ("excluded-blocks", Some(blocks)),
         EmptyBodyCause::EmptyRendered => ("empty-rendered", None),
     };
-    let mut detail = serde_json::json!({ "reason": cause.phrase(), "what": what });
+    let mut detail = serde_json::json!({ "reason": record.message.clone(), "what": what });
     if let Some(blocks) = excluded { detail["value"] = serde_json::json!(blocks); }
     darkmatter::user_events::document::attach(&mut record, "body/empty", detail, !prospective);
     record
@@ -496,7 +496,8 @@ mod tests {
                 let event = record.user_event().unwrap();
                 assert_eq!(event.facts().classification.as_str(), "body/empty");
                 assert_eq!(event.facts().detail()["certain"], !prospective);
-                assert_eq!(event.facts().detail()["reason"], cause.phrase());
+                assert_eq!(event.facts().detail()["reason"], record.message);
+                assert!(event.facts().detail()["reason"].as_str().unwrap().contains(&cause.phrase()));
                 assert_eq!(event.severity(), darkmatter::user_events::EventSeverity::Warn);
                 assert!(!event.message().contains("could not be prepared"));
                 assert_eq!(record.code, EMPTY_BODY_CODE);

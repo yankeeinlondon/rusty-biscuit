@@ -144,8 +144,9 @@ impl ExpressionDiagnostic {
 
 /// A finding located in its authored source.
 ///
-/// Serializes with `iteration_path` and `included_via` projected from
-/// [`Self::trail`], which is the only stored copy of that context.
+/// With an attached occurrence, serialization is the finished user event.
+/// Adapter fields retain typed checker identity and source evidence; routine
+/// records keep their existing `iteration_path` and `included_via` projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub code: String,
@@ -191,11 +192,8 @@ pub struct Diagnostic {
     /// How the problem was reached, outermost first: host constructs (a
     /// Claudine task), transclusions, and `::map` / `::filter` items.
     ///
-    /// Serialized as `trail` (every frame) whenever it has one; its
-    /// iteration and included frames are also always serialized as
-    /// `iteration_path` and `included_via`. [`LegacyTrailProjection`] writes
-    /// `trail` only when it holds a host frame, for the outputs that
-    /// published the record before trails existed.
+    /// Classified events publish their structured event trail. Routine notices
+    /// retain their `iteration_path` and `included_via` compatibility views.
     pub trail: crate::findings::Trail,
     /// Which occurrence and cause the record reports, when its producer
     /// identified it ([`crate::findings::FindingKey`]): what a
@@ -206,7 +204,7 @@ pub struct Diagnostic {
     /// evidence a terminal-only path used to print. Never serialized and not
     /// part of the record's equality.
     pub display: DiagnosticDisplay,
-    /// Shared prepared occurrence; excluded from legacy serialization and equality.
+    /// Shared prepared occurrence; serialized as the public event when present and excluded from equality.
     pub event: crate::user_events::catalog::EventAttachment,
 }
 
@@ -325,10 +323,17 @@ impl Diagnostic {
         self
     }
 
-    /// This finding with one more supporting line.
+    /// Add published supporting context without changing the captured observation.
     #[must_use]
     pub fn with_note(mut self, note: impl Into<String>) -> Self {
-        self.notes.push(note.into());
+        let note = note.into();
+        self.notes.push(note.clone());
+        if let Some(occurrence) = self.event.occurrence() {
+            let mut notes = occurrence.facts().detail().get("notes").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+            notes.push(note.into());
+            self.event = occurrence.with_detail_fields(serde_json::json!({"notes":notes}).as_object().expect("typed supporting notes").clone()).into();
+        }
+        crate::user_events::document::refresh(&mut self);
         self
     }
 
@@ -355,6 +360,7 @@ impl Diagnostic {
     #[must_use]
     pub fn with_reference_details(mut self, details: ReferenceDetails) -> Self {
         self.reference_details = Some(details);
+        crate::user_events::document::refresh(&mut self);
         self
     }
 
@@ -364,12 +370,14 @@ impl Diagnostic {
     pub fn set_location(&mut self, source: Option<DiagnosticSource>) {
         self.source = source;
         self.display.excerpt = None;
+        crate::user_events::document::refresh(self);
     }
 
     /// This finding showing `excerpt`, the authored line at its location.
     #[must_use]
     pub fn with_excerpt(mut self, excerpt: Option<DiagnosticExcerpt>) -> Self {
         self.display.excerpt = excerpt;
+        crate::user_events::document::refresh(&mut self);
         self
     }
 
@@ -390,6 +398,7 @@ impl Diagnostic {
         if !self.display.notes.contains(&note) && !self.notes.contains(&note) {
             self.display.notes.push(note);
         }
+        crate::user_events::document::refresh(&mut self);
         self
     }
 }
@@ -402,8 +411,18 @@ impl Diagnostic {
 pub struct DiagnosticDisplay {
     /// The authored line at the record's location.
     pub excerpt: Option<DiagnosticExcerpt>,
+    /// A captured anonymous input can prove a position without a file identity.
+    pub source: Option<DiagnosticSource>,
     /// Evidence a terminal shows after the record's own notes.
     pub notes: Vec<String>,
+    /// Structured evidence retained when a classified record replaces its adapter.
+    pub reference_details: Option<ReferenceDetails>,
+    /// The data source is separate from the authored call location.
+    pub data_location: Option<DataLocation>,
+    /// Run context used by a standalone entry's evidence builder.
+    pub trail: crate::findings::Trail,
+    /// Inserted text cannot prove an authored source excerpt.
+    pub inserted: bool,
 }
 
 impl PartialEq for DiagnosticDisplay {
@@ -697,21 +716,26 @@ struct ReferenceWire<'a> {
 
 impl Serialize for Diagnostic {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.wire(!self.trail.is_empty()).serialize(serializer)
+        match self.user_event() {
+            Some(event) => event.serialize(serializer),
+            None => self.wire(!self.trail.is_empty()).serialize(serializer),
+        }
     }
 }
 
-/// A [`Diagnostic`] serialized as the outputs that predate [`Trail`]
-/// publish it: `trail` is written only when it holds a host frame, so a
-/// record whose trail is only transclusions and `::map` / `::filter` items
-/// keeps exactly its `iteration_path` and `included_via` bytes.
+/// A public diagnostic slot: classified records serialize their finished event.
+/// Routine notices retain the older trail projection, writing `trail` only
+/// when it holds a host frame.
 ///
 /// [`Trail`]: crate::findings::Trail
 pub struct LegacyTrailProjection<'a>(pub &'a Diagnostic);
 
 impl Serialize for LegacyTrailProjection<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.wire(self.0.trail.has_host_frame()).serialize(serializer)
+        match self.0.user_event() {
+            Some(event) => event.serialize(serializer),
+            None => self.0.wire(self.0.trail.has_host_frame()).serialize(serializer),
+        }
     }
 }
 

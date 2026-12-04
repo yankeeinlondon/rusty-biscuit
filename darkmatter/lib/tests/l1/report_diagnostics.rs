@@ -449,5 +449,5 @@ fn a_file_value_schema_problem_carries_its_failure_class() {
     assert_eq!(diagnostic.code, simplified_schema::SCHEMA_INVALID_FILE_REFERENCE_CODE, "{diagnostic:#?}");
     let details = diagnostic.reference_details.as_ref().expect("the record names its reference");
     assert_eq!((details.reference.as_deref(), details.failure.as_deref()), (Some("absent.md"), Some("no-match")));
-    assert_eq!(serde_json::to_value(&diagnostic).unwrap()["failure"], json!("no-match"));
+    assert_eq!(serde_json::to_value(&diagnostic).unwrap()["detail"]["failure"], json!("no-match"));
 }

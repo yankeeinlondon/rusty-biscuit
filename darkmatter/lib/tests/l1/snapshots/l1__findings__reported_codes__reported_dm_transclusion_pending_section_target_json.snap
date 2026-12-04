@@ -1,28 +1,33 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
-assertion_line: 752
 expression: "portable(&json, &root)"
 ---
 {
   "diagnostics": [
     {
-      "code": "dm.transclusion.pending_section_target",
+      "code": "transclude/not-ready",
+      "type": "transclude",
+      "subtype": "not-ready",
       "severity": "error",
-      "message": "the `prologue:` target depends on `prologue`, whose command output is unavailable before approval",
-      "source": {
+      "at": "<at>",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "[ROOT]/work/doc.md",
         "line": 2,
-        "column": 11,
-        "inserted": false
+        "column": 11
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": {
-        "start": 14,
-        "end": 36
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "[ROOT]/work/doc.md:2:11: the `prologue:` target depends on `prologue`, whose command output is unavailable before approval",
+        "property": "prologue",
+        "name": "prologue",
+        "certain": true,
+        "hint": "write a static file reference in `prologue:` so pre-flight can check its contents"
       },
-      "iteration_path": [],
-      "hint": "write a static file reference in `prologue:` so pre-flight can check its contents"
+      "title": "Not Ready Transclusion: prologue",
+      "message": "[ROOT]/work/doc.md:2:11: the \\`prologue:\\` target depends on \\`prologue\\`, whose command output is unavailable before approval\n\nCheck the reference and inclusion options at the indicated source."
     }
   ],
   "counts": {

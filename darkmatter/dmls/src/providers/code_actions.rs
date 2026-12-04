@@ -1,9 +1,9 @@
 //! The v1 code-action set.
 //!
 //! Actions are **diagnostic-driven**: each keys off a diagnostic the client
-//! carries in the request context (matched by stable `code`), so an action only
-//! appears where its problem does. Every edit is cheap (a lexical insertion or a
-//! new-file template), so all are computed eagerly — nothing is deferred to
+//! carries in the request context, matched by code and the producing source or
+//! typed data, so an action only appears where its problem does. Every edit is
+//! cheap (a lexical insertion or a new-file template), so all are computed eagerly — nothing is deferred to
 //! `codeAction/resolve` (Rule 2: there is nothing expensive to defer, so
 //! `resolveProvider` stays off).
 //!
@@ -65,42 +65,58 @@ pub fn code_actions(ctx: &DocumentContext, diagnostics: &[Diagnostic]) -> Vec<Co
         let Some(code_value) = string_code(diag) else {
             continue;
         };
-        if code_value == darkmatter::markdown::schemas::slots::codes::SLOT_APPROVAL_REQUIRED_CODE {
+        if code_value == darkmatter::markdown::schemas::slots::codes::SLOT_APPROVAL_REQUIRED_CODE
+            || (code_value == "schema/not-approved/non-interactive" && diag.source.as_deref() == Some(source::SCHEMA))
+        {
             out.extend(grant_slot_read_actions(diag).into_iter().map(CodeActionOrCommand::CodeAction));
             continue;
         }
         let action = match code_value {
-            code::BROKEN_PATH if enabled(ctx.config, category::CREATE_FILE) => {
+            "link/missing-file" if diag.source.as_deref() == Some(source::WIKI)
+                && enabled(ctx.config, category::CREATE_FILE) =>
+            {
+                create_missing_wiki_note(ctx, diag)
+            }
+            code::BROKEN_PATH | "link/missing-file"
+                if (code_value == code::BROKEN_PATH || diag.source.as_deref() == Some(source::LINKS))
+                    && enabled(ctx.config, category::CREATE_FILE) =>
+            {
                 create_missing_markdown_file(ctx, diag)
             }
             code::WIKI_UNRESOLVED_TARGET if enabled(ctx.config, category::CREATE_FILE) => {
                 create_missing_wiki_note(ctx, diag)
             }
-            code::SCHEMA_MISSING_REQUIRED
-                if enabled(ctx.config, category::ADD_KEY) && !added_missing_keys =>
+            code::SCHEMA_MISSING_REQUIRED | "parameters/missing"
+                if missing_required(diag) && enabled(ctx.config, category::ADD_KEY) && !added_missing_keys =>
             {
                 // All root missing-required diagnostics share the parent-mapping
                 // range, so emit one "add all missing keys" action once.
                 added_missing_keys = true;
                 add_missing_required_keys(ctx, diagnostics)
             }
-            code::STYLE_DEPRECATED_KEY if enabled(ctx.config, category::MIGRATE_STYLE) => {
+            code::STYLE_DEPRECATED_KEY | "style/deprecated"
+                if (code_value == code::STYLE_DEPRECATED_KEY || diag.source.as_deref() == Some(source::STYLE))
+                    && enabled(ctx.config, category::MIGRATE_STYLE) =>
+            {
                 migrate_deprecated_style_key(ctx, diag)
             }
-            code::DIRECTIVE_UNCLOSED_BLOCK if enabled(ctx.config, category::CLOSE_BLOCK) => {
+            code::DIRECTIVE_UNCLOSED_BLOCK | "directive/unclosed"
+                if (code_value == code::DIRECTIVE_UNCLOSED_BLOCK || diag.source.as_deref() == Some(source::COMPOSE))
+                    && enabled(ctx.config, category::CLOSE_BLOCK) =>
+            {
                 close_unclosed_block(ctx, diag)
             }
-            code::EXPRESSION_MALFORMED
+            code::EXPRESSION_MALFORMED | "expression/malformed"
                 if enabled(ctx.config, category::WRAP_LITERAL) =>
             {
                 wrap_in_interpolation_literal(ctx, diag)
             }
-            code::EXPRESSION_UNDECLARED_PROPERTY
+            code::EXPRESSION_UNDECLARED_PROPERTY | "interpolate/undefined-untyped" | "condition/undefined-untyped"
                 if enabled(ctx.config, category::KEY_REFERENCE) =>
             {
                 reference_dash_separated_key(ctx, diag)
             }
-            code::EXPRESSION_NESTED_SPAN_IN_LITERAL
+            code::EXPRESSION_NESTED_SPAN_IN_LITERAL | "expression/not-allowed"
                 if enabled(ctx.config, category::REWRITE_CONCATENATION) =>
             {
                 rewrite_with_concatenation(ctx, diag)
@@ -254,13 +270,20 @@ fn new_file_action(
 
 // ── add missing schema-required keys ──
 
+fn missing_required(diag: &Diagnostic) -> bool {
+    string_code(diag) == Some(code::SCHEMA_MISSING_REQUIRED)
+        || (string_code(diag) == Some("parameters/missing")
+            && diag.source.as_deref() == Some(source::SCHEMA)
+            && diag.data.as_ref().and_then(|data| data.get("instance_path")).is_some())
+}
+
 /// An action inserting every root-level missing-required key at the end of the
 /// root frontmatter mapping.
 fn add_missing_required_keys(ctx: &DocumentContext, diagnostics: &[Diagnostic]) -> Option<CodeAction> {
     let ast = ctx.overlay.and_then(|overlay| overlay.ast.as_deref())?;
     let mut keys: Vec<String> = diagnostics
         .iter()
-        .filter(|diag| string_code(diag) == Some(code::SCHEMA_MISSING_REQUIRED))
+        .filter(|diag| missing_required(diag))
         .filter_map(missing_key_from_message)
         .collect();
     keys.sort();
@@ -287,7 +310,7 @@ fn add_missing_required_keys(ctx: &DocumentContext, diagnostics: &[Diagnostic]) 
         .collect();
     let related: Vec<Diagnostic> = diagnostics
         .iter()
-        .filter(|diag| string_code(diag) == Some(code::SCHEMA_MISSING_REQUIRED))
+        .filter(|diag| missing_required(diag))
         .cloned()
         .collect();
     let mut title = if keys.len() == 1 {
@@ -489,7 +512,11 @@ fn key_reference_fix(ctx: &DocumentContext, diag: &Diagnostic) -> Option<express
             };
             recomputed
                 .into_iter()
-                .find(|candidate| candidate.range == diag.range && candidate.code == diag.code)?
+                .find(|candidate| candidate.range == diag.range
+                    && (candidate.code == diag.code || candidate.data.as_ref()
+                        .and_then(|data| data.get("user_event"))
+                        .and_then(|event| event.get("code"))
+                        .and_then(serde_json::Value::as_str) == string_code(diag)))?
                 .data?
         }
     };
@@ -720,6 +747,7 @@ mod tests {
         };
 
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text,
@@ -745,23 +773,27 @@ mod tests {
             .expect("malformed expression diagnostic")
             .clone();
 
-        let actions = code_actions(&ctx, &[malformed]);
-        let action = actions
-            .iter()
-            .find_map(|a| match a {
-                CodeActionOrCommand::CodeAction(a)
-                    if a.title == "Wrap in interpolation literal" =>
-                {
-                    Some(a)
-                }
-                _ => None,
-            })
-            .expect("wrap action");
+        for classification in [code::EXPRESSION_MALFORMED, "expression/malformed"] {
+            let mut diagnostic = malformed.clone();
+            diagnostic.code = Some(NumberOrString::String(classification.to_string()));
+            let actions = code_actions(&ctx, &[diagnostic]);
+            let action = actions
+                .iter()
+                .find_map(|a| match a {
+                    CodeActionOrCommand::CodeAction(a)
+                        if a.title == "Wrap in interpolation literal" =>
+                    {
+                        Some(a)
+                    }
+                    _ => None,
+                })
+                .expect("wrap action");
 
-        let edit = action.edit.as_ref().expect("edit");
-        let changes = edit.changes.as_ref().expect("changes");
-        let uri_edits = changes.get(&uri).expect("uri edits");
-        assert_eq!(uri_edits.len(), 1);
-        assert_eq!(uri_edits[0].new_text, "{{{ > invalid }}}");
+            let edit = action.edit.as_ref().expect("edit");
+            let changes = edit.changes.as_ref().expect("changes");
+            let uri_edits = changes.get(&uri).expect("uri edits");
+            assert_eq!(uri_edits.len(), 1);
+            assert_eq!(uri_edits[0].new_text, "{{{ > invalid }}}");
+        }
     }
 }

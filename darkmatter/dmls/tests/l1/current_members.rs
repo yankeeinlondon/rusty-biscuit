@@ -362,7 +362,7 @@ fn text_only_refusals(bundle: &Bundle) -> (Vec<u64>, impl Fn(&str) -> u64 + use<
     fixture.shutdown();
     let mut lines: Vec<u64> = diagnostics
         .iter()
-        .filter(|d| d["code"].as_str() == Some("dm.expression.incompatible_call"))
+        .filter(|d| crate::common::matches_event_code(d, "dm.expression.incompatible_call"))
         .filter_map(|d| d["range"]["start"]["line"].as_u64())
         .collect();
     lines.sort();

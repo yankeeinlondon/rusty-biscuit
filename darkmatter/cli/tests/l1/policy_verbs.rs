@@ -61,10 +61,10 @@ fn opposite_selections_are_usage_errors_in_either_order_before_any_effect() {
 fn a_recovery_denied_by_its_code_conflicts_with_its_allowance() {
     let fixture = CliProcessFixture::named("policy_code_spelling");
     for args in [
-        &["compose", "--allow", "missing-hyperlinks", "--deny", "dm.reference.missing_hyperlink"][..],
-        &["compose", "--deny", "dm.shell.timeout_recovered", "--allow", "shell-timeout"],
+        &["compose", "--allow", "missing-hyperlinks", "--deny", "link/missing-file"][..],
+        &["compose", "--deny", "shell/timed-out", "--allow", "shell-timeout"],
     ] {
-        assert_usage_error(&fixture, args, "select the same recovery");
+        assert_usage_error(&fixture, args, "conflicts with an exact diagnostic denial");
     }
 }
 
@@ -80,7 +80,7 @@ fn unknown_and_empty_identifiers_are_usage_errors() {
 #[test]
 fn identifiers_a_verb_or_command_does_not_take_are_usage_errors() {
     let fixture = CliProcessFixture::named("policy_unsupported");
-    assert_usage_error(&fixture, &["compose", "--allow", "dm.expression.uncertain_call"], "never a diagnostic code");
+    assert_usage_error(&fixture, &["compose", "--allow", "expression/arguments/invalid-type"], "never a diagnostic code");
     assert_usage_error(&fixture, &["compose", "--disable", "all"], "takes no `all`");
     assert_usage_error(&fixture, &["compose", "--deny", "baseline-schema"], "use `--disable baseline-schema`");
     assert_usage_error(&fixture, &["compose", "--allow", "style"], "can only be denied");
@@ -167,7 +167,7 @@ fn repeated_identical_selections_are_harmless() {
         .stdout(predicate::str::contains("Body"));
     fixture
         .command()
-        .args(["compose", "--deny", "dm.expression.uncertain_call", "--deny", "dm.expression.uncertain_call"])
+        .args(["compose", "--deny", "expression/arguments/invalid-type", "--deny", "expression/arguments/invalid-type"])
         .arg(&document)
         .args(["--allow", "ctx-override", "--disable", "baseline-schema"])
         .assert()
@@ -223,7 +223,7 @@ fn a_specific_denial_beats_allow_all_in_either_order() {
     for args in [
         &["compose", "--allow", "all", "--deny", "missing-hyperlinks"][..],
         &["compose", "--deny", "missing-hyperlinks", "--allow", "all"],
-        &["compose", "--allow", "all", "--deny", "dm.reference.missing_hyperlink"],
+        &["compose", "--allow", "all", "--deny", "link/missing-file"],
     ] {
         fixture.command().args(args).arg(&document).assert().code(1).stdout(predicate::str::is_empty());
     }
@@ -260,14 +260,14 @@ fn an_independently_denied_diagnostic_still_blocks_a_recovered_command() {
     fixture.command().args(["compose", "--allow", "ctx-override", "--disable", "baseline-schema"]).arg(&document).assert().success();
     let output = fixture
         .command()
-        .args(["compose", "--disable", "baseline-schema", "--allow", "all", "--deny", "dm.expression.uncertain_call"])
+        .args(["compose", "--disable", "baseline-schema", "--allow", "all", "--deny", "expression/arguments/invalid-type"])
         .arg(&document)
         .output()
         .unwrap();
     let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(output.stdout.is_empty());
-    assert!(stderr.contains("dm.expression.uncertain_call"), "{stderr}");
+    assert!(stderr.contains("expression/arguments/invalid-type"), "{stderr}");
 }
 
 #[test]
@@ -385,7 +385,8 @@ fn deny_all_fails_a_category_3_document_with_no_document_in_any_mode() {
     assert_eq!(result.status.code(), Some(1), "{stderr}");
     assert!(result.stdout.is_empty(), "{}", String::from_utf8_lossy(&result.stdout));
     // The denied warning keeps its grade; the status says the run failed.
-    assert_eq!(stderr.matches("■ Warning (dm.expression.uncertain_call)").count(), 1, "{stderr}");
+    assert!(stderr.starts_with("■ Warning: "), "{stderr}");
+    assert_eq!(stderr.matches("(expression/arguments/invalid-type)").count(), 1, "{stderr}");
     assert!(stderr.contains("category 3"), "the warning keeps its message: {stderr}");
     assert!(!stderr.contains("Failed to open"), "no viewer launch: {stderr}");
     // No temp viewer file was published either.
@@ -402,7 +403,7 @@ fn deny_all_fails_a_category_3_document_with_no_document_in_any_mode() {
     let envelope: serde_json::Value = serde_json::from_slice(&result.stdout).expect("one JSON envelope");
     assert_eq!(envelope["outcome"], "failure", "{envelope:#}");
     assert_eq!(envelope["document"], serde_json::Value::Null, "{envelope:#}");
-    assert_eq!(envelope["diagnostics"][0]["code"], "dm.expression.uncertain_call", "{envelope:#}");
+    assert_eq!(envelope["diagnostics"][0]["code"], "expression/arguments/invalid-type", "{envelope:#}");
     assert!(envelope["diagnostics"][0]["message"].as_str().unwrap().contains("category 3"), "{envelope:#}");
 }
 
@@ -435,11 +436,11 @@ fn a_blocking_diagnostic_found_after_an_effect_stops_later_work_without_rollback
         "cwd/doc.md",
         "---\n$schema:\n  label: string\nlabel: \"7\"\ninitialize:\n  - ensure_file: [\"before.md\", \"x\"]\ncomposed:\n  - ensure_file: [\"after.md\", \"x\"]\n---\nBody {{ min(label, 5) }}\n",
     );
-    let output = fixture.command().args(["compose", "--deny", "dm.expression.uncertain_call"]).arg(&document).output().unwrap();
+    let output = fixture.command().args(["compose", "--deny", "expression/arguments/invalid-type"]).arg(&document).output().unwrap();
     let stderr = stderr_of(&output);
     assert_ne!(output.status.code(), Some(0), "{stderr}");
     assert!(output.stdout.is_empty(), "{}", String::from_utf8_lossy(&output.stdout));
-    assert!(stderr.contains("dm.expression.uncertain_call"), "{stderr}");
+    assert!(stderr.contains("expression/arguments/invalid-type"), "{stderr}");
     assert!(fixture.cwd().join("before.md").exists(), "the earlier effect is not rolled back");
     assert!(!fixture.cwd().join("after.md").exists(), "later work does not run");
 }
@@ -467,19 +468,19 @@ fn an_empty_link_target_warns_with_the_link_and_blocks_only_when_denied() {
     let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert!(String::from_utf8_lossy(&output.stdout).contains("See [Expression Engine]() here."));
-    assert!(stderr.contains("`[Expression Engine]()` has no target"), "{stderr}");
+    assert!(stderr.contains("link/empty") && stderr.contains("[Expression Engine]()") && stderr.contains("no target"), "{stderr}");
     assert!(stderr.contains("doc.md:3:5"), "{stderr}");
 
     for args in [
         &["compose", "--deny", "missing-hyperlinks"][..],
-        &["compose", "--deny", "dm.reference.missing_hyperlink"],
+        &["compose", "--deny", "link/empty"],
         &["compose", "--deny", "all"],
     ] {
         let output = fixture.command().args(args).arg(&document).output().unwrap();
         let stderr = stderr_of(&output);
         assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
         assert!(output.stdout.is_empty(), "{args:?}");
-        assert!(stderr.contains("`[Expression Engine]()` has no target"), "{args:?}: {stderr}");
+        assert!(stderr.contains("(link/empty)") && stderr.contains("[Expression Engine]()") && stderr.contains("no target"), "{args:?}: {stderr}");
     }
 }
 
@@ -507,7 +508,7 @@ fn help_explains_that_an_allowance_controls_recovery_only() {
     let help = String::from_utf8_lossy(&output.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(help.contains("An allowance controls recovery only"), "{help}");
     assert!(help.contains("shell-timeout:"), "the registry's identifiers are listed: {help}");
-    assert!(help.contains("dm.expression.uncertain_call"), "the deny codes are listed: {help}");
+    assert!(help.contains("expression/arguments/invalid-type"), "the deny codes are listed: {help}");
 }
 
 #[test]

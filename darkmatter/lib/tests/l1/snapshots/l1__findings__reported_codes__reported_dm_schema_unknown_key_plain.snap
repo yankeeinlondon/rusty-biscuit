@@ -3,11 +3,13 @@ source: darkmatter/lib/tests/l1/findings.rs
 expression: "portable(&plain, &root)"
 ---
 doc.md
-  ■ Error (dm.schema.unknown_key)
+  ■ Error: Unknown Parameter: /nmae (parameters/unknown)
   ┃ Additional properties are not allowed ('nmae' was unexpected)
+  ┃
+  ┃ Correct the indicated input or its declaration; check which source supplied the value.
+  ┃
+  ┃ did you mean `name`?
   ┃
   ┃ doc.md:5:1
   ┃ 5 │ nmae: x
   ┃   │ ^
-  ┃
-  ┃ hint: did you mean `name`?

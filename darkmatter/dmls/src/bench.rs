@@ -387,6 +387,7 @@ impl<'a> Session<'a> {
     fn references(&self, graph: &WorkspaceGraph, offset: usize) -> usize {
         let resolution = self.contexts.for_document(self.target);
         let ctx = DocumentContext {
+            events: None,
             uri: &self.uri,
             path: self.target,
             text: self.text,

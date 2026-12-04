@@ -113,6 +113,7 @@ impl Probe {
         let graph = WorkspaceGraph::build(&BTreeMap::new(), 1, &NoContexts);
         let profile = ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path: &path,
             text,

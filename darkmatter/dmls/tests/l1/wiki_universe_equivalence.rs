@@ -24,7 +24,7 @@ fn scoped(corpus: &Corpus, documents: &[&str], universe: UniverseScope) -> Oracl
 fn ambiguous_lines(diagnostics: &[(u32, String, String)]) -> Vec<u32> {
     diagnostics
         .iter()
-        .filter(|(_, code, _)| code == "wiki.ambiguous-target")
+        .filter(|(_, code, _)| code == "link/malformed")
         .map(|(line, _, _)| *line)
         .collect()
 }

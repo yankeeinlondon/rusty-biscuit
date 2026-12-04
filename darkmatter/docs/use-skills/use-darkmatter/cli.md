@@ -78,7 +78,7 @@ $ md compose g.md
 Broken references in g.md
 
 g.md
-  ■ Error (dm.reference.missing_transclusion)
+  ■ Error (transclude/missing-file)
   ┃ Missing local target: ./gone.md
   ┃
   ┃ file not found
@@ -136,7 +136,7 @@ fi
 {
   "file": "doc.md", "outcome": "success|failure",
   "document": "…composed markdown… or null",
-  "diagnostics": [ { "code": "dm.reference.missing_hyperlink", "severity": "error",
+  "diagnostics": [ { "code": "link/missing-file", "severity": "error",
                      "message": "…", "source": { "file": "…", "line": 3, "column": 5,
                      "section": "slug", "inserted": false }, "span": {"start":14,"end":39},
                      "reason": "…", "construct": "hyperlink", "reference": "./x.md",
@@ -267,7 +267,7 @@ schema, or a provably empty body also finds a problem, it prints one combined
 report for the document instead, every finding in it, closing with
 `Checked <file>: N errors, N warnings`; `--output json` puts all of them in
 `diagnostics` (a check that could not be decided is a `dm.check.not_checked`
-record). A body that composes empty warns `dm.compose.empty_body`, with a
+record). A body that composes empty warns `body/empty`, with a
 suggested edit and the file and position when known. For a generic
 rendered-empty warning, add text to the body, `prologue:`, or `epilogue:`.
 The `missing-*` recoveries
@@ -284,7 +284,7 @@ check fails.
 |---|---|
 | `--allow <recovery\|all>` | recover past a known problem: `missing-hyperlinks`, `missing-image-refs`, `missing-transclusions`, `shell-timeout`, `ctx-override`, `invalid-frontmatter-assignment`, `reassigned-frontmatter-property`, `untyped-map-variables`, `untyped-filter-variables` |
 | `--allow host=HOST` | allow network reads from a hostname, `*.wildcard`, or IP. An IP or CIDR also grants `ping` probes. `all` never grants a host |
-| `--deny <id\|code\|all>` | make diagnostics blocking, e.g. `--deny all`, `--deny dm.expression.undeclared_property`, `--deny style` (render) |
+| `--deny <id\|code\|all>` | make diagnostics blocking, e.g. `--deny all`, `--deny condition/undefined-untyped --deny interpolate/undefined-untyped`, `--deny style` (render) |
 | `--disable <feature>` | `baseline-schema`, `schema-triggers`, `collection-blocks` (compose only) |
 
 The usual CI invocation is `md compose doc.md --deny all --output json`.
@@ -337,3 +337,10 @@ Put render options **after** `render` (or anywhere on a bare `md FILE`).
 They are never allowed before another subcommand. `--width`, `-v`, and
 `--debug` may go anywhere. `--magic-root` and `--completions` go before the
 subcommand.
+
+`--timestamps` adds local occurrence time to human diagnostic headers,
+including entries on stderr beside Markdown stdout. JSON, JSON5, YAML and
+TOML already carry UTC `at` and keep one stdout value with empty stderr.
+Classified diagnostic rows use `code`, `type`, `subtype`, optional `kind`,
+`title`, `message`, `location`, `detail`, `trail` and `related`. Optional
+unknown fields are omitted; event severity spells warnings `warn`.

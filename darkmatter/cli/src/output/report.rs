@@ -439,6 +439,9 @@ pub fn failure_diagnostics(error: &Report) -> Vec<Diagnostic> {
 /// document on a record that names no file.
 pub(crate) fn failure_records(error: &Report) -> (Vec<Diagnostic>, bool) {
     for cause in error.chain() {
+        if let Some(input) = cause.downcast_ref::<crate::io::DocumentInputFailure>() {
+            return (input.diagnostics(&error.to_string()), false);
+        }
         if let Some(classified) = cause.downcast_ref::<ClassifiedFailure>() {
             return (classified.diagnostics.clone(), classified.located);
         }
@@ -615,7 +618,7 @@ mod tests {
         let records = document_failure_records(&fence_mismatch(), None).unwrap();
         let plain = super::super::document_entries_text(&records, Some(std::path::Path::new("/work")), &environment.stderr_entry_terminal(true));
         assert!(!plain.contains('\x1b'), "{plain:?}");
-        assert!(plain.starts_with("■ Error (dm.frontmatter.parse_failure)") || plain.starts_with("■ Error ("), "{plain}");
+        assert!(plain.starts_with("■ Error: Malformed Frontmatter (frontmatter/malformed)"), "{plain}");
         assert!(plain.contains("doc.md:1"), "{plain}");
     }
 

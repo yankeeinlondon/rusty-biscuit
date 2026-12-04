@@ -128,8 +128,15 @@ fn assert_compose_rejects(case_name: &str) {
     let (code, stdout, stderr) = compose(&process, &document);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stdout.is_empty(), "{stdout}");
-    assert!(stderr.contains("■ Error (dm.schema."), "{stderr}");
+    assert!(stderr.lines().any(|line| line.starts_with("■ Error: ") && line.contains("(parameters/")), "{stderr}");
     for expected in case.problems {
+        let code = match expected.kind {
+            "missing" => "parameters/missing",
+            "type" => "parameters/invalid-type",
+            "invalid" => "parameters/invalid-value",
+            other => panic!("unexpected fixture problem kind: {other}"),
+        };
+        assert!(stderr.contains(&format!("({code})")), "{}: {stderr}", expected.path);
         let (line, column) = rendered.start(expected.at);
         let instance = expected.path.trim_start_matches('/');
         let site = match expected.kind {
@@ -400,7 +407,7 @@ fn assert_shell_resolved_policies_rejected(extra: &[&str]) {
         let (code, stdout, stderr) = compose_shell_resolved(frontmatter, extra);
         assert_eq!(code, Some(1), "{extra:?} {frontmatter:?} composed:\n{stdout}\n{stderr}");
         assert!(stdout.is_empty(), "{extra:?} {frontmatter:?}: {stdout}");
-        assert!(stderr.contains("■ Error (dm.schema."), "{extra:?} {frontmatter:?}: {stderr}");
+        assert!(stderr.lines().any(|line| line.starts_with("■ Error: ") && line.contains("(parameters/")), "{extra:?} {frontmatter:?}: {stderr}");
         assert!(stderr.contains("content_policy"), "{extra:?} {frontmatter:?}: {stderr}");
     }
 }

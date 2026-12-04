@@ -1,4 +1,4 @@
-//! End-to-end `md compose` coverage for `dm.expression.undeclared_member`: a
+//! End-to-end `md compose` coverage for `interpolate/undefined-untyped`: a
 //! constant member selector whose base has a known closed object type that
 //! does not declare the member composes with one located warning, and
 //! `--deny` with the code or `all` turns that warning into a failure with no
@@ -8,7 +8,7 @@ use crate::common;
 
 use common::CliProcessFixture;
 
-const CODE: &str = "dm.expression.undeclared_member";
+const CODE: &str = "interpolate/undefined-untyped";
 
 const DOCUMENT: &str = "---
 $schema:
@@ -29,8 +29,8 @@ fn an_undeclared_member_composes_with_a_located_warning() {
 
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
     assert_eq!(stdout.trim_end(), "x", "the missing member renders empty; stderr: {stderr}");
-    assert_eq!(stderr.matches(&format!("■ Warning ({CODE})")).count(), 1, "one warning entry: {stderr}");
-    assert!(stderr.contains("Member 'nmae' is not declared by the known object type of 'server'"), "{stderr}");
+    assert_eq!(stderr.matches(&format!("■ Warning: Undefined Member: nmae of server ({CODE})")).count(), 1, "one warning entry: {stderr}");
+    assert!(stderr.contains("While substituting values into the document, Darkmatter found a member that its object's known type does not declare"), "{stderr}");
     assert_eq!(stderr.matches("doc.md:6:13").count(), 1, "the selector's position: {stderr}");
 }
 
@@ -54,8 +54,8 @@ fn the_warning_is_one_plain_entry_on_stderr() {
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert!(!stderr.contains('\x1b'), "a piped stderr is plain: {stderr:?}");
     let rows: Vec<&str> = stderr.lines().collect();
-    assert_eq!(rows.first().copied(), Some(format!("■ Warning ({CODE})").as_str()), "{stderr}");
-    assert!(rows.contains(&"┃ Member 'nmae' is not declared by the known object type of 'server'."), "{stderr}");
+    assert_eq!(rows.first().copied(), Some(format!("■ Warning: Undefined Member: nmae of server ({CODE})").as_str()), "{stderr}");
+    assert!(rows.contains(&"┃ While substituting values into the document, Darkmatter found a member that its object's known type does not declare."), "{stderr}");
     assert!(rows.contains(&"┃ doc.md:6:13"), "{stderr}");
 }
 
@@ -69,9 +69,9 @@ fn assert_denied_without_a_document(fixture_name: &str, selector: &str) {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(output.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&output.stdout));
     // One entry, still graded a warning: the status says the run failed.
-    assert_eq!(stderr.matches(&format!("■ Warning ({CODE})")).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches(&format!("■ Warning: Undefined Member: nmae of server ({CODE})")).count(), 1, "{stderr}");
     assert!(!stderr.contains("■ Error"), "{stderr}");
-    assert!(stderr.contains("Member 'nmae'"), "the message is unchanged: {stderr}");
+    assert!(stderr.contains("Undefined Member: nmae of server"), "the message is unchanged: {stderr}");
     assert_eq!(stderr.matches("doc.md:6:13").count(), 1, "the selector's position: {stderr}");
 }
 
@@ -97,10 +97,10 @@ fn the_json_envelope_carries_the_located_warning() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let warnings: Vec<_> = report["diagnostics"].as_array().unwrap().iter().filter(|diagnostic| diagnostic["code"] == CODE).collect();
     assert_eq!(warnings.len(), 1, "{report}");
-    assert_eq!(warnings[0]["severity"], "warning", "{report}");
+    assert_eq!(warnings[0]["severity"], "warn", "{report}");
     // Line 6 is the body line; column 13 is the `nmae` segment after `x {{ server.`.
-    assert_eq!(warnings[0]["source"]["line"], 6, "{report}");
-    assert_eq!(warnings[0]["source"]["column"], 13, "{report}");
+    assert_eq!(warnings[0]["location"]["line"], 6, "{report}");
+    assert_eq!(warnings[0]["location"]["column"], 13, "{report}");
 }
 
 #[test]
@@ -134,16 +134,16 @@ fn a_failed_composition_keeps_the_earlier_member_warning() {
     assert_eq!(output.status.code(), Some(1), "{report}");
     assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
     let diagnostics = report["diagnostics"].as_array().unwrap();
-    let warnings: Vec<_> = diagnostics.iter().filter(|diagnostic| diagnostic["code"] == CODE).collect();
+    let warnings: Vec<_> = diagnostics.iter().filter(|diagnostic| diagnostic["code"] == "condition/undefined-untyped").collect();
     assert_eq!(warnings.len(), 1, "{report}");
-    assert_eq!(warnings[0]["severity"], "warning", "{report}");
+    assert_eq!(warnings[0]["severity"], "warn", "{report}");
     // Line 6 is the body line; column 33 is the `nmae` segment after
     // `::file ./child.md when="[server.`.
-    assert_eq!(warnings[0]["source"]["line"], 6, "{report}");
-    assert_eq!(warnings[0]["source"]["column"], 33, "{report}");
+    assert_eq!(warnings[0]["location"]["line"], 6, "{report}");
+    assert_eq!(warnings[0]["location"]["column"], 33, "{report}");
     assert!(
         diagnostics.iter().any(|diagnostic| diagnostic["severity"] == "error"
-            && diagnostic["message"].as_str().is_some_and(|message| message.contains("absent.yaml"))),
+            && diagnostic["detail"]["reason"].as_str().is_some_and(|reason| reason.contains("absent.yaml"))),
         "the original error names the absent file: {report}"
     );
 }
@@ -172,7 +172,7 @@ fn a_reference_check_failure_reports_no_member_warning() {
     assert!(!diagnostics.iter().any(|diagnostic| diagnostic["code"] == CODE), "{report}");
     assert!(
         diagnostics.iter().any(|diagnostic| diagnostic["severity"] == "error"
-            && diagnostic["message"].as_str().is_some_and(|message| message.contains("absent.yaml"))),
+            && diagnostic["detail"]["reason"].as_str().is_some_and(|reason| reason.contains("absent.yaml"))),
         "the reference check's error names the absent file: {report}"
     );
 }

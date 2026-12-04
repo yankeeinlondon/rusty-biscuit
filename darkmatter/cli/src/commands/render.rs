@@ -87,7 +87,9 @@ pub fn run_render(options: &PreparedRenderOptions, output: &ResolvedOutput, requ
 fn no_input(options: &PreparedRenderOptions, output: &ResolvedOutput) -> Result<()> {
     if output.target.is_data() {
         let message = "no input: give a Markdown file, `-` for stdin, or pipe the document";
-        let failure = ClassifiedFailure::report(eyre!(message), vec![output_diagnostic(INPUT_READ_CODE, Severity::Error, message)]);
+        let mut record = output_diagnostic(INPUT_READ_CODE, Severity::Error, message);
+        darkmatter::user_events::document::attach(&mut record, "command/invalid-value", serde_json::json!({"reason": message}), true);
+        let failure = ClassifiedFailure::report(eyre!(message), vec![record]);
         return ReportSink::new(output, None, options.show, false).finish(Err(failure));
     }
     eprint!("{}", Cli::command().render_help());
@@ -323,6 +325,7 @@ fn inline_rule_record(warning: &StyleWarning, document: Option<&Path>) -> Diagno
     };
     let mut record = output_diagnostic(STYLE_DEPRECATED_CODE, Severity::Warning, &message);
     record.source = document.map(|document| DiagnosticSource::file_only(Some(document.to_path_buf())));
+    darkmatter::user_events::document::attach(&mut record, "style/deprecated", serde_json::json!({"reason": message, "property": warning.path}), true);
     record
 }
 

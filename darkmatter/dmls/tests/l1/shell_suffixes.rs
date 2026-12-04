@@ -92,11 +92,15 @@ fn suffix_completion_hover_and_diagnostic_cover_all_five() {
     assert!(markdown.contains("`::ok`") && markdown.contains("boolean"), "{markdown}");
 
     let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
-    let suffix_messages: Vec<&str> = diagnostics
+    let suffixes: Vec<&Value> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.shell.invalid_suffix"))
-        .filter_map(|diagnostic| diagnostic["message"].as_str())
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "shell/malformed"))
         .collect();
+    for diagnostic in &suffixes {
+        assert_eq!(diagnostic["code"], diagnostic["data"]["user_event"]["code"], "{diagnostic:#?}");
+        assert_eq!(diagnostic["data"]["user_event"]["detail"]["certain"], json!(false), "{diagnostic:#?}");
+    }
+    let suffix_messages: Vec<&str> = suffixes.iter().filter_map(|diagnostic| diagnostic["message"].as_str()).collect();
     assert_eq!(suffix_messages.len(), 3, "{diagnostics:#?}");
     assert!(suffix_messages[0].contains("Empty suffix"), "{}", suffix_messages[0]);
     assert!(suffix_messages[1].contains("`::okay`"), "{}", suffix_messages[1]);
@@ -110,11 +114,7 @@ fn suffix_completion_hover_and_diagnostic_cover_all_five() {
         "{}",
         suffix_messages[2]
     );
-    let lines: Vec<u64> = diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.shell.invalid_suffix"))
-        .filter_map(|diagnostic| diagnostic["range"]["start"]["line"].as_u64())
-        .collect();
+    let lines: Vec<u64> = suffixes.iter().filter_map(|diagnostic| diagnostic["range"]["start"]["line"].as_u64()).collect();
     assert_eq!(lines, [2, 3, 4], "no diagnostic on a value without suffixes");
 
     fixture.shutdown();

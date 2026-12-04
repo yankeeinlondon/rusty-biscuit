@@ -51,7 +51,7 @@ initialize:
 composed:
   - info: \"event:composed\"
 failed:
-  - info: \"event:failed {{ err.msg }}\"
+  - info: \"event:failed {{ err.detail.reason }}\"
 cancelled:
   - info: \"event:cancelled\"
 finalize:
@@ -253,7 +253,7 @@ fn a_composed_error_runs_finalize_without_failed_and_exits_nonzero() {
     let doc = fixture.write_file(
         "cwd/doc.md",
         "---\ncomposed:\n  - info: \"event:composed\"\n  - error: \"refused-here\"\nfailed:\n  - info: \"event:failed\"\n\
-         finalize:\n  - info: \"event:finalize {{ err.msg }}\"\n---\nbody\n",
+         finalize:\n  - info: \"event:finalize {{ err.detail.reason }}\"\n---\nbody\n",
     );
     let ran = compose(&fixture, &doc, &[]);
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
@@ -263,14 +263,14 @@ fn a_composed_error_runs_finalize_without_failed_and_exits_nonzero() {
 }
 
 #[test]
-fn a_long_composed_error_reaches_the_diagnostic_and_err_msg_whole() {
+fn a_long_composed_error_reaches_the_diagnostic_and_err_reason_whole() {
     let fixture = CliProcessFixture::named("lifecycle-long-composed-error");
     let text = format!("{}TAIL-MARKER", "long reason ".repeat(49));
     assert!(text.chars().count() > 590, "the error must exceed the old 240-character limit");
     let doc = fixture.write_file(
         "cwd/doc.md",
         &format!(
-            "---\ncomposed:\n  - error: \"{text}\"\nfinalize:\n  - info: \"event:finalize {{{{ err.msg }}}}\"\n---\nbody\n"
+            "---\ncomposed:\n  - error: \"{text}\"\nfinalize:\n  - info: \"event:finalize {{{{ err.detail.reason }}}}\"\n---\nbody\n"
         ),
     );
     let ran = compose(&fixture, &doc, &[]);
@@ -282,7 +282,7 @@ fn a_long_composed_error_reaches_the_diagnostic_and_err_msg_whole() {
         .lines()
         .find(|line| line.contains("event:finalize"))
         .expect("finalize ran");
-    assert!(finalize.contains(&text), "err.msg was shortened: {finalize}");
+    assert!(finalize.contains(&text), "err.detail.reason was shortened: {finalize}");
     assert!(!finalize.contains('…'), "{finalize}");
     assert!(
         ran.stderr
@@ -298,7 +298,7 @@ fn a_bare_error_in_composed_names_the_md_event() {
     let fixture = CliProcessFixture::named("lifecycle-bare-error");
     let doc = fixture.write_file(
         "cwd/doc.md",
-        "---\ncomposed:\n  - error\nfinalize:\n  - info: \"event:finalize {{ err.msg }}\"\n---\nbody\n",
+        "---\ncomposed:\n  - error\nfinalize:\n  - info: \"event:finalize {{ err.detail.reason }}\"\n---\nbody\n",
     );
     let ran = compose(&fixture, &doc, &[]);
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
@@ -313,7 +313,7 @@ fn a_shell_reached_before_preflight_is_refused_naming_the_md_event_where_shells_
     let doc = fixture.write_file(
         "cwd/doc.md",
         "---\nfailed:\n  - info: \"event:failed\"\n  - shell: \"touch locked-marker\"\n\
-         finalize:\n  - info: \"event:finalize {{ err.msg }}\"\n---\n::file ./missing.md\n",
+         finalize:\n  - info: \"event:finalize {{ err.message }}\"\n---\n::file ./missing.md\n",
     );
     let ran = compose(&fixture, &doc, &[]);
     assert_ne!(ran.status, Some(0), "{}", ran.stderr);
@@ -468,7 +468,7 @@ fn an_error_in_failed_replaces_the_error_without_running_failed_again() {
     let fixture = CliProcessFixture::named("lifecycle-cleanup-error");
     let doc = fixture.write_file(
         "cwd/doc.md",
-        "---\nfailed:\n  - info: \"event:failed\"\n  - error: \"cleanup-broke\"\nfinalize:\n  - info: \"event:finalize {{ err.msg }}\"\n\
+        "---\nfailed:\n  - info: \"event:failed\"\n  - error: \"cleanup-broke\"\nfinalize:\n  - info: \"event:finalize {{ err.detail.reason }}\"\n\
          ---\n::file ./missing.md\n",
     );
     let ran = compose(&fixture, &doc, &[]);
@@ -662,7 +662,7 @@ fn a_prompt_outside_the_launch_scope_cannot_write_beside_itself() {
     let ran = compose(&fixture, &doc, &["--output", "json"]);
     assert_eq!(ran.status, Some(1), "{}", ran.stdout);
     let envelope: serde_json::Value = serde_json::from_str(&ran.stdout).expect("one JSON envelope");
-    let message = envelope["diagnostics"][0]["message"].as_str().expect("a failure diagnostic");
+    let message = envelope["diagnostics"][0]["detail"]["reason"].as_str().expect("a failure diagnostic");
     let target = fixture.workspace_path().join("shared").join("beside.md");
     let (named_target, named_root) = message
         .strip_prefix("refusing to write outside the mutation root: ")

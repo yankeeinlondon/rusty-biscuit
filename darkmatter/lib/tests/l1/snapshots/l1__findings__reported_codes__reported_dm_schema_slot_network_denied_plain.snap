@@ -3,7 +3,9 @@ source: darkmatter/lib/tests/l1/findings.rs
 expression: "portable(&plain, &root)"
 ---
 doc.md
-  ■ Error (dm.schema.slot_network_denied)
-  ┃ load_data() may not read http://127.0.0.1:9/os.yaml: `permissions.network` is `deny`; allow the host for this run (`--allow host=HOST`), or set `permissions.network` to `ask` or `allow`
+  ■ Error: Approval Required for Schema: load_data (schema/not-approved/rejected)
+  ┃ `permissions.network` is `deny`; allow the host for this run (`--allow host=HOST`), or set `permissions.network` to `ask` or `allow`
+  ┃
+  ┃ Correct the schema declaration or its referenced source before retrying validation.
   ┃
   ┃ schema.yaml:3:15

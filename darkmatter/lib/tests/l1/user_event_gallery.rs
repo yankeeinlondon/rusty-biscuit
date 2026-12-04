@@ -11,8 +11,8 @@ use renderable::{OutputOptions, TerminalProfile, Width};
 
 #[test]
 fn gallery_matches_the_compiled_example() {
-    let committed = include_str!("../../../features/2026-11-30-log-entries/gallery.md");
-    assert_eq!(example::gallery(), committed, "regenerate with cargo run -p darkmatter --example user_event_gallery");
+    let committed = include_str!("../fixtures/user_event_gallery.md");
+    assert_eq!(example::gallery(), committed, "regenerate with just user-event-catalog --write");
 }
 
 #[test]
@@ -79,4 +79,16 @@ fn execution_gallery_preserves_retry_uncertainty_recovery_and_cause() {
     assert_eq!(failure["cause"]["code"], "shell/failed");
     assert_eq!(failure["cause"]["detail"]["exit_code"], 2);
     assert!(failure["cause"].get("cause").is_none());
+}
+
+#[test]
+fn runtime_preparation_matches_the_verified_catalog_for_every_gallery_occurrence() {
+    let catalog = darkmatter::user_events::catalog::embedded_catalog().unwrap();
+    for (label, occurrence) in example::entries() {
+        let event = occurrence.finished();
+        match catalog.finish(occurrence.facts(), event.cause.as_ref()) {
+            Ok(expected) => assert_eq!(serde_json::to_value(event.as_ref()).unwrap(), serde_json::to_value(expected).unwrap(), "{label}"),
+            Err(_) => assert_eq!(event.message(), "The message for this event could not be prepared.", "{label}"),
+        }
+    }
 }

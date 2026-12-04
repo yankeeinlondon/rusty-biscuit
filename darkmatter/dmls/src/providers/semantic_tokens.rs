@@ -690,6 +690,7 @@ mod tests {
         let graph = WorkspaceGraph::build(&BTreeMap::new(), 1, &crate::context::test_support::workspace_contexts());
         let profile = test_profile();
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text,

@@ -236,7 +236,7 @@ fn a_held_diagnostics_refresh_is_published_when_its_registry_installs() {
     let diagnostics = fixture.wait_for_diagnostics(&doc);
     assert!(
         diagnostics.iter().any(|diagnostic| {
-            diagnostic["code"] == json!("dm.schema.missing_required")
+            crate::common::matches_event_code(diagnostic, "parameters/missing")
                 && diagnostic["message"].as_str().is_some_and(|message| message.contains("model"))
         }),
         "the trigger's payload requires `model`: {diagnostics:#?}"
@@ -266,7 +266,7 @@ fn a_flush_through_any_request_buffers_a_held_refresh() {
     let refreshed = fixture.take_buffered_diagnostics(&doc).expect("the held refresh was published");
     assert!(
         refreshed["diagnostics"].as_array().unwrap().iter().any(|diagnostic| {
-            diagnostic["code"] == json!("dm.schema.missing_required")
+            crate::common::matches_event_code(diagnostic, "parameters/missing")
         }),
         "{refreshed:#?}"
     );

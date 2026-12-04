@@ -157,7 +157,7 @@ pub fn load_style_file(argument: &OsStr, request: &MdRequest) -> Result<LoadedSt
     // Resolution may land on another spelling of the file; its own extension decides.
     let format = format_of(&path).ok_or_else(|| unsupported(text, &biscuit_file::to_forward_slash_string(&path)))?;
     let bytes = std::fs::read(&path).map_err(|error| {
-        refusal(text, format!("`--style {text}`: could not read `{}`: {error}", biscuit_file::to_forward_slash_string(&path)))
+        refusal_as(text, format!("`--style {text}`: could not read `{}`: {error}", biscuit_file::to_forward_slash_string(&path)), "system/file/not-readable")
     })?;
     let document = parse_local_document(bytes, format, &DataSourceIdentity::local(&path))
         .map_err(|error| malformed(text, &path, &error))?;
@@ -203,11 +203,14 @@ pub fn setter_layer(setters: &[RawStyleSetter], request: &MdRequest) -> Result<S
     for setter in setters {
         match PropertyPath::parse(&setter.key) {
             Ok(path) => parsed.push(StyleSetter::new(&setter.argument, path, &setter.value)),
-            Err(error) => failures.push(output_diagnostic(
-                STYLE_INVALID_SETTER_CODE,
-                Severity::Error,
-                &format!("the style setter `{}` does not name a property path: {error}", setter.argument),
-            )),
+            Err(error) => {
+                let mut record = output_diagnostic(STYLE_INVALID_SETTER_CODE, Severity::Error,
+                    &format!("the style setter `{}` does not name a property path: {error}", setter.argument));
+                darkmatter::user_events::document::attach_with_origin(&mut record, "style/invalid-value", serde_json::json!({
+                    "reason": error.to_string(), "property": setter.key, "value": setter.value, "via": "caller",
+                }), true, Some(darkmatter::user_events::EventOrigin::Caller));
+                failures.push(record);
+            },
         }
     }
     if !failures.is_empty() {
@@ -656,8 +659,13 @@ fn kind_name(value: &Value) -> &'static str {
 
 /// A refused `--style` argument: `dm.input.read_failure`, naming the argument.
 fn refusal(argument: &str, message: String) -> Report {
+    refusal_as(argument, message, "command/invalid-value")
+}
+
+fn refusal_as(argument: &str, message: String, code: &str) -> Report {
     let mut record = output_diagnostic(INPUT_READ_CODE, Severity::Error, &message);
     record.reference_details = Some(ReferenceDetails { reference: Some(argument.to_string()), ..ReferenceDetails::default() });
+    darkmatter::user_events::document::attach(&mut record, code, serde_json::json!({"reason": message, "reference": argument}), true);
     ClassifiedFailure::about_document(ClassifiedFailure::located(eyre!(message), vec![record]))
 }
 
@@ -665,7 +673,7 @@ fn unsupported(argument: &str, file: &str) -> Report {
     let message = format!(
         "`--style {argument}`: `{file}` is not a style file; a style file is JSON, JSON5, YAML (`.yaml`, `.yml`), or TOML"
     );
-    refusal(argument, message)
+    refusal_as(argument, message, "style/invalid-value")
 }
 
 /// A file whose selected value is missing or not a mapping:
@@ -674,6 +682,7 @@ fn located_failure(argument: &str, path: &Path, message: String) -> Report {
     let mut record = output_diagnostic(STYLE_INVALID_ROOT_CODE, Severity::Error, &message);
     record.source = Some(DiagnosticSource::file_only(Some(PathBuf::from(biscuit_file::to_forward_slash_string(path)))));
     record.reference_details = Some(ReferenceDetails { reference: Some(argument.to_string()), ..ReferenceDetails::default() });
+    darkmatter::user_events::document::attach(&mut record, "style/invalid-type", serde_json::json!({"reason": message, "reference": argument}), true);
     ClassifiedFailure::about_document(ClassifiedFailure::located(eyre!(message), vec![record]))
 }
 
@@ -702,6 +711,7 @@ fn malformed(argument: &str, path: &Path, error: &DataError) -> Report {
             byte_offset: location.byte_offset,
         });
     }
+    darkmatter::markdown::compose::report_diagnostics::document_events::attach_error(error, std::slice::from_mut(&mut record));
     ClassifiedFailure::about_document(ClassifiedFailure::located(eyre!(message), vec![record]))
 }
 

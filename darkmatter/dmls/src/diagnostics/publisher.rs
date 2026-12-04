@@ -26,7 +26,7 @@ impl DiagnosticsPublisher {
     pub fn publish(&self, uri: Uri, version: Option<i32>, diagnostics: Vec<Diagnostic>) {
         let params = PublishDiagnosticsParams {
             uri,
-            diagnostics,
+            diagnostics: diagnostics.into_iter().map(super::user_events::publish).collect(),
             version,
         };
         if let Ok(value) = serde_json::to_value(params) {

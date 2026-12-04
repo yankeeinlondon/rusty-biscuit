@@ -34,14 +34,14 @@ document goes to stdout, and stderr carries one warning naming the trigger,
 the reason, and that it was ignored:
 
 ```text
-■ Warning (dm.schema.invalid_trigger)
+■ Warning (schema/malformed)
 ┃ ignoring invalid schema trigger /repo/schemas/memory.yaml: invalid schema-trigger: schema-trigger envelope supports only `kind`, `name`, `description`, `match`, `$schema`, and `types`; found unknown keys: title, notes
 ┃
 ┃ schemas/memory.yaml
 ```
 
 The warning blames the trigger, never the document being composed, and it is
-not a schema-load error. Its diagnostic code is `dm.schema.invalid_trigger`
+not a schema-load error. Its diagnostic code is the typed cause classification
 and its severity is `warning`.
 
 ### What is skipped, and what still fails
@@ -85,8 +85,8 @@ being checked:
 
 | What is checked | How a bad trigger is reported |
 | --- | --- |
-| A Markdown document whose schema roots hold the trigger | the trigger is skipped with a `dm.schema.invalid_trigger` **warning**, as above |
-| The trigger file itself, validated as a [YAML document](./definition.md#yaml-documents) | **errors** in that file: its problems against the shipped `schema-trigger` definition, then any `kind_check` problem (`dm.schema.kind_check`) |
+| A Markdown document whose schema roots hold the trigger | the trigger is skipped with a typed failure **warning**, as above |
+| The trigger file itself, validated as a [YAML document](./definition.md#yaml-documents) | **errors** in that file: its problems against the shipped `schema-trigger` definition, then any `kind_check` problem (`parameters/invalid-value`) |
 
 A broken trigger is not the fault of the Markdown document that happened to
 discover it, so that document only gets a warning. When you check the
@@ -113,7 +113,7 @@ loads a trigger with the trigger parser, which accepts only `kind`, `name`,
 for `name`, `description`, and `types`. Validate a trigger file
 with `md schema validate`, which exits `1` and reports the
 problem as `"kind": "kind_check"` in JSON. DMLS publishes the same check on
-the open trigger file as a `dm.schema.kind_check` error on the quoted glob
+the open trigger file as a `parameters/invalid-value` error on the quoted glob
 (see [DMLS Schema Support](./dmls-schema-support.md#yaml-documents)).
 
 ### Where a failure is positioned
@@ -189,25 +189,30 @@ instead and does not repeat it on stderr.
 
 | Command | Ordinary output | Report mode |
 | --- | --- | --- |
-| `md compose` | stderr, after the document (after the report for `--shell`); on a failure, before the error | [`--output json`](../../cli/data-contracts.md#codes): a `dm.schema.invalid_trigger` diagnostic whose `source` is the trigger file at the [failure's position](#where-a-failure-is-positioned), else `null` |
+| `md compose` | stderr, after the document (after the report for `--shell`); on a failure, before the error | [`--output json`](../../cli/data-contracts.md#codes): a typed failure diagnostic whose `location` is the trigger file at the [failure's position](#where-a-failure-is-positioned), omitted when unproved |
 | `md schema validate` | stderr, before the file's result (also with `--quiet`) | `--output json`: a row in the `warnings` of the first file that discovers the trigger |
 | `md schema triggers` | stderr; the trace on stdout names each skipped trigger and its code in a "Skipped invalid triggers" section, between the shadowed envelopes and the triggers, without repeating the warning | — |
 | `md clean` | stderr; on a schema failure, before the error | [`--output json`](../../cli/clean.md#version-1-json-envelope): the top-level `warnings` array, also in the envelope a schema failure prints |
 | DMLS | a warning diagnostic on the trigger file, at the start of the line of the [failure's position](#where-a-failure-is-positioned) when it has one; see [Failures](../../lsp/indexing.md#failures) | — |
 
-A JSON row has the same four fields everywhere it appears outside the
-`diagnostics` of `md compose`:
+A warning row is a classified event. For a malformed trigger, its
+classification, severity and location fields look like this (other entry fields
+are omitted):
 
 ```json
 {
-  "source": "darkmatter.schema",
-  "code": "dm.schema.invalid_trigger",
-  "path": "/repo/schemas/memory.yaml",
-  "message": "ignoring invalid schema trigger /repo/schemas/memory.yaml: …"
+  "code": "schema/malformed",
+  "type": "schema",
+  "subtype": "malformed",
+  "severity": "warn",
+  "location": { "file": "/repo/schemas/memory.yaml" }
 }
 ```
 
-`path` is `null` for an embedded trigger. When the failure is inside a
+The record's message and `detail.reason` explain the typed failure. An embedded
+trigger without a proven file location omits `location`.
+
+When the failure is inside a
 payload or import file, the message also names that file (`… (in
 /repo/schemas/memory-payload.yaml)`). The named file is the one that holds
 the failure:
@@ -260,7 +265,7 @@ $ md compose --shell prompt.md
 No shell commands discovered.
 
 No ICMP probes discovered.
-■ Warning (dm.schema.invalid_trigger)
+■ Warning (schema/malformed)
 ┃ ignoring invalid schema trigger /repo/schemas/memory.yaml: …
 ┃
 ┃ schemas/memory.yaml
@@ -279,7 +284,7 @@ By default the warning never fails a command. In CI you can make it fail
 `md compose`:
 
 ```sh
-md compose doc.md --deny dm.schema.invalid_trigger
+md compose doc.md --deny expression/malformed --deny expression/not-allowed --deny internal/bug --deny schema/conflict --deny schema/cycle --deny schema/empty --deny schema/invalid-type --deny schema/malformed --deny schema/malformed-path --deny schema/missing-file --deny schema/not-allowed --deny schema/not-approved/non-interactive --deny schema/not-approved/rejected --deny schema/not-readable --deny schema/unknown
 md compose doc.md --deny all
 ```
 
@@ -297,8 +302,8 @@ $ cat docs/prompt.md
 ::shell git init --quiet scratch
 
 ::file ../alpha/docs/child.md when=false
-$ md compose --deny dm.schema.invalid_trigger docs/prompt.md
-■ Warning (dm.schema.invalid_trigger)
+$ md compose --deny expression/malformed --deny expression/not-allowed --deny internal/bug --deny schema/conflict --deny schema/cycle --deny schema/empty --deny schema/invalid-type --deny schema/malformed --deny schema/malformed-path --deny schema/missing-file --deny schema/not-allowed --deny schema/not-approved/non-interactive --deny schema/not-approved/rejected --deny schema/not-readable --deny schema/unknown docs/prompt.md
+■ Warning (schema/malformed)
 ┃ ignoring invalid schema trigger /repo/alpha/schemas/memory.yaml: …
 ┃
 ┃ alpha/schemas/memory.yaml
@@ -362,7 +367,7 @@ nested keys never become sibling top-level properties. A template type may
 not be the payload's whole `$schema` or an arm of a root union.
 
 A slot in a `match` condition is refused: the trigger is invalid
-(`dm.schema.invalid_trigger`, its message naming the slot), because only the
+(the typed cause classification, its message naming the slot), because only the
 payload may hold slots.
 
 ## Applying a recursive type
@@ -472,3 +477,25 @@ an eager and a deferred property without changing the other use. See
 
 For slow validation, inspect [CLI stage timings](../../inline/schema-validation.md#stage-timings--vv)
 or [DMLS timing logs](../../lsp/indexing.md#schema-validation-timing-lines).
+
+## Validate user-event templates
+
+The shipped `user-event-template` trigger recognizes
+`darkmatter/user-events/**/event.md` and treats its inline `$schema.detail`
+as a closed declaration. An ordinary `md schema validate` checks the
+declaration, example facts, expression names and restricted operations
+without evaluating the template or running actions. DMLS uses the same
+passive preparation for validation and completion.
+
+```sh
+md schema validate darkmatter/user-events/interpolate/undefined-untyped/event.md
+cd darkmatter
+just user-event-catalog --check
+```
+
+The explicit catalog verifier also evaluates the embedded examples with the
+restricted template evaluator. After adding or removing a template, run
+`just user-event-catalog --write` to refresh the literal embedded inventory
+and maintained multi-target gallery golden.
+See [user events](darkmatter/docs/errors/user-events.md) for the complete
+frontmatter example, inherited detail rules and fallback behavior.

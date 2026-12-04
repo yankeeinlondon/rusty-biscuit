@@ -12,7 +12,7 @@ fn test_compose_scalar_ctx_without_allow_override_fails() {
         .write_stdin("---\nctx: hello\n---\n# Test {{ ctx.today }}")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("■ Error (dm.compose.failure)"))
+        .stderr(predicate::str::is_match(r"(?m)^■ Error: [^\n]+ \(parameters/invalid-type\)$").unwrap())
         .stderr(predicate::str::contains("JSON object"));
 }
 
@@ -50,7 +50,7 @@ fn test_compose_object_ctx_collision_emits_warning() {
         ));
 }
 
-/// - emits the error code (`dm.transclusion.failure`) on stderr,
+/// - emits the error code (`transclude/cycle`) on stderr,
 /// - emits a human-readable summary (`cycle detected`),
 /// - emits the hint of its log entry.
 #[test]
@@ -66,9 +66,9 @@ fn test_block_rendering_transclusion_cycle_tty() {
         .arg(&a)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("■ Error (dm.transclusion.failure)"))
+        .stderr(predicate::str::is_match(r"(?m)^■ Error: [^\n]+ \(transclude/cycle\)$").unwrap())
         .stderr(predicate::str::contains("cycle detected"))
-        .stderr(predicate::str::contains("hint: break the cycle"));
+        .stderr(predicate::str::contains("break the cycle"));
 }
 
 /// Non-TTY block rendering: the same cycle error must still produce
@@ -91,7 +91,7 @@ fn test_block_rendering_transclusion_cycle_non_tty() {
         "stderr should contain human-readable summary in non-TTY mode\nstderr:\n{stderr}"
     );
     assert!(
-        stderr.contains("hint: break the cycle"),
+        stderr.contains("break the cycle"),
         "stderr should contain the entry's hint in non-TTY mode\nstderr:\n{stderr}"
     );
 }

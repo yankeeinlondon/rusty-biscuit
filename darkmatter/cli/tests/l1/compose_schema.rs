@@ -134,7 +134,7 @@ fn compose_fails_fast_with_schema_block_before_shell_expansion() {
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert!(
-        stderr.contains("■ Error (dm.schema.constraint)"),
+        stderr.lines().any(|line| line.trim_start().starts_with("■ Error: ") && line.ends_with("(parameters/invalid-value)")),
         "expected the schema violation's entry on stderr, got stderr:\n{stderr}\nstdout:\n{stdout}",
     );
     assert!(
@@ -284,7 +284,7 @@ fn compose_renders_summary_for_schema_preparation_failure() {
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
 
     assert!(
-        stderr.contains("■ Error (dm.schema.prepare)"),
+        stderr.lines().any(|line| line.trim_start().starts_with("■ Error: ") && line.ends_with("(schema/missing-file)")),
         "expected the schema preparation entry on stderr, got:\n{stderr}",
     );
     // The underlying diagnostic must be visible — not just the path.

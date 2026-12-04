@@ -213,7 +213,7 @@ fn an_assignment_that_removes_an_inclusion_removes_its_check() {
 /// the combined report a pending command's stop prints.
 #[test]
 fn an_assigned_section_is_cited_as_the_set_in_every_report() {
-    const SUPPLIER: &str = "(the value came from the `initialize` stack's `set` action)";
+    const SUPPLIER: &str = "the `initialize` stack's `set` action";
     for key in ["prologue", "epilogue"] {
         for (name, body) in [("report", "Visible.\n"), ("combined", "::shell echo hi\n")] {
             let fixture = CliProcessFixture::named(&format!("after-init-supplier-{name}-{key}"));
@@ -230,11 +230,11 @@ fn an_assigned_section_is_cited_as_the_set_in_every_report() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|row| row["code"] == "dm.reference.missing_transclusion")
+                .filter(|row| row["code"] == "transclude/missing-file")
                 .collect();
             let [row] = rows.as_slice() else { panic!("{key} {name}: {envelope}") };
-            assert!(row["message"].as_str().is_some_and(|message| message.contains(SUPPLIER)), "{key} {name}: {row}");
-            assert!(row["source"]["line"].is_null() && row["span"].is_null(), "{key} {name}: {row}");
+            assert!(row["detail"]["via"].as_str().is_some_and(|via| via.contains(SUPPLIER)), "{key} {name}: {row}");
+            assert!(row["location"]["line"].is_null() && row["span"].is_null(), "{key} {name}: {row}");
         }
     }
 }

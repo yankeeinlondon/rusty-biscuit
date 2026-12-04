@@ -290,10 +290,9 @@ pub fn reference_issue_row(issue: &ReferenceIssue) -> Diagnostic {
     record
 }
 
-/// [`reference_issue_diagnostic`] without the resolver evidence and hint a
-/// missing target adds: the record `md validate refs` and
-/// `md graph --validate` publish, whose JSON bytes are a compatibility
-/// contract that predates that evidence.
+/// The standalone reference adapter keeps its internal legacy fields while
+/// sharing the classified occurrence and captured resolver evidence used by
+/// composition. Public serialization comes from that occurrence.
 pub fn reference_issue_legacy_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
     let mut record = reference_issue_unattached_diagnostic(issue);
     record.event = reference_issue_diagnostic(issue).event;
@@ -971,8 +970,9 @@ fn contract_template_records(record: Diagnostic, failure: &simplified_schema::Sl
         .collect()
 }
 
-fn with_file_reference(record: Diagnostic, diagnostic: &FileReferenceDiagnostic) -> Diagnostic {
+fn with_file_reference(mut record: Diagnostic, diagnostic: &FileReferenceDiagnostic) -> Diagnostic {
     let details = record.reference_details.clone().unwrap_or_else(|| file_reference_details(diagnostic));
+    if let Some(hint) = diagnostic.glob_hint() { record = record.with_note(hint); }
     Diagnostic { reference_details: Some(details), ..record }
 }
 
@@ -1961,7 +1961,16 @@ fn proven_slot_span(
 fn shell_record(code: &str, error: &ShellExpansionError) -> Diagnostic {
     let mut span = None;
     let source = shell_source(error, &mut span);
-    with_remedy(Diagnostic { source, span, ..unlocated(code, Severity::Error, error.to_string()) }, error.remedy())
+    let excerpt = error.context().and_then(|ctx| {
+        let source = source.as_ref()?;
+        let line = source.line?;
+        let positions = biscuit_file::SourcePositions::new(&*ctx.content);
+        let text = positions.line(line)?;
+        let caret = source.column.and_then(|column| text.char_indices().map(|(byte, _)| byte)
+            .chain([text.len()]).nth(column.saturating_sub(1)));
+        Some(DiagnosticExcerpt::of_line(context_file(ctx), text, line, source.column, caret))
+    });
+    with_remedy(Diagnostic { source, span, ..unlocated(code, Severity::Error, error.to_string()) }, error.remedy()).with_excerpt(excerpt)
 }
 
 fn expression_code(cause: &ExpressionError) -> &'static str {

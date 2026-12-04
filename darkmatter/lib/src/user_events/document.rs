@@ -16,7 +16,8 @@ pub fn attach(record: &mut Diagnostic, code: &str, detail: Value, certain: bool)
     attach_with_origin(record, code, detail, certain, None);
 }
 
-pub(crate) fn attach_with_origin(record: &mut Diagnostic, code: &str, mut detail: Value, certain: bool, origin: Option<EventOrigin>) {
+/// Preserve an explicitly established actor independently of the construct namespace.
+pub fn attach_with_origin(record: &mut Diagnostic, code: &str, mut detail: Value, certain: bool, origin: Option<EventOrigin>) {
     if record.event.occurrence().is_some() { return; }
     let object = detail.as_object_mut().expect("typed document detail is an object");
     object.insert("certain".into(), certain.into());
@@ -28,7 +29,11 @@ pub(crate) fn attach_with_origin(record: &mut Diagnostic, code: &str, mut detail
         let value = value.expect("diagnostic evidence serializes");
         if !value.is_null() { object.insert(name.into(), value); }
     }
+    if let Some(hint) = &record.hint { object.insert("hint".into(), hint.clone().into()); }
+    if !record.notes.is_empty() { object.insert("notes".into(), serde_json::json!(record.notes)); }
     if let Some(reference) = &record.reference_details {
+        if let Some(target) = &reference.reference { object.entry("reference").or_insert_with(|| target.clone().into()); }
+        if let Some(construct) = &reference.construct { object.entry("property").or_insert_with(|| construct.clone().into()); }
         let mut value = serde_json::json!({
             "reason": reference.reason, "construct": reference.construct,
             "reference": reference.reference, "failure": reference.failure,
@@ -38,8 +43,8 @@ pub(crate) fn attach_with_origin(record: &mut Diagnostic, code: &str, mut detail
         value.as_object_mut().expect("reference evidence is an object").retain(|_, value| !value.is_null());
         object.insert("reference_details".into(), value);
     }
-    if let Some(expected) = &record.expected_type { object.entry("expected_type").or_insert_with(|| expected.clone().into()); }
-    if let Some(actual) = &record.actual_type { object.entry("actual_type").or_insert_with(|| actual.clone().into()); }
+    if let Some(expected) = &record.expected_type { object.insert("expected_type".into(), expected.clone().into()); }
+    if let Some(actual) = &record.actual_type { object.insert("actual_type".into(), actual.clone().into()); }
     let severity = match record.severity {
         Severity::Error => EventSeverity::Error,
         Severity::Warning => EventSeverity::Warn,
@@ -56,6 +61,11 @@ pub(crate) fn attach_with_origin(record: &mut Diagnostic, code: &str, mut detail
         _ => EventOrigin::Author,
     }));
     facts.disposition = Some(if facts.classification.type_segment() == "internal" { EventDisposition::Unrecoverable } else { EventDisposition::Correctable });
+    if let Some(pending) = record.event.pending_facts() {
+        facts.origin = origin.or(pending.origin).or(facts.origin);
+        facts.disposition = pending.disposition.or(facts.disposition);
+        facts.retry_at = pending.retry_at;
+    }
     facts.location = record.source.as_ref().and_then(location);
     facts.related = related(record);
     facts.trail = trail(record);
@@ -75,17 +85,24 @@ pub fn location(source: &DiagnosticSource) -> Option<EventLocation> {
 }
 
 /// Update placement after an enclosing wrapper changes the primary site or trail.
+/// Supporting sites from the original producer survive enclosing placement.
 /// An unchanged placement keeps the existing attachment and its finished message.
 pub fn refresh(record: &mut Diagnostic) {
     let Some(occurrence) = record.event.occurrence() else { return; };
     let proposed = record.source.as_ref().and_then(location);
     let location = occurrence.placement_location(proposed.clone());
     let trail = trail(record);
-    let related = related(record);
+    let mut retained_related = occurrence.facts().related.clone();
+    for site in related(record) {
+        if !retained_related.contains(&site) { retained_related.push(site); }
+    }
+    let related = retained_related;
     let mut evidence = evidence(record);
     if location != proposed { evidence = occurrence.evidence().clone(); }
     if occurrence.facts().location == location && occurrence.facts().trail == trail && occurrence.facts().related == related
-        && occurrence.evidence().excerpt == evidence.excerpt && occurrence.evidence().notes == evidence.notes
+        && occurrence.evidence().excerpt == evidence.excerpt && occurrence.evidence().source == evidence.source && occurrence.evidence().notes == evidence.notes
+        && occurrence.evidence().reference_details == evidence.reference_details && occurrence.evidence().data_location == evidence.data_location
+        && occurrence.evidence().inserted == evidence.inserted
     { return; }
     record.event = occurrence.with_placement(location, trail, related, evidence).into();
 }
@@ -122,6 +139,11 @@ fn trail(record: &Diagnostic) -> Vec<EventTrailFrame> {
 
 fn evidence(record: &Diagnostic) -> crate::findings::DiagnosticDisplay {
     let mut evidence = record.display.clone();
+    evidence.source = record.source.clone();
+    evidence.reference_details = record.reference_details.clone();
+    evidence.data_location = record.data_location.clone();
+    evidence.trail = record.trail.clone();
+    evidence.inserted = record.source.as_ref().is_some_and(|source| source.inserted);
     for note in record.hint.iter().chain(&record.notes) {
         if !evidence.notes.contains(note) { evidence.notes.push(note.clone()); }
     }

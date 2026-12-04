@@ -354,8 +354,7 @@ impl ClientProfile {
         profile
     }
 
-    /// Prepare a classified event hover without changing its diagnostic.
-    /// The router adopts this projection at the coordinated public switch.
+    /// Prepare a classified event hover using the client's negotiated format.
     pub fn user_event_hover(
         &self,
         entry: &darkmatter::user_events::presentation::LogEntry,

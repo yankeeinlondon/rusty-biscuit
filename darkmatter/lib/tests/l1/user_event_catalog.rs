@@ -372,3 +372,101 @@ fn explicit_preparation_checks_the_supplied_cause_detail() {
     assert_eq!(error.path, "cause.detail.name");
     assert_eq!(error.classification.as_str(), "schema/malformed");
 }
+
+#[test]
+fn cold_runtime_templates_match_full_catalog_inheritance_and_cause_validation() {
+    let cause = EventOccurrence::new(facts("shell/failed", json!({"command":"tool", "reason":"stopped"}))).unwrap();
+    let events = [
+        EventOccurrence::new(facts("interpolate/undefined-untyped", json!({"name":"nmae"}))).unwrap(),
+        EventOccurrence::new(facts("agent/plan-capped/5-hour", json!({"provider":"example"}))).unwrap(),
+        EventOccurrence::new(facts("agent/plan-capped/weekly", json!({"provider":"example"}))).unwrap(),
+        EventOccurrence::new(facts("lifecycle/failed", json!({"action":"shell", "reason":"stopped"}))).unwrap().with_cause(cause),
+    ];
+    let observed: Vec<_> = events.iter().map(EventOccurrence::finished).collect();
+    let catalog = embedded_catalog().unwrap();
+    for (occurrence, event) in events.iter().zip(observed) {
+        let expected = catalog.finish(occurrence.facts(), event.cause.as_ref()).unwrap();
+        assert_eq!(serde_json::to_value(event.as_ref()).unwrap(), serde_json::to_value(expected).unwrap());
+        assert!(Arc::ptr_eq(&event, &occurrence.finished()));
+    }
+}
+
+#[test]
+fn terminal_delivery_is_shared_without_changing_passive_views_or_other_occurrences() {
+    let captured = facts("schema/malformed", json!({"reason":"bad schema"}));
+    let occurrence = EventOccurrence::new(captured.clone()).unwrap();
+    let view = darkmatter::user_events::presentation::LogEntry::new(&occurrence, None);
+    let before = serde_json::to_value(&view).unwrap();
+    assert_eq!(view.plain(), view.plain());
+    assert!(occurrence.claim_terminal_delivery(), "passive readers do not claim delivery");
+    for clone in [occurrence.clone(), occurrence.clone().with_evidence(Default::default()),
+        occurrence.pin_location(), occurrence.at_property("$schema"),
+        occurrence.with_severity(EventSeverity::Error), occurrence.clone().with_cause(occurrence.clone())] {
+        assert!(!clone.claim_terminal_delivery(), "refining an occurrence does not deliver it twice");
+    }
+    assert_eq!(serde_json::to_value(&view).unwrap(), before);
+    assert_eq!(view.plain(), view.plain(), "rendering remains repeatable after delivery");
+    assert!(EventOccurrence::new(captured).unwrap().claim_terminal_delivery(), "identical facts do not merge distinct observations");
+}
+
+#[test]
+fn evidence_refinements_share_the_unfinished_message_cell() {
+    let original = EventOccurrence::new(facts("interpolate/not-allowed", json!({"reason": "the value is unavailable"}))).unwrap();
+    let mut evidence = darkmatter::findings::DiagnosticDisplay::default();
+    evidence.notes.push("the original authored site".into());
+    let refined = original.clone().with_evidence(evidence);
+    let first = refined.finished();
+    let second = original.finished();
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
+    assert_eq!(serde_json::to_value(first.as_ref()).unwrap(), serde_json::to_value(second.as_ref()).unwrap());
+}
+
+#[test]
+fn wrapper_detail_keeps_the_original_cause_observation_and_delivery_claim() {
+    let cause = EventOccurrence::new(facts("body/empty", json!({"reason":"No body was supplied."}))).unwrap();
+    let occurrence = EventOccurrence::new(facts("lifecycle/failed", json!({"action":"error", "reason":"Authored refusal."}))).unwrap()
+        .with_cause(cause).with_evidence(darkmatter::findings::DiagnosticDisplay {
+            notes: vec!["Original evidence.".into()], ..Default::default()
+        });
+    let original = serde_json::to_value(occurrence.finished().as_ref()).unwrap();
+    assert!(occurrence.claim_terminal_delivery());
+    let wrapped = occurrence.with_detail_fields(json!({"context":{"wrapper":{"iteration":1,"exit_code":1}}}).as_object().unwrap().clone());
+    let finished = wrapped.finished();
+    let observed = serde_json::to_value(finished.as_ref()).unwrap();
+    for field in ["code", "at", "origin", "disposition", "message", "cause"] {
+        assert_eq!(observed[field], original[field], "{field}");
+    }
+    assert_eq!(observed["detail"]["context"]["wrapper"]["iteration"], 1);
+    assert_eq!(observed["detail"]["context"]["wrapper"]["exit_code"], 1);
+    assert_eq!(wrapped.evidence().notes, ["Original evidence."]);
+    assert!(!wrapped.claim_terminal_delivery());
+    assert!(Arc::ptr_eq(&finished, &wrapped.finished()));
+}
+
+#[test]
+fn enclosing_placement_keeps_original_related_sites_and_is_repeatable() {
+    use darkmatter::findings::{Diagnostic, DiagnosticRelated, DiagnosticSource, Severity};
+    let dir = tempfile::tempdir().unwrap();
+    let origin = DiagnosticRelated { message: "provider: from `agent`".into(), source: DiagnosticSource::at(Some(dir.path().join("child.md")), 2, 1) };
+    let caller = DiagnosticRelated { message: "prep requested here".into(), source: DiagnosticSource::at(Some(dir.path().join("parent.md")), 4, 3) };
+    let mut child = Diagnostic::projected("composition.model_required", Severity::Error, "model missing", None);
+    child.related.push(origin.clone());
+    darkmatter::user_events::document::attach(&mut child, "agent/missing", json!({"reason":"model missing"}), true);
+    let original = child.event.occurrence().unwrap().clone().with_cause(EventOccurrence::new(facts("body/empty", json!({"reason":"empty"}))).unwrap());
+    let before = serde_json::to_value(original.finished().as_ref()).unwrap();
+    assert!(original.claim_terminal_delivery());
+    let mut host = Diagnostic::projected("composition.failed", Severity::Error, "prep failed", None);
+    host.event = original.into();
+    host.related.push(caller);
+    darkmatter::user_events::document::refresh(&mut host);
+    let first = host.user_event().unwrap();
+    let value = serde_json::to_value(first.as_ref()).unwrap();
+    assert_eq!(value["related"].as_array().unwrap().len(), 2, "{value:#}");
+    assert_eq!(value["related"][0]["note"], origin.message);
+    assert_eq!(value["related"][0]["line"], 2);
+    assert_eq!(value["related"][1]["note"], "prep requested here");
+    for field in ["at", "code", "cause", "message"] { assert_eq!(value[field], before[field], "{field}"); }
+    assert!(!host.event.occurrence().unwrap().claim_terminal_delivery());
+    darkmatter::user_events::document::refresh(&mut host);
+    assert!(Arc::ptr_eq(&first, &host.user_event().unwrap()));
+}

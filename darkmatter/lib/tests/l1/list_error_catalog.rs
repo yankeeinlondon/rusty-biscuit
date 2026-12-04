@@ -1,8 +1,7 @@
 //! The `dm.list.*` catalog through its public surfaces: each code's declared
-//! detail names and types, the lifecycle `err.*` projection a `failure`
-//! event reads (a typed error found anywhere in a failure's chain, every
-//! declared field present, an unavailable one `null`), and the composition
-//! registry `--deny` names codes from.
+//! detail names and types, the classified lifecycle `err.*` projection,
+//! internal persistence snapshots, and the composition registry. Public
+//! events omit facts the typed failure did not establish.
 
 use std::path::PathBuf;
 
@@ -11,7 +10,7 @@ use darkmatter::lifecycle::envelope::DiagnosticCatalog;
 use darkmatter::lifecycle::md_host::MdDiagnostics;
 use darkmatter::markdown::compose::policy::COMPOSE_DIAGNOSTIC_CODES;
 use darkmatter::markdown::lists::{ListDetailType, ListError, ListErrorCode, ListReason};
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// A failure that wraps a list error, as composition wraps an expression
 /// failure: the catalog must find the list error below it.
@@ -72,36 +71,33 @@ fn a_wrapped_list_error_projects_its_code_and_complete_detail_into_err() {
         .with_reason(ListReason::Missing);
     let info = LifecycleErrorInfo::from_error_or_action_with(&MdDiagnostics, "compose", &Wrapped(error));
     let err = info.to_value();
-    assert_eq!(err["code"], "dm.list.state");
-    assert_eq!(err["category"], "dm.list");
+    assert_eq!(err["code"], "list/invalid-value");
+    assert_eq!(err["type"], "list");
     assert_eq!(err["severity"], "error");
-    assert_eq!(err["is_correctable"], true);
-    assert_eq!(
-        err["detail"],
-        json!({
-            "source": "/work/roster.yaml",
-            "property": "/list/1",
-            "row": 2,
-            "id": "ghostty",
-            "key": "os",
-            "reason": "missing",
-        })
-    );
-    assert_eq!(err["msg"], "row 2 does not satisfy `$state`: `os` is required (/work/roster.yaml at `/list/1`)");
+    assert_eq!(err["disposition"], "correctable");
+    for (field, value) in [
+        ("file", json!("/work/roster.yaml")), ("property", json!("/list/1")),
+        ("row", json!(2)), ("id", json!("ghostty")), ("key", json!("os")),
+        ("reason", json!("missing")), ("position", json!("state")), ("certain", json!(true)),
+    ] { assert_eq!(err["detail"][field], value, "{err:#}"); }
+    assert_eq!(err["detail"]["explanation"], "row 2 does not satisfy `$state`: `os` is required");
+    assert!(err["message"].as_str().unwrap().contains("is required"), "{err:#}");
+    for field in ["msg", "category", "is_correctable"] { assert!(err.get(field).is_none(), "{err:#}"); }
 }
 
 #[test]
-fn an_unavailable_detail_field_is_present_as_null() {
-    // A template key refused before any row: no row, no ID, no source file.
+fn an_unavailable_detail_field_is_omitted_from_the_public_event() {
+    // A refusal before row admission cannot prove a row, ID, or source file.
     let error = ListError::new(ListErrorCode::ReservedField, "`id` is generated for every row")
         .at("/template/id")
         .with_key("id")
         .with_reason(ListReason::Generated);
     let err = LifecycleErrorInfo::from_error_or_action_with(&MdDiagnostics, "compose", &error).to_value();
-    assert_eq!(
-        err["detail"],
-        json!({ "source": null, "property": "/template/id", "row": null, "id": null, "key": "id", "reason": "generated" })
-    );
+    assert_eq!(err["code"], "list/not-allowed", "{err:#}");
+    assert_eq!(err["detail"]["property"], "/template/id");
+    assert_eq!(err["detail"]["key"], "id");
+    assert_eq!(err["detail"]["reason"], "generated");
+    for field in ["file", "row", "id"] { assert!(err["detail"].get(field).is_none(), "{err:#}"); }
     // The recursion records: an empty trail is an empty list, a missing
     // limit `null`.
     let depth = ListError::new(ListErrorCode::Depth, "too deep")
@@ -128,8 +124,10 @@ fn a_bare_code_projects_every_declared_field_as_null() {
 fn a_failure_without_a_list_error_stays_an_action_failure() {
     let plain = std::io::Error::other("disk full");
     let err = LifecycleErrorInfo::from_error_or_action_with(&MdDiagnostics, "write", &plain).to_value();
-    assert_eq!(err["variant"], "write");
-    assert_eq!(err.get("code"), None::<&Value>);
+    assert_eq!(err["code"], "lifecycle/failed", "{err:#}");
+    assert_eq!(err["detail"]["action"], "write");
+    assert_eq!(err["detail"]["reason"], "disk full");
+    assert!(err.get("variant").is_none());
 }
 
 #[test]

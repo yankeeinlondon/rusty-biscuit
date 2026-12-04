@@ -13,7 +13,7 @@ use darkmatter::markdown::compose::expression::reserved_root_descriptors;
 use serde_json::{Value, json};
 
 const UNDECLARED: &str = "dm.expression.undeclared_property";
-const UNKNOWN_FUNCTION: &str = "dm.expression.unknown_function";
+const UNKNOWN_FUNCTION: &str = "expression/unknown";
 
 fn initialize_params(root: &Path) -> Value {
     let root_uri = url::Url::from_directory_path(root).unwrap();
@@ -60,7 +60,7 @@ type Reported = ((u64, u64, u64), String, u64, String);
 fn with_code(diagnostics: &[Value], code: &str) -> Vec<Reported> {
     let mut found: Vec<_> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!(code))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, code))
         .map(|diagnostic| {
             let range = &diagnostic["range"];
             (
@@ -122,7 +122,7 @@ fn an_undeclared_property_is_one_advisory_and_an_unknown_function_an_error() {
         ],
         "{diagnostics:#?}"
     );
-    assert!(with_code(&diagnostics, "dm.expression.malformed").is_empty(), "{diagnostics:#?}");
+    assert!(with_code(&diagnostics, "expression/malformed").is_empty(), "{diagnostics:#?}");
 
     // Unknown functions are distinct ERRORs, ranged on the name, in every
     // branch: the closed catalog makes compose fail on each.

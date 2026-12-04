@@ -7,7 +7,7 @@
 use crate::common::CliProcessFixture;
 use serde_json::{Value, json};
 
-const MISSING: &str = "dm.reference.missing_transclusion";
+const MISSING: &str = "transclude/missing-file";
 const ALLOW: &[&str] = &["--allow", "missing-transclusions"];
 const KEYS: [&str; 2] = ["prologue", "epilogue"];
 const FLAGS: [&str; 2] = ["--state", "--set"];
@@ -65,7 +65,7 @@ fn rows<'r>(report: &'r Value, code: &str) -> Vec<&'r Value> {
 /// Every reference-family row, whatever its code or grade.
 fn reference_rows(report: &Value) -> Vec<&Value> {
     report["diagnostics"].as_array().unwrap().iter()
-        .filter(|row| row["code"].as_str().is_some_and(|code| code.starts_with("dm.reference.")))
+        .filter(|row| row["code"].as_str().is_some_and(|code| matches!(code, "transclude/missing-file" | "link/missing-file" | "image/missing-file")))
         .collect()
 }
 
@@ -78,11 +78,11 @@ fn plain_rows(stderr: &str) -> usize {
 /// its file with no line, and the section's own edit.
 fn assert_supplied_row(row: &Value, key: &str, shape: &str) {
     assert_eq!(row["severity"], "error", "{shape}: {row}");
-    assert_eq!(row["reference"], "./clip.md", "{shape}: {row}");
-    assert!(row["source"]["file"].as_str().unwrap().ends_with("doc.md"), "{shape}: {row}");
-    assert_eq!(row["source"]["line"], Value::Null, "{shape}: {row}");
-    assert_eq!(row["source"]["column"], Value::Null, "{shape}: {row}");
-    let hint = row["hint"].as_str().unwrap_or_default();
+    assert_eq!(row["detail"]["reference"], "./clip.md", "{shape}: {row}");
+    assert!(row["location"]["file"].as_str().unwrap().ends_with("doc.md"), "{shape}: {row}");
+    assert_eq!(row["location"]["line"], Value::Null, "{shape}: {row}");
+    assert_eq!(row["location"]["column"], Value::Null, "{shape}: {row}");
+    let hint = row["detail"]["hint"].as_str().unwrap_or_default();
     assert!(hint.contains(&format!("`{key}:`")), "{shape}: {row}");
 }
 
@@ -106,7 +106,7 @@ fn recovered_once(name: &str, lifecycle: bool) {
             assert_eq!(plain.code, Some(0), "{shape}: {}", plain.stderr);
             assert!(plain.stdout.contains("Visible body."), "{shape}: {}", plain.stdout);
             assert_eq!(plain_rows(&plain.stderr), 1, "{shape}: {}", plain.stderr);
-            assert_eq!(plain.stderr.matches("Missing local target: ./clip.md").count(), 1, "{shape}: {}", plain.stderr);
+            assert_eq!(plain.stderr.matches(&format!("{key}: ./clip.md")).count(), 1, "{shape}: {}", plain.stderr);
             assert!(plain.stderr.contains("0 ok, 1 broken"), "{shape}: {}", plain.stderr);
 
             // An empty `--set` list clears it, and so does the target under
@@ -189,7 +189,7 @@ fn repeated(name: &str, lifecycle: bool) {
         assert_eq!(code, Some(0), "{shape}: {report:#}");
         let rows = reference_rows(&report);
         assert_eq!(rows.len(), expected, "{shape}: {report:#}");
-        assert!(rows.iter().all(|row| row["severity"] == "error" && row["hint"].is_string()), "{shape}: {report:#}");
+        assert!(rows.iter().all(|row| row["severity"] == "error" && row["detail"]["hint"].is_string()), "{shape}: {report:#}");
         assert_eq!(report["summary"]["broken"], expected, "{shape}: {report:#}");
         let plain = case.run(&args);
         assert_eq!(plain.code, Some(0), "{shape}: {}", plain.stderr);
@@ -220,7 +220,7 @@ fn a_directive_set_section_keeps_one_row_per_child_occurrence() {
             assert_eq!(code, Some(0), "{report:#}");
             let rows = reference_rows(&report);
             assert_eq!(rows.len(), occurrences, "{report:#}");
-            assert!(rows.iter().all(|row| row["source"]["file"].as_str().unwrap().ends_with("child.md")), "{report:#}");
+            assert!(rows.iter().all(|row| row["location"]["file"].as_str().unwrap().ends_with("child.md")), "{report:#}");
             assert_eq!(report["summary"]["broken"], occurrences, "{report:#}");
         }
     }
@@ -232,9 +232,9 @@ fn denied_after_composition(name: &str, lifecycle: bool) {
     for key in KEYS {
         for flag in FLAGS {
             for (body, deny, broken) in [
-                ("", "dm.compose.empty_body", 1),
+                ("", "body/empty", 1),
                 // `--set` reaches the failing child, whose slot is its own.
-                ("Visible.\n\n::file ./child.md\n", "dm.transclusion.failure", if flag == "--set" { 2 } else { 1 }),
+                ("Visible.\n\n::file ./child.md\n", "expression/arguments/invalid-value", if flag == "--set" { 2 } else { 1 }),
             ] {
                 let shape = format!("{name} {key} {flag} {deny}");
                 let case = Case::new(name, lifecycle);
@@ -296,7 +296,7 @@ fn an_early_stop_keeps_one_supplied_section_row() {
             assert_eq!(code, Some(1), "{report:#}");
             assert_eq!(report["document"], Value::Null, "{report:#}");
             assert_eq!(reference_rows(&report).len(), 1, "{report:#}");
-            assert_eq!(rows(&report, "dm.transclusion.pending_section_target").len(), 1, "{report:#}");
+            assert_eq!(rows(&report, "transclude/not-ready").len(), 1, "{report:#}");
             assert!(!case.fixture.cwd().join("marker").exists(), "the command ran");
         }
     }
@@ -318,7 +318,7 @@ fn located_and_compose_only_recoveries_keep_one_report() {
             assert_eq!(code, Some(0), "{report:#}");
             let [row] = reference_rows(&report)[..] else { panic!("one row: {report:#}") };
             assert_eq!(row["severity"], "error", "{report:#}");
-            assert_eq!(row["source"]["line"].is_u64(), line, "{report:#}");
+            assert_eq!(row["location"]["line"].is_u64(), line, "{report:#}");
             assert_eq!(report["summary"]["broken"], 1, "{report:#}");
             let plain = case.run(ALLOW);
             assert_eq!(plain_rows(&plain.stderr), 1, "{}", plain.stderr);
@@ -333,7 +333,7 @@ fn located_and_compose_only_recoveries_keep_one_report() {
             let report: Value = serde_json::from_slice(&output.stdout).expect("one JSON report");
             assert_eq!(output.status.code(), Some(0), "{body}: {report:#}");
             let [row] = reference_rows(&report)[..] else { panic!("{body}: one row: {report:#}") };
-            assert_eq!(row["severity"], "warning", "{body}: {report:#}");
+            assert_eq!(row["severity"], "warn", "{body}: {report:#}");
             let plain = case.fixture.command().arg("compose").args(ALLOW).write_stdin(body.clone()).output().unwrap();
             let stderr = String::from_utf8_lossy(&plain.stderr);
             assert_eq!(plain_rows(&stderr), 1, "{body}: {stderr}");

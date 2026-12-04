@@ -465,7 +465,14 @@ impl<'a> ComposeHost<'a> {
             None => eprintln!("{}", render_report(&report)),
         }
         let chain: &(dyn std::error::Error + 'static) = report.as_ref();
-        let error = LifecycleErrorInfo::from_error_or_action_with(&md_host::MdDiagnostics, verb, chain);
+        let mut error = LifecycleErrorInfo::from_error_or_action_with(&md_host::MdDiagnostics, verb, chain);
+        if report.chain().any(|cause| cause.downcast_ref::<ClassifiedFailure>().is_some()) {
+            let records = crate::output::report::failure_diagnostics(&report);
+            let selected = records.iter().filter(|record| record.event.occurrence().is_some());
+            if let Some(record) = selected.clone().find(|record| record.severity == darkmatter::findings::Severity::Error).or_else(|| selected.into_iter().next()) {
+                error.event = record.event.clone();
+            }
+        }
         self.reported = Some(error.msg.clone());
         error
     }

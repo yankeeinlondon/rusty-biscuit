@@ -27,7 +27,7 @@
     "hover": {
       "contents": {
         "kind": "markdown",
-        "value": "**Expression**\n\n`err.kind == \"timeout\"`\n\n**`err`** — The failure the run is handling.\n\nIn `initialize`: unavailable (claudine.event-has-no-error)\n\n**`err.kind`** — `string(generated;required)` — Deprecated spelling of `category`; a facet-less action failure carries the failure's source type."
+        "value": "**Expression**\n\n`err.kind == \"timeout\"`\n\n**`err`** — The failure the run is handling.\n\nIn `initialize`: unavailable (claudine.event-has-no-error)\n\n**`err.kind`** — `string(generated)`"
       },
       "range": {
         "start": {

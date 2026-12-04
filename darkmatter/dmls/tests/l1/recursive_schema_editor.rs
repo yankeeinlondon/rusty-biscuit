@@ -461,7 +461,7 @@ fn a_deep_validation_failure_is_published_at_its_node() {
 
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     let diagnostic = &diagnostics[0];
-    assert_eq!(diagnostic["code"], json!("dm.schema.type_mismatch"), "{diagnostic:#?}");
+    assert_eq!(diagnostic["code"], json!("parameters/invalid-type"), "{diagnostic:#?}");
     let pointer = format!("/tree{}/value", "/children/0".repeat(depth));
     assert_eq!(diagnostic["data"]["instance_path"], json!(pointer), "{diagnostic:#?}");
     assert_eq!(diagnostic["range"], range_of(&document.text, "[1]", 0), "{diagnostic:#?}");
@@ -472,7 +472,7 @@ fn a_deep_validation_failure_is_published_at_its_node() {
 fn type_definition_errors(diagnostics: &[Value]) -> Vec<&Value> {
     diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.schema.invalid_type_definition"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition"))
         .collect()
 }
 
@@ -627,7 +627,7 @@ fn same_named_inline_trigger_definitions_keep_their_own_bodies() {
     let invalid = frontmatter.replace("    - right_value: 3\n", "    - right_value: \"x\"\n");
     let (document, diagnostics) = open_text(&mut fixture, &workspace, "invalid.md", &markdown(&invalid));
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert_eq!(diagnostics[0]["code"], json!("dm.schema.type_mismatch"), "{diagnostics:#?}");
+    assert_eq!(diagnostics[0]["code"], json!("parameters/invalid-type"), "{diagnostics:#?}");
     assert_eq!(diagnostics[0]["data"]["instance_path"], json!("/right/children/0/right_value"), "{diagnostics:#?}");
     assert_eq!(diagnostics[0]["range"], range_of(&document.text, "\"x\"", 0), "{diagnostics:#?}");
 
@@ -759,19 +759,19 @@ fn a_failure_through_each_shared_use_is_published_at_its_value() {
         [
             (
                 json!("/first/size"),
-                json!("dm.schema.constraint"),
+                json!("parameters/invalid-value"),
                 json!("-1 is less than the minimum of 0"),
                 range_of(&document.text, "-1", 0),
             ),
             (
                 json!("/items/1/name"),
-                json!("dm.schema.type_mismatch"),
+                json!("parameters/invalid-type"),
                 json!("[1] is not of type \"string\""),
                 range_of(&document.text, "[1]", 0),
             ),
             (
                 json!("/second/size"),
-                json!("dm.schema.type_mismatch"),
+                json!("parameters/invalid-type"),
                 json!("[2] is not of type \"number\""),
                 range_of(&document.text, "[2]", 0),
             ),
@@ -882,7 +882,7 @@ fn editing_the_imported_shared_type_refreshes_every_use() {
     let mut paths: Vec<&str> = diagnostics
         .iter()
         .map(|diagnostic| {
-            assert_eq!(diagnostic["code"], json!("dm.schema.constraint"), "{diagnostic:#?}");
+            assert_eq!(diagnostic["code"], json!("parameters/invalid-value"), "{diagnostic:#?}");
             diagnostic["data"]["instance_path"].as_str().unwrap()
         })
         .collect();
@@ -1202,7 +1202,7 @@ fn a_size_constraint_over_a_bounded_shared_type_publishes_one_diagnostic() {
                 )
             })
             .collect();
-        assert_eq!(published, [(json!("dm.schema.constraint"), json!("/settings"), true)], "{name}: {diagnostics:#?}");
+        assert_eq!(published, [(json!("parameters/invalid-value"), json!("/settings"), true)], "{name}: {diagnostics:#?}");
     }
 
     fixture.shutdown();

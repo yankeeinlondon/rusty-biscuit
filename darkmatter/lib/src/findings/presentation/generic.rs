@@ -1,12 +1,12 @@
 //! The generic presentation of a [`FindingReport`]: each subject's heading,
-//! then its findings as glyph rows with their details and hint, then its
+//! then classified log entries or routine rows, then its
 //! skipped checks grouped by reason.
 
 use std::path::PathBuf;
 
 use biscuit_terminal::terminal::Terminal;
 use renderable::output::{CommandOutput, OutputOptions};
-use renderable::tree::{Document, RenderNode};
+use renderable::tree::{Document, RenderNode, TreeRenderable};
 
 use super::super::report::{FindingReport, HumanLayout, finding_details, not_checked_text};
 use super::super::{Diagnostic, Severity};
@@ -98,6 +98,10 @@ impl FindingPresentation<'_> {
     }
 
     fn finding_blocks(&self, diagnostic: &Diagnostic, links: LinkStyle) -> Vec<RenderNode> {
+        if let Some(occurrence) = diagnostic.event.occurrence() {
+            return crate::user_events::presentation::LogEntry::new(occurrence, self.launch_dir.as_deref())
+                .render_tree().children().to_vec();
+        }
         let mut blocks = vec![row(diagnostic.severity, &diagnostic.message, links)];
         for detail in finding_details(self.launch_dir.as_deref(), diagnostic) {
             blocks.push(detail_block(vec![RenderNode::text(detail)], links));

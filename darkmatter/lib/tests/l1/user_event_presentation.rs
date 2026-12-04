@@ -104,7 +104,8 @@ fn admitted_rich_body_keeps_literal_values_and_html_structure() {
         rich_facts.location = Some(EventLocation { file: "doc.md".into(), line: Some(4.try_into().unwrap()), column: Some(7.try_into().unwrap()), section: None });
         let occurrence = EventOccurrence::new(rich_facts).unwrap().with_evidence(DiagnosticDisplay {
             excerpt: Some(DiagnosticExcerpt::of_line(Some("doc.md".into()), "Hello {{ nmae }}", 4, Some(7), Some(6))), notes: vec!["proved note".into()],
-        });
+            ..Default::default()
+});
         let entry = LogEntry::new(&occurrence, None);
         let html = entry.render_html_fragment().render();
         assert!(html.contains("<ul"), "{html}");
@@ -156,4 +157,55 @@ fn every_event_level_has_an_explicit_plain_label() {
             assert!(color.contains(&format!("38;2;{r};{g};{b}")), "{color:?}");
         }
     }
+}
+
+#[test]
+fn grouped_finding_reports_use_classified_frames_for_html_and_markdown() {
+    use biscuit_terminal::output::{OutputTarget, render_output};
+    use darkmatter::findings::{Diagnostic, FindingSink, Severity, Subject};
+    let occurrence = EventOccurrence::new(facts("nmae")).unwrap();
+    let mut record = Diagnostic::projected("test.adapter", Severity::Warning, "adapter summary", None);
+    record.event = occurrence.into();
+    let mut sink = FindingSink::new();
+    let subject = sink.register_subject(Subject::document("doc.md", None));
+    sink.push(subject, record);
+    let report = sink.finish();
+    let view = report.presentation();
+    let options = OutputOptions::new(Width::Unlimited, TerminalProfile::plain());
+    let html = render_output(&view, OutputTarget::Html, &options).unwrap().text;
+    let markdown = render_output(&view, OutputTarget::Markdown, &options).unwrap().text;
+    assert!(html.contains("status-block__header") && html.contains("status-block__body"), "{html}");
+    assert!(html.contains("interpolate/undefined-untyped"), "{html}");
+    assert!(markdown.contains("Undefined Variable: nmae"), "{markdown}");
+    assert!(markdown.contains("While substituting"), "{markdown}");
+}
+
+#[test]
+fn narrow_classified_headers_wrap_without_changing_the_record() {
+    let occurrence = EventOccurrence::new(facts("missing value with Unicode 文 text")).unwrap();
+    let entry = LogEntry::new(&occurrence, None).with_timestamps(true)
+        .with_time_offset(FixedOffset::east_opt(0).unwrap());
+    let term = biscuit_terminal::terminal::Terminal::from_output_options(&OutputOptions::new(Width::columns(60).unwrap(), TerminalProfile::plain()));
+    let text = entry.render(&term);
+    for line in text.lines() {
+        assert!(biscuit_terminal::utils::block_constraint::visible_width(line) <= 60, "{line:?}");
+    }
+    assert!(text.contains("09:34:00 +00:00"), "{text}");
+    assert!(text.contains("interpolate/undefined-untyped"), "{text}");
+    assert_eq!(serde_json::to_value(&entry).unwrap(), serde_json::to_value(occurrence.finished().as_ref()).unwrap());
+}
+
+#[test]
+fn anonymous_parse_evidence_keeps_its_line_without_a_serialized_file() {
+    let original = "---\nphases: 5\nfindings:\n  - id: '@' magic lookup emits results\n---\n# Doc\n";
+    let error = Markdown::try_from_content(original).unwrap_err();
+    let records = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(&error);
+    let [record] = records.as_slice() else { panic!("{records:#?}") };
+    let occurrence = record.event.occurrence().unwrap();
+    let value = serde_json::to_value(record).unwrap();
+    assert_eq!(value["code"], "frontmatter/malformed");
+    assert!(value.get("location").is_none(), "anonymous input has no file: {value:#}");
+    let text = LogEntry::new(occurrence, None).plain();
+    assert!(text.contains("4 │   - id: '@' magic lookup emits results"), "{text}");
+    assert!(text.contains('^'), "{text}");
 }

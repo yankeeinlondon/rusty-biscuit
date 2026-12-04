@@ -3,9 +3,11 @@ source: darkmatter/lib/tests/l1/findings.rs
 expression: "portable(&plain, &root)"
 ---
 doc.md
-  ■ Warning (dm.schema.near_miss_key)
+  ■ Warning: Unknown Parameter: /promt (parameters/unknown)
   ┃ key `promt` is not a declared field, so it is kept as data
   ┃
-  ┃ doc.md:6:1
+  ┃ Correct the indicated input or its declaration; check which source supplied the value.
   ┃
-  ┃ hint: did you mean `prompt`?
+  ┃ did you mean `prompt`?
+  ┃
+  ┃ doc.md:6:1

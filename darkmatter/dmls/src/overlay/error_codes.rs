@@ -1,39 +1,12 @@
-//! Error codes in a lifecycle handler.
+//! Passive lifecycle classification proofs and the detail fields they establish.
 //!
-//! Every lifecycle stack knows a set of error codes, each with the
-//! `err.detail` fields it declares ([`KnownCodes`], read through
-//! [`StackEvent::error_codes`](crate::overlay::event_views::StackEvent::error_codes)):
-//! Darkmatter's shared `dm.list.*` codes, which any host's composition can
-//! report, plus the codes a registered host's lifecycle artifact publishes.
-//! A string compared with `err.code` (`==` or `!=`, either side) names a
-//! code, so it can be completed and checked against that set; and a read of
-//! `err.detail.<field>` that a comparison `err.code == '<code>'` proves the
-//! code of can be completed and checked against that code's detail.
-//!
-//! A host that publishes codes closes the set: any other compared code is
-//! unknown. The `md` host and a host publishing none leave it open: only a
-//! code in the reserved `dm.list` category is checked, and any other code is
-//! the host's own text.
-//!
-//! `err.cause` is the next registered diagnostic below the selected one,
-//! projected from the same catalog, so `err.cause.code` and
-//! `err.cause.detail` follow the same rule as a second [`Subject`]: a
-//! comparison proves a code only for the subject it compares, so
-//! `err.code == 'x'` never narrows `err.cause.detail`, nor the reverse.
-//!
-//! A member is named by what it selects, not by its spelling: a literal
-//! bracket key is the same step as a dotted name (`err['code']`,
-//! `err.detail['path']`, `(err).code`), as the evaluator reads them. A
-//! bracket key is one step even when it holds a dot (`err.detail['a.b']`
-//! reads the field `a.b`), and a computed key selects nothing checkable.
-//!
-//! A comparison proves its code for what runs only when it holds: the
-//! conjuncts after it in a `&&` chain, a ternary's `then` branch, and, for a
-//! stack item's `when` guard, the item's other keys except `else` (its
-//! `then:` body, or the actions beside a dictionary's `when`), at any depth.
-//! Nothing else proves a code, so outside such a guard `err.detail` stays the
-//! open object Darkmatter's `err` type declares. Passive: only the authored
-//! text is read.
+//! Built-in hosts use the active event catalog and embedded template declarations.
+//! External hosts retain their published code inventory, or the open legacy list
+//! fallback when they publish none. Equality on code is exact; equality on type,
+//! subtype, and kind intersects the codes reachable on that host's surface.
+//! Detail completion offers fields common to every reachable template. Error and
+//! immediate cause proofs are independent. Only true conjunctions, then branches,
+//! and enclosing when guards establish facts; inequality and else branches do not.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -52,7 +25,7 @@ pub struct DetailField {
     pub name: String,
     /// Its type (`file`, `number`, …); `None` where the declaring catalog
     /// names fields only, as a host's lifecycle artifact does.
-    pub kind: Option<&'static str>,
+    pub kind: Option<String>,
     /// Whether the detail can carry null.
     pub optional: bool,
 }
@@ -62,14 +35,13 @@ pub struct DetailField {
 pub struct KnownCodes {
     codes: BTreeMap<String, Vec<DetailField>>,
     closed: bool,
+    classified: bool,
     state_fields: Vec<DetailField>,
 }
 
 impl KnownCodes {
-    /// The codes of a host whose lifecycle artifact publishes `published`:
-    /// those plus the shared list codes. A list code is always the shared
-    /// catalog's definition, whose detail carries types, even when the host
-    /// also publishes it. Open when `published` is empty.
+    /// Published external codes plus shared list codes. Empty metadata keeps
+    /// the external-host fallback open.
     #[cfg(test)]
     pub fn for_host(published: &BTreeMap<String, Vec<String>>) -> Arc<Self> {
         Self::for_host_with_states(published, None)
@@ -79,17 +51,26 @@ impl KnownCodes {
         published: &BTreeMap<String, Vec<String>>,
         states: Option<&darkmatter::config::registration::MarkdownSequenceStates>,
     ) -> Arc<Self> {
+        Self::from_metadata(published, states, false)
+    }
+
+    fn from_metadata(
+        published: &BTreeMap<String, Vec<String>>,
+        states: Option<&darkmatter::config::registration::MarkdownSequenceStates>,
+        builtin: bool,
+    ) -> Arc<Self> {
         use darkmatter::config::registration::SequenceDetailType;
 
         if published.is_empty() && states.is_none() {
             return Self::open();
         }
-        let mut codes = list_codes();
+        let mut codes = if builtin { BTreeMap::new() } else { list_codes() };
         for (code, fields) in published {
             if codes.contains_key(code) {
                 continue;
             }
-            let fields = fields.iter().map(|name| DetailField { name: name.clone(), kind: None, optional: true }).collect();
+            let fields = builtin.then(|| template_detail(code)).flatten().unwrap_or_else(|| fields.iter()
+                .map(|name| DetailField { name: name.clone(), kind: None, optional: true }).collect());
             codes.insert(code.clone(), fields);
         }
         let mut state_fields = BTreeMap::<String, DetailField>::new();
@@ -100,7 +81,7 @@ impl KnownCodes {
                         SequenceDetailType::String => "string",
                         SequenceDetailType::Number => "number",
                     };
-                    let field = DetailField { name: name.clone(), kind: Some(kind), optional: declaration.optional };
+                    let field = DetailField { name: name.clone(), kind: Some(kind.to_string()), optional: declaration.optional };
                     state_fields.entry(name.clone()).and_modify(|held| {
                         if held.kind != field.kind {
                             held.kind = None;
@@ -111,19 +92,56 @@ impl KnownCodes {
                 codes.insert(code.clone(), fields);
             }
         }
-        Arc::new(Self { codes, closed: !published.is_empty(), state_fields: state_fields.into_values().collect() })
+        Arc::new(Self { codes, closed: !published.is_empty(), classified: builtin, state_fields: state_fields.into_values().collect() })
     }
 
-    /// The codes of the `md` host and of a host publishing none: the shared
-    /// list codes, in an open set.
+    pub(crate) fn builtin_with_states(
+        host: &str,
+        states: Option<&darkmatter::config::registration::MarkdownSequenceStates>,
+    ) -> Arc<Self> {
+        Self::from_metadata(&darkmatter::lifecycle::host_profile::builtin_error_codes(host), states, true)
+    }
+
+    /// A built-in host's closed active event surface.
+    pub fn builtin(host: &str) -> Arc<Self> {
+        Self::builtin_with_states(host, None)
+    }
+
+    /// The external-host fallback when no error metadata was published.
     pub fn open() -> Arc<Self> {
         static OPEN: OnceLock<Arc<KnownCodes>> = OnceLock::new();
-        Arc::clone(OPEN.get_or_init(|| Arc::new(Self { codes: list_codes(), closed: false, state_fields: Vec::new() })))
+        Arc::clone(OPEN.get_or_init(|| Arc::new(Self { codes: list_codes(), closed: false, classified: false, state_fields: Vec::new() })))
     }
 
     /// The detail `code` declares, when it is known.
     pub fn detail(&self, code: &str) -> Option<&[DetailField]> {
         self.codes.get(code).map(Vec::as_slice)
+    }
+
+    /// Whether code segments have the shared classification semantics.
+    pub fn uses_classifications(&self) -> bool { self.classified }
+
+    /// Common detail fields of every code reachable under all supplied guards.
+    pub fn narrowed_detail(&self, selectors: &[ClassificationComparison]) -> Option<Vec<DetailField>> {
+        if selectors.is_empty() || (!self.classified && selectors.iter().any(|selection| selection.member != "code")) {
+            return None;
+        }
+        let mut reachable = self.codes.iter().filter(|(code, _)| selectors.iter().all(|selector| {
+            if selector.member == "code" { return *code == &selector.value; }
+            if code.parse::<darkmatter::user_events::Classification>().is_err() { return false; }
+            let mut parts = code.split('/');
+            let part = match selector.member { "type" => parts.next(), "subtype" => parts.nth(1), "kind" => parts.nth(2), _ => None };
+            part == Some(selector.value.as_str())
+        }));
+        let (_, first) = reachable.next()?;
+        let mut fields = first.clone();
+        for (_, detail) in reachable {
+            fields.retain(|field| detail.iter().any(|other| field.name == other.name && field.kind == other.kind));
+            for field in &mut fields {
+                field.optional |= detail.iter().find(|other| field.name == other.name).is_some_and(|other| other.optional);
+            }
+        }
+        Some(fields)
     }
 
     /// Every known code with its detail, sorted by code.
@@ -144,7 +162,8 @@ impl KnownCodes {
 
     /// The optional members visible before a guard proves the error code.
     pub fn unguarded_fields(&self) -> impl Iterator<Item = &DetailField> {
-        self.state_fields.iter().chain(Self::shared_fields())
+        let shared = if self.codes.contains_key("dm.list.cycle") { Self::shared_fields() } else { &[] };
+        self.state_fields.iter().chain(shared)
     }
 
     /// Every detail field some shared list code declares, once each, in
@@ -163,13 +182,33 @@ impl KnownCodes {
     }
 }
 
+fn template_detail(code: &str) -> Option<Vec<DetailField>> {
+    let classification = code.parse().ok()?;
+    let template = darkmatter::user_events::catalog::embedded_catalog().ok()?.select(classification)?;
+    template.detail_declaration().as_object()?.keys().filter(|name| !name.starts_with('$')).map(|name| {
+        let declaration = template.detail_schema().property(name)?;
+        let atoms: &[simplified_schema::PropertyAtom] = match declaration.def() {
+            simplified_schema::PropertyDef::Single(atom) => std::slice::from_ref(atom),
+            simplified_schema::PropertyDef::Union(atoms) => atoms,
+        };
+        let kinds: Vec<String> = atoms.iter().map(|atom| {
+            let kind = match &atom.ty {
+                simplified_schema::TypeExpr::Primitive(kind) => kind.as_keyword(),
+                _ => "object",
+            };
+            if atom.is_array { format!("{kind}[]") } else { kind.to_string() }
+        }).collect();
+        Some(DetailField { name: name.clone(), kind: Some(kinds.join(" | ")), optional: !declaration.is_required() })
+    }).collect()
+}
+
 /// The shared `dm.list.*` codes, from Darkmatter's catalog.
 fn list_codes() -> BTreeMap<String, Vec<DetailField>> {
     ListErrorCode::ALL.into_iter().map(|code| (code.as_str().to_string(), list_detail(code))).collect()
 }
 
 fn list_detail(code: ListErrorCode) -> Vec<DetailField> {
-    code.detail().iter().map(|(name, kind)| DetailField { name: (*name).to_string(), kind: Some(kind.as_str()), optional: false }).collect()
+    code.detail().iter().map(|(name, kind)| DetailField { name: (*name).to_string(), kind: Some(kind.as_str().to_string()), optional: false }).collect()
 }
 
 /// Whose registered code a comparison or detail read concerns.
@@ -191,18 +230,35 @@ impl Subject {
     }
 }
 
-/// A code a guard proves for one [`Subject`].
+/// A classification comparison a guard proves for one [`Subject`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proof {
     /// Whose code is proven.
     pub subject: Subject,
-    /// The proven code.
-    pub code: String,
+    /// The exact code or derived classification member proved by the guard.
+    pub selection: ClassificationComparison,
 }
 
-/// The codes `proofs` prove for `subject`.
-pub fn codes_for(proofs: &[Proof], subject: Subject) -> Vec<String> {
-    proofs.iter().filter(|proof| proof.subject == subject).map(|proof| proof.code.clone()).collect()
+/// A constant comparison on a classification member. Keeping the member separate
+/// preserves arbitrary external code spellings, including colons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassificationComparison {
+    /// `code`, `type`, `subtype`, or `kind`.
+    pub member: &'static str,
+    /// The compared literal.
+    pub value: String,
+}
+
+impl std::fmt::Display for ClassificationComparison {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.member == "code" { f.write_str(&self.value) }
+        else { write!(f, "{} == {}", self.member, self.value) }
+    }
+}
+
+/// The classification comparisons `proofs` establish for `subject`.
+pub fn codes_for(proofs: &[Proof], subject: Subject) -> Vec<ClassificationComparison> {
+    proofs.iter().filter(|proof| proof.subject == subject).map(|proof| proof.selection.clone()).collect()
 }
 
 /// One constant step of a member chain and its span in the expression text
@@ -257,10 +313,10 @@ fn subject_of<'s, 'e>(steps: &'s [Step<'e>]) -> Option<(Subject, &'s [Step<'e>])
 }
 
 /// The subject whose code `expr` reads, when it reads exactly a code.
-fn code_subject(expr: &SpannedExpr) -> Option<Subject> {
+fn classification_subject(expr: &SpannedExpr) -> Option<(Subject, &str)> {
     let steps = selected(expr)?;
     match subject_of(&steps)? {
-        (subject, [code]) if code.name == "code" => Some(subject),
+        (subject, [field]) if matches!(field.name, "code" | "type" | "subtype" | "kind") => Some((subject, field.name)),
         _ => None,
     }
 }
@@ -275,26 +331,31 @@ fn literal(expr: &SpannedExpr) -> Option<&str> {
 
 /// The string literal `expr` compares with a code by `==`/`!=`, with the
 /// code's subject and the literal's node.
-fn compared_literal(expr: &SpannedExpr) -> Option<(ComparisonOp, Subject, &str, &SpannedExpr)> {
+fn compared_literal(expr: &SpannedExpr) -> Option<(ComparisonOp, Subject, &str, &str, &SpannedExpr)> {
     let SpannedExprKind::Comparison { left, op, right } = &expr.kind else { return None };
     if !matches!(op, ComparisonOp::Equal | ComparisonOp::NotEqual) {
         return None;
     }
-    if let Some(subject) = code_subject(left) {
-        return literal(right).map(|text| (*op, subject, text, right.as_ref()));
+    if let Some((subject, field)) = classification_subject(left) {
+        return literal(right).map(|text| (*op, subject, field, text, right.as_ref()));
     }
-    let subject = code_subject(right)?;
-    literal(left).map(|text| (*op, subject, text, left.as_ref()))
+    let (subject, field) = classification_subject(right)?;
+    literal(left).map(|text| (*op, subject, field, text, left.as_ref()))
 }
 
-/// The codes `expr` proves when it is true: a `err.code == '<code>'` (or
-/// `err.cause.code`) comparison, through parentheses and `&&` conjuncts.
+/// Exact and derived classification comparisons `expr` proves when true,
+/// through parentheses and conjunctions, independently for error and cause.
 pub fn proven_codes(expr: &SpannedExpr) -> Vec<Proof> {
     match &expr.kind {
         SpannedExprKind::Paren(inner) => proven_codes(inner),
         SpannedExprKind::FunctionCall { name, args } if name == "and" => args.iter().flat_map(proven_codes).collect(),
         _ => match compared_literal(expr) {
-            Some((ComparisonOp::Equal, subject, code, _)) => vec![Proof { subject, code: code.to_string() }],
+            Some((ComparisonOp::Equal, subject, field, value, _)) => vec![Proof {
+                subject, selection: ClassificationComparison {
+                    member: match field { "type" => "type", "subtype" => "subtype", "kind" => "kind", _ => "code" },
+                    value: value.to_string(),
+                },
+            }],
             _ => Vec::new(),
         },
     }
@@ -305,7 +366,7 @@ pub fn proven_codes(expr: &SpannedExpr) -> Vec<Proof> {
 pub fn compared_codes(expr: &SpannedExpr) -> Vec<(String, SourceSpan)> {
     let mut found = Vec::new();
     visit(expr, &mut |node| {
-        if let Some((_, _, code, literal)) = compared_literal(node) {
+        if let Some((_, _, "code", code, literal)) = compared_literal(node) {
             let span = literal.span.start + 1..literal.span.end.saturating_sub(1).max(literal.span.start + 1);
             found.push((code.to_string(), span));
         }
@@ -326,7 +387,7 @@ pub struct DetailRead {
     /// The codes proven for [`subject`](Self::subject) where the read runs
     /// (`outer` plus what the expression itself proves before it); empty
     /// when none is.
-    pub codes: Vec<String>,
+    pub codes: Vec<ClassificationComparison>,
 }
 
 impl DetailRead {
@@ -467,7 +528,15 @@ pub fn code_literal_start(text: &str, offset: usize) -> Option<usize> {
     let before = text[..quote].trim_end();
     let before = before.strip_suffix("==").or_else(|| before.strip_suffix("!="))?.trim_end();
     let operand = crate::overlay::expressions::parse(&before[chain_start(before)?..]).ok()?;
-    code_subject(&operand).map(|_| quote + 1)
+    classification_subject(&operand).map(|_| quote + 1)
+}
+
+/// The classification member on the left of the literal currently being edited.
+pub fn literal_field(text: &str, start: usize) -> Option<String> {
+    let before = text.get(..start.checked_sub(1)?)?.trim_end();
+    let before = before.strip_suffix("==").or_else(|| before.strip_suffix("!="))?.trim_end();
+    let operand = crate::overlay::expressions::parse(&before[chain_start(before)?..]).ok()?;
+    classification_subject(&operand).map(|(_, field)| field.to_string())
 }
 
 /// Where the member chain `text` ends with starts: the run of name
@@ -554,6 +623,48 @@ mod tests {
     }
 
     #[test]
+    fn builtin_catalog_is_closed_and_uses_typed_template_fields() {
+        let md = KnownCodes::builtin("md");
+        assert!(md.is_closed());
+        assert!(md.detail("interpolate/undefined-untyped").is_some());
+        assert!(md.detail("dm.expression.undeclared_property").is_none());
+        assert!(md.detail("agent/plan-capped").is_none());
+        assert!(md.detail("list/cycle").is_some());
+        let claudine = KnownCodes::builtin("claudine");
+        let fields = claudine.detail("interpolate/undefined-untyped").unwrap();
+        assert!(fields.iter().any(|field| field.name == "name" && field.kind.as_deref() == Some("string") && !field.optional));
+        let expression = claudine.detail("expression/unknown").unwrap();
+        assert!(expression.iter().any(|field| field.name == "suggestions" && field.kind.as_deref() == Some("string[]")));
+        let external = KnownCodes::for_host(&BTreeMap::from([("agent/plan-capped".into(), vec!["external_field".into()])]));
+        assert_eq!(external.detail("agent/plan-capped").unwrap(), &[DetailField {
+            name: "external_field".into(), kind: None, optional: true,
+        }]);
+        let external = KnownCodes::for_host(&BTreeMap::from([("type:agent".into(), vec!["external_field".into()])]));
+        let proofs = proven_codes(&parsed("err.code == 'type:agent'"));
+        assert_eq!(external.narrowed_detail(&codes_for(&proofs, Subject::Error)).unwrap()[0].name, "external_field");
+    }
+
+    #[test]
+    fn classification_guards_intersect_reachable_detail_and_keep_cause_independent() {
+        let codes = KnownCodes { codes: BTreeMap::from([
+            ("agent/plan-capped".into(), vec![DetailField { name: "common".into(), kind: Some("string".to_string()), optional: false }]),
+            ("agent/plan-capped/weekly".into(), vec![
+                DetailField { name: "common".into(), kind: Some("string".to_string()), optional: false },
+                DetailField { name: "weekly".into(), kind: Some("number".to_string()), optional: true },
+            ]),
+            ("agent/rate-limited".into(), vec![]),
+        ]), closed: true, classified: true, state_fields: Vec::new() };
+        let proofs = proven_codes(&parsed("err.type == 'agent' && err.subtype == 'plan-capped' && err.cause.code == 'agent/rate-limited'"));
+        let selected = codes_for(&proofs, Subject::Error);
+        assert_eq!(codes.narrowed_detail(&selected).unwrap().iter().map(|field| field.name.as_str()).collect::<Vec<_>>(), ["common"]);
+        assert!(codes.narrowed_detail(&codes_for(&proofs, Subject::Cause)).unwrap().is_empty());
+        let exact = proven_codes(&parsed("err.code == 'agent/plan-capped/weekly'"));
+        assert!(codes.narrowed_detail(&codes_for(&exact, Subject::Error)).unwrap().iter().any(|field| field.name == "weekly"));
+        assert!(codes.narrowed_detail(&[ClassificationComparison { member: "type", value: "agent".into() }]).unwrap().is_empty());
+        assert!(proven_codes(&parsed("err.type != 'agent' || err.kind == 'weekly'")).is_empty());
+    }
+
+    #[test]
     fn a_compared_string_is_a_code_on_either_side() {
         for text in ["err.code == 'a.b'", "'a.b' != err.code", "x && (err.code == 'a.b')"] {
             let found = compared_codes(&parsed(text));
@@ -566,11 +677,11 @@ mod tests {
 
     #[test]
     fn only_equality_proves_and_only_for_what_follows() {
-        assert_eq!(codes_for(&proven_codes(&parsed("(err.code == 'a') && x")), Subject::Error), ["a"]);
+        assert_eq!(codes_for(&proven_codes(&parsed("(err.code == 'a') && x")), Subject::Error), [ClassificationComparison { member: "code", value: "a".into() }]);
         assert!(proven_codes(&parsed("err.code != 'a'")).is_empty());
         assert!(proven_codes(&parsed("err.code == 'a' || x")).is_empty());
         let reads = detail_reads(&parsed("err.detail.p && err.code == 'a' && err.detail.q"), &[]);
-        let summary: Vec<_> = reads.iter().map(|read| (read.field.as_str(), read.codes.clone())).collect();
+        let summary: Vec<_> = reads.iter().map(|read| (read.field.as_str(), read.codes.iter().map(|code| code.value.clone()).collect::<Vec<_>>())).collect();
         assert_eq!(summary, [("p", vec![]), ("q", vec!["a".to_string()])]);
         let ternary = detail_reads(&parsed("err.code == 'a' ? err.detail.p : err.detail.q"), &[]);
         assert_eq!(ternary.iter().map(|read| read.codes.len()).collect::<Vec<_>>(), [1, 0]);
@@ -607,7 +718,7 @@ mod tests {
     fn a_cause_comparison_proves_only_the_causes_code() {
         let text = "err.cause.code == 'c' && err.code == 'e' && err.cause.detail.p + err.detail.q";
         let reads = detail_reads(&parsed(text), &[]);
-        let summary: Vec<_> = reads.iter().map(|read| (read.subject, read.field.as_str(), read.codes.clone())).collect();
+        let summary: Vec<_> = reads.iter().map(|read| (read.subject, read.field.as_str(), read.codes.iter().map(|code| code.value.clone()).collect::<Vec<_>>())).collect();
         assert_eq!(
             summary,
             [(Subject::Cause, "p", vec!["c".to_string()]), (Subject::Error, "q", vec!["e".to_string()])]

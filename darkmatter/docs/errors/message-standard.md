@@ -36,7 +36,7 @@ A Claudine sequence task names a prompt file that does not exist:
 
 ```text
 task metadata (sequence[1])
-  ■ Error (dm.reference.missing_document)
+  ■ Error (sequence/missing-file)
   ┃ the prompt file does not exist
   ┃
   ┃ prompt: ./_frontmatter.md
@@ -61,23 +61,26 @@ program never has to parse the prose:
 
 ```json
 {
-  "code": "dm.reference.missing_document",
+  "code": "sequence/missing-file",
+  "type": "sequence",
+  "subtype": "missing-file",
   "severity": "error",
-  "message": "the prompt file does not exist",
-  "source": { "file": "/work/renderers/_fleet.yaml", "line": 12, "column": 15, "inserted": false },
-  "construct": "prompt:",
-  "reference": "./_frontmatter.md",
-  "failure": "no-match",
-  "resolved": "/work/renderers/_frontmatter.md",
-  "hint": "create renderers/_frontmatter.md before a real run, or correct the `prompt:` reference",
-  "trail": [{ "kind": "host", "host": "task", "label": "metadata", "property": "sequence[1].prompt" }]
+  "title": "Sequence Target Is Missing",
+  "message": "A sequence target document could not be found. Check the written target and make sure the referenced file exists.",
+  "origin": "author",
+  "disposition": "correctable",
+  "at": "2026-11-30T09:34:00Z",
+  "location": { "file": "/work/renderers/_fleet.yaml", "line": 12, "column": 15 },
+  "detail": { "reference": "./_frontmatter.md", "failure": "no-match" },
+  "trail": [{ "frame": "task", "label": "metadata", "property": "sequence[1].prompt" }],
+  "related": []
 }
 ```
 
 When the position is not proven, the entry names the file alone:
 
 ```text
-  ■ Error (composition.missing_properties)
+  ■ Error (parameters/missing)
   ┃ `topic` (string) is required and has no value; a non-interactive run fails
   ┃ here
   ┃
@@ -106,7 +109,7 @@ The task, key, transclusion, or `::map` item that led to a problem is not
 glued onto the front of the message. It rides on the record as typed data:
 
 - the **trail**, outermost first: an `included` frame per transclusion, an
-  `iteration` frame per `::map`/`::filter` item, and a `host` frame per host
+  `iteration` frame per `::map`/`::filter` item, and a task, group or sequence frame per host
   construct, such as a Claudine task (see
   [Trail](../cli/data-contracts.md#trail));
 - **related** locations, such as the finding that stopped a later check;
@@ -120,12 +123,14 @@ message reads the same wherever it is reached from.
 
 ### Severity belongs to the finding
 
-Each finding has one severity, decided by the check that produced it:
+The selected template supplies a default severity; a typed producer can
+override it when the existing check requires it. Policy decides whether to
+stop independently. The finished event keeps that severity for every reader:
 
 | Severity | Means |
 | --- | --- |
 | `error` | a proven failure of the run being checked |
-| `warning` | an actionable concern, or a problem the real run could still resolve by asking |
+| `warn` | an actionable concern, or a problem the real run could still resolve by asking |
 | `info` | context, including a check that could not run (`dm.check.not_checked`) |
 
 A message never says "error" when its severity is a warning, and its words
@@ -142,7 +147,7 @@ Claudine dry run exits `2` on any error or warning without changing either.
 ### Advice is not a failure
 
 Some findings are **advisory**: a typo for an available field
-(`wth` on a prompt step, `dm.schema.near_miss_key`), or a step's own
+(`wth` on a prompt step, `parameters/unknown`), or a step's own
 `agent:` that a Claudine task reads as data rather than as its provider. An
 advisory is a warning beside a value that is still accepted. It is never
 among a strict validation failure's problems, it never makes a document
@@ -182,7 +187,7 @@ lines of the file as written.
 
 Write new messages in plain text. Reports print each message literally, so
 the backslash in `prompts/\_add.md` appears on screen. The existing
-`dm.expression.undeclared_property` message keeps the path and key escapes
+`interpolate/undefined-untyped` or `condition/undefined-untyped` message keeps the path and key escapes
 that data consumers already receive.
 
 ## How the standard is enforced

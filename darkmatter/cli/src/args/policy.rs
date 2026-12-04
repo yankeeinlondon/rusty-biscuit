@@ -56,13 +56,26 @@ impl PolicyCommand {
 
     /// The diagnostic codes `--deny` accepts beyond the registered
     /// identifiers.
-    fn deny_codes(self) -> &'static [(&'static str, &'static str)] {
+    fn legacy_codes(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Compose => COMPOSE_DIAGNOSTIC_CODES,
             Self::Render => RENDER_DIAGNOSTIC_CODES,
             Self::Clean | Self::SchemaValidate => &[],
         }
     }
+    fn deny_codes(self) -> Vec<(&'static str, &'static str)> {
+        let mut codes = std::collections::BTreeMap::new();
+        for &(legacy, help) in self.legacy_codes() {
+            match darkmatter::user_events::migration::replacement(legacy) {
+                Some(replacement) if replacement.routine.is_none() => {
+                    for &code in replacement.classifications { codes.entry(code).or_insert(help); }
+                }
+                _ => { codes.entry(legacy).or_insert(help); }
+            }
+        }
+        codes.into_iter().collect()
+    }
+
 }
 
 /// One of the three policy verbs.
@@ -322,12 +335,7 @@ pub fn parse_selector(command: PolicyCommand, verb: PolicyVerb, raw: &str) -> Re
                 "`{flag}` accepts registered identifiers only, never a diagnostic code such as `{raw}`"
             ));
         }
-        // A code its recovery governs is that recovery, so the opposite
-        // spelling of the same selection is caught as a conflict.
-        return Ok(match entries(command, verb).find(|entry| entry.codes.contains(&code)) {
-            Some(entry) => PolicySelector::Entry { entry, spelling: raw.to_string() },
-            None => PolicySelector::Code(code),
-        });
+        return Ok(PolicySelector::Code(code));
     }
     let mut expected: Vec<String> = Vec::new();
     if accepts_all(command, verb) {
@@ -560,13 +568,27 @@ impl ResolvedPolicy {
                 spelled(PolicyVerb::Deny)
             ));
         }
+        for id in &policy.allowed {
+            if entry(id).is_some_and(|entry| entry.codes.iter().any(|legacy| {
+                darkmatter::user_events::migration::replacement(legacy).is_some_and(|replacement| {
+                    replacement.classifications.iter().any(|code| policy.denied_codes.contains(code))
+                })
+            })) {
+                return Err(format!("`--allow {id}` conflicts with an exact diagnostic denial"));
+            }
+        }
         Ok(policy)
     }
 
     /// Whether the recovery `id` applies: allowed by name, or by `all`
     /// unless denied by name.
     pub fn recovers(&self, id: &str) -> bool {
-        self.allowed.contains(id) || (self.allow_all && !self.denied.contains(id))
+        let denied_code = entry(id).is_some_and(|entry| entry.codes.iter().any(|legacy| {
+            darkmatter::user_events::migration::replacement(legacy).is_some_and(|replacement| {
+                replacement.classifications.iter().any(|code| self.denied_codes.contains(code))
+            })
+        }));
+        self.allowed.contains(id) || (self.allow_all && !self.denied.contains(id) && !denied_code)
     }
 
     /// The hosts allowed by `host=HOST`, in first-seen order.
@@ -628,8 +650,7 @@ mod tests {
 
     #[test]
     fn link_title_codes_are_deniable_on_compose_and_render_only() {
-        use darkmatter::markdown::compose::policy::{LINK_LEGACY_TITLE_CODE, LINK_MALFORMED_TITLE_CODE};
-        for code in [LINK_LEGACY_TITLE_CODE, LINK_MALFORMED_TITLE_CODE] {
+        for code in ["link/deprecated", "link/malformed"] {
             for command in [Compose, Render] {
                 assert!(parse_selector(command, PolicyVerb::Deny, code).is_ok(), "{code}");
                 assert!(long_help(command, PolicyVerb::Deny).contains(code), "{code}");
@@ -640,10 +661,12 @@ mod tests {
 
     #[test]
     fn the_undeclared_member_code_is_deniable_on_compose_only() {
-        use darkmatter::markdown::compose::expression::UNDECLARED_MEMBER_CODE;
-        assert_eq!(parse(Compose, PolicyVerb::Deny, UNDECLARED_MEMBER_CODE), PolicySelector::Code(UNDECLARED_MEMBER_CODE));
-        assert!(long_help(Compose, PolicyVerb::Deny).contains(UNDECLARED_MEMBER_CODE));
-        assert!(parse_selector(Render, PolicyVerb::Deny, UNDECLARED_MEMBER_CODE).is_err());
+        for code in ["interpolate/undefined-untyped", "condition/undefined-untyped"] {
+            assert_eq!(parse(Compose, PolicyVerb::Deny, code), PolicySelector::Code(code));
+            assert!(long_help(Compose, PolicyVerb::Deny).contains(code));
+            assert!(parse_selector(Render, PolicyVerb::Deny, code).is_err());
+        }
+        assert!(parse_selector(Compose, PolicyVerb::Deny, "dm.expression.undeclared_member").is_err());
     }
 
     #[test]
@@ -657,9 +680,10 @@ mod tests {
 
     #[test]
     fn a_recovery_code_resolves_to_its_recovery() {
-        let selector = parse(Compose, PolicyVerb::Deny, MISSING_HYPERLINK_CODE);
-        assert!(matches!(selector, PolicySelector::Entry { entry, .. } if entry.id == "missing-hyperlinks"));
-        assert_eq!(parse(Compose, PolicyVerb::Deny, "dm.expression.uncertain_call"), PolicySelector::Code("dm.expression.uncertain_call"));
+        let selector = parse(Compose, PolicyVerb::Deny, "link/missing-file");
+        assert_eq!(selector, PolicySelector::Code("link/missing-file"));
+        assert!(parse_selector(Compose, PolicyVerb::Deny, MISSING_HYPERLINK_CODE).is_err());
+        assert_eq!(parse(Compose, PolicyVerb::Deny, "expression/arguments/invalid-type"), PolicySelector::Code("expression/arguments/invalid-type"));
     }
 
     #[test]
@@ -684,8 +708,9 @@ mod tests {
             for verb in [PolicyVerb::Allow, PolicyVerb::Deny] {
                 assert!(matches!(parse(Compose, verb, id), PolicySelector::Entry { entry, .. } if entry.id == id));
             }
-            let by_code = parse(Compose, PolicyVerb::Deny, code);
-            assert!(matches!(by_code, PolicySelector::Entry { entry, .. } if entry.id == id), "{code}");
+            let by_code = parse(Compose, PolicyVerb::Deny, "collection/untyped-source");
+            assert_eq!(by_code, PolicySelector::Code("collection/untyped-source"));
+            assert!(parse_selector(Compose, PolicyVerb::Deny, code).is_err());
             assert!(parse_selector(Compose, PolicyVerb::Disable, id).is_err());
             assert!(parse_selector(Render, PolicyVerb::Deny, id).is_err());
         }
@@ -717,7 +742,7 @@ mod tests {
         assert!(!policy.recovers("untyped-map-variables"), "a specific deny beats `all`");
         assert!(policy.recovers("untyped-filter-variables"));
 
-        let deny_code = [parse(Compose, PolicyVerb::Deny, UNTYPED_FILTER_SOURCE_CODE)];
+        let deny_code = [parse(Compose, PolicyVerb::Deny, "collection/untyped-source")];
         let policy = ResolvedPolicy::resolve(&all, &deny_code, &[]).unwrap();
         assert!(!policy.recovers("untyped-filter-variables"));
         assert!(policy.blocking_policy().blocks(Some(UNTYPED_FILTER_SOURCE_CODE), darkmatter::markdown::compose::expression::Severity::Warning));
@@ -726,7 +751,7 @@ mod tests {
     #[test]
     fn a_collection_recovery_and_its_code_conflict() {
         let allow = [parse(Compose, PolicyVerb::Allow, "untyped-map-variables")];
-        let deny = [parse(Compose, PolicyVerb::Deny, UNTYPED_MAP_SOURCE_CODE)];
+        let deny = [parse(Compose, PolicyVerb::Deny, "collection/untyped-source")];
         let error = ResolvedPolicy::resolve(&allow, &deny, &[]).unwrap_err();
         assert!(error.contains("untyped-map-variables"), "{error}");
     }
@@ -755,7 +780,7 @@ mod tests {
         };
         assert!(names(PolicyVerb::Allow, "untyped-").len() == 2);
         assert_eq!(names(PolicyVerb::Disable, "collection"), ["collection-blocks"]);
-        assert!(names(PolicyVerb::Deny, "dm.collection.untyped").len() == 2);
+        assert_eq!(names(PolicyVerb::Deny, "collection/untyped"), ["collection/untyped-source"]);
         assert!(long_help(Render, PolicyVerb::Deny).find("untyped").is_none());
     }
 }

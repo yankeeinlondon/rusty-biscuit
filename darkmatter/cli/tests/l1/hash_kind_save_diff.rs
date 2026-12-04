@@ -95,7 +95,8 @@ fn test_hash_diff_malformed_stored_hash_exits_one() {
         .arg(&file)
         .assert()
         .code(1)
-        .stderr(predicate::str::starts_with("■ Error (dm.compose.failure)\n┃ Malformed stored hash"));
+        .stderr(predicate::str::is_match(r"(?m)^■ Error: [^\n]+ \(parameters/invalid-value\)$").unwrap())
+        .stderr(predicate::str::contains("expected 2 '-'-joined hash components for kind 'simple', found 7"));
 }
 
 #[test]
@@ -134,7 +135,8 @@ fn test_hash_diff_detailed_bad_section_level_exits_one() {
         .arg(&file)
         .assert()
         .code(1)
-        .stderr(predicate::str::starts_with("■ Error (dm.compose.failure)\n┃ Malformed stored hash"));
+        .stderr(predicate::str::is_match(r"(?m)^■ Error: [^\n]+ \(parameters/invalid-value\)$").unwrap())
+        .stderr(predicate::str::contains("sections[0].level 9 is not a heading level 1-6"));
 }
 
 #[test]

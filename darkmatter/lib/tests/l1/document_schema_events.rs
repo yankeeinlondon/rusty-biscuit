@@ -541,3 +541,55 @@ fn empty_failure_aggregates_keep_the_failure_visible_as_an_invariant() {
         assert!(event.message().contains("without any problems"));
     }
 }
+
+#[test]
+fn a_missing_list_state_schema_keeps_its_reference_in_the_finished_message() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("doc.md");
+    std::fs::write(&file, "{{ as_json(load_data('./roster.yaml')) }}\n").unwrap();
+    std::fs::write(directory.path().join("roster.yaml"), "kind: list\n$state: ./missing.yaml\nlist: [Ada]\n").unwrap();
+    let options = ComposeOptions::new_with_context(ComposeContext::capture_for_content(directory.path(), "")).with_source_file(&file);
+    let request = crate::request_support::request_at(directory.path(), options);
+    let error = Markdown::try_from(file.as_path()).unwrap().compose_with_warnings(&request).unwrap_err();
+    let records = error_diagnostics(&error.error);
+    let event = records[0].user_event().unwrap();
+    assert_eq!(event.facts().classification.as_str(), "schema/missing-file");
+    assert_eq!(event.facts().detail()["reference"], "./missing.yaml");
+    assert!(event.message().contains("./missing.yaml"), "{}", event.message());
+    assert!(!directory.path().join("missing.yaml").exists());
+    std::fs::write(directory.path().join("missing.yaml"), "kind: schema\n$schema:\n    name: string(required)\n").unwrap();
+    let options = ComposeOptions::new_with_context(ComposeContext::capture_for_content(directory.path(), "")).with_source_file(&file);
+    let request = crate::request_support::request_at(directory.path(), options);
+    let composed = Markdown::try_from(file.as_path()).unwrap().compose_with_warnings(&request).unwrap();
+    assert!(composed.0.content().contains("Ada"));
+}
+
+#[test]
+fn aggregate_parameter_entries_keep_all_typed_problems_and_the_selected_primary() {
+    use darkmatter::findings::{Diagnostic, Severity};
+    use simplified_schema::{ValidationProblem, ValidationProblemCode};
+    let problems = [
+        ValidationProblem { code: ValidationProblemCode::TypeMismatch, message: "\"bad\" is not a boolean".into(), ..simplified_schema::yaml_documents::locating_problem(&["mode".into()]) },
+        ValidationProblem { code: ValidationProblemCode::ConstraintViolation, message: "[] has less than 2 items".into(), ..simplified_schema::yaml_documents::locating_problem(&["sequence".into(), "0".into(), "group".into(), "tasks".into()]) },
+    ];
+    let mut record = Diagnostic::projected("composition.schema_validation", Severity::Error, "outdated wrapper summary for displaced.md", None);
+    record.detail = Some(json!({"problems":["/mode", "/sequence/0/group/tasks"]}));
+    darkmatter::user_events::document_schema::validation_problem(&mut record, &problems[0], false);
+    let original = record.event.occurrence().unwrap().clone();
+    let observed = original.finished();
+    darkmatter::user_events::document_schema::validation_problems(&mut record, &problems, false);
+    let event = record.user_event().unwrap();
+    assert_eq!(event.facts().classification.as_str(), "parameters/invalid-type");
+    assert_eq!(event.facts().at, observed.facts().at);
+    for expected in ["/mode", "/sequence/0/group/tasks", "less than 2 items"] { assert!(event.message().contains(expected), "{}", event.message()); }
+    assert!(!event.message().contains("displaced.md"));
+    assert_eq!(event.facts().detail()["context"]["problems"], json!(["/mode", "/sequence/0/group/tasks"]));
+    assert!(original.claim_terminal_delivery());
+    assert!(!record.event.occurrence().unwrap().claim_terminal_delivery());
+    let mut narrowed = Diagnostic::projected("composition.schema_validation", Severity::Error, "old aggregate", None);
+    darkmatter::user_events::document_schema::validation_problems(&mut narrowed, [&problems[1]], false);
+    let event = narrowed.user_event().unwrap();
+    assert_eq!(event.facts().classification.as_str(), "parameters/invalid-value");
+    assert!(event.message().contains("/sequence/0/group/tasks"));
+    assert!(!event.message().contains("/mode"));
+}

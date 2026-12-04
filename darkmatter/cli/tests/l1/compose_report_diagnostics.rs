@@ -1,6 +1,6 @@
 //! What `md compose --output json` says about each problem family:
-//! reference details and authored positions, null positions, inserted
-//! provenance, and a reference check that could not run.
+//! nested reference details, proven authored locations, omitted unavailable
+//! positions, and a reference check that could not run.
 
 use crate::common;
 
@@ -28,7 +28,7 @@ fn codes(report: &Value) -> Vec<&str> {
 /// The record about `reference`.
 fn about<'r>(report: &'r Value, reference: &str) -> &'r Value {
     let diagnostics = report["diagnostics"].as_array().unwrap();
-    diagnostics.iter().find(|diagnostic| diagnostic["reference"] == reference).unwrap_or_else(|| panic!("{reference}: {report:#}"))
+    diagnostics.iter().find(|diagnostic| diagnostic["detail"]["reference"] == reference).unwrap_or_else(|| panic!("{reference}: {report:#}"))
 }
 
 fn file_of(value: &Value) -> &Path {
@@ -36,8 +36,11 @@ fn file_of(value: &Value) -> &Path {
 }
 
 fn authored_text<'t>(text: &'t str, diagnostic: &Value) -> &'t str {
-    let (start, end) = (diagnostic["span"]["start"].as_u64().unwrap(), diagnostic["span"]["end"].as_u64().unwrap());
-    &text[start as usize..end as usize]
+    let line = diagnostic["location"]["line"].as_u64().unwrap() as usize;
+    let column = diagnostic["location"]["column"].as_u64().unwrap() as usize;
+    let authored = text.lines().nth(line - 1).unwrap();
+    let start = authored.char_indices().nth(column - 1).unwrap().0;
+    &authored[start..]
 }
 
 /// `text` under `ending`, whatever line ending the checkout gave the fixture.
@@ -59,25 +62,25 @@ fn reference_diagnostics_are_authored_under_either_line_ending() {
         assert_eq!(report["outcome"], "failure", "{name}");
 
         let typed = about(&report, "./missing-one.md");
-        assert_eq!(typed["code"], "dm.reference.missing_hyperlink", "{name}");
-        assert!(file_of(&typed["source"]["file"]).ends_with("root.md"), "{name}: {typed:#}");
-        assert_eq!(typed["source"]["line"], 9, "{name}");
-        assert_eq!(typed["source"]["column"], 5, "{name}");
-        assert_eq!(typed["source"]["section"], "intro-root", "{name}");
-        assert_eq!(typed["source"]["inserted"], false, "{name}");
-        assert_eq!(typed["reason"], "file not found", "{name}");
-        assert_eq!(typed["construct"], "hyperlink", "{name}");
-        assert_eq!(typed["failure"], "no-match", "{name}");
-        assert_eq!(typed["included_via"], json!([]), "{name}");
+        assert_eq!(typed["code"], "link/missing-file", "{name}");
+        assert!(file_of(&typed["location"]["file"]).ends_with("root.md"), "{name}: {typed:#}");
+        assert_eq!(typed["location"]["line"], 9, "{name}");
+        assert_eq!(typed["location"]["column"], 5, "{name}");
+        assert_eq!(typed["location"]["section"], "intro-root", "{name}");
+        assert!(typed["location"].get("inserted").is_none(), "{name}");
+        assert_eq!(typed["detail"]["reason"], "file not found", "{name}");
+        assert_eq!(typed["detail"]["property"], "hyperlink", "{name}");
+        assert_eq!(typed["detail"]["failure"], "no-match", "{name}");
+        assert_eq!(typed["trail"], json!([]), "{name}");
         assert!(authored_text(&root_text, typed).starts_with("[missing one]"), "{name}: {typed:#}");
 
         let inserted = about(&report, "./missing-ins.md");
-        assert!(file_of(&inserted["source"]["file"]).ends_with("child.md"), "{name}: {inserted:#}");
-        assert_eq!(inserted["source"]["line"], 9, "{name}");
-        assert_eq!(inserted["source"]["column"], 7, "{name}");
-        assert_eq!(inserted["source"]["inserted"], true, "{name}");
+        assert!(file_of(&inserted["location"]["file"]).ends_with("child.md"), "{name}: {inserted:#}");
+        assert_eq!(inserted["location"]["line"], 9, "{name}");
+        assert_eq!(inserted["location"]["column"], 7, "{name}");
+        assert!(inserted["location"].get("inserted").is_none(), "{name}");
         assert_eq!(authored_text(&child_text, inserted), "{{ inserted }}", "{name}");
-        let [step] = inserted["included_via"].as_array().unwrap().as_slice() else {
+        let [step] = inserted["trail"].as_array().unwrap().as_slice() else {
             panic!("{name}: one step: {inserted:#}");
         };
         assert!(file_of(&step["file"]).ends_with("root.md"), "{name}: {step:#}");
@@ -94,10 +97,11 @@ fn only_a_file_resolution_failure_reports_a_class() {
 
     let (_, report) = report(&fixture, &document);
 
-    assert_eq!(about(&report, "./nope.md")["failure"], "no-match");
+    assert_eq!(about(&report, "./nope.md")["detail"]["failure"], "no-match");
     let malformed = about(&report, "http://[");
-    assert_eq!(malformed["reason"], "malformed URL", "{malformed:#}");
-    assert!(malformed.get("failure").is_none(), "{malformed:#}");
+    assert_eq!(malformed["detail"]["reason"], "invalid IPv6 address", "{malformed:#}");
+    assert_eq!(malformed["detail"]["reference_details"]["reason"], "malformed URL", "{malformed:#}");
+    assert!(malformed["detail"].get("failure").is_none(), "{malformed:#}");
 }
 
 /// Above the first heading a problem has no section, and the key is omitted.
@@ -108,7 +112,7 @@ fn a_problem_above_the_first_heading_omits_its_section() {
 
     let (_, report) = report(&fixture, &document);
 
-    let source = about(&report, "./nope.md")["source"].as_object().unwrap();
+    let source = about(&report, "./nope.md")["location"].as_object().unwrap();
     assert!(!source.contains_key("section"), "{source:#?}");
 }
 
@@ -121,8 +125,8 @@ fn a_prologue_problem_is_reported_at_its_value() {
 
     assert_eq!(status, Some(1));
     let found = about(&report, "./nope.md");
-    assert_eq!((&found["source"]["line"], &found["source"]["column"]), (&json!(2), &json!(11)), "{found:#}");
-    assert_eq!(found["construct"], "prologue:");
+    assert_eq!((&found["location"]["line"], &found["location"]["column"]), (&json!(2), &json!(11)), "{found:#}");
+    assert_eq!(found["detail"]["property"], "prologue:");
 }
 
 /// Each family's failure proves its source position and the absence of
@@ -145,12 +149,12 @@ fn assert_family_report(
     assert_eq!(diagnostic["code"], code, "{name}: {diagnostic:#}");
     match file {
         Some(file) => {
-            assert_eq!(file_of(&diagnostic["source"]["file"]).file_name().unwrap(), file, "{name}: {diagnostic:#}");
-            assert_eq!(diagnostic["source"]["line"], json!(line), "{name}: {diagnostic:#}");
-            assert_eq!(diagnostic["source"]["column"], json!(column), "{name}: {diagnostic:#}");
-            assert_eq!(diagnostic["source"]["inserted"], false, "{name}");
+            assert_eq!(file_of(&diagnostic["location"]["file"]).file_name().unwrap(), file, "{name}: {diagnostic:#}");
+            assert_eq!(diagnostic["location"]["line"], json!(line), "{name}: {diagnostic:#}");
+            assert_eq!(diagnostic["location"]["column"], json!(column), "{name}: {diagnostic:#}");
+            assert!(diagnostic["location"].get("inserted").is_none(), "{name}");
         }
-        None => assert_eq!(diagnostic["source"], Value::Null, "{name}: {diagnostic:#}"),
+        None => assert_eq!(diagnostic["location"], Value::Null, "{name}: {diagnostic:#}"),
     }
     for key in ["reason", "construct", "reference", "failure", "included_via"] {
         assert!(diagnostic.get(key).is_none(), "{name}: {key}: {diagnostic:#}");
@@ -172,17 +176,17 @@ mod other_families_report_their_positions_and_no_reference_details {
     }
 
     family_tests! {
-        schema_type: ("schema.md", "---\ncount: hello\n$schema:\n  count: number(required)\n---\nbody\n", "dm.schema.type_mismatch", Some("schema.md"), Some(2), Some(8)),
-        schema_prepare: ("prepare.md", "---\n$schema:\n  count: definitely_unknown_type\n---\nbody\n", "dm.schema.prepare", Some("prepare.md"), None, None),
-        expression: ("expression.md", "# Doc\n\n{{ 1 / 0 }}\n", "dm.expression.evaluation_failure", Some("expression.md"), Some(3), Some(1)),
-        file_condition: ("condition.md", "---\nmulti: \"a\\n\\nb\"\n---\n{{ multi }}\n\n::file ./x.md when=\"current.nosuch\"\n", "dm.expression.unknown_current_member", Some("condition.md"), Some(6), Some(1)),
-        block_condition: ("block.md", "---\nmulti: \"a\\n\\nb\"\n---\n{{ multi }}\n\n::block when=\"current.nosuch\"\nhi\n::end-block\n", "dm.expression.unknown_current_member", Some("block.md"), Some(6), Some(1)),
-        transclusion_cycle: ("transclusion.md", "::file ./cycle.md\n", "dm.transclusion.failure", Some("cycle.md"), None, None),
-        body_shell: ("shell.md", "::shell not-a-real-command --flag\n", "dm.shell.failure", Some("shell.md"), None, None),
-        frontmatter_shell: ("frontmatter_shell.md", "---\nx: \"$(echo hello)\"\n---\nbody\n", "dm.shell.failure", Some("frontmatter_shell.md"), Some(2), None),
-        lifecycle_shell: ("lifecycle_shell.md", "---\ncomposed:\n  - shell: \"false\"\n---\nbody\n", "dm.shell.failure", Some("lifecycle_shell.md"), None, None),
+        schema_type: ("schema.md", "---\ncount: hello\n$schema:\n  count: number(required)\n---\nbody\n", "parameters/invalid-type", Some("schema.md"), Some(2), Some(8)),
+        schema_prepare: ("prepare.md", "---\n$schema:\n  count: definitely_unknown_type\n---\nbody\n", "schema/unknown", Some("prepare.md"), None, None),
+        expression: ("expression.md", "# Doc\n\n{{ 1 / 0 }}\n", "expression/arguments/invalid-value", Some("expression.md"), Some(3), Some(1)),
+        file_condition: ("condition.md", "---\nmulti: \"a\\n\\nb\"\n---\n{{ multi }}\n\n::file ./x.md when=\"current.nosuch\"\n", "expression/unknown", Some("condition.md"), Some(6), Some(1)),
+        block_condition: ("block.md", "---\nmulti: \"a\\n\\nb\"\n---\n{{ multi }}\n\n::block when=\"current.nosuch\"\nhi\n::end-block\n", "expression/unknown", Some("block.md"), Some(6), Some(1)),
+        transclusion_cycle: ("transclusion.md", "::file ./cycle.md\n", "transclude/cycle", Some("cycle.md"), None, None),
+        body_shell: ("shell.md", "::shell not-a-real-command --flag\n", "shell/not-approved/non-interactive", Some("shell.md"), None, None),
+        frontmatter_shell: ("frontmatter_shell.md", "---\nx: \"$(echo hello)\"\n---\nbody\n", "shell/not-approved/non-interactive", Some("frontmatter_shell.md"), Some(2), None),
+        lifecycle_shell: ("lifecycle_shell.md", "---\ncomposed:\n  - shell: \"false\"\n---\nbody\n", "shell/not-approved/non-interactive", Some("lifecycle_shell.md"), None, None),
         // Names nothing a document wrote: a lifecycle `error:` is a message.
-        lifecycle_message: ("lifecycle.md", "---\ncomposed:\n  - error: boom\n---\nbody\n", "dm.lifecycle.failure", None, None, None),
+        lifecycle_message: ("lifecycle.md", "---\ncomposed:\n  - error: boom\n---\nbody\n", "lifecycle/failed", None, None, None),
     }
 }
 
@@ -204,16 +208,17 @@ fn warnings_and_a_typeless_failure_name_the_document() {
             .unwrap()
             .iter()
             .map(|diagnostic| {
-                assert_eq!(file_of(&diagnostic["source"]["file"]).file_name().unwrap(), "warns.md", "{diagnostic:#}");
-                (diagnostic["source"]["line"].as_u64(), diagnostic["source"]["column"].as_u64())
+                assert_eq!(file_of(&diagnostic["location"]["file"]).file_name().unwrap(), "warns.md", "{diagnostic:#}");
+                (diagnostic["location"]["line"].as_u64(), diagnostic["location"]["column"].as_u64())
             })
             .collect()
     };
     // The interpolation and the false block both contribute to emptiness.
     assert_eq!(sources(&warned), [(Some(7), Some(1)), (Some(5), None), (None, None)], "{warned:#}");
     let empty = &warned["diagnostics"][2];
-    assert_eq!(empty["code"], "dm.compose.empty_body", "{warned:#}");
-    assert_eq!(empty["message"], "the composed body is empty: the document rendered to nothing", "{empty:#}");
+    assert_eq!(empty["code"], "body/empty", "{warned:#}");
+    assert_eq!(empty["detail"]["reason"], "the composed body is empty: the document rendered to nothing", "{empty:#}");
+    assert_eq!(empty["detail"]["what"], "empty-rendered", "{empty:#}");
 
     let output = fixture
         .command()
@@ -232,9 +237,9 @@ fn warnings_and_a_typeless_failure_name_the_document() {
     let [record] = failed["diagnostics"].as_array().unwrap().as_slice() else {
         panic!("one record: {failed:#}");
     };
-    assert_eq!(record["code"], "dm.transclusion.failure", "{record:#}");
-    assert_eq!(file_of(&record["source"]["file"]).file_name().unwrap(), "includes.md", "{record:#}");
-    assert_eq!((&record["source"]["line"], &record["source"]["column"]), (&1.into(), &1.into()), "{record:#}");
+    assert_eq!(record["code"], "transclude/invalid-option", "{record:#}");
+    assert_eq!(file_of(&record["location"]["file"]).file_name().unwrap(), "includes.md", "{record:#}");
+    assert_eq!((&record["location"]["line"], &record["location"]["column"]), (&1.into(), &1.into()), "{record:#}");
 }
 
 /// A `::toc-linking` or `::file-links` failure names the document holding
@@ -248,7 +253,7 @@ fn a_toc_or_file_links_failure_names_the_document_holding_it() {
     // A child's `::file-links` parse failure is tolerated by the root's `::file`.
     for (case, directive, (status, severity)) in [
         ("toc", "::toc-linking ./x.md level=h9", (1, "error")),
-        ("file-links", "::file-links --bogus", (0, "warning")),
+        ("file-links", "::file-links --bogus", (0, "warn")),
     ] {
         fixture.write_file(format!("cwd/{case}-child.md"), &format!("# Child\n\nText.\n\n{directive}\n"));
         for (name, content, owner, (status, severity)) in [
@@ -261,10 +266,10 @@ fn a_toc_or_file_links_failure_names_the_document_holding_it() {
                 panic!("{name}: one record: {report:#}");
             };
             assert_eq!(record["severity"], severity, "{name}: {record:#}");
-            assert_eq!(file_of(&record["source"]["file"]).file_name().unwrap(), owner.as_str(), "{name}: {record:#}");
+            assert_eq!(file_of(&record["location"]["file"]).file_name().unwrap(), owner.as_str(), "{name}: {record:#}");
             // The directive's line in its own file (R11-F2; this asserted a
             // null line while the parser's line counted the current body).
-            assert_eq!(record["source"]["line"], 5, "{name}: {record:#}");
+            assert_eq!(record["location"]["line"], 5, "{name}: {record:#}");
         }
     }
 }
@@ -281,29 +286,29 @@ fn a_render_style_warning_names_the_document() {
     let [record] = value["diagnostics"].as_array().unwrap().as_slice() else {
         panic!("one record: {value:#}");
     };
-    assert_eq!(record["code"], "dm.style.unknown_key", "{record:#}");
-    assert_eq!(file_of(&record["source"]["file"]).file_name().unwrap(), "styled.md", "{record:#}");
+    assert_eq!(record["code"], "style/unknown", "{record:#}");
+    assert_eq!(file_of(&record["location"]["file"]).file_name().unwrap(), "styled.md", "{record:#}");
     // The authored key: `bogus_key` on the document's third line.
-    assert_eq!(record["source"]["line"], 3, "{record:#}");
-    assert_eq!(record["source"]["column"], 3, "{record:#}");
+    assert_eq!(record["location"]["line"], 3, "{record:#}");
+    assert_eq!(record["location"]["column"], 3, "{record:#}");
 }
 
-/// Input with no file reports positions with a null file, and otherwise a null
-/// source, never a placeholder name.
+/// An event location requires a proven file; stdin never acquires a placeholder.
 #[test]
 fn stdin_names_no_file() {
     let fixture = CliProcessFixture::named("report_stdin");
-    for (content, expected) in [
-        ("---\ncount: hello\n$schema:\n  count: number(required)\n---\nbody\n", json!({ "file": null, "line": 2, "column": 8, "inserted": false })),
-        ("---\n$schema:\n  count: definitely_unknown_type\n---\nbody\n", Value::Null),
+    for content in [
+        "---\ncount: hello\n$schema:\n  count: number(required)\n---\nbody\n",
+        "---\n$schema:\n  count: definitely_unknown_type\n---\nbody\n",
     ] {
         let output = fixture.command().args(["compose", "--output", "json", "-"]).write_stdin(content).output().unwrap();
         let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(value["diagnostics"][0]["source"], expected, "{value:#}");
+        assert!(value["diagnostics"][0].get("location").is_none(), "{value:#}");
+        assert!(value["diagnostics"][0]["detail"].is_object(), "{value:#}");
     }
 }
 
-/// A title an expression wrote is reported at that expression and marked.
+/// A title an expression wrote is reported at that expression.
 #[test]
 fn a_link_title_warning_marks_a_title_a_stage_wrote() {
     let fixture = CliProcessFixture::named("report_link_title_inserted");
@@ -311,14 +316,13 @@ fn a_link_title_warning_marks_a_title_a_stage_wrote() {
         "cwd/doc.md",
         "---\ntip: \"class=x\"\n---\n\n[written](./doc.md \"{{ tip }}\")\n\n[typed](./doc.md \"class=y\")\n",
     );
-
     let (status, report) = report(&fixture, &document);
-
     assert_eq!(status, Some(0), "{report:#}");
-    let sources: Vec<_> = report["diagnostics"].as_array().unwrap().iter().map(|diagnostic| &diagnostic["source"]).collect();
+    let sources: Vec<_> = report["diagnostics"].as_array().unwrap().iter().map(|diagnostic| &diagnostic["location"]).collect();
     let [typed, written] = sources.as_slice() else { panic!("two warnings: {report:#}") };
-    assert_eq!((&written["line"], &written["column"], &written["inserted"]), (&json!(5), &json!(21), &json!(true)), "{report:#}");
-    assert_eq!((&typed["line"], &typed["column"], &typed["inserted"]), (&json!(7), &json!(1), &json!(false)), "{report:#}");
+    assert_eq!((&written["line"], &written["column"]), (&json!(5), &json!(21)), "{report:#}");
+    assert_eq!((&typed["line"], &typed["column"]), (&json!(7), &json!(1)), "{report:#}");
+    assert!(written.get("inserted").is_none() && typed.get("inserted").is_none(), "{report:#}");
 }
 
 /// The two ways a run reaches the reference check.
@@ -333,7 +337,7 @@ fn in_a_repository(fixture: &CliProcessFixture) {
 }
 
 /// A hyperlink leaving the repository is a resolution error, which the check
-/// reports as that link's located `invalid file reference` issue; it refuses
+/// reports as that link's located `invalid-reference` failure; it refuses
 /// the run with status 1 (composition never resolves a hyperlink, so nothing
 /// else would), and the warning the check's preparation found first is still
 /// delivered.
@@ -353,17 +357,19 @@ fn an_unresolvable_link_refuses_the_run_and_keeps_the_earlier_warning() {
         assert_eq!(status, Some(1), "{path}: {report:#}");
         assert_eq!(report["outcome"], "failure", "{path}: {report:#}");
         assert_eq!(report["document"], Value::Null, "{path}");
-        assert_eq!(codes(&report), ["dm.expression.uncertain_call", "dm.reference.failure"], "the earlier warning survives; {path}: {report:#}");
-        assert_eq!(report["diagnostics"][1]["failure"], "invalid-reference", "{path}: {report:#}");
+        assert_eq!(codes(&report), ["expression/arguments/invalid-type", "link/malformed"], "the earlier warning survives; {path}: {report:#}");
+        assert_eq!(report["diagnostics"][1]["detail"]["failure"], "invalid-reference", "{path}: {report:#}");
         let line = 8 + lifecycle.lines().count();
-        assert_eq!(report["diagnostics"][1]["source"]["line"], line, "{path}: {report:#}");
+        assert_eq!(report["diagnostics"][1]["location"]["line"], line, "{path}: {report:#}");
 
         let output = fixture.command().arg("compose").arg(&document).output().unwrap();
         let stderr = common::unwrapped(&String::from_utf8_lossy(&output.stderr));
         assert_eq!(output.status.code(), Some(1), "{path}: {stderr}");
         assert!(output.stdout.is_empty(), "{path}: no document");
-        assert!(stderr.contains("■ Error (dm.reference.failure)"), "{path}: {stderr}");
-        assert!(stderr.contains("invalid file reference"), "{path}: {stderr}");
+        assert!(stderr.contains("(link/malformed)"), "{path}: {stderr}");
+        assert!(stderr.contains("leaves file tree"), "{path}: {stderr}");
+        assert!(stderr.contains(&format!("{escape}outside.md")), "{path}: {stderr}");
+        assert!(stderr.contains("failure: invalid-reference"), "{path}: {stderr}");
         assert!(stderr.contains(&format!("doc.md:{line}:1")), "{path}: {stderr}");
     }
 }
@@ -383,7 +389,7 @@ fn a_refused_check_keeps_the_earlier_warning() {
         let (status, report) = report(&fixture, &document);
 
         assert_eq!(status, Some(1), "{path}: {report:#}");
-        assert_eq!(codes(&report), ["dm.expression.uncertain_call", "dm.reference.missing_hyperlink"], "{path}: {report:#}");
+        assert_eq!(codes(&report), ["expression/arguments/invalid-type", "link/missing-file"], "{path}: {report:#}");
     }
 }
 
@@ -401,8 +407,8 @@ fn an_invalid_transclusion_in_a_child_fails_the_check_with_its_class() {
 
         assert_eq!(status, Some(1), "{path}: {report:#}");
         assert_eq!(report["outcome"], "failure", "{path}: {report:#}");
-        assert_eq!(codes(&report), ["dm.reference.failure"], "{path}: {report:#}");
-        assert_eq!(report["diagnostics"][0]["failure"], "invalid-reference", "{path}: {report:#}");
+        assert_eq!(codes(&report), ["transclude/malformed-path"], "{path}: {report:#}");
+        assert_eq!(report["diagnostics"][0]["detail"]["reference_details"]["failure"], "invalid-reference", "{path}: {report:#}");
     }
 }
 
@@ -421,8 +427,8 @@ fn a_failed_preparation_keeps_its_typed_diagnostic() {
         let (status, report) = report(&fixture, &document);
 
         assert_eq!(status, Some(1), "{path}: {report:#}");
-        assert_eq!(codes(&report), ["dm.expression.uncertain_call", "dm.schema.missing_required"], "{path}: {report:#}");
-        assert!(file_of(&report["diagnostics"][1]["source"]["file"]).ends_with("child.md"), "{path}: {report:#}");
+        assert_eq!(codes(&report), ["expression/arguments/invalid-type", "parameters/missing"], "{path}: {report:#}");
+        assert!(file_of(&report["diagnostics"][1]["location"]["file"]).ends_with("child.md"), "{path}: {report:#}");
     }
 }
 
@@ -437,7 +443,7 @@ fn the_check_runs_no_shell_directive() {
     let (status, report) = report(&fixture, &document);
 
     assert_eq!(status, Some(1), "{report:#}");
-    assert_eq!(codes(&report), ["dm.shell.failure"], "{report:#}");
+    assert_eq!(codes(&report), ["shell/not-approved/non-interactive"], "{report:#}");
     assert!(!marker.exists(), "the reference check ran a shell directive");
 }
 
@@ -454,7 +460,7 @@ fn failure_source(fixture: &CliProcessFixture, args: &[&str], document: &Path) -
     let payload: Value = serde_json::from_slice(&output.stdout).expect("one JSON payload");
     let diagnostics = payload["diagnostics"].as_array().unwrap();
     assert_eq!(diagnostics.len(), 1, "{payload:#}");
-    diagnostics[0]["source"].clone()
+    diagnostics[0]["location"].clone()
 }
 
 #[test]

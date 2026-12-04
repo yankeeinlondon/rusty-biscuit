@@ -64,7 +64,7 @@ fn set_value_with_malformed_template_still_fails() {
     assert!(!output.status.success(), "expected a failure exit status");
     // Off a terminal the supplier's code span keeps its backticks.
     let stderr = strip_ansi_codes(&String::from_utf8_lossy(&output.stderr));
-    assert!(stderr.contains("■ Error (dm.expression.parse_failure)"), "stderr: {stderr}");
+    assert!(stderr.lines().any(|line| line.trim_start().starts_with("■ Error: ") && line.ends_with("(expression/malformed)")), "stderr: {stderr}");
     assert!(stderr.contains("note"), "stderr: {stderr}");
     assert!(stderr.contains("command-line override (`--set`)"), "stderr: {stderr}");
     // No authored line: the value is not the document's.
@@ -87,7 +87,7 @@ fn authored_malformed_template_still_names_the_document() {
         .arg(&md_path)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("■ Error (dm.expression.parse_failure)"))
+        .stderr(predicate::str::is_match(r"(?m)^■ Error: [^\n]+ \(expression/malformed\)$").unwrap())
         .stderr(predicate::str::contains("authored.md:2:"))
         .stderr(predicate::str::contains("authored.md"))
         .stderr(predicate::str::contains("command-line override").not());
@@ -113,8 +113,8 @@ fn missing_link_inside_inserted_text_warns() {
         .arg(&data_path)
         .assert()
         .success()
-        .stderr(predicate::str::contains("■ Warning (dm.reference.missing_hyperlink)"))
-        .stderr(predicate::str::contains("Missing local target: ./nope.md"))
+        .stderr(predicate::str::is_match(r"(?m)^■ Warning: [^\n]+ \(link/missing-file\)$").unwrap())
+        .stderr(predicate::str::contains("hyperlink ./nope.md"))
         .stderr(predicate::str::contains("┃ data-link.md:4:5"))
         // Inserted text is not the document's: no authored line is shown.
         .stderr(predicate::str::contains(" │ ").not());

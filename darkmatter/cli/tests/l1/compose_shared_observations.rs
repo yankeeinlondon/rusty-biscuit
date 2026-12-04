@@ -79,7 +79,7 @@ fn a_combined_failure_report_opens_a_good_local_inclusion_once() {
     let value = envelope(&output);
     assert_eq!(output.status.code(), Some(1), "{value:#}");
     let diagnostics = value["diagnostics"].to_string();
-    assert!(diagnostics.contains("dm.reference.missing_transclusion") && diagnostics.contains("missing.md"), "{value:#}");
+    assert!(diagnostics.contains("transclude/missing-file") && diagnostics.contains("missing.md"), "{value:#}");
     let opened = std::fs::read_to_string(&log).unwrap_or_default();
     let inclusion = opened.lines().filter(|line| std::path::Path::new(line).file_name().is_some_and(|name| name == "inc.md")).count();
     assert_eq!(inclusion, 1, "{opened}\n{value:#}");
@@ -117,7 +117,7 @@ fn a_terminal_failure_entry_adds_no_source_reads() {
     let (_, data_root, data_child) = opens("data-opens.log", &["--output", "json"]);
 
     let stderr = String::from_utf8_lossy(&terminal.stderr);
-    assert!(stderr.contains("■ Error (dm.frontmatter.yaml_parse)"), "{stderr}");
+    assert!(stderr.lines().any(|line| line.trim_start().starts_with("■ Error: ") && line.ends_with("(frontmatter/malformed)")), "{stderr}");
     assert!(stderr.lines().any(|line| line.starts_with("┃ 3 │ ---")), "the child's authored line: {stderr}");
     assert!(terminal_root > 0 && terminal_child > 0, "the log records opens: {terminal_root} {terminal_child}");
     assert_eq!((terminal_root, terminal_child), (data_root, data_child), "{stderr}");

@@ -361,7 +361,7 @@ fn yaml_document_diagnostics_reach_a_stdio_client() {
         panic!("one diagnostic: {diagnostics:#?}");
     };
     assert_eq!(diagnostic["source"], "darkmatter.schema", "{diagnostic:#}");
-    assert_eq!(diagnostic["code"], "dm.schema.type_mismatch", "{diagnostic:#}");
+    assert_eq!(diagnostic["code"], "parameters/invalid-type", "{diagnostic:#}");
     assert_eq!(diagnostic["data"]["instance_path"], "/description", "{diagnostic:#}");
     assert_eq!(diagnostic["range"]["start"], json!({ "line": 1, "character": 13 }), "{diagnostic:#}");
 }

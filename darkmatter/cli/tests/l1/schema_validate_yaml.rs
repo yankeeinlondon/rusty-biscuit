@@ -854,7 +854,7 @@ fn catalog_json(process: &CliProcessFixture, args: &[&str], status: i32) -> serd
     let stdout = stdout_of(&output);
     assert_eq!(output.status.code(), Some(status), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
-    let contract = simplified_schema::SimplifiedSchema::try_from(include_str!("../../schemas/output/schema-validate.yaml"))
+    let contract = crate::common::output_schema(include_str!("../../schemas/output/schema-validate.yaml"))
         .expect("the output contract parses");
     if let Err(failure) = contract.validate_strict(&report) {
         panic!("{failure:?}\n{report:#}");

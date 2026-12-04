@@ -12,8 +12,10 @@ use crate::common;
 use common::{LspFixture, LspWorkspace};
 use serde_json::{Value, json};
 
-const INCOMPATIBLE: &str = "dm.expression.incompatible_call";
-const UNCERTAIN: &str = "dm.expression.uncertain_call";
+const INCOMPATIBLE: &str = "expression/arguments/invalid-type";
+const UNCERTAIN: &str = "expression/arguments/invalid-type";
+const NATIVE_INCOMPATIBLE: &str = "dm.expression.incompatible_call";
+const NATIVE_UNCERTAIN: &str = "dm.expression.uncertain_call";
 const ERROR: u64 = 1;
 const WARNING: u64 = 2;
 
@@ -117,7 +119,7 @@ impl<'w> Session<'w> {
 fn calls(diagnostics: &[Value]) -> Vec<Finding> {
     let mut found: Vec<Finding> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!(INCOMPATIBLE) || diagnostic["code"] == json!(UNCERTAIN))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, NATIVE_INCOMPATIBLE) || crate::common::matches_event_code(diagnostic, NATIVE_UNCERTAIN))
         .map(|diagnostic| {
             let range = &diagnostic["range"];
             (
@@ -174,7 +176,7 @@ mod settings {
         let mut session = Session::open(&workspace, &worked_example());
         let diagnostics = session.diagnostics();
         assert!(
-            !diagnostics.iter().any(|diagnostic| diagnostic["code"] == json!("dm.expression.undeclared_property")),
+            !diagnostics.iter().any(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.expression.undeclared_property")),
             "{diagnostics:#?}"
         );
         assert_eq!(rows(&calls(&diagnostics)), DEFAULT_ROWS);
@@ -274,12 +276,12 @@ mod ranges {
             calls(&diagnostics),
             vec![
                 (line, flag_start, flag_end, ERROR, INCOMPATIBLE.to_string()),
-                (line + 1, call_start, call_end, ERROR, INCOMPATIBLE.to_string()),
+                (line + 1, call_start, call_end, ERROR, "expression/arguments/missing".to_string()),
             ]
         );
         let message = diagnostics
             .iter()
-            .find(|diagnostic| diagnostic["code"] == json!(INCOMPATIBLE))
+            .find(|diagnostic| crate::common::matches_event_code(diagnostic, INCOMPATIBLE))
             .and_then(|diagnostic| diagnostic["message"].as_str())
             .unwrap();
         for part in ["min", "boolean", "number"] {
@@ -557,13 +559,13 @@ Body
 mod file_predicates {
     use super::*;
 
-    const ALWAYS_FALSE: &str = "dm.expression.always_false_call";
+    const ALWAYS_FALSE: &str = "expression/arguments/invalid-value";
 
     /// `(line, start, end, severity)` of every always-false diagnostic.
     fn always_false(diagnostics: &[Value]) -> Vec<(u64, u64, u64, u64)> {
         let mut found: Vec<_> = diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic["code"] == json!(ALWAYS_FALSE))
+            .filter(|diagnostic| crate::common::matches_event_code(diagnostic, ALWAYS_FALSE))
             .map(|diagnostic| {
                 let range = &diagnostic["range"];
                 (
@@ -675,10 +677,9 @@ source: ./a.md
 }
 
 /// Criterion 19 (composition and editor legs) and the shared record behind
-/// it: the same call reports the same code, severity, message, authored
-/// position, and expected/actual types from composition (the rejection's
-/// [`call_diagnostic`](darkmatter::markdown::MarkdownError::call_diagnostic),
-/// a warning's `diagnostic`) and from DMLS, whose types travel in `data`.
+/// it: the public classification and retained native checker fields agree
+/// across report and editor adapters. Native identities stay separate from
+/// the public code, and the editor keeps its compact checker message.
 mod shared_fields {
     use super::*;
 
@@ -687,11 +688,20 @@ mod shared_fields {
     use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, warning_diagnostic};
     use darkmatter::markdown::compose::{ComposeContext, ComposeOptions, ComposeRequest};
 
-    /// The editor's diagnostic as the shared record, positions made
-    /// one-based (UTF-8 columns; the fixtures are ASCII).
-    fn editor_record(diagnostic: &Value, file: &std::path::Path) -> Diagnostic {
+    #[derive(Debug, PartialEq)]
+    struct CallFields {
+        code: String,
+        severity: Severity,
+        message: String,
+        source: Option<DiagnosticSource>,
+        expected_type: Option<String>,
+        actual_type: Option<String>,
+    }
+
+    fn editor_record(diagnostic: &Value, file: &std::path::Path) -> CallFields {
         let start = &diagnostic["range"]["start"];
-        Diagnostic {
+        assert_eq!(diagnostic["code"], diagnostic["data"]["user_event"]["code"]);
+        CallFields {
             code: diagnostic["code"].as_str().unwrap().to_string(),
             severity: match diagnostic["severity"].as_u64().unwrap() {
                 ERROR => Severity::Error,
@@ -706,27 +716,34 @@ mod shared_fields {
             )),
             expected_type: diagnostic["data"]["expected_type"].as_str().map(str::to_string),
             actual_type: diagnostic["data"]["actual_type"].as_str().map(str::to_string),
-            span: None,
-            reference_details: None,
-            data_location: None,
-            grants_needed: None,
-            detail: None,
-            schema_default: None,
-            related: Vec::new(),
-            hint: None,
-            notes: Vec::new(),
-            trail: darkmatter::findings::Trail::default(),
-            identity: Default::default(),
-            display: Default::default(),
-            event: Default::default(),
         }
     }
 
-    fn editor_calls(session: &mut Session<'_>, file: &std::path::Path) -> Vec<Diagnostic> {
+    fn report_fields(records: &[Diagnostic]) -> Vec<CallFields> {
+        records.iter().map(|record| {
+            let event = record.user_event().expect("the public report has a classified call event");
+            let severity = match event.severity() {
+                darkmatter::user_events::EventSeverity::Error => Severity::Error,
+                darkmatter::user_events::EventSeverity::Warn => Severity::Warning,
+                other => panic!("unexpected call-event severity {other:?}"),
+            };
+            assert_eq!(severity, record.severity);
+            CallFields {
+                code: event.facts().classification.as_str().to_string(),
+                severity,
+                message: record.message.clone(),
+                source: record.source.clone(),
+                expected_type: record.expected_type.clone(),
+                actual_type: record.actual_type.clone(),
+            }
+        }).collect()
+    }
+
+    fn editor_calls(session: &mut Session<'_>, file: &std::path::Path) -> Vec<CallFields> {
         session
             .diagnostics()
             .iter()
-            .filter(|diagnostic| diagnostic["code"] == json!(INCOMPATIBLE) || diagnostic["code"] == json!(UNCERTAIN))
+            .filter(|diagnostic| crate::common::matches_event_code(diagnostic, NATIVE_INCOMPATIBLE) || crate::common::matches_event_code(diagnostic, NATIVE_UNCERTAIN))
             .map(|diagnostic| editor_record(diagnostic, file))
             .collect()
     }
@@ -757,9 +774,14 @@ mod shared_fields {
                 .compose_with(&request(workspace.path(), &path))
                 .expect_err("a category 5 call rejects the document");
             let composed = error.call_diagnostic().unwrap_or_else(|| panic!("{label}: no call diagnostic: {error}"));
-            assert_eq!(editor, vec![composed.clone()], "{label}");
-            // `md compose --output json` writes these records.
-            assert_eq!(error_diagnostics(&error), editor, "{label}: the report's records");
+            let reported = error_diagnostics(&error);
+            assert_eq!(report_fields(&reported), editor, "{label}: the public report's fields");
+            let [reported] = reported.as_slice() else { panic!("one report record: {reported:#?}") };
+            assert_eq!(composed.code, NATIVE_INCOMPATIBLE);
+            assert_eq!(composed.message, reported.message);
+            assert_eq!(composed.source, reported.source);
+            assert_eq!(composed.expected_type, reported.expected_type);
+            assert_eq!(composed.actual_type, reported.actual_type);
             assert_eq!(composed.severity, Severity::Error, "{label}");
             assert_eq!(composed.expected_type.as_deref(), Some("number"), "{label}");
             assert_eq!(composed.actual_type.as_deref(), Some("boolean"), "{label}");
@@ -785,7 +807,7 @@ mod shared_fields {
                 .unwrap()
                 .compose_with(&request(workspace.path(), &path))
                 .expect_err("a category 5 condition rejects the document");
-            assert_eq!(error_diagnostics(&error), editor, "{label}: the report's records");
+            assert_eq!(report_fields(&error_diagnostics(&error)), editor, "{label}: the report's fields");
             let [record] = editor.as_slice() else { panic!("{label}: one record: {editor:#?}") };
             assert_eq!(record.code, INCOMPATIBLE, "{label}");
             assert_eq!(record.source.as_ref().and_then(|source| source.line), Some(4), "{label}");
@@ -797,7 +819,7 @@ mod shared_fields {
     /// The lifecycle rejection of `document`, written to `doc.md` in a
     /// fresh workspace, beside the editor's call records for the same bytes:
     /// `(report records, editor records, workspace)`.
-    fn lifecycle_rejection(document: &str) -> (Vec<Diagnostic>, Vec<Diagnostic>, LspWorkspace) {
+    fn lifecycle_rejection(document: &str) -> (Vec<Diagnostic>, Vec<CallFields>, LspWorkspace) {
         use darkmatter::lifecycle::md_host;
 
         let workspace = LspWorkspace::new();
@@ -829,9 +851,9 @@ mod shared_fields {
             #[test]
             fn $name() {
                 let (reported, editor, workspace) = lifecycle_rejection(&$item);
-                assert_eq!(reported, editor, "the report's records are the editor's");
+                assert_eq!(report_fields(&reported), editor, "the public report's fields are the editor's");
                 let [record] = reported.as_slice() else { panic!("one record: {reported:#?}") };
-                assert_eq!(record.code, INCOMPATIBLE);
+                assert_eq!(record.code, NATIVE_INCOMPATIBLE);
                 assert_eq!(record.severity, Severity::Error);
                 assert_eq!(
                     record.source,
@@ -889,10 +911,15 @@ mod shared_fields {
             .unwrap_or_else(|error| panic!("a category 3 call composes: {error}"));
         let composed: Vec<Diagnostic> = report.warnings.iter().filter_map(|warning| warning.diagnostic.as_deref().cloned()).collect();
         assert_eq!(composed.len(), 2, "{:#?}", report.warnings);
-        assert_eq!(editor, composed);
         let reported: Vec<Diagnostic> = report.warnings.iter().filter(|warning| warning.diagnostic.is_some()).map(warning_diagnostic).collect();
-        assert_eq!(reported, editor, "the report's records");
-        assert!(composed.iter().all(|diagnostic| diagnostic.severity == Severity::Warning && diagnostic.code == UNCERTAIN));
+        for (native, reported) in composed.iter().zip(&reported) {
+            assert_eq!(native.message, reported.message);
+            assert_eq!(native.source, reported.source);
+            assert_eq!(native.expected_type, reported.expected_type);
+            assert_eq!(native.actual_type, reported.actual_type);
+        }
+        assert_eq!(report_fields(&reported), editor, "the public report's fields");
+        assert!(composed.iter().all(|diagnostic| diagnostic.severity == Severity::Warning && diagnostic.code == NATIVE_UNCERTAIN));
     }
 }
 
@@ -936,10 +963,10 @@ mod try_calls {
     #[test]
     fn try_wrong_arity_is_diagnosed() {
         let (diagnostics, text) = open_body("a {{ try(1) }}\nb {{ try(1, 2, 3) }}\nc {{ try(1, 2) }}\n");
-        for row in ["a {{", "b {{"] {
+        for (row, expected) in [("a {{", "expression/arguments/missing"), ("b {{", "expression/arguments/too-many")] {
             let line = line_of(&text, row);
             let codes: Vec<String> = errors_on(&diagnostics, line).into_iter().map(|(code, _)| code).collect();
-            assert_eq!(codes, [INCOMPATIBLE], "{row}: {diagnostics:#?}");
+            assert_eq!(codes, [expected], "{row}: {diagnostics:#?}");
         }
         assert!(errors_on(&diagnostics, line_of(&text, "c {{")).is_empty(), "two arguments are fine: {diagnostics:#?}");
     }
@@ -951,7 +978,7 @@ mod try_calls {
         for (row, column) in [("a {{", 9), ("b {{", 12)] {
             assert_eq!(
                 errors_on(&diagnostics, line_of(&text, row)),
-                [("dm.expression.invalid_callback".to_string(), column)],
+                [("expression/malformed".to_string(), column)],
                 "{row}: {diagnostics:#?}"
             );
         }
@@ -965,7 +992,7 @@ mod try_calls {
         let column = (text.find("mystery_fallback").unwrap() - text.find("a {{").unwrap()) as u64;
         assert_eq!(
             errors_on(&diagnostics, line),
-            [("dm.expression.unknown_function".to_string(), column)],
+            [("expression/unknown".to_string(), column)],
             "{diagnostics:#?}"
         );
         assert!(errors_on(&diagnostics, line_of(&text, "b {{")).is_empty(), "{diagnostics:#?}");

@@ -59,6 +59,7 @@ struct EntryLocation {
     /// The `file://` URI and its `line`/`column` parameters, for a local
     /// file the record names by an absolute path.
     destination: Option<(String, QueryParams)>,
+    portable_destination: Option<(String, QueryParams)>,
 }
 
 /// An authored line ready to draw: each shown character's cells, with the
@@ -143,12 +144,16 @@ impl DiagnosticEntry {
     }
 
     /// Evidence shared with classified event entries, excluding the legacy message.
-    pub(crate) fn evidence_nodes(&self, width: Option<usize>) -> Vec<RenderNode> {
-        self.body(width).into_iter().skip(1).collect()
+    pub(crate) fn evidence_nodes(&self, width: Option<usize>, portable: bool) -> Vec<RenderNode> {
+        self.body_for_target(width, portable).into_iter().skip(1).collect()
     }
 
     /// The body blocks for a body `width` cells wide (`None`: unlimited).
     fn body(&self, width: Option<usize>) -> Vec<RenderNode> {
+        self.body_for_target(width, false)
+    }
+
+    fn body_for_target(&self, width: Option<usize>, portable: bool) -> Vec<RenderNode> {
         let mut blocks = vec![rows_block(&self.message)];
         if !self.evidence.is_empty() {
             blocks.push(rows_block(&self.evidence));
@@ -156,7 +161,7 @@ impl DiagnosticEntry {
         if self.location.is_some() || self.excerpt.is_some() {
             let mut children = Vec::new();
             if let Some(location) = &self.location {
-                children.push(location.node());
+                children.push(location.node(portable));
             }
             if let Some(excerpt) = &self.excerpt {
                 for row in excerpt.rows(width) {
@@ -211,9 +216,10 @@ impl TerminalRenderable for DiagnosticEntry {
 }
 
 impl EntryLocation {
-    fn node(&self) -> RenderNode {
+    fn node(&self, portable: bool) -> RenderNode {
         let text = RenderNode::text(self.label.clone());
-        match &self.destination {
+        let destination = if portable { &self.portable_destination } else { &self.destination };
+        match destination {
             Some((uri, query)) => {
                 let mut link = RenderNode::link(uri.clone(), None, vec![text]);
                 link.attrs.set_link_metadata(LinkMetadata { query: query.clone() });
@@ -345,13 +351,21 @@ fn location(source: &DiagnosticSource, label: &dyn Fn(&Path) -> String) -> Optio
     if let Some(section) = &source.section {
         query.insert("heading", section.as_str());
     }
+    let portable_destination = source.file.as_ref().filter(|file| file.is_absolute()).map(|file| {
+        let mut destination = super::PathDisplay { launch_dir: None }.portable_destination(file);
+        if let Some(section) = &source.section { destination.push('#'); destination.push_str(section); }
+        let mut portable_query = QueryParams::new();
+        if let Some(line) = source.line { portable_query.insert("line", line as u64); }
+        if let Some(column) = source.column { portable_query.insert("column", column as u64); }
+        (destination, portable_query)
+    });
     let destination = source
         .file
         .as_ref()
         .filter(|file| file.is_absolute())
         .and_then(|file| url::Url::from_file_path(file).ok())
         .map(|uri| (String::from(uri), query));
-    Some(EntryLocation { label, destination })
+    Some(EntryLocation { label, destination, portable_destination })
 }
 
 /// The inclusions that reached the problem, outermost first, when the

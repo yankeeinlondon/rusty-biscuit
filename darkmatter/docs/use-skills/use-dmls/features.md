@@ -93,37 +93,29 @@ DMLS checks everything in this layer without running any of it.
   - go to definition jumps to the frontmatter key, or, for a `current` or
     host-global member, to its key in the host's namespace file;
   - diagnostics report malformed expressions and unknown functions. An
-    undeclared name gets the `dm.expression.undeclared_property` advisory.
+    undeclared name gets the `interpolate/undefined-untyped` or `condition/undefined-untyped` advisory.
     A `current` member the document's host does not have is an error,
-    `dm.expression.unknown_current_member`: under Claudine,
+    `expression/unknown`: under Claudine,
     `current.claudine_pidd` (a typo) is flagged and `current.claudine_pid`
     is not; under `md`, both are flagged. Bare `current`, `(current).x`, and
     `current['x']` are never flagged.
-- **Error codes in a handler.** Every host, `md` included, knows
-  Darkmatter's shared list codes (`dm.list.requirement`, `dm.list.state`, …)
-  and their typed detail; a host that publishes its error codes (Claudine
-  does) adds its own. A string compared with `err.code` in a lifecycle stack
-  completes the known codes. Under a publishing host, one that is not known
-  is a `dm.expression.unknown_error_code` warning naming the nearest code;
-  under `md` or a host publishing none, only an unknown `dm.list.*` string
-  warns (`'dm.list.requirment'`), and any other code is left alone. Where
-  a guard such as `when: "err.code == 'composition.unknown_current_member'"`
-  proves the code (in the guard after `&&`, and in its `then:` body),
-  `err.detail.` completes that code's fields (`err.detail.path`) and a field
-  it does not declare (`err.detail.pathh`) is a
-  `dm.expression.undeclared_member` warning. The same holds in `{{{ … }}}`
-  spans of action operands (a ternary's `then` branch is proven by its
-  condition), for `err.cause.code`/`err.cause.detail` under a guard on
-  `err.cause.code`, and for bracket spellings (`err['code']`,
-  `err.detail['pathh']`). Without such a guard, `err.detail` accepts any
-  field, and completion offers every list code's detail fields.
+- **Error codes in a handler.** Built-in hosts publish their active
+  slash-separated codes and detail names. Completion and validation use the
+  same classification registry and embedded template declarations as runtime
+  reports. Exact `err.code` checks expose that event's detail fields; a
+  `type` proof exposes fields common to reachable events, with `subtype`
+  and `kind` narrowing further. Prove `err.cause.code` independently before
+  reading cause-specific detail. Unknown or out-of-surface codes are flagged.
+  External registered hosts retain their declared code-metadata fallback.
+  Event hovers honor the client's first supported Markdown/plain preference
+  and default to plain text when no format was advertised.
 - **List reads.** `load_data('./roster.yaml')` of a list document
   (`kind: list`, or a registered list kind), written with a literal path
   and no `as`, is typed from the list's declaration in the background,
   without rendering it: `name` and `id` are strings, `index` and `count`
   numbers, `is_first` and `is_last` booleans, and template keys and inline
   `$state` fields are offered as possibly absent `unknown` members. A
-  misspelled member is `dm.expression.undeclared_member` only when the row
+  misspelled member is `interpolate/undefined-untyped` or `condition/undefined-untyped` only when the row
   is closed (an inline `$state` with `$constraints: { closed: true }`). An
   explicit `as` always wins. A list the editor may not read, cannot find,
   or has not read yet leaves the call untyped, with no warning.
@@ -141,7 +133,7 @@ DMLS checks everything in this layer without running any of it.
   - hovering `::shell`, `::shell-block`, or a `$(…)` value shows whether the
     command is approved, denied, or unknown;
   - a command Darkmatter's built-in blacklist refuses is a
-    `dm.security.disallowed_command` error;
+    `shell/not-approved/rejected` error;
   - nothing is ever executed.
 
 ## Editing

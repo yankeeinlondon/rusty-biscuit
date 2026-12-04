@@ -19,22 +19,37 @@ md compose notes.md --output json
   "document": null,
   "diagnostics": [
     {
-      "code": "dm.reference.missing_hyperlink",
+      "code": "link/missing-file",
+      "type": "link",
+      "subtype": "missing-file",
       "severity": "error",
-      "message": "Missing local target: ./missing.md",
-      "source": { "file": "/work/notes.md", "line": 3, "column": 5, "section": "notes", "inserted": false },
-      "expected_type": null,
-      "actual_type": null,
-      "span": { "start": 14, "end": 39 },
-      "iteration_path": [],
-      "reason": "file not found",
-      "construct": "hyperlink",
-      "reference": "./missing.md",
-      "failure": "no-match",
-      "included_via": []
+      "title": "Missing File for Link: hyperlink",
+      "message": "file not found\n\nCorrect the link target or the heading it names.",
+      "at": "2026-11-30T09:34:00Z",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/notes.md",
+        "line": 3,
+        "column": 5,
+        "section": "notes"
+      },
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "file not found",
+        "property": "hyperlink",
+        "reference": "./missing.md",
+        "failure": "no-match"
+      }
     }
   ],
-  "summary": { "references": 2, "documents": 1, "ok": 1, "broken": 1 },
+  "summary": {
+    "references": 2,
+    "documents": 1,
+    "ok": 1,
+    "broken": 1
+  },
   "lifecycle_output": [],
   "read_set": []
 }
@@ -43,6 +58,8 @@ md compose notes.md --output json
 `json`, `json5`, `yaml`, and `toml` all carry the same value; the examples here
 use JSON. How to choose an output, and how the families differ, is on
 [Output and Width](./output-and-width.md).
+
+Later diagnostic examples are excerpts; presentation fields may be omitted.
 
 ## Streams and exit status
 
@@ -197,141 +214,74 @@ Owner: {{ frontmatter("team.md").owner }}
 
 ## Diagnostics
 
-A diagnostic is one reported problem. The same problem has the same fields
-everywhere: a call the editor (DMLS) marks with `dm.expression.incompatible_call`
-at `notes.md:4:18` is the record `md compose` rejects the document with and the
-record this output prints.
+Each classified problem occupies its existing diagnostic slot as a finished
+user event. JSON, JSON5, YAML and TOML serialize the same event and retain the
+command's envelope. Routine records such as `dm.check.not_checked` retain
+their existing shape. A command still writes one data value on stdout and
+nothing on stderr after argument parsing.
 
 | Field | Value |
-|---|---|
-| `code` | a stable `dm.<family>.<kind>` code, shared with DMLS; see [Codes](#codes) |
-| `severity` | `"error"`, `"warning"`, or `"info"` |
-| `message` | the problem in words |
-| `source` | where the problem is, as below, or `null` when no file is known |
-| `expected_type` | for a call argument, the parameter's declared type; for a [contract mismatch](#data-errors), the type the offending value should have had; otherwise `null` |
-| `actual_type` | for a call argument, the argument's type; for a contract mismatch, the kind of value found; otherwise `null` |
-| `span` | `{ "start", "end" }`, the byte range of the failing construct in `source.file`; otherwise `null` |
-| `iteration_path` | for a failure while a `::map` or `::filter` body was being processed, the position of each item, outermost first, as `{ "collection", "position" }` (a number for an index, a string for a key), one per iteration frame of the [trail](#trail); otherwise `[]` |
-| `data_location` | for `dm.data.malformed`, `dm.data.contract_mismatch`, and a `dm.list.*` failure of a rendered list, and for a `dm.schema.*` problem on a frontmatter property whose value one `load_data` call returned directly, where in the loaded data file the problem is; see [Data location](#data-location). Absent, not `null`, on every other diagnostic |
-| `grants_needed` | for `dm.schema.slot_approval_required`, the approvals any one of which would allow the schema slot's read, in prompt order, as `{ "kind", "target", "scope" }` (`kind` is `file` or `url`; `target` is the file's path or the exact URL; `scope` is `once`, allow for this run, or `persisted`, "always allow" a file by saving it to `permissions.file-read`); see [Schema Slots](../topics/schemas/schema-slots.md#failures). Absent, not `null`, on every other diagnostic |
-| `schema_default` | for a `dm.schema.*` problem with a value a schema default supplied (a required property the document left out, filled from its `default(...)`), where that default is declared, as `{ "path", "schema_location", "schema_file" }`: `path` is the dotted property path, `schema_location` the JSON Pointer of the `default` keyword (for example `/properties/doc/default`), and `schema_file` the schema file that declares the default (for a default inside a type imported with `Name@file`, that import's file, not the importing schema), omitted for the document's inline schema or a compiled-in one. No authored text holds such a value, so `source` names the document with a `null` line and column. Absent, not `null`, on every other diagnostic |
-| `related` | other locations involved in the problem, as `{ "message", "source" }`: the other declarations of a host registration conflict, or the finding that stopped a `dm.check.not_checked` record's check. Each `source` carries its own file and coordinates. Omitted when the diagnostic has no related location |
-| `hint` | how to fix the problem, as one sentence, such as `"create renderers/_frontmatter.md before a real run, or correct the `prompt:` reference"`. Omitted when the producer has no fix to suggest |
-| `notes` | supporting lines a person reads under the message, in order, such as each link of a provider selection chain. Unlike `related`, a note has no location of its own. Omitted when empty |
-| `trail` | how the problem was reached, outermost first: the transclusions, `::map`/`::filter` items, and host constructs (such as a Claudine task) on the way to it; see [Trail](#trail). Omitted when there are none, and on commands other than `md compose` and `md render` unless a host frame is in it |
+| --- | --- |
+| `code` | exact slash-separated raisable classification, such as `link/missing-file` |
+| `type`, `subtype`, `kind` | derived segments; `kind` is omitted on a two-segment code |
+| `severity` | `error`, `warn`, `info` or `debug`, independent of the command verdict |
+| `title`, `message` | prepared single-line title and Markdown explanation |
+| `at`, `retry_at` | UTC observation time and optional advised retry bound |
+| `origin`, `disposition` | who can address the problem and how it can resolve |
+| `location` | proven file, with optional one-based line, column and section |
+| `trail` | always a list, outermost run context first |
+| `related` | always a list; each item has file, optional coordinates and a `note` |
+| `cause` | optional immediate classified event, with no nested cause |
+| `detail` | always an object, validated against the chosen template's closed schema |
 
-`related` is the field for any other location that explains a problem.
-`notes` is an addition to that record: it holds facts with no location of
-their own, so a reader who only wants locations can ignore it.
-
-Severity describes the problem, and `outcome` describes the run. A problem an
-`--allow` recovered keeps its severity while the run succeeds, so `severity: "error"`
-can appear with `outcome: "success"`. A warning a `--deny` made blocking stays
-`"warning"` while the run fails, with one exception: a `style` key that
-`--deny` made blocking on `md render` (`dm.style.unknown_key`,
-`dm.style.deprecated`) is reported as `"error"`.
-
-`source` locates the problem in the document that was written, not in the composed
-result, so transclusion cannot shift it:
-
-| `source` field | Value |
-|---|---|
-| `file` | the resolved path of the file that holds the problem, with `/` separators on every OS (`C:/work/doc.md` on Windows), or the URL of a remote document; `null` for stdin |
-| `line` | the authored line, one-based; `null` when no authored position is proven, as for a document built in memory or a line counted in rewritten text |
-| `column` | the authored column, one-based and counting characters; `null` as for `line`, and for a problem whose producer knows only the line. One exception: a frontmatter property that fails schema validation (a `dm.schema.*` validation problem, not a slot record) keeps the validator's UTF-8 byte column (a `😀` before the node counts as 4), as described in [Problem Locations](../topics/schemas/definition.md#problem-locations) |
-| `section` | the composed anchor slug of the innermost heading at or before the problem; absent above the first heading, and on diagnostics that do not compute it |
-| `inserted` | `true` when an expression, a shell step, or a `replace:` value created the reference, so `line` and `column` point at the construct that created it |
-
-A problem inside transcluded content points at the transcluded file, not at the
-`::file` directive that included it. A problem whose producer knows no file falls back
-to the document the command named, with a `null` line and column. See
-[what each family reports](../errors/composition-problems.md#how-a-problem-is-located).
+Unknown optional fields are omitted rather than emitted as null. A value
+supplied by a caller without an authored position does not borrow the line
+of the document's displaced value. Display-only byte spans and excerpts are
+not public event fields. A warning denied by policy remains `warn` even if
+`outcome` is `failure`.
 
 ### Trail
 
-A diagnostic records how its problem was reached as one trail of frames,
-outermost first. Three kinds of frame exist:
-
-| Frame | Fields | Written by |
-|---|---|---|
-| `{ "kind": "host", "host", "label", "property", "source" }` | the host's noun for the construct (`"task"`, `"group"`, `"sequence"`), its display label, the authored property path such as `"sequence[1].prompt"`, and, when proven, where the construct is authored | a host, such as Claudine's document check |
-| `{ "kind": "included", "file", "line" }` | the including document and the authored line of its `::file` or `::toc-linking` directive (absent when unknown) | Darkmatter, for a reference problem in a transcluded document |
-| `{ "kind": "iteration", "collection", "position" }` | the source reference as written and the item's original position (a number for an index, a string for a key) | Darkmatter, for a failure inside a `::map` or `::filter` item |
-
-Every diagnostic shows Darkmatter's own frames in two fixed fields:
-`iteration_path` lists the iteration frames (`[]` when there are none), and a
-reference problem's `included_via` lists the included frames (`[]` for a
-problem in the root document). `md compose` (and `md render`) write the
-`trail` field whenever the trail has a frame, holding every frame in order,
-so a problem in a transcluded file or a `::map` item carries both its fixed
-field and its `trail`. Every other command (`md validate refs`, `md graph`,
-`md schema validate`, …) keeps the form it published before trails existed:
-it writes `trail` only when the trail holds a host frame, which `md` never
-pushes, so those commands never write it.
+Trail frames use `frame` as their discriminator. An `included` frame carries
+an optional file and line. An `iteration` frame carries `collection` and its
+original zero-based numeric index or mapping key as `label`. Host frames use
+`frame: task`, `group` or `sequence`, with `label`, `property` and optional
+file coordinates. There is one ordered trail, including on reference commands.
 
 ```json
 {
-  "code": "dm.collection.callback_failed",
-  "severity": "error",
-  "message": "… at teams[2]",
-  "iteration_path": [{ "collection": "teams", "position": 2 }],
   "trail": [
-    { "kind": "host", "host": "task", "label": "metadata", "property": "sequence[1].prompt" },
-    { "kind": "iteration", "collection": "teams", "position": 2 }
-  ]
+    { "frame": "task", "label": "metadata", "property": "sequence[1].prompt" },
+    { "frame": "iteration", "collection": "teams", "label": 2 }
+  ],
+  "related": [{ "file": "/work/other.md", "line": 3, "note": "first declaration" }]
 }
 ```
-
-The record above, reported by a Claudine dry run, carries the task that
-reached the failure. The same failure from `md compose` has the same
-`iteration_path` and a `trail` of only the iteration frame:
-
-```json
-{
-  "code": "dm.collection.callback_failed",
-  "iteration_path": [{ "collection": "teams", "position": 2 }],
-  "trail": [{ "kind": "iteration", "collection": "teams", "position": 2 }]
-}
-```
-
-A missing link in a transcluded file, from `md compose`, has an
-`included_via` step and the matching `included` frame:
-
-```json
-{
-  "code": "dm.reference.missing_hyperlink",
-  "included_via": [{ "file": "/work/docs/root.md", "line": 3 }],
-  "trail": [{ "kind": "included", "file": "/work/docs/root.md", "line": 3 }]
-}
-```
-
-`md validate refs --output json` reports the same problem with the same
-`included_via` and no `trail`.
 
 ### Reference details
 
-A reference problem also carries what the [reference report](./validate.md#the-reference-report)
-shows in its rows, as separate fields. So does an expression that failed because
-the file a read-side function names could not be read, such as
-`frontmatter("missing.md")`: its `construct` is the function, as in
-`"frontmatter()"`, and its `reference` is the argument as written. A remote
-fetch that fails after its host was allowed (the request fails, or the response
-is not UTF-8 text) carries them too, with reason `"unreachable"` and failure
-`"io"`; its `message` keeps the remote runtime's wording. Other diagnostics
-omit these fields. The cases `load_data` meets are
-listed under [Data errors](#data-errors).
+Classification-specific facts live in `detail`: for example `reference`,
+`property`, `expected_type`, `actual_type`, `data_location`, `schema_default`
+and `grants_needed`. Checked candidates and spelling suggestions remain in
+`detail.reference_details`. Optional detail fields are absent when unknown;
+an explicitly supplied null is valid only where the declaration permits it.
+The chosen template is the authority for which fields are available.
 
-| Field | Value |
-|---|---|
-| `reason` | the reason phrase, such as `"file not found"` or `"no matching heading"` |
-| `construct` | the construct phrase, such as `"hyperlink"`, `"image"`, or `"::code"` |
-| `reference` | the reference as written |
-| `failure` | the [file-reference failure class](../errors/file-reference-failures.md), such as `"no-match"`, when the reference failed to resolve |
-| `included_via` | the transclusion path, outermost first, as `{ "file", "line" }` steps, one per included frame of the [trail](#trail); each `line` is the authored line of the `::file` or `::toc-linking` directive, or `null`. `[]` for a problem in the root document. Written on a reference problem; a failure with no single reference (such as a read-side function's file) omits it |
-| `base` | for a missing document (`dm.reference.missing_document`) or a missing target `md compose` reports, the file or directory the reference was resolved against. `md validate refs` and `md graph --validate` keep their earlier records and never write `base`, `resolved`, `searched`, `suggestions`, or a missing target's `hint` |
-| `resolved` | for a missing document or target, the one path the reference resolved to |
-| `searched` | for a missing document whose reference was looked for in more than one place, or searched recursively (`%`), every path checked, and every directory a recursive search walked, in search order |
-| `suggestions` | up to three existing files near the reference's file name, from the searched directories, in search order. A directory the host's permissions refuse is never read. A name that differs only by case is offered when it is a different file (on a case-sensitive volume, `Notes.md` beside a missing `notes.md`) and never when it is the same directory entry. A suggestion is shown, never used |
+### Migrate an existing reader
+
+Replace dotted selectors with the complete exact replacement set in
+`user_events::migration::CROSSWALK`. `dm.expression.undeclared_property` and
+its member counterpart each expand to both `interpolate/undefined-untyped`
+and `condition/undefined-untyped`. Repeat `--deny` for both codes. Named
+recoveries such as `missing-hyperlinks` keep their spelling and policy role.
+
+Read `location` instead of `source`, and classification-specific facts from
+`detail` instead of flattened fields. Replace `warning` with `warn`. Replace
+`iteration_path` and `included_via` with the ordered `trail`. In handlers,
+read `err.message`, `err.location`, `err.disposition` and `err.retry_at`;
+there are no old category, variant or boolean convenience aliases.
+See [user events](../errors/user-events.md) for exact and family conditions,
+cause handling, templates and editor support.
 
 ## Which diagnostics, in which order
 
@@ -391,7 +341,7 @@ listed under [Data errors](#data-errors).
   ```
 
   ```json
-  { "code": "dm.expression.incompatible_call", "severity": "error",
+  { "code": "expression/arguments/invalid-type", "severity": "error",
     "message": "min: argument 1 (`a`) is literal true, expected number (…)",
     "source": { "file": "/work/doc.md", "line": 3, "column": 21, "inserted": false },
     "expected_type": "number", "actual_type": "literal true",
@@ -400,58 +350,58 @@ listed under [Data errors](#data-errors).
 
 ## Codes
 
-Call findings use the editor's codes (`dm.expression.incompatible_call`,
+Call findings use the editor's codes (`expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many`,
 `uncertain_call`, `always_false_call`, `incomplete_analysis`), schema problems
-the editor's schema codes (`dm.schema.type_mismatch`, `constraint`,
+the editor's schema codes (`parameters/invalid-type`, `constraint`,
 `missing_required`, `unknown_key`, `invalid_file_reference`, `prepare`), and a
 recovered problem the code [`--deny`](./policy.md) takes for it. A failure is
 classified by what failed:
 
 | Code | Failure |
 |---|---|
-| `dm.frontmatter.yaml_parse` | the frontmatter YAML, or its `---` fence, does not parse; located |
-| `dm.input.read_failure` | the input, or a file it needs, cannot be read |
-| `dm.expression.parse_failure` | an expression does not parse, including a `when=` condition on `::file` or `::block`; located at the directive's opener |
-| `dm.expression.evaluation_failure` | an expression fails to evaluate; located when the expression is authored in the file |
-| `dm.expression.unknown_function` | an expression calls a function that does not exist |
-| `dm.expression.unknown_current_member` | an expression reads a `current` member the document's host does not have, such as `current.claudine_pidd` or the removed `current.ctx.cwd`, in a body span, a `when=` condition, frontmatter, or a `::map`/`::filter` callback (which keeps its `iteration_path`); DMLS reports the same code as you type |
-| `dm.data.*` | a `load_data` call fails on its data or its contract (`malformed`, `contract_mismatch`, `not_a_container`, `row_shape_conflict`, `unsupported_format`, `this_import_rejected`, `invalid_options`); a missing or unreadable data file is `dm.expression.evaluation_failure`, as for any read-side function; see [Data errors](#data-errors) |
+| `frontmatter/malformed` | the frontmatter YAML, or its `---` fence, does not parse; located |
+| the typed cause classification | the input, or a file it needs, cannot be read |
+| `expression/malformed` | an expression does not parse, including a `when=` condition on `::file` or `::block`; located at the directive's opener |
+| `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown` | an expression fails to evaluate; located when the expression is authored in the file |
+| `expression/unknown` | an expression calls a function that does not exist |
+| `expression/unknown` | an expression reads a `current` member the document's host does not have, such as `current.claudine_pidd` or the removed `current.ctx.cwd`, in a body span, a `when=` condition, frontmatter, or a `::map`/`::filter` callback (which keeps its iteration `trail`); DMLS reports the same code as you type |
+| `dm.data.*` | a `load_data` call fails on its data or its contract (`malformed`, `contract_mismatch`, `not_a_container`, `row_shape_conflict`, `unsupported_format`, `this_import_rejected`, `invalid_options`); a missing or unreadable data file is `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown`, as for any read-side function; see [Data errors](#data-errors) |
 | `dm.list.*` | a `load_data` call read a [list document](../topics/list-documents.md) that cannot be rendered; see [List errors](../topics/loading-data.md#list-errors) |
-| `dm.directive.parse_failure` | a `::` directive does not parse (located at its opener in the file as written; a `::shell-block`'s own option or command is `dm.shell.failure`), a block marker has no partner (located at the marker), or a `prologue`/`epilogue` is not a string or a list of strings (located at its key's line) |
-| `dm.toc_linking.invalid_level`, `dm.toc_linking.invalid_cleanup`, `dm.toc_linking.invalid_filter` | a `::toc-linking` `level=` names no level from `h1` to `h6`, a `cleanup=` names an unknown service, or a `keep=`/`filter=` pattern does not compile; a target chain that resolves nothing is `dm.reference.failure`, and a target that cannot be read `dm.input.read_failure` |
-| `dm.file_links.invalid_depth`, `dm.file_links.missing_source`, `dm.file_links.not_a_directory`, `dm.file_links.invalid_glob` | a `::file-links` `--depth` is not a non-negative integer, the directive is in a document with no source file, a `--dir` target is not a directory, or its glob is invalid, leaves the file tree, or cannot be rooted; a `--dir` target that does not exist is `dm.reference.failure`, and a directory that cannot be read `dm.input.read_failure` |
-| `dm.collection.*` | a `::map` or `::filter` fails (`malformed`, `untyped_map_source`, `untyped_filter_source`, `invalid_source`, `pattern_mismatch`, `invalid_sort_key`, `callback_failed`), located at the directive opener or the failing callback; a callback that fails on an unknown `current` member is `dm.expression.unknown_current_member` instead; a static defect is reported once, with `iteration_path: []` |
-| `dm.iteration.visit_limit`, `dm.iteration.expansion_limit` | a request ran past `--max-iteration-visits` or `--max-expansion-bytes`; located at the authored text whose work was being paid for: the collection opener for a visit, the copied body text, or the `{{ }}`, `::shell`, `::shell-block`, or `::file` whose output was being inserted (a cached child that is included again is located at the including `::file`) |
-| `dm.shell.failure` | a shell command fails, times out, or is refused, or a `::shell-block`'s option or command does not parse (located at that line in the file that holds the block) |
-| `dm.reference.missing_transclusion` | a `::file` or `::code` target matches no file; a target that exists but cannot be read is `dm.input.read_failure` |
-| `dm.transclusion.remote_needs_approval` | a remote `::file`, `::code`, or `prologue`/`epilogue` URL was not fetched because `permissions.network` is `ask` and the run did not allow its host (`--allow host=HOST`); no request is sent |
-| `dm.transclusion.pending_section_target` | a `prologue:` or `epilogue:` target depends on frontmatter command output, which is unavailable to shell approval preflight |
-| `dm.transclusion.failure` | a transclusion fails for another reason (such as a cycle, an unsupported file type, or a URL while remote execution is disabled); a warning under `ignore_invalid: true`, located at the directive or value that wrote the target. A tolerated child failure that has no code of its own (such as a child whose frontmatter does not parse) is reported with this code too, at the including directive |
-| `dm.reference.failure` | a file reference does not resolve or is invalid (such as a bare `@`), from `md compose`, `md validate refs`, and `md graph` alike; a link's or image's record (`[x](@)`, reason `invalid file reference`) names the link's line and column; an inclusion's record names the directive or `prologue`/`epilogue` value that wrote the target, in the file that wrote it (a child's included), and so does the warning when a `::file` tolerates a child's failure |
-| `dm.compose.parameter_binding` | a supplied value does not bind to its parameter |
-| `dm.setter.invalid` | a `key.path=value` setter cannot be applied: its value is an invalid container, its path meets a scalar parent or an index out of range in a document, or a scalar setter overlaps a setter below it. The message names the argument and its path; `source` is null, because a command-line value is in no file |
-| `dm.lifecycle.failure` | a lifecycle event fails (an `error:` action, a failed action) |
+| `directive/invalid-option`, `directive/malformed`, `directive/unclosed`, `directive/unopened` | a `::` directive does not parse (located at its opener in the file as written; a `::shell-block`'s own option or command is `shell/failed`, `shell/malformed`, `shell/not-approved/non-interactive`, `shell/not-approved/rejected`, `shell/timed-out`), a block marker has no partner (located at the marker), or a `prologue`/`epilogue` is not a string or a list of strings (located at its key's line) |
+| `directive/invalid-option`, `directive/invalid-option`, `directive/invalid-option` | a `::toc-linking` `level=` names no level from `h1` to `h6`, a `cleanup=` names an unknown service, or a `keep=`/`filter=` pattern does not compile; a target chain that resolves nothing is the typed cause classification, and a target that cannot be read the typed cause classification |
+| `directive/invalid-option`, `directive/not-allowed`, `directive/invalid-option`, `directive/invalid-option`, `directive/not-allowed` | a `::file-links` `--depth` is not a non-negative integer, the directive is in a document with no source file, a `--dir` target is not a directory, or its glob is invalid, leaves the file tree, or cannot be rooted; a `--dir` target that does not exist is the typed cause classification, and a directory that cannot be read the typed cause classification |
+| `collection/*`, or the callback's typed expression code | a `::map` or `::filter` fails, located at its directive opener or failing callback; an unknown `current` member is `expression/unknown`; a static defect has no iteration frame |
+| `expression/runaway`, `expression/runaway` | a request ran past `--max-iteration-visits` or `--max-expansion-bytes`; located at the authored text whose work was being paid for: the collection opener for a visit, the copied body text, or the `{{ }}`, `::shell`, `::shell-block`, or `::file` whose output was being inserted (a cached child that is included again is located at the including `::file`) |
+| `shell/failed`, `shell/malformed`, `shell/not-approved/non-interactive`, `shell/not-approved/rejected`, `shell/timed-out` | a shell command fails, times out, or is refused, or a `::shell-block`'s option or command does not parse (located at that line in the file that holds the block) |
+| `transclude/missing`, `transclude/missing-file` | a `::file` or `::code` target matches no file; a target that exists but cannot be read is the typed cause classification |
+| `transclude/not-approved` | a remote `::file`, `::code`, or `prologue`/`epilogue` URL was not fetched because `permissions.network` is `ask` and the run did not allow its host (`--allow host=HOST`); no request is sent |
+| `transclude/not-ready` | a `prologue:` or `epilogue:` target depends on frontmatter command output, which is unavailable to shell approval preflight |
+| the typed cause classification | a transclusion fails for another reason (such as a cycle, an unsupported file type, or a URL while remote execution is disabled); a warning under `ignore_invalid: true`, located at the directive or value that wrote the target. A tolerated child failure that has no code of its own (such as a child whose frontmatter does not parse) is reported with this code too, at the including directive |
+| the typed cause classification | a file reference does not resolve or is invalid (such as a bare `@`), from `md compose`, `md validate refs`, and `md graph` alike; a link's or image's record (`[x](@)`, reason `invalid file reference`) names the link's line and column; an inclusion's record names the directive or `prologue`/`epilogue` value that wrote the target, in the file that wrote it (a child's included), and so does the warning when a `::file` tolerates a child's failure |
+| `parameters/invalid-value` | a supplied value does not bind to its parameter |
+| `command/malformed`, `parameters/ambiguous`, `parameters/invalid-type`, `parameters/invalid-value` | a `key.path=value` setter cannot be applied: its value is an invalid container, its path meets a scalar parent or an index out of range in a document, or a scalar setter overlaps a setter below it. The message names the argument and its path; `location` is null, because a command-line value is in no file |
+| the typed cause classification | a lifecycle event fails (an `error:` action, a failed action) |
 | `dm.hash.no_stored_hash` | `md hash --diff` found no stored hash to compare against |
 | `dm.hash.changed` | `md hash --diff` found the document differs from its stored hash |
-| `dm.schema.baseline` | `md schema validate --schema` could not load the baseline schema |
+| the typed cause classification | `md schema validate --schema` could not load the baseline schema |
 | `dm.output.serialization_failed` | the value cannot be written in the requested format; see [TOML](#toml) |
-| `dm.output.open_failed` | `--show` could not open the file |
-| `dm.config.invalid`, `dm.config.reference` | `~/.darkmatter.yaml` or the repository's `.darkmatter.yaml` does not load, for a command that reads the configuration (`md compose`, `md graph`, `md validate refs`); one record per problem, with the file, line, and column. See [Configuration Files](../topics/configuration.md#how-md-and-claudine-report-configuration) |
-| `dm.config.not_saved` | `md init` has nowhere to write: no home directory can be found. See [`md init`](./init.md#exit-status) |
+| `system/program/launch-failed` | `--show` could not open the file |
+| `config/invalid-value`, `config/malformed-path`, `config/missing-file`, `shell/allowlist/malformed`, `shell/allowlist/missing-file` | `~/.darkmatter.yaml` or the repository's `.darkmatter.yaml` does not load, for a command that reads the configuration (`md compose`, `md graph`, `md validate refs`); one record per problem, with the file, line, and column. See [Configuration Files](../topics/configuration.md#how-md-and-claudine-report-configuration) |
+| `system/file/not-writable` | `md init` has nowhere to write: no home directory can be found. See [`md init`](./init.md#exit-status) |
 | `dm.style.*`, and `dm.schema.*` for a style | `md render` could not use a style setter, a `--style` file, or the merged style; see [Style input errors](#style-input-errors) |
-| `dm.normalization.level_overflow`, `dm.normalization.validation_failed` | heading normalization would push a heading past H6, or a heading structure rule failed; `Markdown::normalize` and `Markdown::relevel` return these too. See [Headings pushed past H6](../errors/composition-problems.md#headings-pushed-past-h6) |
-| `dm.compose.failure` | anything else, on any command |
+| `heading/invalid-value`, `heading/conflict`, `heading/invalid-value` | heading normalization would push a heading past H6, or a heading structure rule failed; `Markdown::normalize` and `Markdown::relevel` return these too. See [Headings pushed past H6](../errors/composition-problems.md#headings-pushed-past-h6) |
+| the typed cause classification | anything else, on any command |
 
 A `::toc-linking` or `::file-links` failure that `md compose` tolerates (it
 leaves the directive out and continues) is a `warning` with the code from the
 table above, never a generic one.
 
 A heading that composition cannot place within H6 is a `warning` with its own
-code too: `dm.transclusion.heading_overflow` when a `::file` child's heading
-is written as bold text instead, and `dm.normalization.level_overflow` when
+code too: `heading/invalid-value` when a `::file` child's heading
+is written as bold text instead, and `heading/invalid-value` when
 heading normalization is skipped.
 
-A warning whose producer declares no code reports `dm.compose.warning`. These
+A warning whose producer declares no code reports `internal/bug`. These
 warnings belong to the run's output rather than to composition:
 
 | Code | Warning |
@@ -460,12 +410,12 @@ warnings belong to the run's output rather than to composition:
 | `dm.config.created` | `info`: `~/.darkmatter.yaml` did not exist, so this run created it with every setting at its default; names the file. Reported once, by the run that created it, for every command except `md init` |
 | `dm.config.missing` | `~/.darkmatter.yaml` does not exist and could not be created (or there is no home directory), so every setting takes its default; names the file and why. Reported once per run by every command (a repository without `.darkmatter.yaml` is not reported) |
 | `dm.config.migration` | a legacy policy file (`.darkmatter-shell-whitelist`, `.darkmatter-shell-blacklist`, `.config/darkmatter/schema-read-policy`) was converted into the configuration, a line of it was dropped, a blacklist rule became a `!` exclusion, or a source was kept; one record per notice. See [Migrating Legacy Policy Files](../topics/configuration.md#migrating-legacy-policy-files-temporary) |
-| `dm.config.not_saved` | an "always allow" answer could not be saved to the user's `permissions`; the operation is still approved for this run. See [Saving an "Always Allow" Approval](../topics/configuration.md#saving-an-always-allow-approval) |
-| `dm.host.registration`, `dm.host.identify_too_broad`, `dm.host.ambiguous` | a `register` entry's host could not be used, or a document's host could not be chosen; each distinct warning once per run. See [Host Registration](../topics/host-registration.md#diagnostics) |
-| `dm.link.malformed_structured_title` | a link title starts with `{` but is not a JSON5 object, so it is read as plain text |
-| `dm.link.legacy_structured_title` | a link title uses the removed `key=value` syntax; [`md clean`](./clean.md#migrating-link-titles) migrates it |
-| `dm.style.unknown_key` | `md render` found an unknown `style:` key |
-| `dm.style.deprecated` | `md render` found a deprecated `style:` key or inline rule style |
+| `system/file/not-writable` | an "always allow" answer could not be saved to the user's `permissions`; the operation is still approved for this run. See [Saving an "Always Allow" Approval](../topics/configuration.md#saving-an-always-allow-approval) |
+| `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown`, `integration/always-true`, `integration/ambiguous` | a `register` entry's host could not be used, or a document's host could not be chosen; each distinct warning once per run. See [Host Registration](../topics/host-registration.md#diagnostics) |
+| `link/malformed` | a link title starts with `{` but is not a JSON5 object, so it is read as plain text |
+| `link/deprecated` | a link title uses the removed `key=value` syntax; [`md clean`](./clean.md#migrating-link-titles) migrates it |
+| `style/unknown` | `md render` found an unknown `style:` key |
+| `style/deprecated` | `md render` found a deprecated `style:` key or inline rule style |
 
 `md compose` of a document a registered host identifies also reports one
 `dm.host.foreign_document` record with `"severity": "info"`, naming the
@@ -478,7 +428,7 @@ A check that reports every problem instead of stopping at the first, such as
 Claudine's passive document check, uses three more codes from the library's
 `darkmatter::findings` module. `md compose` emits two of them:
 
-- `dm.compose.empty_body` as a `warning` whenever the composed body is empty,
+- `body/empty` as a `warning` whenever the composed body is empty,
   and as a `warning` when a broken reference stopped the run and a passive
   composition proves the body *would* be empty (see
   [the combined report](./compose.md#the-combined-report));
@@ -486,14 +436,14 @@ Claudine's passive document check, uses three more codes from the library's
   undecided value kept from running.
 
 Both are in the codes [`--deny`](./policy.md) takes on `md compose`:
-`--deny dm.compose.empty_body` fails a run whose body composes to nothing.
-`dm.reference.missing_document` is reported only by a host, so `md` never
+`--deny body/empty` fails a run whose body composes to nothing.
+`sequence/missing-file` is reported only by a host, so `md` never
 takes it.
 
 | Code | Severity | Meaning |
 |---|---|---|
-| `dm.reference.missing_document` | `error` | a document-valued reference, such as a Claudine task's `prompt:`, names a file that does not exist; carries the [reference details](#reference-details) including `base`, `resolved`, `searched`, and `suggestions` |
-| `dm.compose.empty_body` | `warning` in `md`; `error` for a Claudine provider prompt | a document composed (or would compose) to an empty body; `message` says why (no body, a whitespace-only body, every block left out by a false condition, or a body that rendered to nothing), `hint` gives the next step, and `source` is the first excluded block when blocks account for it |
+| `sequence/missing-file` | `error` | a document-valued reference, such as a Claudine task's `prompt:`, names a file that does not exist; carries the [reference details](#reference-details) including `base`, `resolved`, `searched`, and `suggestions` |
+| `body/empty` | `warn` in `md`; `error` for a Claudine provider prompt | a document composed (or would compose) to an empty body; `message` says why (no body, a whitespace-only body, every block left out by a false condition, or a body that rendered to nothing), `detail.hint` gives the next step, and `location` is the first excluded block when blocks account for it |
 | `dm.check.not_checked` | `info` | a check could not run, and why, as `"not checked: provider (no executable)"` or, in `md compose`, `"not checked: empty body (…)"` with the reason the body could not be judged; `related` names the finding that stopped it, when it has a location |
 
 ```json
@@ -526,14 +476,16 @@ $ md render doc.md style.magin=4 --output json
   "document": null,
   "diagnostics": [
     {
-      "code": "dm.schema.unknown_key",
+      "code": "parameters/unknown",
+      "type": "parameters",
+      "subtype": "unknown",
       "severity": "error",
-      "message": "`style.magin`: `magin` is not a valid property under `style`; did you mean `style.margin`? (from the setter `style.magin=4`)",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": []
+      "at": "2026-11-30T09:34:00Z",
+      "origin": "author",
+      "disposition": "correctable",
+      "trail": [],
+      "related": [],
+      "detail": {}
     }
   ],
   "summary": null,
@@ -547,39 +499,39 @@ A schema problem's message starts with the property it is about,
 problem with a value ends by naming where the value came from:
 `(from the setter …)`, `(in the style file … at line L, column C)`, or the
 document. A setter is in
-no file, so its `source` is `null`; a style-file record's `source` is that
+no file, so its `location` is `null`; a style-file record's `location` is that
 file, with the key's line and column when the format proves them, never the
 Markdown document.
 
 | Code | Severity | When |
 |---|---|---|
-| `dm.schema.unknown_key` | error | a setter names a key the document's schema does not declare (`style.magin=4`, `style.table.border.glow=1`, or a whole-object setter holding one); the message suggests a renamed key's new name, or else the nearest sibling key within two edits, as in ``did you mean `style.margin`?``; an unrelated word gets no suggestion, and a suggestion only ever names a key the same schema accepts, so under `$schema: { style: { accent: string } }` `style.acent=blue` suggests `style.accent` and `style.magin=4` suggests nothing |
-| `dm.schema.type_mismatch`, `dm.schema.constraint` | error | a setter or style file gives a declared key a value its schema refuses (`style.margin=abc`, `max-width: abc` in a file), or a whole-style setter is not a mapping (`style='{ margin: '`, `style=4`, `style=null`, `style=[]`), with a message naming `style` |
-| `dm.style.unknown_key` | warning | a style file holds a key the schema does not declare; the key is left out and the rest applies. The document's own `style:` reports its unknown keys the same way |
-| `dm.style.deprecated` | warning | the document's `style:` uses a deprecated key or inline rule style |
-| `dm.style.invalid_value` | error | a value the schema admits but rendering cannot use, such as a color (`style.page.bg-color=currentColor`) or a length with an unsupported unit |
-| `dm.style.conflict` | error | one layer sets one field twice under different spellings (`style.ml=2 style.page.margin-left=3`), or sets both `width` and `max-width` on one component |
-| `dm.style.invalid_root` | error | a style file is not a mapping (a file holding an array or a number), or a `KEY@FILE` offset is missing or not a mapping |
-| `dm.style.empty_file` | error | a style file sets no value once unknown keys and nulls are removed (`{}`, or only unknown keys); an inline `style='{}'` is a valid no-op |
-| `dm.style.invalid_setter` | error | a setter's key is not a property path (`style..x=1`) |
-| `dm.data.malformed` | error | a style file is not valid in its format, located at the parser's line and column |
-| `dm.input.read_failure` | error | a `--style` argument that names no usable file: missing (with its `failure:` class, such as `no-match`), a URL, `-`, an inline object, or an extension other than `.json`, `.json5`, `.yaml`, `.yml`, and `.toml` |
+| `parameters/unknown` | error | a setter names a key the document's schema does not declare (`style.magin=4`, `style.table.border.glow=1`, or a whole-object setter holding one); the message suggests a renamed key's new name, or else the nearest sibling key within two edits, as in ``did you mean `style.margin`?``; an unrelated word gets no suggestion, and a suggestion only ever names a key the same schema accepts, so under `$schema: { style: { accent: string } }` `style.acent=blue` suggests `style.accent` and `style.magin=4` suggests nothing |
+| `parameters/invalid-type`, `parameters/invalid-value` | error | a setter or style file gives a declared key a value its schema refuses (`style.margin=abc`, `max-width: abc` in a file), or a whole-style setter is not a mapping (`style='{ margin: '`, `style=4`, `style=null`, `style=[]`), with a message naming `style` |
+| `style/unknown` | warning | a style file holds a key the schema does not declare; the key is left out and the rest applies. The document's own `style:` reports its unknown keys the same way |
+| `style/deprecated` | warning | the document's `style:` uses a deprecated key or inline rule style |
+| `style/invalid-value` | error | a value the schema admits but rendering cannot use, such as a color (`style.page.bg-color=currentColor`) or a length with an unsupported unit |
+| `style/conflict` | error | one layer sets one field twice under different spellings (`style.ml=2 style.page.margin-left=3`), or sets both `width` and `max-width` on one component |
+| `style/invalid-type` | error | a style file is not a mapping (a file holding an array or a number), or a `KEY@FILE` offset is missing or not a mapping |
+| `style/empty` | error | a style file sets no value once unknown keys and nulls are removed (`{}`, or only unknown keys); an inline `style='{}'` is a valid no-op |
+| `style/invalid-value` | error | a setter's key is not a property path (`style..x=1`) |
+| `data/malformed` | error | a style file is not valid in its format, located at the parser's line and column |
+| the typed cause classification | error | a `--style` argument that names no usable file: missing (with its `failure:` class, such as `no-match`), a URL, `-`, an inline object, or an extension other than `.json`, `.json5`, `.yaml`, `.yml`, and `.toml` |
 
 Two cases are easy to confuse:
 
 - **An unknown member of a compound value** is an unknown key, whichever
   arm of the value it sits in: `table.border: { weight: thick, glow: 1 }`
-  drops `glow` with a `dm.style.unknown_key` warning in a style file or the
-  document, and is a `dm.schema.unknown_key` error in a setter. The rest of
+  drops `glow` with a `style/unknown` warning in a style file or the
+  document, and is a `parameters/unknown` error in a setter. The rest of
   the value still applies.
 - **Unknown-key warnings become errors under `--deny style`** (or
-  `--deny dm.style.unknown_key`, or `--deny all`), in a style file and in the
+  `--deny style/unknown`, or `--deny all`), in a style file and in the
   document alike; see [Policy Flags](./policy.md#diagnostics---deny). A setter
   is already an error.
 
 A failure is reported with the warnings found before it, so a run whose
 style file is empty after its unknown keys are dropped reports the
-`dm.style.empty_file` error followed by each `dm.style.unknown_key`
+`style/empty` error followed by each `style/unknown`
 warning.
 
 ### Failures inside `::map` and `::filter` bodies
@@ -587,7 +539,7 @@ warning.
 A failure of any kind while a repeated body was being processed (a callback,
 a `when=` gate, a `{{ }}` expression, a `::shell` or `::shell-block`
 argument, a `::file` target or condition, a child document, or an allowance)
-keeps its own `code` and `message`, and adds where it happened: `source` and
+keeps its own `code` and `message`, and adds where it happened: `location` and
 `span` locate the authored site in the file (not in the expanded text), and
 `iteration_path` names the item whose copy ran it. The `message` ends with
 `at <path>`. For a shell-block command failure, the site is the command's
@@ -610,49 +562,91 @@ data: [./ok.md, ./missing.md]
 the second item fails on line 7:
 
 ```json
-{ "code": "dm.expression.evaluation_failure", "severity": "error",
-  "message": "interpolation of `frontmatter(i, 'title')` failed: invalid file path: ./missing.md at data[1]",
-  "source": { "file": "/work/doc.md", "line": 7, "column": 1, "inserted": false },
-  "expected_type": null, "actual_type": null,
-  "span": { "start": 85, "end": 114 },
-  "iteration_path": [{ "collection": "data", "position": 1 }] }
+{
+  "code": "expression/arguments/invalid-value",
+  "type": "expression",
+  "subtype": "arguments",
+  "kind": "invalid-value",
+  "severity": "error",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/doc.md",
+    "line": 7,
+    "column": 1
+  },
+  "trail": [
+    {
+      "frame": "iteration",
+      "collection": "data",
+      "label": 1
+    }
+  ],
+  "related": [],
+  "detail": {}
+}
 ```
 
 Positions are the items' places in the original source, before any filter or
 sort. A failure inside a child document that a repeated `::file` included
 joins both paths, outer first (`data[1] → d[0]`), and keeps the child's own
-`source`.
+`location`.
 
 ### Schema triggers skipped as invalid
 
 A [schema trigger skipped because it failed to load](../topics/schemas/schema-triggers.md#invalid-discovered-triggers)
-is a `dm.schema.invalid_trigger` warning. It belongs to the trigger, not to
+is a typed failure warning. It belongs to the trigger, not to
 the composed document. Its `message` names the trigger file (or
 `embedded:{bundle}/{file name}`) and the reason, and, when the failure is
 inside a payload or import file, that file too. The value lists each
 trigger once, even when transcluded documents discover it again.
 
-Its `source` points into the trigger file only where the failure has a
+Its `location` points into the trigger file only where the failure has a
 known position there, which is a trigger file that is not valid YAML:
 
 ```json
-{ "code": "dm.schema.invalid_trigger", "severity": "warning",
-  "message": "ignoring invalid schema trigger /repo/schemas/broken.yaml: not valid YAML at line 3, column 1: …",
-  "source": { "file": "/repo/schemas/broken.yaml", "line": 3, "column": 1, "inserted": false },
-  "expected_type": null, "actual_type": null }
+{
+  "code": "schema/malformed",
+  "type": "schema",
+  "subtype": "malformed",
+  "severity": "warn",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/repo/schemas/broken.yaml",
+    "line": 3,
+    "column": 1
+  },
+  "trail": [],
+  "related": [],
+  "detail": {}
+}
 ```
 
 Every other cause names the trigger file with a `null` line and column, since
 no position is invented: an envelope with unsupported keys, or a payload or
 import that fails to load (a position inside that file is never placed on the
 trigger; the message names the file instead). An embedded trigger names no local
-file, so its `source` is `null`:
+file, so its `location` is `null`:
 
 ```json
-{ "code": "dm.schema.invalid_trigger", "severity": "warning",
-  "message": "ignoring invalid schema trigger /repo/schemas/memory.yaml: invalid schema-trigger: …",
-  "source": { "file": "/repo/schemas/memory.yaml", "line": null, "column": null, "inserted": false },
-  "expected_type": null, "actual_type": null }
+{
+  "code": "schema/malformed",
+  "type": "schema",
+  "subtype": "malformed",
+  "severity": "warn",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/repo/schemas/memory.yaml"
+  },
+  "trail": [],
+  "related": [],
+  "detail": {}
+}
 ```
 
 `md schema validate --output json`, which reports several files, puts a
@@ -674,50 +668,67 @@ apply to them.
 ```mermaid
 flowchart TD
     C["load_data(file, as, options)"] --> O{"are the option<br/>values usable?"}
-    O -->|no| OE["dm.data.invalid_options"]
+    O -->|no| OE["data/invalid-option"]
     O -->|yes| K{"if as is given:<br/>is it a container contract?"}
     K -->|no| KE["contract errors"]
     K -->|yes| F{"can the file be found,<br/>read, or fetched?"}
-    F -->|no| FE["dm.expression.evaluation_failure<br/>with reference fields"]
+    F -->|no| FE["expression/arguments/invalid-value<br/>with reference fields"]
     F -->|yes| A{"do the options apply<br/>to the format read?"}
     A -->|no| OE
     A -->|yes| P{"supported format,<br/>and does it parse?"}
-    P -->|no| PE["dm.data.unsupported_format<br/>dm.data.malformed"]
+    P -->|no| PE["data/unsupported<br/>data/malformed"]
     P -->|yes| M{"if as is given:<br/>does the data fit it?"}
-    M -->|no| ME["dm.data.contract_mismatch,<br/>one record per violation"]
+    M -->|no| ME["data/invalid-type,<br/>one record per violation"]
     M -->|yes| V["the value"]
 ```
 
-| Code | What triggers it | `data_location` |
+| Code | What triggers it | `detail.data_location` |
 |---|---|---|
-| `dm.data.not_a_container` | `as` does not describe a [container](../topics/schemas/definition.md#container-types): a scalar such as `"string"`, `"unknown"` or `"null"` alone, a union with a scalar arm, or a named import that resolves to a scalar | no |
-| `dm.data.this_import_rejected` | `as` names a type of the calling document (`Os@this`, or a bare name such as `Os`). An inline contract has no types of its own, so import the type from a file (`Os@./types.yaml`). A misspelled type keyword reads as a bare name: `"strng[]"` fails here | no |
-| `dm.data.row_shape_conflict` | the file is CSV or TSV and `as` cannot choose one row shape: one arm reads rows as objects and another as lists, or an element is not a row; or `header: false` is given and `as` describes object rows; or a `header` list is given and `as` describes list rows | no |
-| `dm.data.unsupported_format` | no `format` option is given and the file's extension names none of the [supported formats](../topics/loading-data.md#formats) (`.txt`, `.md`, no extension), whether or not the file exists | no |
-| `dm.data.invalid_options` | an [option](../topics/loading-data.md#options) value cannot be used (a `delimiter` that is not one ASCII character other than a double quote, CR, or LF), a TSV read is given a delimiter other than a tab, a `header` list is empty or holds an empty or repeated name, or `delimiter` or `header` is given for a format other than CSV and TSV. The message names the key | no |
-| `dm.data.malformed` | the content does not parse under its format's rules: invalid syntax, trailing text, an empty JSON or JSON5 file, a number the format cannot hold exactly, several YAML documents, a YAML duplicate key, non-string key, or tag, a TOML duplicate key, a CSV or TSV quote error or ragged row, CSV or TSV header names that collide or convert to nothing as camelCase keys, a `header` list whose length is not the first record's width, or a local file that is not valid UTF-8 | yes |
-| `dm.data.contract_mismatch` | the data parsed but does not fit `as` | yes, on each record but the overflow record |
+| `data/invalid-option` | `as` does not describe a [container](../topics/schemas/definition.md#container-types): a scalar such as `"string"`, `"unknown"` or `"null"` alone, a union with a scalar arm, or a named import that resolves to a scalar | no |
+| `data/not-allowed` | `as` names a type of the calling document (`Os@this`, or a bare name such as `Os`). An inline contract has no types of its own, so import the type from a file (`Os@./types.yaml`). A misspelled type keyword reads as a bare name: `"strng[]"` fails here | no |
+| `data/ambiguous` | the file is CSV or TSV and `as` cannot choose one row shape: one arm reads rows as objects and another as lists, or an element is not a row; or `header: false` is given and `as` describes object rows; or a `header` list is given and `as` describes list rows | no |
+| `data/unsupported` | no `format` option is given and the file's extension names none of the [supported formats](../topics/loading-data.md#formats) (`.txt`, `.md`, no extension), whether or not the file exists | no |
+| `data/invalid-option` | an [option](../topics/loading-data.md#options) value cannot be used (a `delimiter` that is not one ASCII character other than a double quote, CR, or LF), a TSV read is given a delimiter other than a tab, a `header` list is empty or holds an empty or repeated name, or `delimiter` or `header` is given for a format other than CSV and TSV. The message names the key | no |
+| `data/malformed` | the content does not parse under its format's rules: invalid syntax, trailing text, an empty JSON or JSON5 file, a number the format cannot hold exactly, several YAML documents, a YAML duplicate key, non-string key, or tag, a TOML duplicate key, a CSV or TSV quote error or ragged row, CSV or TSV header names that collide or convert to nothing as camelCase keys, a `header` list whose length is not the first record's width, or a local file that is not valid UTF-8 | yes |
+| `data/invalid-type` | the data parsed but does not fit `as` | yes, on each record but the overflow record |
 
 A [list](../topics/loading-data.md#lists) that cannot be rendered fails with
 a `dm.list.*` code (listed on
 [List errors](../topics/loading-data.md#list-errors)). Its record's
-`data_location` names the list file and the authored property's pointer
+`detail.data_location` names the list file and the authored property's pointer
 (`/list/1`, `/template/slug`), with a `line` and `column` when the pointer
 names a value written in that file, and a row failure adds the note
-`row N of the list`. Its `source` is the `load_data` call, as for any
+`row N of the list`. Its `location` is the `load_data` call, as for any
 expression failure (fields not about the list are left out here):
 
 ```json
 {
-  "code": "dm.list.invalid_row",
+  "code": "list/invalid-type",
+  "type": "list",
+  "subtype": "invalid-type",
   "severity": "error",
-  "source": { "file": "doc.md", "line": 1, "column": 1 },
-  "data_location": { "file": "rows.yaml", "pointer": "/list/1", "line": 4, "column": 7 },
-  "notes": ["row 2 of the list"]
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "doc.md",
+    "line": 1,
+    "column": 1
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "data_location": {
+      "file": "rows.yaml",
+      "pointer": "/list/1",
+      "line": 4,
+      "column": 7
+    }
+  }
 }
 ```
 
-A `dm.data.contract_mismatch` on a rendered list points at what produced
+A `data/invalid-type` on a rendered list points at what produced
 each value: the row field as written, the template key, or the row of a
 generated field. The read set lists the list file and every file its
 templates and declarations read, on success and on failure. How a list
@@ -730,49 +741,80 @@ written in the call or computed:
 
 - **A literal `as`** is judged by the call check before anything runs, so no file
   is read and no `::shell` command runs. The record is located at the `as`
-  argument, and `expected_type` and `actual_type` name the parameter and the
+  argument, and `detail.expected_type` and `detail.actual_type` name the parameter and the
   argument, as for any [rejected call](#which-diagnostics-in-which-order).
 - **A computed `as`**, such as a frontmatter value, is judged when the call runs.
   The record is located at the expression, with `null` types.
 
-`dm.data.row_shape_conflict` needs the format as well, so it is found before
+`data/ambiguous` needs the format as well, so it is found before
 anything runs only when the format is provable: a literal `format` option, or
 a literal `file` and no computed value that could set `format`.
-`dm.data.unsupported_format` is always found when the call runs.
+`data/unsupported` is always found when the call runs.
 
 ```json
-{ "code": "dm.data.not_a_container",
-  "message": "load_data(): the contract `string` does not describe a container (an array, tuple, object, or dictionary)",
-  "source": { "file": "/work/doc.md", "line": 1, "column": 27, "inserted": false },
-  "expected_type": "type-definition(container)", "actual_type": "literal \"string\"" }
+{
+  "code": "data/invalid-option",
+  "type": "data",
+  "subtype": "invalid-option",
+  "severity": "error",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/doc.md",
+    "line": 1,
+    "column": 27
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "expected_type": "type-definition(container)",
+    "actual_type": "literal \"string\""
+  }
+}
 ```
 
 Two contract problems keep a general code:
 
 - `as` text that is not type syntax at all, such as `"[string,"` or
-  `"string[("`, is `dm.expression.incompatible_call` at the `as` argument when it
-  is a literal, and `dm.expression.evaluation_failure` when it is computed.
+  `"string[("`, is `expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` at the `as` argument when it
+  is a literal, and `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown` when it is computed.
 - A contract whose named type cannot be resolved (the import file exists but
   does not export the name, or is not a schema document) is
-  `dm.expression.evaluation_failure`, located at the expression, with no
-  `data_location` and no reference fields. A missing import file is a
+  `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown`, located at the expression, with no
+  `detail.data_location` and no reference fields. A missing import file is a
   [file error](#file-errors) that names the import.
 
 ```json
-{ "code": "dm.expression.evaluation_failure",
-  "message": "interpolation of `load_data(\"os.yaml\", \"Nope@./types.yaml\")` failed: load_data(): the contract `Nope@./types.yaml` is invalid: as: unknown named type `Nope` in `/work/types.yaml`",
-  "source": { "file": "/work/doc.md", "line": 1, "column": 3, "inserted": false } }
+{
+  "code": "expression/arguments/invalid-value",
+  "type": "expression",
+  "subtype": "arguments",
+  "kind": "invalid-value",
+  "severity": "error",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/doc.md",
+    "line": 1,
+    "column": 3
+  },
+  "trail": [],
+  "related": [],
+  "detail": {}
+}
 ```
 
 ### Option errors
 
 An options problem is found before the data file is read, so its record never
-has a `data_location`. Like a contract problem, where it is reported depends
+has a `detail.data_location`. Like a contract problem, where it is reported depends
 on whether the options are written in the call:
 
 - **Literal options** are judged by the call check before anything runs. The
-  record is located at the options argument, and `expected_type` and
-  `actual_type` name the parameter and the argument.
+  record is located at the options argument, and `detail.expected_type` and
+  `detail.actual_type` name the parameter and the argument.
 - **Computed options**, such as `load_data(f, t, opts)` with `opts` from
   frontmatter, are judged when the call runs. The record is located at the
   call expression, with `null` types.
@@ -785,8 +827,8 @@ call check can read. When the call check refuses a literal `as` itself, that
 contract error is the one reported, ahead of any option error.
 
 A key that is not an option, a value of the wrong type, or a format name that
-is not in the list is not `dm.data.invalid_options`: the argument does not fit
-the parameter at all, so it is `dm.expression.incompatible_call` at the
+is not in the list is not `data/invalid-option`: the argument does not fit
+the parameter at all, so it is `expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` at the
 options argument.
 
 Given `rows.csv` and this document, `doc.md`:
@@ -805,14 +847,24 @@ stderr, and prints:
   "document": null,
   "diagnostics": [
     {
-      "code": "dm.data.invalid_options",
+      "code": "data/invalid-option",
+      "type": "data",
+      "subtype": "invalid-option",
       "severity": "error",
-      "message": "load_data(): option `delimiter` is invalid: must be one ASCII character other than a double quote, CR, or LF (write a tab as \"\\t\")",
-      "source": { "file": "/work/doc.md", "line": 1, "column": 55, "inserted": false },
-      "expected_type": "{format: enum(yaml,yml,json,jsonl,ndjson,csv,tsv,toml,json5),delimiter: string,header: boolean | string[]} | null",
-      "actual_type": "literal {\"delimiter\":\",,\"}",
-      "span": null,
-      "iteration_path": []
+      "at": "2026-11-30T09:34:00Z",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/doc.md",
+        "line": 1,
+        "column": 55
+      },
+      "trail": [],
+      "related": [],
+      "detail": {
+        "expected_type": "{format: enum(yaml,yml,json,jsonl,ndjson,csv,tsv,toml,json5),delimiter: string,header: boolean | string[]} | null",
+        "actual_type": "literal {\"delimiter\":\",,\"}"
+      }
     }
   ],
   "summary": null,
@@ -825,10 +877,10 @@ Field by field:
 
 - `code` and `severity`: an error, which `--allow` cannot recover.
 - `message`: names the key (`delimiter`) and what a valid value is.
-- `source`: line 1, column 55, the `{` that opens the options argument.
-- `expected_type` and `actual_type`: the declared options parameter and the
+- `location`: line 1, column 55, the `{` that opens the options argument.
+- `detail.expected_type` and `detail.actual_type`: the declared options parameter and the
   literal that was passed.
-- no `data_location`: no data file was read.
+- no `detail.data_location`: no data file was read.
 - `read_set` is empty: the call check rejected the document before any
   expression ran, so `rows.csv` was never resolved.
 
@@ -845,15 +897,33 @@ Ports: [["web",8080],["db",5432]]
 
 ### Malformed data and contract mismatches
 
-A malformed file is one record. Its `data_location` points into the file where
+A malformed file is one record. Its `detail.data_location` points into the file where
 the parser proves a position; see [Data location](#data-location).
 
 ```json
-{ "code": "dm.data.malformed",
-  "message": "interpolation of `load_data(\"bad.json\", \"unknown[]\")` failed: load_data(): `/work/bad.json` is not valid JSON: EOF while parsing a list",
-  "source": { "file": "/work/doc.md", "line": 1, "column": 3, "inserted": false },
-  "expected_type": null, "actual_type": null,
-  "data_location": { "file": "/work/bad.json", "line": 1, "column": 7 } }
+{
+  "code": "data/malformed",
+  "type": "data",
+  "subtype": "malformed",
+  "severity": "error",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/doc.md",
+    "line": 1,
+    "column": 3
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "data_location": {
+      "file": "/work/bad.json",
+      "line": 1,
+      "column": 7
+    }
+  }
+}
 ```
 
 A contract mismatch is one failure, but it is reported as one record per
@@ -862,28 +932,70 @@ violating value, so a script can show every bad row at once. Each record has:
 - `message`: ``load_data(): `<file>` does not match `<as>`:`` followed by what
   is wrong with that value, including the value found (`"macOS"`). The value
   appears only in the message, never in a field.
-- `expected_type`: the type the value should have had (`number`), the whole `as`
+- `detail.expected_type`: the type the value should have had (`number`), the whole `as`
   as written for a record at the data's root (pointer `""`), or `absent` for a
   key or tuple element the contract does not allow.
-- `actual_type`: the kind of value found (`string`, `number`, `boolean`, `null`,
+- `detail.actual_type`: the kind of value found (`string`, `number`, `boolean`, `null`,
   `array`, `object`), or `missing` for a required value that is not there.
-- `source`, `span`, and `iteration_path`: the call, the same on every record.
+- `location`, `span`, and `iteration_path`: the call, the same on every record.
 
 Given `os.yaml` holding `- macOS` and `- Linux`, the call
 `{{ load_data("os.yaml", "number[]") }}` reports:
 
 ```json
 [
-  { "code": "dm.data.contract_mismatch",
-    "message": "load_data(): `/work/os.yaml` does not match `number[]`: [0]: expected number; received text \"macOS\"; conversion failed: not a number",
-    "source": { "file": "/work/doc.md", "line": 1, "column": 12, "inserted": false },
-    "expected_type": "number", "actual_type": "string",
-    "data_location": { "file": "/work/os.yaml", "pointer": "/0", "line": 1, "column": 3 } },
-  { "code": "dm.data.contract_mismatch",
-    "message": "load_data(): `/work/os.yaml` does not match `number[]`: [1]: expected number; received text \"Linux\"; conversion failed: not a number",
-    "source": { "file": "/work/doc.md", "line": 1, "column": 12, "inserted": false },
-    "expected_type": "number", "actual_type": "string",
-    "data_location": { "file": "/work/os.yaml", "pointer": "/1", "line": 2, "column": 3 } }
+  {
+    "code": "data/invalid-type",
+    "type": "data",
+    "subtype": "invalid-type",
+    "severity": "error",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "/work/doc.md",
+      "line": 1,
+      "column": 12
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "expected_type": "number",
+      "actual_type": "string",
+      "data_location": {
+        "file": "/work/os.yaml",
+        "pointer": "/0",
+        "line": 1,
+        "column": 3
+      }
+    }
+  },
+  {
+    "code": "data/invalid-type",
+    "type": "data",
+    "subtype": "invalid-type",
+    "severity": "error",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "/work/doc.md",
+      "line": 1,
+      "column": 12
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "expected_type": "number",
+      "actual_type": "string",
+      "data_location": {
+        "file": "/work/os.yaml",
+        "pointer": "/1",
+        "line": 2,
+        "column": 3
+      }
+    }
+  }
 ]
 ```
 
@@ -891,14 +1003,27 @@ Records are in **file order**: array items by index, object keys in the order
 the file writes them, and a missing member after the members that are present.
 At most **20** violations are listed. When there are more, one further record
 with the same code counts the rest. It is located at the call, has no
-`data_location`, and has `null` types. A CSV file with 25 bad rows reports rows
+`detail.data_location`, and has `null` types. A CSV file with 25 bad rows reports rows
 0 to 19, then:
 
 ```json
-{ "code": "dm.data.contract_mismatch",
-  "message": "load_data(): `/work/rows.csv` does not match `{port: number}[]`: 5 more violations are not listed",
-  "source": { "file": "/work/doc.md", "line": 1, "column": 8, "inserted": false },
-  "expected_type": null, "actual_type": null }
+{
+  "code": "data/invalid-type",
+  "type": "data",
+  "subtype": "invalid-type",
+  "severity": "error",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/doc.md",
+    "line": 1,
+    "column": 8
+  },
+  "trail": [],
+  "related": [],
+  "detail": {}
+}
 ```
 
 When two arms of a union are containers of the same kind
@@ -911,15 +1036,15 @@ Its message carries each arm's failure, cut to a few lines.
 A `load_data` call without `as` returns the data unchecked. When its result
 is stored in a frontmatter property that the schema declares, frontmatter
 validation judges it, and a value that does not fit is an ordinary schema
-problem, with a `dm.schema.*` code such as `dm.schema.type_mismatch`, never a
+problem, with a `dm.schema.*` code such as `parameters/invalid-type`, never a
 `dm.data.*` code. That keeps a destination failure apart from a contract the
 call itself was given.
 
 When the property's whole value is one `{{ … }}` expression, the record is
-placed at that expression: `source.line` and `source.column` are the `{{`, and
+placed at that expression: `location.line` and `location.column` are the `{{`, and
 `span` is its authored range. When the expression is the `load_data` call
 itself, the call in parentheses, or a conditional whose selected arm is the
-call, the record also carries `data_location`. A value built from the data
+call, the record also carries `detail.data_location`. A value built from the data
 (by a callback, an object spread, `try`, `||`, or an index) has the expression
 location alone, as does a value a schema default supplied.
 
@@ -947,18 +1072,38 @@ Body
 (abridged):
 
 ```json
-{ "code": "dm.schema.type_mismatch",
+{
+  "code": "parameters/invalid-type",
+  "type": "parameters",
+  "subtype": "invalid-type",
   "severity": "error",
-  "source": { "file": "/work/doc.md", "line": 4, "column": 10 },
-  "data_location": { "file": "/work/data.yaml", "pointer": "/1/age", "line": 4, "column": 8 } }
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/doc.md",
+    "line": 4,
+    "column": 10
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "data_location": {
+      "file": "/work/data.yaml",
+      "pointer": "/1/age",
+      "line": 4,
+      "column": 8
+    }
+  }
+}
 ```
 
-- `source` is the `{{` of the `direct` expression, line 4, column 10, not the
+- `location` is the `{{` of the `direct` expression, line 4, column 10, not the
   `direct:` key.
 - `data_location.pointer` is the value's place in the loaded data (`/1/age`),
   without the property name; the problem's path in the frontmatter is
   `/direct/1/age`.
-- `data_location` follows the same rules as for a data error (see
+- `detail.data_location` follows the same rules as for a data error (see
   [Which value a record points at](#which-value-a-record-points-at)); a
   wrapped scalar's element is the file's root, pointer `""`, and a CSV cell is
   found through its camelCase or explicit key.
@@ -970,7 +1115,7 @@ and a line `data: /work/data.yaml:4:8 (/1/age)`. See
 ### File errors
 
 A data file that cannot be found or read is not a `dm.data.*` problem. It keeps
-the code every read-side function uses, `dm.expression.evaluation_failure`, and
+the code every read-side function uses, `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown`, and
 its `message` and terminal output are those of any expression failure.
 Most such records also carry the [reference details](#reference-details), so a
 script can tell what went wrong without parsing the message:
@@ -984,11 +1129,29 @@ script can tell what went wrong without parsing the message:
 | the host is allowed, but the request fails (no connection, an HTTP error status) or the response is not UTF-8 text | `unreachable` | `load_data()` | the URL as written | `io` |
 
 ```json
-{ "code": "dm.expression.evaluation_failure",
-  "message": "interpolation of `load_data(\"gone.json\", \"unknown[]\")` failed: invalid file path: gone.json",
-  "source": { "file": "/work/doc.md", "line": 1, "column": 3, "inserted": false },
-  "reason": "file not found", "construct": "load_data()",
-  "reference": "gone.json", "failure": "no-match" }
+{
+  "code": "expression/arguments/invalid-value",
+  "type": "expression",
+  "subtype": "arguments",
+  "kind": "invalid-value",
+  "severity": "error",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/doc.md",
+    "line": 1,
+    "column": 3
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "file not found",
+    "construct": "load_data()",
+    "reference": "gone.json",
+    "failure": "no-match"
+  }
+}
 ```
 
 A fetch from an allowed host that fails keeps the remote runtime's wording in
@@ -997,14 +1160,32 @@ response body: …`. Its `failure` is `io`, never `unsupported-remote`, because
 the host was allowed and contacted:
 
 ```json
-{ "code": "dm.expression.evaluation_failure",
-  "message": "interpolation of `load_data(\"https://data.example.com/hosts.json\", \"object\")` failed: load_data(): HTTP error status 500 from https://data.example.com/hosts.json",
-  "source": { "file": "/work/doc.md", "line": 1, "column": 3, "inserted": false },
-  "reason": "unreachable", "construct": "load_data()",
-  "reference": "https://data.example.com/hosts.json", "failure": "io" }
+{
+  "code": "expression/arguments/invalid-value",
+  "type": "expression",
+  "subtype": "arguments",
+  "kind": "invalid-value",
+  "severity": "error",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/doc.md",
+    "line": 1,
+    "column": 3
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "unreachable",
+    "construct": "load_data()",
+    "reference": "https://data.example.com/hosts.json",
+    "failure": "io"
+  }
+}
 ```
 
-No file error has a `data_location`. The other read-side functions (`frontmatter`, `markdown_title`,
+No file error has a `detail.data_location`. The other read-side functions (`frontmatter`, `markdown_title`,
 `markdown_body_empty`, `validate_schema`, `file_exists`) report their file
 failures the same way, each naming itself in `construct`.
 
@@ -1021,11 +1202,29 @@ remote `$schema` is never fetched, so it has none either. The `message` is
 the same in every case, for example:
 
 ```json
-{ "code": "dm.expression.evaluation_failure",
-  "message": "interpolation of `validate_schema(\"subject.md\")` failed: validate_schema(): validate_schema() error for \"subject.md\": could not resolve $schema reference `./missing-types.yaml`",
-  "source": { "file": "/work/doc.md", "line": 1, "column": 3, "inserted": false },
-  "reason": "file not found", "construct": "validate_schema()",
-  "reference": "./missing-types.yaml", "failure": "no-match" }
+{
+  "code": "expression/arguments/invalid-value",
+  "type": "expression",
+  "subtype": "arguments",
+  "kind": "invalid-value",
+  "severity": "error",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/doc.md",
+    "line": 1,
+    "column": 3
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "file not found",
+    "construct": "validate_schema()",
+    "reference": "./missing-types.yaml",
+    "failure": "no-match"
+  }
+}
 ```
 
 A data failure stops the command; it can stop it in the reference check, before
@@ -1035,15 +1234,15 @@ prepare call `load_data`.
 
 ## Data location
 
-`data_location` says where in a loaded data file a problem is, so an editor or a
-script can open the data at the right line. `source` still points at the
+`detail.data_location` says where in a loaded data file a problem is, so an editor or a
+script can open the data at the right line. `location` still points at the
 `load_data` call, or the expression that holds it, in the Markdown document.
-It is present only on `dm.data.malformed` and `dm.data.contract_mismatch`
+It is present only on `data/malformed` and `data/invalid-type`
 records (other than the overflow record) and on the
 [destination schema failures](#destination-schema-failures) of a directly
 loaded value, and absent on every other diagnostic.
 
-| `data_location` field | Value |
+| `detail.data_location` field | Value |
 |---|---|
 | `file` | the data file as a portable absolute path, always with `/` separators, or the URL it was fetched from; the same spelling as its [`read_set`](#read-set) entry |
 | `pointer` | the [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) (RFC 6901) of the offending value, such as `/servers/1/port`; `""` is the whole document, and `/` and `~` in a key are written `~1` and `~0` |
@@ -1061,10 +1260,10 @@ object has `file` and whichever of the others were proven:
 "data_location": { "file": "/work/p.yaml", "pointer": "/items/0" }
 ```
 
-`source.file` and `data_location.file` both use `/` separators on every OS
+`location.file` and `data_location.file` both use `/` separators on every OS
 (`C:/work/ports.json` on Windows). `data_location.file` is also spelled exactly
 as its `read_set` entry, so a script that compares a data file with its
-`read_set` entry can compare the strings directly; `source.file` is the path
+`read_set` entry can compare the strings directly; `location.file` is the path
 the problem's file resolved to, which need not be canonical.
 
 ### Which value a record points at
@@ -1085,7 +1284,7 @@ the problem's file resolved to, which need not be canonical.
 
 ### How lines and columns are counted
 
-Positions use the same convention as `source`, so both open the same way in an
+Positions use the same convention as `location`, so both open the same way in an
 editor:
 
 - Lines and columns are one-based, and a column counts characters: an `é` before
@@ -1238,16 +1437,40 @@ are in `run_diagnostics` instead. On a failure the object gains `outcome` and
 `run_diagnostics`; on a missing input it is the `value: null` form above.
 
 ```json
-{ "version": 1, "source": { "kind": "file", "path": "/work/doc.md" }, "frontmatter": { "present": false },
-  "diagnostics": [], "applied": [], "changed": false, "warnings": [],
+{
+  "version": 1,
+  "source": {
+    "kind": "file",
+    "path": "/work/doc.md"
+  },
+  "frontmatter": {
+    "present": false
+  },
+  "diagnostics": [],
+  "applied": [],
+  "changed": false,
+  "warnings": [],
   "outcome": "success",
-  "run_diagnostics": [{ "code": "dm.output.fractional_width", "severity": "warning", "…": "…" }] }
+  "run_diagnostics": [
+    {
+      "code": "dm.output.fractional_width",
+      "severity": "warning",
+      "message": "…"
+    }
+  ]
+}
 ```
+
+`md edit` reports configured or launched editor failures as
+`system/program/launch-failed`, preserving the editor argument or exit code in
+`detail`. A deleted edited file is `system/file/not-readable`; an empty edited
+file is `output/empty`. These failures preserve the command's cleanup behavior:
+a new empty file is removed, and existing content is kept.
 
 **`md schema validate`** is one object, so that it has a YAML and a TOML form. A
 failing run has `outcome: "failure"` and an empty run-level `diagnostics`: each
 problem stays in its file's record. Only a problem with the invocation itself (a
-baseline that cannot be loaded, `dm.schema.baseline`) is a run diagnostic, and then
+baseline that cannot be loaded, the typed cause classification) is a run diagnostic, and then
 `files` is `[]`.
 
 ```json
@@ -1275,7 +1498,7 @@ $ md get doc.md title
 $ md get doc.md title --width 72.9
 {
   "outcome": "success",
-  "diagnostics": [{ "code": "dm.output.fractional_width", "…": "…" }],
+  "diagnostics": [{ "code": "command/invalid-value", "…": "…" }],
   "value": "Notes"
 }
 ```

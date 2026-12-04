@@ -125,7 +125,7 @@ The CLI describes itself. Prefer these over memory:
 - **On Windows PowerShell, `md` is an alias for `mkdir`.** The completion
   setup line in [cli.md](cli.md#shell-completions) removes the alias.
 - **Undeclared names are warnings, not errors.** `{{{ colour }}}` with no such
-  key renders `""` and adds `dm.expression.undeclared_property`. Write
+  key renders `""` and adds `interpolate/undefined-untyped` or `condition/undefined-untyped`. Write
   `{{{ colour || "none" }}}` when the absence is intended, or pass `--deny all`
   to make the warning fail the run.
 - **`::map`/`::filter` sources need a declared type** in `$schema`

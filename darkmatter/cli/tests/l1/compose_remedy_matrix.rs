@@ -1,5 +1,5 @@
 //! `md compose` names each problem's fix for the construct that wrote it,
-//! on every route: the JSON `hint`, the human `hint:` line, the lifecycle
+//! on every route: the JSON `detail.hint`, the human hint paragraph, the lifecycle
 //! route, and the run that recovers a missing target. The hint
 //! names the construct's own edit and no other construct's, and one edit
 //! clears the finding.
@@ -100,7 +100,7 @@ fn rows(report: &Value) -> Vec<&Value> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|row| matches!(row["severity"].as_str(), Some("error" | "warning")))
+        .filter(|row| matches!(row["severity"].as_str(), Some("error" | "warn")))
         .collect()
 }
 
@@ -122,9 +122,7 @@ fn check(name: &str) -> usize {
                 assert_eq!(status, Some(0), "{cell}: the allowance recovers the miss: {output}");
             }
             let code = if matches!(route, Route::Human) {
-                // A finding row labels its fix; an error block's fix is its
-                // closing hint paragraph.
-                assert!(output.contains("hint:") || output.starts_with('⤫'), "{cell}: {output}");
+                assert!(output.contains("■ ") || output.starts_with('⤫'), "{cell}: {output}");
                 let plain = output.replace('\n', " ").split_whitespace().collect::<Vec<_>>().join(" ");
                 assert!(plain.contains(case.token), "{cell}: {output}");
                 None
@@ -133,14 +131,14 @@ fn check(name: &str) -> usize {
                 let rows = rows(&report);
                 assert!(!rows.is_empty(), "{cell}: {report:#}");
                 for row in &rows {
-                    let hint = row["hint"].as_str().unwrap_or_else(|| panic!("{cell}: a row without its fix: {row:#}"));
+                    let hint = row["detail"]["hint"].as_str().unwrap_or_else(|| panic!("{cell}: a row without its fix: {row:#}"));
                     assert!(!hint.is_empty(), "{cell}");
                 }
                 let row = rows
                     .iter()
-                    .find(|row| row["hint"].as_str().is_some_and(|hint| hint.contains(case.token)))
+                    .find(|row| row["detail"]["hint"].as_str().is_some_and(|hint| hint.contains(case.token)))
                     .unwrap_or_else(|| panic!("{cell}: no hint names {}: {report:#}", case.token));
-                let hint = row["hint"].as_str().unwrap();
+                let hint = row["detail"]["hint"].as_str().unwrap();
                 for other in case.absent {
                     assert!(!hint.contains(other), "{cell}: names {other}: {hint}");
                 }

@@ -38,45 +38,48 @@ fn graph_and_validate_refs_print_the_same_report_body() {
 Broken references in root.md
 
 docs/root.md
-  ■ Error (dm.reference.missing_hyperlink)
-  ┃ Missing local target: ./gone.md
-  ┃
+  ■ Error: Missing File for Link: hyperlink (link/missing-file)
   ┃ file not found
+  ┃
+  ┃ Correct the link target or the heading it names.
+  ┃
+  ┃ create gone.md, or correct the hyperlink reference
   ┃ hyperlink ./gone.md
+  ┃ resolved to docs/gone.md (relative to docs)
   ┃ failure: no-match
   ┃
   ┃ docs/root.md:3:1
   ┃ 3 │ [gone](./gone.md)
   ┃   │ ^
-  ┃
-  ┃ hint: create gone.md, or correct the hyperlink reference
 
-  ■ Error (dm.reference.missing_image)
-  ┃ Missing local target: ./image.png
-  ┃
+  ■ Error: Missing File for Image: image (image/missing-file)
   ┃ file not found
+  ┃
+  ┃ Correct the image target or provide a supported image file.
+  ┃
+  ┃ create image.png, or correct the image reference
   ┃ image ./image.png
+  ┃ resolved to docs/image.png (relative to docs)
   ┃ failure: no-match
   ┃
   ┃ docs/root.md:7:1
   ┃ 7 │ ![image](./image.png)
   ┃   │ ^
-  ┃
-  ┃ hint: create image.png, or correct the image reference
 
 docs/child.md (transcluded at root.md:5)
-  ■ Error (dm.reference.missing_hyperlink)
-  ┃ Missing local target: ./child-gone.md
-  ┃
+  ■ Error: Missing File for Link: hyperlink (link/missing-file)
   ┃ file not found
+  ┃
+  ┃ Correct the link target or the heading it names.
+  ┃
+  ┃ create child-gone.md, or correct the hyperlink reference
   ┃ hyperlink ./child-gone.md
+  ┃ resolved to docs/child-gone.md (relative to docs)
   ┃ failure: no-match
   ┃
   ┃ docs/child.md:3:1
   ┃ 3 │ [gone](./child-gone.md)
   ┃   │ ^
-  ┃
-  ┃ hint: create child-gone.md, or correct the hyperlink reference
 
 Checked 4 references across 2 documents: 1 ok, 3 broken
 "
@@ -243,9 +246,9 @@ fn a_flow_list_reports_each_value_in_data_and_text() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|diagnostic| diagnostic["reference_details"]["reference"] == "./missing.md" || diagnostic["reference"] == "./missing.md")
+        .find(|diagnostic| diagnostic["detail"]["reference_details"]["reference"] == "./missing.md" || diagnostic["detail"]["reference"] == "./missing.md")
         .unwrap_or_else(|| panic!("no diagnostic of the target: {envelope}"));
-    assert_eq!((&located["source"]["line"], &located["source"]["column"]), (&serde_json::json!(3), &serde_json::json!(3)), "{located}");
+    assert_eq!((&located["location"]["line"], &located["location"]["column"]), (&serde_json::json!(3), &serde_json::json!(3)), "{located}");
 }
 
 #[test]
@@ -261,7 +264,7 @@ fn compose_reports_broken_references_on_stderr_without_the_old_wording() {
         .code(1)
         .stdout("")
         .stderr(predicate::str::contains("Broken references in doc.md"))
-        .stderr(predicate::str::contains("■ Error (dm.reference.missing_hyperlink)\n"))
+        .stderr(predicate::str::contains("■ Error: Missing File for Link: hyperlink (link/missing-file)\n"))
         .stderr(predicate::str::contains("┃ hyperlink ./gone*.md\n"))
         .stderr(predicate::str::contains("┃ doc.md:3:1\n"))
         .stderr(predicate::str::contains("are literal in a file reference"))
@@ -285,7 +288,7 @@ fn compose_warning_row_names_the_inserting_construct() {
         .assert()
         .success()
         .stderr(predicate::str::contains("Checked").not())
-        .stderr(predicate::str::contains("■ Warning (dm.reference.missing_hyperlink)\n"))
+        .stderr(predicate::str::contains("■ Warning: Missing File for Link: hyperlink (link/missing-file)\n"))
         .stderr(predicate::str::contains("┃ doc.md:4:5\n"));
 }
 

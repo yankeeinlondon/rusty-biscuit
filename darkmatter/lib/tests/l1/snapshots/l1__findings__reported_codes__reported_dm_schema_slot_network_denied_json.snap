@@ -5,22 +5,29 @@ expression: "portable(&json, &root)"
 {
   "diagnostics": [
     {
-      "code": "dm.schema.slot_network_denied",
+      "code": "schema/not-approved/rejected",
+      "type": "schema",
+      "subtype": "not-approved",
+      "kind": "rejected",
       "severity": "error",
-      "message": "load_data() may not read http://127.0.0.1:9/os.yaml: `permissions.network` is `deny`; allow the host for this run (`--allow host=HOST`), or set `permissions.network` to `ask` or `allow`",
-      "source": {
+      "at": "<at>",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "[ROOT]/work/schema.yaml",
         "line": 3,
-        "column": 15,
-        "inserted": false
+        "column": 15
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": {
-        "start": 36,
-        "end": 97
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "`permissions.network` is `deny`; allow the host for this run (`--allow host=HOST`), or set `permissions.network` to `ask` or `allow`",
+        "name": "load_data",
+        "reference": "http://127.0.0.1:9/os.yaml",
+        "certain": true
       },
-      "iteration_path": []
+      "title": "Approval Required for Schema: load_data",
+      "message": "\\`permissions.network\\` is \\`deny\\`; allow the host for this run (\\`--allow host=HOST\\`), or set \\`permissions.network\\` to \\`ask\\` or \\`allow\\`\n\nCorrect the schema declaration or its referenced source before retrying validation."
     }
   ],
   "counts": {

@@ -184,7 +184,7 @@ fn schema_validate_pretty_rejects_bare_sidecar_without_schema_property() {
         .stdout(predicate::str::contains("not a schema definition"))
         .stdout(predicate::str::contains("schema.yaml"))
         .stdout(predicate::str::contains("it has no"))
-        .stdout(predicate::str::contains("dm.schema.missing_simplified_envelope").not());
+        .stdout(predicate::str::contains("schema/missing").not());
 }
 
 #[test]

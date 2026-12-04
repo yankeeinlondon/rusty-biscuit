@@ -44,6 +44,35 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
                 }
                 break;
             }
+            if let Some(editor) = error.downcast_ref::<crate::editor::EditorError>() {
+                use crate::editor::EditorError;
+                let code = match editor {
+                    EditorError::Cancelled { .. } => "session/interrupted",
+                    EditorError::Missing { .. } => "system/file/not-readable",
+                    EditorError::NoEditorFound | EditorError::ConfiguredEditorMissing { .. }
+                    | EditorError::ConfiguredEditorCannotWait { .. } | EditorError::NoMatchingEditor { .. }
+                    | EditorError::NonZeroExit { .. } | EditorError::LaunchFailed { .. } | EditorError::Io { .. } => "system/program/launch-failed",
+                };
+                let mut detail = json!({"reason": editor.to_string(), "operation":"edit"});
+                match editor {
+                    EditorError::ConfiguredEditorMissing { variable, value }
+                    | EditorError::ConfiguredEditorCannotWait { variable, value } => {
+                        detail["property"] = (*variable).into(); detail["command"] = value.clone().into();
+                    }
+                    EditorError::NonZeroExit { code, editor, path } => {
+                        detail["exit_code"] = (*code).into(); detail["command"] = editor.clone().into();
+                        detail["file"] = biscuit_file::to_forward_slash_string(path).into();
+                    }
+                    EditorError::LaunchFailed { full_command, .. } => detail["command"] = full_command.clone().into(),
+                    EditorError::Io { operation, .. } => detail["operation"] = (*operation).into(),
+                    EditorError::Cancelled { path } | EditorError::Missing { path } => {
+                        detail["file"] = biscuit_file::to_forward_slash_string(path).into();
+                    }
+                    EditorError::NoEditorFound | EditorError::NoMatchingEditor { .. } => {}
+                }
+                attach(record, code, detail);
+                break;
+            }
             if let Some(config) = error.downcast_ref::<crate::config::load::ConfigError>()
                 .or_else(|| error.downcast_ref::<Box<crate::config::load::ConfigError>>().map(AsRef::as_ref))
             {
@@ -228,7 +257,10 @@ pub fn shell_error(record: &mut Diagnostic, error: &ShellExpansionError) {
             }
         }
         ShellExpansionError::Timeout { timeout, .. } => detail["timeout_ms"] = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX).into(),
-        ShellExpansionError::ExecutionFailed { code, .. } => detail["exit_code"] = (*code).into(),
+        ShellExpansionError::ExecutionFailed { code, stderr, .. } => {
+            detail["exit_code"] = (*code).into();
+            if !stderr.is_empty() { detail["stderr"] = stderr.clone().into(); }
+        },
         ShellExpansionError::MissingValue { expression, .. } => detail["name"] = expression.clone().into(),
         ShellExpansionError::TemplateValueRejected { placeholder, declared_type, .. } => {
             detail["name"] = placeholder.to_string().into();
@@ -253,7 +285,7 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         LifecycleInvalid { property, source_file, unknown_field, .. } => (if unknown_field.is_some() { "lifecycle/unknown" } else { "lifecycle/invalid-value" }, property.as_str(), Some(source_file.as_path())),
         LifecycleSayConflict(property) => ("lifecycle/conflict", property.as_str(), None),
         LifecycleUnknownEffect(property, _) => ("lifecycle/unknown", property.as_str(), None),
-        LifecycleNestedSpanInLiteral { property, source_path, .. } => ("expression/malformed", property.as_str(), Some(source_path.as_path())),
+        LifecycleNestedSpanInLiteral { property, source_path, .. } => ("expression/not-allowed", property.as_str(), Some(source_path.as_path())),
         RemovedGrammar { path, source_path, .. } => ("lifecycle/removed", path.as_str(), Some(source_path.as_path())),
         LifecycleStackInvalidShape { property, source_path, .. } => ("lifecycle/invalid-type", property.as_str(), Some(source_path.as_path())),
         LifecycleWhenExpressionInvalid { property, source_path, .. } => ("expression/malformed", property.as_str(), Some(source_path.as_path())),

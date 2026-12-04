@@ -1,10 +1,12 @@
 Broken references in doc.md
 
 doc.md
-  ■ Error (dm.reference.missing_transclusion)
-  ┃ Missing local target: ./missing.md
-  ┃
+  ■ Error: Missing File for Transclusion: ::file (transclude/missing-file)
   ┃ file not found
+  ┃
+  ┃ Check the reference and inclusion options at the indicated source.
+  ┃
+  ┃ create missing.md, or correct the `::file` reference
   ┃ ::file ./missing.md
   ┃ resolved to missing.md
   ┃ failure: no-match
@@ -12,7 +14,5 @@ doc.md
   ┃ doc.md:6:1
   ┃ 6 │ ::file ./missing.md
   ┃   │ ^
-  ┃
-  ┃ hint: create missing.md, or correct the `::file` reference
 
 Checked 1 reference across 1 document: 0 ok, 1 broken

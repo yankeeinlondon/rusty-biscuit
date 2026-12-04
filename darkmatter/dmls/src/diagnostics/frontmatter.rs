@@ -255,7 +255,8 @@ pub(crate) fn registration_diagnostic(
     }
     let mut out = diagnostic(range, registration_severity(found), source::SCHEMA, found.code, message);
     out.related_information = registration_related(found, encoding);
-    out
+    let record = darkmatter::markdown::compose::report_diagnostics::registration_diagnostic(found);
+    document_events::record(out, &record)
 }
 
 fn typed_expression_diagnostics(
@@ -351,7 +352,8 @@ fn host_diagnostics(
         };
         let mut published = diagnostic(range, severity, source::SCHEMA, found.code, message);
         published.related_information = registration_related(found, ctx.source_map.encoding());
-        out.push(published);
+        let record = darkmatter::markdown::compose::report_diagnostics::registration_diagnostic(found);
+        out.push(document_events::record(published, &record));
     }
     let Some(ast) = ast else {
         return;
@@ -361,7 +363,7 @@ fn host_diagnostics(
             continue;
         };
         let range = ctx.source_map.byte_range_to_lsp(span).unwrap_or_else(zero_range);
-        out.push(diagnostic(
+        let found = diagnostic(
             range,
             DiagnosticSeverity::WARNING,
             source::SCHEMA,
@@ -371,7 +373,9 @@ fn host_diagnostics(
                 key = event.key,
                 host = event.host,
             ),
-        ));
+        );
+        let detail = serde_json::json!({"reason": found.message, "event": event.key, "host": event.host});
+        out.push(document_events::attach(ctx, found, "lifecycle/unknown", detail));
     }
 }
 
@@ -1433,12 +1437,10 @@ fn error_code_diagnostics<'a>(
         }
         let outer = error_codes::guard_codes(ast, expression.index);
         for read in error_codes::detail_reads(&parsed, &outer) {
-            let declared: Vec<&[error_codes::DetailField]> = read.codes.iter().filter_map(|code| codes.detail(code)).collect();
-            if declared.is_empty() || declared.iter().any(|detail| detail.iter().any(|field| field.name == read.field)) {
-                continue;
-            }
+            let Some(declared) = codes.narrowed_detail(&read.codes) else { continue };
+            if declared.iter().any(|field| field.name == read.field) { continue; }
             let proven = read.codes.iter().map(|code| format!("`{code}`")).collect::<Vec<_>>().join(", ");
-            let fields: Vec<&str> = declared.iter().flat_map(|detail| detail.iter().map(|field| field.name.as_str())).collect();
+            let fields: Vec<&str> = declared.iter().map(|field| field.name.as_str()).collect();
             let spelling = read.spelling();
             let message = match fields.as_slice() {
                 [] => format!("`{spelling}` is not declared by {proven}, which carries no detail, so it reads `null`"),
@@ -1554,7 +1556,7 @@ fn shell_member_diagnostics(
     calls: &FrontmatterCalls<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
-    use darkmatter::markdown::compose::{FrontmatterShellBody, parse_frontmatter_shell_value_spanned};
+    use darkmatter::markdown::compose::{FrontmatterShellBody, ShellPiece, parse_frontmatter_shell_value_spanned};
     for (index, entry) in ast.entries().iter().enumerate() {
         let path = ast.path_at(index);
         let [crate::overlay::FmPathSegment::Key(key)] = path.as_slice() else {
@@ -1574,14 +1576,17 @@ fn shell_member_diagnostics(
         else {
             continue;
         };
-        for (_, span) in ternary.member_pieces(&value) {
+        for (piece, span) in ternary.member_pieces(&value) {
             let source = &value[span.clone()];
             let Ok(parsed) = crate::overlay::expressions::parse(source) else {
                 continue;
             };
             for found in calls.check_members(&parsed, source) {
                 let doc_span = projection.range(span.start + found.span.start..span.start + found.span.end);
-                calls.push(ctx, doc_span, found, out);
+                if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
+                    let site = if piece == ShellPiece::Condition { ValueSite::Condition } else { ValueSite::Interpolation };
+                    out.push(crate::diagnostics::call_check::lsp_diagnostic(ctx, range, source::FRONTMATTER, found, site));
+                }
             }
         }
     }
@@ -2196,6 +2201,7 @@ mod tests {
         let graph = WorkspaceGraph::build(&BTreeMap::new(), 1, &crate::context::test_support::workspace_contexts());
         let profile = ClientProfile::from_initialize(&InitializeParams::default(), encoding);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text,
@@ -3166,6 +3172,7 @@ mod tests {
         let graph = WorkspaceGraph::build(&BTreeMap::new(), 1, &crate::context::test_support::workspace_contexts());
         let profile = ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path: &path,
             text,

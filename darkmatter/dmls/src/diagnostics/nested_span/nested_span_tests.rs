@@ -57,6 +57,7 @@ fn with_ctx<R>(text: &str, version: i32, f: impl FnOnce(&DocumentContext) -> R) 
     let profile =
         ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
     let ctx = DocumentContext {
+            events: None,
         uri: &uri,
         path,
         text,

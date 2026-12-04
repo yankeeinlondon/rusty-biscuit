@@ -14,19 +14,61 @@ exit: 1
 
 **[docs/root.md](<WS>/cwd/docs/root.md)**
 
-|  |  |  |
-| :-- | :-- | :-- |
-| file not found _in hyperlink_ | `./gone.md` | [root.md:3:1](<WS>/cwd/docs/root.md#root '{ qp: { line: 3, column: 1 } }') |
-| hint: create gone.md, or correct the hyperlink reference |  |  |
-| file not found _in image_ | `./image.png` | [root.md:7:1](<WS>/cwd/docs/root.md#root '{ qp: { line: 7, column: 1 } }') |
-| hint: create image.png, or correct the image reference |  |  |
+■ Error: Missing File for Link: hyperlink (link/missing-file)
+
+
+
+
+> file not found
+>
+> Correct the link target or the heading it names.
+>
+> create gone.md, or correct the hyperlink reference\
+> hyperlink ./gone.md\
+> resolved to docs/gone.md (relative to docs)\
+> failure: no-match
+>
+> [docs/root.md:3:1](<WS>/cwd/docs/root.md#root '{ qp: { line: 3, column: 1 } }')\
+> 3 │ \[gone\](./gone.md)\
+> &#32; │ ^
+
+■ Error: Missing File for Image: image (image/missing-file)
+
+
+
+
+> file not found
+>
+> Correct the image target or provide a supported image file.
+>
+> create image.png, or correct the image reference\
+> image ./image.png\
+> resolved to docs/image.png (relative to docs)\
+> failure: no-match
+>
+> [docs/root.md:7:1](<WS>/cwd/docs/root.md#root '{ qp: { line: 7, column: 1 } }')\
+> 7 │ !\[image\](./image.png)\
+> &#32; │ ^
 
 **[docs/child.md](<WS>/cwd/docs/child.md)** (transcluded at root.md:5)
 
-|  |  |  |
-| :-- | :-- | :-- |
-| file not found _in hyperlink_ | `./child-gone.md` | [child.md:3:1](<WS>/cwd/docs/child.md#child '{ qp: { line: 3, column: 1 } }') |
-| hint: create child-gone.md, or correct the hyperlink reference |  |  |
+■ Error: Missing File for Link: hyperlink (link/missing-file)
+
+
+
+
+> file not found
+>
+> Correct the link target or the heading it names.
+>
+> create child-gone.md, or correct the hyperlink reference\
+> hyperlink ./child-gone.md\
+> resolved to docs/child-gone.md (relative to docs)\
+> failure: no-match
+>
+> [docs/child.md:3:1](<WS>/cwd/docs/child.md#child '{ qp: { line: 3, column: 1 } }')\
+> 3 │ \[gone\](./child-gone.md)\
+> &#32; │ ^
 
 Checked 5 references across 2 documents: 2 ok, **3 broken**
 --- stderr

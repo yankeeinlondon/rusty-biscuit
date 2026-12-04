@@ -774,6 +774,7 @@ pub(crate) fn execute_prepared_directive(
         )
         // The timeout is already tolerated, so the failure's own advice to
         // allow it does not apply.
+        .with_recovery_consequence("replaced with an empty string")
         .with_recovery_hint(
             "raise the timeout so the command finishes: a `::timeout:<seconds>` suffix on a `::shell` line or `$(…)` \
              value, `timeout=<seconds>` on a `::shell-block`, or the request's shell timeout",

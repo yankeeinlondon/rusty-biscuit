@@ -336,6 +336,7 @@ impl Oracle {
         let source_map = self.source_map(path, text);
         let resolution = self.contexts.for_document(path);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text,
@@ -414,6 +415,7 @@ impl Oracle {
         let source_map = self.source_map(path, text);
         let resolution = self.contexts.for_document(path);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text,
@@ -429,11 +431,16 @@ impl Oracle {
         let mut out: Vec<(u32, String, String)> = dmls::providers::wiki::diagnostics(&ctx)
             .into_iter()
             .map(|diagnostic| {
-                let code = match diagnostic.code {
+                let event_code = diagnostic.data.as_ref()
+                    .and_then(|data| data.get("user_event"))
+                    .and_then(|event| event.get("code"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string);
+                let code = event_code.unwrap_or_else(|| match diagnostic.code {
                     Some(NumberOrString::String(code)) => code,
                     Some(NumberOrString::Number(code)) => code.to_string(),
                     None => String::new(),
-                };
+                });
                 (diagnostic.range.start.line, code, diagnostic.message)
             })
             .collect();

@@ -455,7 +455,7 @@ fn structured_output_refuses_a_terminal_editor_and_silences_a_gui_editor() {
     assert_eq!(output.status.code(), Some(1));
     let report = envelope(&output);
     assert_eq!(report["outcome"], "failure", "{report:#}");
-    let message = report["diagnostics"][0]["message"].as_str().unwrap_or_default();
+    let message = report["diagnostics"][0]["detail"]["reason"].as_str().unwrap_or_default();
     assert!(message.contains("structured output cannot lend it the terminal"), "{report:#}");
     assert!(output.stderr.is_empty(), "{}", stderr(&output));
     assert!(!stdout(&output).contains("EDITOR-SCREEN"));

@@ -4,7 +4,10 @@ severity: error
 $schema:
     detail:
         $constraints: {closed: true}
+        hint: string
+        notes: string[]
         reason: string(required)
+        explanation: string
         name: string
         property: string
         expected_type: string
@@ -78,6 +81,6 @@ example:
         reason: List failed its malformed check.
 ---
 
-{{ detail.reason }}
+{{ detail.explanation ? detail.explanation : detail.reason }}
 
 Correct the indicated list property before retrying the read.

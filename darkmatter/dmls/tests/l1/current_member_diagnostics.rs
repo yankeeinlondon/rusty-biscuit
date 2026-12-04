@@ -23,7 +23,7 @@ use crate::claudine_schema_discovery::{Fixture, initialize_params, open, uri_of}
 use crate::common::{LspFixture, LspWorkspace};
 use crate::union_item_editor::{open_text, position};
 
-const UNKNOWN: &str = "dm.expression.unknown_current_member";
+const UNKNOWN: &str = "expression/unknown";
 const INCOMPATIBLE: &str = "dm.expression.incompatible_call";
 
 /// The `{READ}` placeholder each site template is instantiated with.
@@ -67,7 +67,7 @@ impl<'w> Session<'w> {
 fn ranges(diagnostics: &[Value], code: &str) -> Vec<(Value, Value)> {
     diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"].as_str() == Some(code))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, code))
         .map(|diagnostic| (diagnostic["range"]["start"].clone(), diagnostic["range"]["end"].clone()))
         .collect()
 }

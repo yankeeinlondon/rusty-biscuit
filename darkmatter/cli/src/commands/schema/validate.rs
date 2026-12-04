@@ -328,7 +328,8 @@ fn validate_all(
         Err(err) => {
             // A baseline holding a slot keeps its own code.
             let code = darkmatter::markdown::schemas::slots::codes::slot_prohibition_code(&err).unwrap_or("dm.schema.baseline");
-            let diagnostic = output_diagnostic(code, Severity::Error, &err.to_string());
+            let mut diagnostic = output_diagnostic(code, Severity::Error, &err.to_string());
+            darkmatter::user_events::document_schema::schema_error(&mut diagnostic, &err, true);
             if !is_data {
                 crate::output::emit_document_entries(&[diagnostic], Some(&launch_dir), plain);
                 return Err(crate::output::report::ReportedExit(1).into());
@@ -468,9 +469,11 @@ fn load_api(
     let api = match &selection {
         Baseline::None => api,
         Baseline::Custom(path) => {
-            let resolved = resolve_file_path(path, context).map_err(|error| SchemaError::Baseline {
-                message: format!("could not load baseline from `{}`: {error:#}", path.display()),
-                source: None,
+            let resolved = resolve_file_path(path, context).map_err(|error| {
+                let message = format!("could not load baseline from `{}`: {error:#}", path.display());
+                let source = error.downcast::<crate::io::DocumentArgumentError>().ok()
+                    .map(|argument| Box::new(argument.into_schema_error()));
+                SchemaError::Baseline { message, source }
             })?;
             api.with_baseline_from_file(resolved)?
         }

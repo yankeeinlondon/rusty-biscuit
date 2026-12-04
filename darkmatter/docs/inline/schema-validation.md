@@ -563,7 +563,7 @@ Rules:
 - An inserted default is judged with the rest of the frontmatter, in every
   pass, so a check that needs the file system can still fail on it: with
   `doc: file(required; eager; default(./note.md))` and no `note.md`, the
-  document fails with `dm.schema.invalid_file_reference`. That problem is the
+  document fails with `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing-file`, `system/file/not-readable`. That problem is the
   default's too. Its message ends with
   `(the value is the schema default at schema location `/properties/doc/default`)`,
   adding `in `<schema file>`` when a schema file declares the default (a

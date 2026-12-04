@@ -40,8 +40,8 @@ fn an_unbindable_call_fails_compose_with_the_type_error() {
     assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
     assert!(output.stdout.is_empty(), "no document on stdout: {}", String::from_utf8_lossy(&output.stdout));
     for part in [
-        "■ Error (dm.expression.incompatible_call)",
-        "number: argument 1 (`x`) is literal \"pear\", expected numberlike",
+        "(expression/arguments/invalid-type)",
+        "x (argument 1): expected numberlike; received text \"pear\"",
         "┃ doc.md:4:",
         "┃ 4 │ {{ number(\"pear\") }}",
     ] {

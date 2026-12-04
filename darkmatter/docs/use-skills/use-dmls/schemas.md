@@ -158,7 +158,7 @@ the schema. See [schema constraints](darkmatter/docs/topics/schemas/schema-const
 | `kind: schema-trigger` | **only** `kind`, `match`, `$schema`, and optionally `name`, `description`, `types` (local to the trigger) | applies automatically to matching Markdown documents; never named in `$schema` |
 | `kind: yaml-schema` | `kind`, `$schema` (required), `types`, `description`, `categories` | applies automatically to **YAML files** whose `kind` it claims |
 | `kind: namespace-schema` | `kind`, `namespace` (required), `$schema` (required), `extend`, `description`, `types` | declares one host expression global in a host registration, or with `extend: true` adds members to `current` (see below); never a `$schema` target or import source |
-| `kind: expression-schema` | `kind`, `categories` (required), `types` (required), `description` | declares expression functions (with private local helpers); checked by `md schema validate` and DMLS (`dm.schema.callable_catalog`); never a `$schema` target or import source; disallows `when` |
+| `kind: expression-schema` | `kind`, `categories` (required), `types` (required), `description` | declares expression functions (with private local helpers); checked by `md schema validate` and DMLS (`schema/invalid-type`); never a `$schema` target or import source; disallows `when` |
 | `kind: mutation-schema` | `kind`, `categories` (required), `types` (required), `description` | declares Darkmatter's built-in signature-backed lifecycle actions; checked like `expression-schema` (refusing `narrows(...)` and `when`); refused in host registrations |
 | `.json` | a Draft 2020-12 JSON Schema | a `$schema` target. It validates, but adds no completion or hover |
 
@@ -282,7 +282,7 @@ In the editor:
   cannot check, and never offers keywords or constraints there.
 - **Hover and go-to-definition** work on operands in both forms.
 - **A failing operand** is underlined as a whole, as
-  `dm.schema.invalid_type_definition`, with the target's declaration as
+  `schema/conflict`, `schema/cycle`, `schema/invalid-type`, `schema/malformed`, `schema/unknown`, with the target's declaration as
   related information.
 - **Editing an imported target,** even in an unsaved buffer, refreshes the
   receiving schema's diagnostics and its property completions.
@@ -304,11 +304,11 @@ $schema:
 ```
 
 - **A removed key** is an error wherever it is written, `null` included:
-  `dm.schema.removed_key`, underlined at the key, its message ending with
+  `parameters/removed`, underlined at the key, its message ending with
   the replacement. It is never completed or suggested. Write it only as a
   block-form property's whole value (not on a pattern key, a `$` key, a
   `types` entry, or inside an inline `{ … }`).
-- **Near-miss advice** is a warning, `dm.schema.near_miss_key`, at a key
+- **Near-miss advice** is a warning, `parameters/unknown`, at a key
   close to one available field. For example, `promt` can suggest `prompt`
   in the example object when the author has yet to write `prompt`. The
   value stays valid. Each object opts in with its own
@@ -388,7 +388,7 @@ $schema:
 
 A trigger file that fails to load is **skipped**, and the other triggers
 still apply. Documents that would have used it get a
-`dm.schema.invalid_trigger` **warning** naming the trigger. If the editor
+the typed cause classification **warning** naming the trigger. If the editor
 attaches DMLS to YAML, opening the trigger file itself shows **errors** at
 the exact node, as `md schema validate schemas/x.yaml` does.
 
@@ -443,15 +443,15 @@ about:
 
 | Code | In the editor |
 |---|---|
-| `dm.list.invalid_root` | an unknown root key, or `list` missing, `null`, or not an array |
-| `dm.list.invalid_declaration` | `template`, `$state`, or `$schema` of the wrong shape, `null`, or a blank reference; an inline `$state`/`$schema` field that does not parse (at that field); a bad union arm (at that arm) |
-| `dm.list.invalid_row` | a row that is neither a string nor a mapping |
-| `dm.list.invalid_name` | a blank or non-string `name`, or a missing one no `template` default supplies |
-| `dm.list.reserved_field` | a row or `template` writing `id`, `index`, `count`, `is_first`, `is_last`, or a host-reserved key |
-| `dm.list.template_shell` | a template string that is `$(…)` shell expansion |
+| `list/invalid-type`, `list/missing`, `list/unknown` | an unknown root key, or `list` missing, `null`, or not an array |
+| `list/malformed`, `schema/cycle`, `schema/malformed`, `schema/missing-file`, `schema/unknown` | `template`, `$state`, or `$schema` of the wrong shape, `null`, or a blank reference; an inline `$state`/`$schema` field that does not parse (at that field); a bad union arm (at that arm) |
+| `list/invalid-type` | a row that is neither a string nor a mapping |
+| `list/empty`, `list/invalid-type`, `list/missing` | a blank or non-string `name`, or a missing one no `template` default supplies |
+| `list/not-allowed` | a row or `template` writing `id`, `index`, `count`, `is_first`, `is_last`, or a host-reserved key |
+| `list/not-allowed` | a template string that is `$(…)` shell expansion |
 
 Nothing a declaration names is read and no template runs, so
-`dm.list.requirement` and `dm.list.state` appear only when the list is
+`list/invalid-type`, `list/invalid-value` and `list/invalid-type`, `list/invalid-value` appear only when the list is
 composed. A registered host list kind (Claudine's `kind: sequence`, rows
 under `sequence:`) gets the same checks beside its own definition's; where
 the definition marks a key `removed(…)`, its removal hint wins.
@@ -491,7 +491,7 @@ and `current.agent_pid`, and Claudine's lifecycle events and verbs
   `sequence`, …). A document with only keys every host shares
   (`initialize:` alone) stays a plain Darkmatter document. A document two
   registered hosts both match is analyzed as plain Darkmatter with a
-  `dm.host.ambiguous` warning.
+  `integration/ambiguous` warning.
 - **A YAML file with `kind: sequence`** is judged by Claudine's registered
   definition, unless a shipped or schema-root definition claims that kind.
   When the registered definition owns it, expression-typed task guards and
@@ -509,7 +509,7 @@ and `current.agent_pid`, and Claudine's lifecycle events and verbs
 - **Don't copy Claudine's files into a schema root.** A copied trigger is an
   ordinary trigger layered on top of Claudine's, not a replacement, and a
   copied lifecycle artifact supplies nothing.
-- **`dm.host.registration` saying "unsupported host registration format version"**
+- **`integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` saying "unsupported host registration format version"**
   (format 1 or format 2) means an older Claudine install. Update Claudine and
   run `claudine setup` or `claudine doctor --fix`: it republishes the format 3
   bundle in place (manifest last) and rewrites any legacy `~/.claudine/darkmatter-host.yaml`
@@ -521,7 +521,7 @@ and `current.agent_pid`, and Claudine's lifecycle events and verbs
 - **`prompt` and `sections` aren't completed.** Inline composition's rule
   ("one of `prompt` or `sections`") is validated but offers no completion or
   hover.
-- **`dm.host.trigger_conflict`** (an error on the document) means two of
+- **`integration/conflict`** (an error on the document) means two of
   Claudine's matching triggers disagree about one property. It's a defect
   in the published files, not in your document; update Claudine.
 
@@ -530,5 +530,5 @@ and `current.agent_pid`, and Claudine's lifecycle events and verbs
 A `$schema` or trigger payload containing `{{{ … }}}` slots is resolved in the
 background. Until the first result arrives, diagnostics show
 `dm.schema.slot_pending`. A slot that needs to read a file you haven't
-approved shows `dm.schema.slot_approval_required`, with quick fixes that
+approved shows `schema/not-approved/non-interactive`, with quick fixes that
 grant the read.

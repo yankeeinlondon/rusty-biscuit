@@ -12,7 +12,7 @@ through the same library walk the host's runtime uses.
 
 With Claudine's artifact in place, the editor shows exactly what a Claudine
 launch reports for this document (with `[expressions] strict = true` the
-second call is a `dm.expression.uncertain_call` warning, and the first is
+second call is a `expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` warning, and the first is
 silent):
 
 ```yaml
@@ -75,7 +75,7 @@ not supported in host registrations.
 The loader holds the artifact to the rules [below](#reading-it), and two
 more: the artifact's recorded host must equal the manifest's `host`, and a
 stale, missing, or refused artifact refuses the **whole** registration with a
-`dm.host.registration` warning (no partial lifecycle, globals, or triggers
+`integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warning (no partial lifecycle, globals, or triggers
 are used). See
 [How a registration loads](../host-registration.md#how-a-registration-loads).
 
@@ -124,7 +124,7 @@ before `errors`) is refused; the host regenerates and republishes it.
 An `errors` entry looks like this:
 
 ```json
-{ "code": "composition.unknown_current_member", "detail": ["path"] }
+{ "code": "expression/unknown", "detail": ["path"] }
 ```
 
 An availability is `"available"`, `"execution-dependent"`, or
@@ -215,7 +215,7 @@ binds must be declared. That covers each event's declaration `root` and
 every `host_globals` name, whatever `global_catalog` says. A root is
 declared when it is one of Darkmatter's own globals (`err`, `timing`) or a
 namespace one of the bundle's `namespace-schema` files declares. Anything
-else, such as a typo, refuses the registration with a `dm.host.registration`
+else, such as a typo, refuses the registration with a `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown`
 warning located at that string in the artifact:
 
 ```json
@@ -236,7 +236,7 @@ Claudine's generator does this.
 A `failure` (or other error-handling) stack usually matches the error by its
 code and then reads that code's detail. DMLS checks both against the codes
 the stack knows. Every host, the `md` host included, knows Darkmatter's
-shared list codes (`dm.list.requirement`, `dm.list.state`, … with their
+shared list codes (`list/invalid-type`, `list/invalid-value`, `list/invalid-type`, `list/invalid-value`, … with their
 typed detail), because composing a list can fail under any host. When the
 host's artifact publishes `errors`, those codes are known too, inside the
 stacks of every document the host's triggers match (a published code with
@@ -244,7 +244,7 @@ the same name as a list code replaces it):
 
 ```yaml
 failure:
-  - when: "err.code == 'composition.unknown_current_member'"
+  - when: "err.code == 'expression/unknown'"
     then:
       - append_line: [events.log, "{{ err.detail.path }}"]
 ```
@@ -253,26 +253,26 @@ failure:
   either side), completion offers the known codes; a list code's item shows
   its detail fields and their types. Under a host that publishes codes, a
   compared string that is none of them is a
-  `dm.expression.unknown_error_code` warning on the string's text, with the
+  `expression/unknown` warning on the string's text, with the
   nearest code when one is close (`'composition.unknown_current_membr'`
-  suggests `composition.unknown_current_member`). Under `md`, or a host
+  suggests `expression/unknown`). Under `md`, or a host
   that publishes no codes, a host's own codes are unknown to the editor, so
   only a string in the reserved `dm.list` category is checked:
-  `'dm.list.requirment'` warns (suggesting `dm.list.requirement`), while
+  `'dm.list.requirment'` warns (suggesting `list/invalid-type`, `list/invalid-value`), while
   `'my.custom.code'` does not.
 
   ```yaml
   failed:                      # the md host
-    - when: "err.code == 'dm.list.state'"
+    - when: "(err.code == 'list/invalid-type' || err.code == 'list/invalid-value')"
       then:
         - info: "row {{ err.detail.row }}"     # completed: number
-        - info: "{{ err.detail.limit }}"       # warning: not declared by dm.list.state
+        - info: "{{ err.detail.limit }}"       # warning: not declared by list/invalid-value
   ```
 
 - **Detail.** Where a comparison `err.code == '<code>'` proves the code,
   `err.detail.` completes the fields that code declares (`err.detail.path`
   here), and a field it does not declare is a
-  `dm.expression.undeclared_member` warning on the field name
+  `interpolate/undefined-untyped` or `condition/undefined-untyped` warning on the field name
   (`err.detail.pathh`), since it reads `null`. A comparison proves its code
   for the conjuncts after it in a `&&` chain, a ternary's `then` branch, and
   a stack item's `then:` body (or the actions beside a dictionary's `when`),
@@ -280,8 +280,8 @@ failure:
 - **Where it applies.** Every expression in the stack is read the same way:
   a `when` guard, and a `{{ … }}` span in any action operand, whether the
   action is in a `then:` body or not. A span such as
-  `say: "{{ err.code == 'cap.plan_limit' ? err.detail.reset_at : '' }}"`
-  gets the code check on `'cap.plan_limit'` and the detail check on
+  `say: "{{ (err.code == 'agent/plan-capped' || err.code == 'agent/plan-capped/5-hour' || err.code == 'agent/plan-capped/weekly') ? err.detail.reset_at : '' }}"`
+  gets the code check on `'agent/plan-capped'` and the detail check on
   `reset_at`.
 - **The cause.** `err.cause` is the next registered diagnostic below the
   selected one, taken from the same catalog, so its code is a registered
@@ -292,7 +292,7 @@ failure:
 
   ```yaml
   failure:
-    - when: "err.cause.code == 'composition.unknown_current_member'"
+    - when: "err.cause.code == 'expression/unknown'"
       then:
         - say: "{{ err.cause.detail.path }}"   # completed and checked
         - say: "{{ err.detail.anything }}"     # not narrowed: open object
@@ -317,7 +317,7 @@ failure:
 
 A registration whose artifact is unusable is refused as a whole, so DMLS
 analyzes the documents its triggers would have matched as `md` documents and
-reports the registration's `dm.host.registration` warning. It never claims a
+reports the registration's `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warning. It never claims a
 narrowing it cannot prove: a host-only event is plain frontmatter and is
 checked unguarded, and a verb `md` ignores contributes no guarded surface.
 

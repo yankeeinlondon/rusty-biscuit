@@ -1,7 +1,10 @@
 notes.md
-  ■ Error (dm.reference.missing_transclusion)
-  ┃ file not found in `::file`
+  ■ Error: Missing File for Transclusion: ::file (transclude/missing-file)
+  ┃ file not found
   ┃
+  ┃ Check the reference and inclusion options at the indicated source.
+  ┃
+  ┃ create missing.md, or correct the `::file` reference
   ┃ ::file ./missing.md
   ┃ resolved to missing.md
   ┃ failure: no-match
@@ -9,14 +12,14 @@ notes.md
   ┃ notes.md:6:1
   ┃ 6 │ ::file ./missing.md
   ┃   │ ^
-  ┃
-  ┃ hint: create missing.md, or correct the `::file` reference
 
-  ■ Warning (dm.compose.empty_body)
+  ■ Warning: Empty Document Body (body/empty)
   ┃ the body would be empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
   ┃
-  ┃ notes.md:5:1
+  ┃ Add the body text this operation needs.
   ┃
-  ┃ hint: pass the values those conditions read, or add body content outside the conditional blocks
+  ┃ pass the values those conditions read, or add body content outside the conditional blocks
+  ┃
+  ┃ notes.md:5:1
 
 Checked notes.md: 1 error, 1 warning

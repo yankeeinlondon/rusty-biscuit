@@ -33,9 +33,21 @@ fn a_category_3_call_composes_with_one_warning_per_argument() {
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
     assert_eq!(stdout.trim_end(), "Body 5", "stderr: {stderr}");
     assert_eq!(stderr.matches("category 3").count(), 2, "{stderr}");
-    assert_eq!(stderr.matches("doc.md:6:15").count(), 1, "the lifecycle call's argument: {stderr}");
-    assert_eq!(stderr.matches("doc.md:10:13").count(), 1, "the body call's argument: {stderr}");
-    assert_eq!(stderr.matches("■ Warning (dm.expression.uncertain_call)").count(), 2, "one entry per argument: {stderr}");
+    assert_eq!(stderr.lines().filter(|line| line.trim() == "┃ doc.md:6:15").count(), 1, "the lifecycle call's argument: {stderr}");
+    assert_eq!(stderr.lines().filter(|line| line.trim() == "┃ doc.md:10:13").count(), 1, "the body call's argument: {stderr}");
+    assert_eq!(stderr.matches("(expression/arguments/invalid-type)").count(), 2, "one entry per argument: {stderr}");
+    assert!(!stderr.contains("\\("), "prepared text must not retain legacy escaping: {stderr}");
+    let data = fixture.command().args(["compose", "--output", "json"]).arg(&document).output().unwrap();
+    assert!(data.status.success(), "{}", String::from_utf8_lossy(&data.stdout));
+    assert!(data.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&data.stdout).unwrap();
+    let warnings = report["diagnostics"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{report:#}");
+    for warning in warnings {
+        let reason = warning["detail"]["reason"].as_str().unwrap();
+        assert!(reason.contains("argument 1 (`a`)"), "{reason}");
+        assert!(!reason.contains("\\(") && !reason.contains("\\`"), "typed reason stays unescaped: {reason}");
+    }
 }
 
 #[test]
@@ -64,7 +76,7 @@ fn deny_all_fails_the_category_3_document() {
         assert_eq!(output.status.code(), Some(1), "{}: {stderr}", path.display());
         assert!(output.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&output.stdout));
         // A denied warning keeps its grade; the status says the run failed.
-        assert_eq!(stderr.matches("■ Warning (dm.expression.uncertain_call)").count(), 1, "{stderr}");
+        assert_eq!(stderr.matches("(expression/arguments/invalid-type)").count(), 1, "{stderr}");
         assert!(!stderr.contains("■ Error"), "{stderr}");
         assert!(stderr.contains("category 3"), "the severity and message are unchanged: {stderr}");
     }
@@ -79,7 +91,7 @@ fn an_invalid_call_in_an_empty_callback_rejects_before_execution() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(report["document"].is_null(), "{report}");
     assert!(report["diagnostics"].as_array().unwrap().iter().any(|diagnostic| {
-        diagnostic["code"] == "dm.expression.incompatible_call"
+        diagnostic["code"] == "expression/arguments/invalid-type"
             && diagnostic["message"].as_str().unwrap().contains("min")
     }), "{report}");
 }
@@ -103,10 +115,10 @@ fn a_misplaced_lambda_has_a_located_cli_diagnostic_and_no_document() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(report["document"].is_null(), "{report}");
     let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["code"], "dm.expression.invalid_callback", "{report}");
+    assert_eq!(diagnostic["code"], "expression/malformed", "{report}");
     assert!(diagnostic.to_string().contains("doc.md"), "{report}");
-    assert_eq!(diagnostic["source"]["line"], 2, "{report}");
-    assert_eq!(diagnostic["source"]["column"], 1, "{report}");
+    assert_eq!(diagnostic["location"]["line"], 2, "{report}");
+    assert_eq!(diagnostic["location"]["column"], 1, "{report}");
 }
 
 #[test]
@@ -118,12 +130,12 @@ fn a_callback_file_failure_keeps_key_context_location_and_no_document() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(report["document"].is_null(), "{report}");
     let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["code"], "dm.expression.evaluation_failure", "{report}");
+    assert_eq!(diagnostic["code"], "transclude/missing-file", "{report}");
     assert!(diagnostic.to_string().contains("doc.md"), "{report}");
-    assert_eq!(diagnostic["source"]["line"], 2, "{report}");
-    assert_eq!(diagnostic["source"]["column"], 1, "{report}");
-    assert_eq!(diagnostic["iteration_path"], serde_json::json!([
-        {"collection": "map", "position": "team"},
-        {"collection": "filter", "position": 0}
+    assert_eq!(diagnostic["location"]["line"], 2, "{report}");
+    assert_eq!(diagnostic["location"]["column"], 1, "{report}");
+    assert_eq!(diagnostic["trail"], serde_json::json!([
+        {"frame": "iteration", "collection": "map", "label": "team"},
+        {"frame": "iteration", "collection": "filter", "label": 0}
     ]), "{report}");
 }

@@ -234,7 +234,7 @@ fn an_embedded_namespace_is_distinct_from_a_disk_file_with_the_same_path() {
 struct Shipped<'a> {
     catalog: &'a str,
     baseline: &'a str,
-    others: [&'a str; 4],
+    others: [&'a str; 6],
     policy: &'a str,
 }
 
@@ -312,6 +312,8 @@ macro_rules! mutation_columns {
                             include_str!("../../../../../schemas/partials/context-variables.yaml"),
                             include_str!("../../../../../schemas/partials/error.yaml"),
                             include_str!("../../../../../schemas/partials/timing.yaml"),
+                            include_str!("../../../../../schemas/partials/classification.yaml"),
+                            include_str!("../../../../../schemas/partials/user-event.yaml"),
                         ],
                         policy: include_str!("../../../../../../content-policy/schemas/content-policy.yaml"),
                     },

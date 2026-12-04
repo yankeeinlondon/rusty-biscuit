@@ -13,9 +13,9 @@ use crate::common;
 use common::{LspFixture, LspWorkspace};
 use serde_json::{Value, json};
 
-const UNCERTAIN: &str = "dm.expression.uncertain_call";
-const MISSING_REQUIRED: &str = "dm.schema.missing_required";
-const CONSTRAINT: &str = "dm.schema.constraint";
+const UNCERTAIN: &str = "expression/arguments/invalid-type";
+const MISSING_REQUIRED: &str = "parameters/missing";
+const INVALID_DEFAULT: &str = "schema/malformed";
 
 struct Session<'w> {
     fixture: LspFixture<'w>,
@@ -89,8 +89,9 @@ fn position(text: &str, needle: &str, nudge: usize) -> (u64, u64) {
 fn findings(diagnostics: &[Value], codes: &[&str]) -> Vec<(u64, String)> {
     let mut found: Vec<(u64, String)> = diagnostics
         .iter()
-        .filter(|diagnostic| codes.iter().any(|code| diagnostic["code"] == json!(code)))
+        .filter(|diagnostic| codes.iter().any(|code| crate::common::matches_event_code(diagnostic, code)))
         .map(|diagnostic| {
+            assert_eq!(diagnostic["code"], diagnostic["data"]["user_event"]["code"], "{diagnostic:#?}");
             (
                 diagnostic["range"]["start"]["line"].as_u64().unwrap(),
                 diagnostic["code"].as_str().unwrap().to_string(),
@@ -135,7 +136,7 @@ fn a_defaulted_property_is_present_and_the_controls_are_still_diagnosed() {
     );
     let missing: Vec<&str> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!(MISSING_REQUIRED))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, MISSING_REQUIRED))
         .map(|diagnostic| diagnostic["message"].as_str().unwrap())
         .collect();
     assert_eq!(missing, ["\"r\" is a required property"], "the default answers `n` and `w`: {diagnostics:#?}");
@@ -157,8 +158,9 @@ fn a_refused_optional_default_is_reported_and_the_document_is_unchanged() {
     let diagnostics = session.diagnostics();
 
     let refused: Vec<&Value> =
-        diagnostics.iter().filter(|diagnostic| diagnostic["code"] == json!(CONSTRAINT)).collect();
+        diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, INVALID_DEFAULT)).collect();
     assert_eq!(refused.len(), 1, "{diagnostics:#?}");
+    assert_eq!(refused[0]["code"], refused[0]["data"]["user_event"]["code"], "{refused:#?}");
     let declaration = "number(min(5); default(3))";
     let (line, start) = position(text, declaration, 0);
     assert_eq!(refused[0]["range"]["start"], json!({ "line": line, "character": start }), "{refused:#?}");
@@ -188,8 +190,9 @@ fn a_refused_default_is_reported_at_its_schema_declaration() {
     let diagnostics = session.diagnostics();
 
     let refused: Vec<&Value> =
-        diagnostics.iter().filter(|diagnostic| diagnostic["code"] == json!(CONSTRAINT)).collect();
+        diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, INVALID_DEFAULT)).collect();
     assert_eq!(refused.len(), 1, "{diagnostics:#?}");
+    assert_eq!(refused[0]["code"], refused[0]["data"]["user_event"]["code"], "{refused:#?}");
     let declaration = "number(required; min(5); default(3))";
     let (line, start) = position(text, declaration, 0);
     assert_eq!(
@@ -218,8 +221,9 @@ fn a_refused_default_in_a_referenced_schema_is_reported_at_the_reference() {
     let diagnostics = session.diagnostics();
 
     let refused: Vec<&Value> =
-        diagnostics.iter().filter(|diagnostic| diagnostic["code"] == json!(CONSTRAINT)).collect();
+        diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, INVALID_DEFAULT)).collect();
     assert_eq!(refused.len(), 1, "{diagnostics:#?}");
+    assert_eq!(refused[0]["code"], refused[0]["data"]["user_event"]["code"], "{refused:#?}");
     let (line, start) = position(text, "./defaults.yaml", 0);
     assert_eq!(refused[0]["range"]["start"], json!({ "line": line, "character": start }), "{refused:#?}");
     assert_eq!(refused[0]["range"]["end"]["line"], json!(line), "{refused:#?}");
@@ -300,7 +304,7 @@ fn a_required_default_beneath_a_pattern_key_is_present() {
 
     let missing: Vec<(&str, &Value)> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!(MISSING_REQUIRED))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, MISSING_REQUIRED))
         .map(|diagnostic| (diagnostic["message"].as_str().unwrap(), &diagnostic["data"]["instance_path"]))
         .collect();
     assert_eq!(missing, [("\"r\" is a required property", &json!(""))], "the default answers `x-build.retries`: {diagnostics:#?}");

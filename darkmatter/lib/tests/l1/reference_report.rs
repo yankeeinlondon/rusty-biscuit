@@ -159,36 +159,39 @@ fn a_report_reads_as_title_group_rows_and_summary() {
 Broken references in types.md
 
 docs/types.md
-  ■ Error (dm.reference.missing_hyperlink)
-  ┃ Missing local target: ./one.md
-  ┃
+  ■ Error: Missing File for Link: hyperlink (link/missing-file)
   ┃ file not found
+  ┃
+  ┃ Correct the link target or the heading it names.
+  ┃
+  ┃ create one.md, or correct the hyperlink reference
   ┃ hyperlink ./one.md
+  ┃ resolved to docs/one.md (relative to docs)
   ┃ failure: no-match
   ┃
   ┃ docs/types.md:3:1
   ┃ 3 │ [one](./one.md)
   ┃   │ ^
-  ┃
-  ┃ hint: create one.md, or correct the hyperlink reference
 
-  ■ Error (dm.reference.missing_image)
-  ┃ Missing local target: ./two.png
-  ┃
+  ■ Error: Missing File for Image: image (image/missing-file)
   ┃ file not found
+  ┃
+  ┃ Correct the image target or provide a supported image file.
+  ┃
+  ┃ create two.png, or correct the image reference
   ┃ image ./two.png
+  ┃ resolved to docs/two.png (relative to docs)
   ┃ failure: no-match
   ┃
   ┃ docs/types.md:7:1
   ┃ 7 │ ![two](./two.png) [frag](#nope)
   ┃   │ ^
-  ┃
-  ┃ hint: create two.png, or correct the image reference
 
-  ■ Error (dm.reference.failure)
-  ┃ Fragment target not found: #nope
-  ┃
+  ■ Error: Missing Heading for Link: hyperlink (link/missing-anchor)
   ┃ no matching heading
+  ┃
+  ┃ Correct the link target or the heading it names.
+  ┃
   ┃ hyperlink #nope
   ┃
   ┃ docs/types.md:7:19
@@ -362,10 +365,11 @@ fn a_remote_group_shows_its_url_unlinked() {
 Broken references in https://example.com/page.md
 
 https://example.com/page.md
-  ■ Error (dm.reference.failure)
-  ┃ #x
-  ┃
+  ■ Error: Missing Heading for Link: hyperlink (link/missing-anchor)
   ┃ no matching heading
+  ┃
+  ┃ Correct the link target or the heading it names.
+  ┃
   ┃ hyperlink #x
   ┃
   ┃ https://example.com/page.md
@@ -385,8 +389,8 @@ fn an_in_memory_row_shows_its_source_name_without_a_position() {
     let report = md.validate_references(options).unwrap();
     assert_eq!(report.issues[0].code, ReferenceIssueCode::InvalidUrl);
     let text = plain(&ValidationReportView::new(report));
-    assert_eq!(rows_with(&text, "malformed URL").len(), 1, "{text}");
-    assert_eq!(entry_headers(&text), ["■ Error (dm.reference.failure)"], "{text}");
+    assert_eq!(rows_with(&text, "invalid IPv6 address").len(), 1, "{text}");
+    assert_eq!(entry_headers(&text), ["■ Error: Malformed URL for Link: hyperlink (link/malformed-url)"], "{text}");
     // The group heading names the input; the entry claims no position in it.
     assert!(!text.contains("<stdin>:"), "{text}");
     assert!(!text.contains(" │ "), "no authored line to show: {text}");
@@ -484,9 +488,9 @@ fn all_visibility_lists_every_severity_and_counts_them_apart() {
     assert_eq!(
         entry_headers(&text),
         [
-            "■ Error (dm.reference.missing_hyperlink)",
-            "■ Warning (dm.reference.missing_hyperlink)",
-            "■ Info (dm.reference.failure)",
+            "■ Error: Missing File for Link: hyperlink (link/missing-file)",
+            "■ Warning: Missing File for Link: hyperlink (link/missing-file)",
+            "■ Info: Malformed URL for Link: hyperlink (link/malformed-url)",
         ],
         "{text}"
     );
@@ -573,29 +577,39 @@ fn singular_forms_and_empty_documents() {
 fn detail_lines_sit_in_their_own_entries_once() {
     let fixture = Fixture::new();
     let path = fixture.write("doc.md", "[glob](./a*.md) [url](https://[bad)\n");
-    let text = plain(&fixture.view(&path));
+    let report = fixture.report(&path);
+    let records = darkmatter::markdown::compose::report_diagnostics::reference_issue_diagnostics(&report.issues);
+    let malformed = serde_json::to_value(&records[1]).unwrap();
+    assert_eq!(malformed["code"], "link/malformed-url");
+    assert_eq!(malformed["detail"]["reason"], "invalid IPv6 address");
+    assert!(malformed["message"].as_str().unwrap().contains("invalid IPv6 address"));
+    let view = ValidationReportView::new(report).with_launch_dir(&fixture.root);
+    let text = plain(&view);
     assert_eq!(
         text,
         "\
 Broken references in doc.md
 
 doc.md
-  ■ Error (dm.reference.missing_hyperlink)
-  ┃ Missing local target: ./a*.md
-  ┃ hint: `*`, `?`, and `[` are literal in a file reference; to match a set of files, use a form that accepts a glob reference (for example `::file-links`)
-  ┃
+  ■ Error: Missing File for Link: hyperlink (link/missing-file)
   ┃ file not found
+  ┃
+  ┃ Correct the link target or the heading it names.
+  ┃
+  ┃ `*`, `?`, and `[` are literal in a file reference; to match a set of files, use a form that accepts a glob reference (for example `::file-links`)
   ┃ hyperlink ./a*.md
+  ┃ resolved to a*.md
   ┃ failure: no-match
   ┃
   ┃ doc.md:1:1
   ┃ 1 │ [glob](./a*.md) [url](https://[bad)
   ┃   │ ^
 
-  ■ Error (dm.reference.failure)
-  ┃ Invalid URL: invalid IPv6 address
+  ■ Error: Malformed URL for Link: hyperlink (link/malformed-url)
+  ┃ invalid IPv6 address
   ┃
-  ┃ malformed URL
+  ┃ Correct the link target or the heading it names.
+  ┃
   ┃ hyperlink https://[bad
   ┃
   ┃ doc.md:1:17
@@ -617,7 +631,7 @@ fn a_detail_line_wraps_at_a_bounded_width() {
     assert!(text.contains("are literal in"), "{text}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_remote_failure_says_its_status_and_a_timeout_its_limit() {
     use wiremock::matchers::any;
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -639,10 +653,77 @@ async fn a_remote_failure_says_its_status_and_a_timeout_its_limit() {
     options.remote_timeout = Duration::from_secs(1);
     let report = Markdown::try_from(path.as_path()).unwrap().validate_references(options).unwrap();
 
+    assert_eq!(report.references_scanned, 2);
+    assert_eq!(report.references_valid, 0);
+    let records = darkmatter::markdown::compose::report_diagnostics::reference_issue_diagnostics(&report.issues);
+    let events: Vec<_> = records.iter().map(|record| serde_json::to_value(record).unwrap()).collect();
+    assert_eq!(events[0]["code"], "system/network/error-response");
+    assert_eq!(events[0]["detail"]["status_code"], 404);
+    assert_eq!(events[1]["code"], "system/network/slow");
+    assert_eq!(events[1]["detail"]["timeout_ms"], 1000);
+    assert_eq!(events[1]["disposition"], "transient");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert_eq!(slow.received_requests().await.unwrap().len(), 1);
     let text = plain(&ValidationReportView::new(report).with_launch_dir(&fixture.root));
-    assert_eq!(rows_with(&text, "unreachable").len(), 2, "{text}");
+    assert!(text.contains("(system/network/error-response)"), "{text}");
+    assert!(text.contains("(system/network/slow)"), "{text}");
     assert_eq!(rows_with(&text, "server returned 404").len(), 1, "{text}");
     assert_eq!(rows_with(&text, "timed out after 1s").len(), 1, "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redirect_loop_reports_failure_without_claiming_connection_or_timeout() {
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(any()).respond_with(ResponseTemplate::new(302).insert_header("location", "/loop"))
+        .mount(&server).await;
+    let fixture = Fixture::new();
+    let path = fixture.write("doc.md", &format!("[loop]({}/loop)\n", server.uri()));
+    let mut options = ReferenceValidationOptions::with_graph(ReferenceGraphOptions::with_compose(
+        &crate::request_support::request_at(&fixture.root, ComposeOptions::new()),
+    ));
+    options.validate_remote = true;
+    let report = Markdown::try_from(path.as_path()).unwrap().validate_references(options).unwrap();
+    assert_eq!(report.references_valid, 0);
+    assert_eq!(report.issues.len(), 1);
+    let record = darkmatter::markdown::compose::report_diagnostics::reference_issue_diagnostic(&report.issues[0]);
+    let event = serde_json::to_value(record).unwrap();
+    assert_eq!(event["code"], "system/network/failed");
+    assert_eq!(event["disposition"], "correctable");
+    assert!(event["detail"].get("status_code").is_none());
+    assert!(event["detail"].get("timeout_ms").is_none());
+    assert!(plain(&ValidationReportView::new(report).with_launch_dir(&fixture.root)).contains("(system/network/failed)"));
+}
+
+#[test]
+fn a_refused_connection_keeps_its_typed_event_across_report_views() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let fixture = Fixture::new();
+    let url = format!("http://{address}/unreachable");
+    let path = fixture.write("doc.md", &format!("[gone]({url})\n"));
+    let mut options = ReferenceValidationOptions::with_graph(ReferenceGraphOptions::with_compose(
+        &crate::request_support::request_at(&fixture.root, ComposeOptions::new()),
+    ));
+    options.validate_remote = true;
+    options.remote_timeout = Duration::from_secs(4);
+    let report = Markdown::try_from(path.as_path()).unwrap().validate_references(options).unwrap();
+    assert_eq!(report.references_valid, 0);
+    assert_eq!(report.issues.len(), 1);
+    let record = darkmatter::markdown::compose::report_diagnostics::reference_issue_diagnostic(&report.issues[0]);
+    let event = serde_json::to_value(&record).unwrap();
+    assert_eq!(event["code"], "system/network/unreachable");
+    assert_eq!(event["detail"]["url"], url);
+    assert_eq!(event["origin"], "environment");
+    assert_eq!(event["disposition"], "transient");
+    let legacy = darkmatter::markdown::compose::report_diagnostics::reference_issue_legacy_diagnostic(&report.issues[0]);
+    assert_eq!(serde_json::to_value(&legacy).unwrap(), event);
+    let view = ValidationReportView::new(report).with_launch_dir(&fixture.root);
+    assert!(plain(&view).contains("(system/network/unreachable)"));
+    assert!(fold(&view, OutputTarget::Html, 0).contains("system/network/unreachable"));
 }
 
 #[test]
@@ -651,13 +732,13 @@ fn markdown_writes_the_exact_location_link() {
     let path = fixture.write("docs/types.md", "# Simplified Schema Types\n\n[one](./one.md)\n");
     let view = fixture.view(&path);
     let expected = format!(
-        "[types.md:3:1]({}#simplified-schema-types '{{ qp: {{ line: 3, column: 1 }} }}')",
+        "[docs/types.md:3:1]({}#simplified-schema-types '{{ qp: {{ line: 3, column: 1 }} }}')",
         fixture.path_text("docs/types.md"),
     );
     for target in [OutputTarget::Markdown, OutputTarget::MarkdownPlus] {
         let text = fold(&view, target, 0);
         assert!(text.contains(&expected), "{target:?}: {text}");
-        assert!(text.contains("`./one.md`"), "{target:?}: {text}");
+        assert!(text.contains("hyperlink ./one.md"), "{target:?}: {text}");
     }
     let text = fold(&view, OutputTarget::Markdown, 0);
     assert!(text.contains(&format!("[docs/types.md]({})", fixture.path_text("docs/types.md"))), "{text}");
@@ -884,7 +965,7 @@ fn a_location_is_portable_through_spaces_unicode_and_crlf() {
     let markdown = fold(&view, OutputTarget::Markdown, 0);
     let destination = fixture.path_text(name);
     assert!(markdown.contains(&format!("(<{destination}#intro> '{{ qp: {{ line: 3, column: 8 }} }}')")), "{markdown}");
-    assert!(!markdown.contains('\\'), "{markdown}");
+    assert!(!destination.contains('\\'), "{destination}");
 
     let lf = fixture.write("my docs/Café/lf.md", "# Intro\n\nCafé — [gone](./nope.md)\n");
     assert!(plain(&fixture.view(&lf)).contains("lf.md:3:8"));
@@ -911,4 +992,18 @@ fn the_view_delegates_to_the_findings_reference_presentation() {
     assert!(terminal.contains("child.md (transcluded at root.md:5)"), "{terminal}");
     assert_eq!(fold(&view, OutputTarget::Plain, 0), terminal);
     assert_eq!(view.as_prose(), presentation.as_prose());
+}
+
+#[test]
+fn classified_reference_entries_share_terminal_and_html_frames() {
+    let fixture = Fixture::new();
+    let document = fixture.write("doc.md", "[missing](./gone.md)\n");
+    let view = fixture.view(&document);
+    let terminal = plain(&view);
+    let html = fold(&view, OutputTarget::Html, 0);
+    assert!(terminal.contains("(link/missing-file)"), "{terminal}");
+    assert!(terminal.contains("■ Error:"), "{terminal}");
+    assert!(html.contains("status-block__header"), "{html}");
+    assert!(html.contains("status-block__body"), "{html}");
+    assert!(html.contains("link/missing-file"), "{html}");
 }

@@ -660,7 +660,7 @@ fn test_clean_unrepairable_stdin_exits_one_with_error_on_stderr() {
     assert!(output.stdout.is_empty(), "no partial document on stdout");
     let stderr = String::from_utf8(output.stderr.clone()).unwrap();
     assert!(
-        stderr.starts_with("■ Error (dm.frontmatter.yaml_parse)\n") && stderr.contains("Failed to parse frontmatter"),
+        stderr.lines().next().is_some_and(|line| line.starts_with("■ Error: ") && line.ends_with("(frontmatter/malformed)")) && stderr.contains("while parsing a flow sequence"),
         "the parse error is preserved as its entry: {stderr}"
     );
 }

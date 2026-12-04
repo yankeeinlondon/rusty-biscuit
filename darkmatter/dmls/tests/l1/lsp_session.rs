@@ -180,13 +180,13 @@ fn no_schema_property_errors<'a>(diagnostics: &'a [Value], file: &str) -> Vec<&'
     assert!(
         diagnostics
             .iter()
-            .all(|diagnostic| diagnostic["code"] != json!("dm.schema.missing_simplified_envelope")),
+            .all(|diagnostic| !crate::common::matches_event_code(diagnostic, "schema/missing")),
         "the loader no longer emits the missing-envelope advisory: {diagnostics:?}"
     );
     diagnostics
         .iter()
         .filter(|diagnostic| {
-            diagnostic["code"] == json!("dm.schema.prepare")
+            crate::common::matches_event_code(diagnostic, "dm.schema.prepare")
                 && diagnostic["message"].as_str().is_some_and(|message| {
                     message.contains(&format!(
                         "{file}` is not a valid schema definition: it has no `$schema` property"
@@ -260,7 +260,7 @@ fn bare_sidecar_without_schema_property_errors_on_consumer_and_tracks_dependency
     assert!(
         corrected
             .iter()
-            .all(|diagnostic| diagnostic["code"] != json!("dm.schema.prepare")),
+            .all(|diagnostic| !crate::common::matches_event_code(diagnostic, "dm.schema.prepare")),
         "correcting the sidecar must clear the error: {corrected:?}"
     );
 
@@ -493,7 +493,7 @@ fn broken_link_diagnostic_updates_on_edit() {
         1,
         "expected one broken-link diagnostic: {diagnostics:?}"
     );
-    assert_eq!(diagnostics[0]["code"], json!("dm.links.broken_path"));
+    assert_eq!(diagnostics[0]["code"], json!("link/missing-file"));
     assert_eq!(diagnostics[0]["source"], json!("darkmatter.links"));
 
     // Fix the broken link; diagnostics clear.
@@ -545,7 +545,7 @@ fn server_rescan_fallback_tracks_unopened_files_on_save() {
     assert!(
         diagnostics
             .iter()
-            .any(|d| d["code"] == json!("dm.links.broken_path")),
+            .any(|d| crate::common::matches_event_code(d, "link/missing-file")),
         "expected a broken-link diagnostic while b.md is absent: {diagnostics:?}"
     );
 
@@ -572,7 +572,7 @@ fn server_rescan_fallback_tracks_unopened_files_on_save() {
     assert!(
         diagnostics
             .iter()
-            .any(|d| d["code"] == json!("dm.links.broken_path")),
+            .any(|d| crate::common::matches_event_code(d, "link/missing-file")),
         "deleting b.md on disk should re-break the link after a save: {diagnostics:?}"
     );
 
@@ -582,7 +582,7 @@ fn server_rescan_fallback_tracks_unopened_files_on_save() {
 /// Whether `diagnostic` is the skipped-trigger warning DMLS publishes on the
 /// trigger file named `trigger_file_name`.
 fn is_invalid_trigger_warning(diagnostic: &Value, trigger_file_name: &str) -> bool {
-    diagnostic["code"] == json!("dm.schema.invalid_trigger")
+    crate::common::matches_event_code(diagnostic, "dm.schema.invalid_trigger")
         && diagnostic["severity"] == json!(2)
         && diagnostic["source"] == json!("darkmatter.schema")
         && diagnostic["message"].as_str().is_some_and(|message| {
@@ -633,7 +633,7 @@ fn trigger_payload_failure_drops_the_trigger_and_warns_on_the_envelope() {
     let initial = fixture.wait_for_diagnostics(document_uri.as_str());
     assert!(
         initial.iter().any(|diagnostic| {
-            diagnostic["code"] == json!("dm.schema.missing_required")
+            crate::common::matches_event_code(diagnostic, "parameters/missing")
                 && diagnostic["message"]
                     .as_str()
                     .is_some_and(|message| message.contains("model"))
@@ -669,7 +669,10 @@ fn trigger_payload_failure_drops_the_trigger_and_warns_on_the_envelope() {
     assert!(
         !envelope_diagnostics
             .iter()
-            .any(|diagnostic| diagnostic["code"] == json!("dm.schema.prepare")),
+            .any(|diagnostic| {
+                crate::common::matches_event_code(diagnostic, "dm.schema.prepare")
+                    && diagnostic["severity"] == json!(1)
+            }),
         "a parseable envelope must not carry a schema-load error: {envelope_diagnostics:?}"
     );
 
@@ -720,7 +723,7 @@ fn closed_trigger_envelope_diagnostic_round_trip(client_watched: bool) {
     let initial = fixture.wait_for_diagnostics(document_uri.as_str());
     assert!(
         initial.iter().any(|diagnostic| {
-            diagnostic["code"] == json!("dm.schema.missing_required")
+            crate::common::matches_event_code(diagnostic, "parameters/missing")
                 && diagnostic["message"]
                     .as_str()
                     .is_some_and(|message| message.contains("model"))
@@ -856,7 +859,7 @@ fn latest_diagnostics(fixture: &mut LspFixture<'_>, uri: &str) -> Vec<Value> {
 
 fn requires_model(diagnostics: &[Value]) -> bool {
     diagnostics.iter().any(|diagnostic| {
-        diagnostic["code"] == json!("dm.schema.missing_required")
+        crate::common::matches_event_code(diagnostic, "parameters/missing")
             && diagnostic["message"].as_str().is_some_and(|message| message.contains("model"))
     })
 }
@@ -1031,12 +1034,12 @@ fn wiki_link_navigation_diagnostics_and_completion() {
     assert_eq!(locations.len(), 1);
     assert!(locations[0]["uri"].as_str().unwrap().ends_with("Target.md"));
 
-    // The unresolved wiki target publishes a `wiki.unresolved-target` warning.
+    // The unresolved wiki target publishes a `link/missing-file` warning.
     let diagnostics = fixture.wait_for_diagnostics(source_uri.as_str());
     assert!(
         diagnostics
             .iter()
-            .any(|d| d["code"] == json!("wiki.unresolved-target")
+            .any(|d| crate::common::matches_event_code(d, "link/missing-file")
                 && d["source"] == json!("darkmatter.wiki")),
         "expected an unresolved wiki diagnostic: {diagnostics:?}"
     );
@@ -1112,7 +1115,7 @@ fn config_reload_reindexes_wiki_roots() {
     assert!(
         !diagnostics
             .iter()
-            .any(|d| d["code"] == json!("wiki.unresolved-target")),
+            .any(|d| crate::common::matches_event_code(d, "link/missing-file")),
         "link should resolve under default wiki roots: {diagnostics:?}"
     );
 
@@ -1128,7 +1131,7 @@ fn config_reload_reindexes_wiki_roots() {
     assert!(
         diagnostics
             .iter()
-            .any(|d| d["code"] == json!("wiki.unresolved-target")
+            .any(|d| crate::common::matches_event_code(d, "link/missing-file")
                 && d["source"] == json!("darkmatter.wiki")),
         "narrowing wiki_root without restart should break the link: {diagnostics:?}"
     );
@@ -1159,7 +1162,7 @@ fn frontmatter_schema_intelligence() {
     assert!(
         !diagnostics
             .iter()
-            .any(|d| d["code"] == json!("dm.schema.missing_required")),
+            .any(|d| crate::common::matches_event_code(d, "parameters/missing")),
         "missing_required must be suppressed in non-strict mode: {diagnostics:?}"
     );
 
@@ -1783,7 +1786,7 @@ fn interpolated_transclusion_target_does_not_report_broken_path() {
     let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
     let broken: Vec<_> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.transclusion.broken_path"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "transclude/missing-file"))
         .collect();
     assert!(broken.is_empty(), "interpolated targets must not report broken_path: {diagnostics:?}");
     fixture.shutdown();
@@ -1803,7 +1806,7 @@ fn nullable_transclusion_diagnostic_matrix() {
 
     let broken: Vec<_> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.transclusion.broken_path"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "transclude/missing-file"))
         .collect();
     assert_eq!(
         broken.len(),
@@ -1814,7 +1817,7 @@ fn nullable_transclusion_diagnostic_matrix() {
 
     let nullable: Vec<_> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.transclusion.nullable_target"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "transclude/missing"))
         .collect();
     // `defaulted` is filled whenever it is missing or `null`, so only
     // `optional` may be null.
@@ -1911,13 +1914,13 @@ fn dsl_overlay_navigation_hover_and_diagnostics() {
         .iter()
         .filter_map(|diagnostic| diagnostic["code"].as_str())
         .collect();
-    assert!(codes.contains(&"dm.directive.unknown"), "codes: {codes:?}");
+    assert!(codes.contains(&"directive/unknown"), "codes: {codes:?}");
     assert!(
-        codes.contains(&"dm.transclusion.broken_path"),
+        codes.contains(&"transclude/missing-file"),
         "codes: {codes:?}"
     );
     assert!(
-        codes.contains(&"dm.fence.unknown_language"),
+        codes.contains(&"code-block/unknown"),
         "codes: {codes:?}"
     );
 
@@ -1981,11 +1984,11 @@ fn dsl_valid_document_has_no_dsl_diagnostics() {
         .iter()
         .filter_map(|diagnostic| diagnostic["code"].as_str())
         .filter(|code| {
-            code.starts_with("dm.directive.")
-                || code.starts_with("dm.transclusion.")
-                || code.starts_with("dm.expression.")
-                || code.starts_with("dm.security.")
-                || code.starts_with("dm.fence.")
+            crate::common::matches_event_prefix(code, "dm.directive.")
+                || crate::common::matches_event_prefix(code, "dm.transclusion.")
+                || crate::common::matches_event_prefix(code, "dm.expression.")
+                || crate::common::matches_event_prefix(code, "dm.security.")
+                || crate::common::matches_event_prefix(code, "dm.fence.")
         })
         .collect();
     assert!(
@@ -1996,7 +1999,7 @@ fn dsl_valid_document_has_no_dsl_diagnostics() {
     fixture.shutdown();
 }
 
-/// Opens `body` as a document and returns its `dm.expression.*` diagnostic codes.
+/// Opens `body` as a document and returns its classified expression diagnostic codes.
 fn body_expression_codes(body: &str) -> Vec<String> {
     let workspace = LspWorkspace::new();
     let text = format!("---\ntitle: Escapes\n---\n\n{body}\n");
@@ -2011,7 +2014,7 @@ fn body_expression_codes(body: &str) -> Vec<String> {
         .wait_for_diagnostics(uri.as_str())
         .iter()
         .filter_map(|diagnostic| diagnostic["code"].as_str())
-        .filter(|code| code.starts_with("dm.expression."))
+        .filter(|code| crate::common::matches_event_prefix(code, "dm.expression."))
         .map(str::to_string)
         .collect();
     fixture.shutdown();
@@ -2025,7 +2028,7 @@ fn backslash_escaped_foreign_template_examples_have_no_expression_diagnostics() 
     let example = r#"{{env.VAR | "default"}}"#;
     assert!(
         body_expression_codes(&format!("Old form: {example}"))
-            .contains(&"dm.expression.malformed".to_string()),
+            .contains(&"expression/malformed".to_string()),
         "the unescaped control case must be diagnosed"
     );
 
@@ -2059,11 +2062,13 @@ fn schema_declared_property_and_json5_mermaid_have_no_dsl_diagnostics() {
         .filter_map(|diagnostic| diagnostic["code"].as_str())
         .collect();
     assert!(
-        !codes.contains(&"dm.expression.undeclared_property"),
-        "schema-declared `spec` must not be flagged: {codes:?}"
+        !diagnostics.iter().any(|diagnostic| {
+            common::matches_event_code(diagnostic, "dm.expression.undeclared_property")
+        }),
+        "schema-declared `spec` must not be flagged: {diagnostics:?}"
     );
     assert!(
-        !codes.contains(&"dm.fence.unknown_language"),
+        !codes.contains(&"code-block/unknown"),
         "json5 and mermaid are recognized: {codes:?}"
     );
 
@@ -2099,7 +2104,7 @@ fn schema_declared_property_and_json5_mermaid_have_no_dsl_diagnostics() {
 }
 
 /// Layer-3 shell awareness reaches into `::shell-block` bodies: a disallowed
-/// command inside the block is flagged with `dm.security.disallowed_command`,
+/// command inside the block is flagged with `shell/not-approved/rejected`,
 /// ranged on the offending body line, while a benign sibling line is not — and
 /// hovering a body command line shows the command with a policy verdict.
 const SHELL_BLOCK_DOC: &str = "---\ntitle: Shell\n---\n\n# Shell\n\n::shell-block\necho hello\nrm -rf /tmp/danger\n::end-block\n";
@@ -2117,7 +2122,7 @@ fn dsl_shell_block_body_disallowed_command_is_diagnosed() {
     let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
     let security: Vec<&Value> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.security.disallowed_command"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "shell/not-approved/rejected"))
         .collect();
     assert_eq!(
         security.len(),
@@ -2188,7 +2193,7 @@ fn dsl_shell_block_benign_body_has_no_security_diagnostic() {
     let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
     let has_security = diagnostics
         .iter()
-        .any(|diagnostic| diagnostic["code"] == json!("dm.security.disallowed_command"));
+        .any(|diagnostic| crate::common::matches_event_code(diagnostic, "shell/not-approved/rejected"));
     assert!(
         !has_security,
         "benign shell block must not be flagged: {diagnostics:?}"
@@ -2217,7 +2222,7 @@ fn dsl_quoted_shell_block_body_disallowed_command_is_diagnosed() {
     let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
     let security: Vec<&Value> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.security.disallowed_command"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "shell/not-approved/rejected"))
         .collect();
     assert_eq!(
         security.len(),
@@ -2366,7 +2371,7 @@ fn code_action_creates_missing_wiki_note() {
     let diagnostics = fixture.wait_for_diagnostics(note_uri.as_str());
     let unresolved = diagnostics
         .iter()
-        .find(|d| d["code"] == json!("wiki.unresolved-target"))
+        .find(|d| crate::common::matches_event_code(d, "link/missing-file"))
         .expect("unresolved wiki diagnostic")
         .clone();
 
@@ -3022,7 +3027,7 @@ fn function_call_hover_known_and_unknown() {
     );
     assert_eq!(hover["range"]["end"], json!({ "line": 2, "character": 22 }));
 
-    // Hover inside `mystery(...)` keeps the generic parsed-expression hover.
+    // An unknown function shows its error entry before the parsed-expression help.
     let hover = fixture
         .request(
             "textDocument/hover",
@@ -3034,9 +3039,14 @@ fn function_call_hover_known_and_unknown() {
         .result
         .expect("unknown-function hover");
     let hover_text = hover["contents"]["value"].as_str().unwrap_or_default();
+    let entry = hover_text.lines().next().unwrap_or_default();
     assert!(
-        hover_text.starts_with("**Expression**"),
-        "unknown function keeps the generic hover: {hover_text}"
+        entry.contains("Unknown Expression: mystery") && entry.contains("(expression/unknown)"),
+        "unknown function leads with its classified error entry: {hover_text}"
+    );
+    assert!(
+        hover_text.contains("**Expression**") && hover_text.contains("`mystery(items)`"),
+        "unknown function keeps parsed-expression help after its error entry: {hover_text}"
     );
     assert!(
         !hover_text.contains("**`mystery"),
@@ -4031,13 +4041,13 @@ fn meta_schema_phase7_inline_hover_completion_and_diagnostics() {
     let diagnostics = fixture.wait_for_diagnostics(invalid_uri.as_str());
     let specialized: Vec<&Value> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.schema.invalid_type_definition"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition"))
         .collect();
     assert_eq!(specialized.len(), 1, "{diagnostics:?}");
     assert!(
         diagnostics
             .iter()
-            .all(|diagnostic| diagnostic["code"] != json!("dm.schema.constraint")),
+            .all(|diagnostic| !crate::common::matches_event_code(diagnostic, "parameters/invalid-value")),
         "the generic keyword failure is replaced: {diagnostics:?}"
     );
     // The unknown constraint token, not the whole value.
@@ -4081,7 +4091,7 @@ fn a_malformed_arm_after_the_first_block_sequence_item_is_ranged_exactly() {
     let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
     let definition_errors: Vec<&Value> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.schema.invalid_type_definition"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition"))
         .collect();
     assert_eq!(definition_errors.len(), 1, "{diagnostics:#?}");
     assert_eq!(
@@ -4120,7 +4130,7 @@ fn schema_definition_errors_are_independent_and_property_ranged() {
     let mut definition_errors: Vec<&Value> = diagnostics
         .iter()
         .filter(|diagnostic| {
-            diagnostic["code"] == json!("dm.schema.invalid_type_definition")
+            crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition")
         })
         .collect();
     definition_errors.sort_by_key(|diagnostic| {
@@ -4272,7 +4282,7 @@ fn strict_mode_diagnoses_absent_required_eager_but_never_absent_eager_only() {
     let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
     let missing: Vec<&Value> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.schema.missing_required"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "parameters/missing"))
         .collect();
     assert_eq!(
         missing.len(),
@@ -4442,7 +4452,7 @@ fn strict_mode_reports_every_absent_required_property_at_any_required_count() {
         let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
         let missing: Vec<&Value> = diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic["code"] == json!("dm.schema.missing_required"))
+            .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "parameters/missing"))
             .collect();
 
         assert_eq!(
@@ -4521,7 +4531,7 @@ fn supplied_invalid_eager_values_are_diagnosed_on_the_value_range() {
     let attempts = diagnostics
         .iter()
         .find(|diagnostic| {
-            diagnostic["code"] == json!("dm.schema.type_mismatch")
+            crate::common::matches_event_code(diagnostic, "parameters/invalid-type")
                 && diagnostic["message"]
                     .as_str()
                     .is_some_and(|message| message.contains("not-a-number"))
@@ -4547,7 +4557,7 @@ fn supplied_invalid_eager_values_are_diagnosed_on_the_value_range() {
         .find(|diagnostic| {
             matches!(
                 diagnostic["code"].as_str(),
-                Some("dm.schema.type_mismatch" | "dm.schema.constraint")
+                Some("parameters/invalid-type" | "parameters/invalid-value")
             ) && diagnostic["range"]["start"]["line"] == json!(8)
         })
         .unwrap_or_else(|| panic!("a supplied eager file value must be typed: {diagnostics:#?}"));
@@ -4574,7 +4584,7 @@ fn supplied_invalid_eager_values_are_diagnosed_on_the_value_range() {
     assert!(
         diagnostics
             .iter()
-            .all(|diagnostic| diagnostic["code"] != json!("dm.schema.missing_required")),
+            .all(|diagnostic| !crate::common::matches_event_code(diagnostic, "parameters/missing")),
         "eager alone never obliges presence: {diagnostics:#?}"
     );
 
@@ -4815,7 +4825,7 @@ fn original_voip_schema_definitions_are_clean() {
     let schema: Vec<&Value> =
         diagnostics.iter().filter(|diagnostic| diagnostic["source"] == json!("darkmatter.schema")).collect();
     assert!(
-        schema.iter().all(|diagnostic| diagnostic["code"] == json!("dm.schema.missing_required")),
+        schema.iter().all(|diagnostic| crate::common::matches_event_code(diagnostic, "parameters/missing")),
         "the original voip.md schema block must have no declaration diagnostics: {diagnostics:#?}"
     );
     assert_eq!(schema.len(), 4, "{diagnostics:#?}");
@@ -4844,7 +4854,7 @@ fn referenced_schema_conversion_error_keeps_origin_and_reference_fallback() {
     let error = diagnostics
         .iter()
         .find(|diagnostic| {
-            diagnostic["code"] == json!("dm.schema.invalid_type_definition")
+            crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition")
         })
         .unwrap_or_else(|| panic!("referenced conversion diagnostic: {diagnostics:#?}"));
     assert_eq!(
@@ -4964,6 +4974,11 @@ fn meta_schema_hover_covers_pattern_keys_inline_and_standalone() {
     std::fs::write(&inline_path, &inline).unwrap();
     let inline_uri = url::Url::from_file_path(inline_path).unwrap();
     open(&fixture, inline_uri.as_str(), &inline);
+    let diagnostics = fixture.wait_for_diagnostics(inline_uri.as_str());
+    assert!(
+        diagnostics.iter().all(|diagnostic| diagnostic["source"] != json!("darkmatter.links")),
+        "schema pattern keys must not be diagnosed as Markdown links: {diagnostics:?}"
+    );
     for (index, declares) in expected.iter().enumerate() {
         let line = 2 + index as u32;
         // Character 4 sits inside the quoted `<…>` key on every line.
@@ -4983,6 +4998,11 @@ fn meta_schema_hover_covers_pattern_keys_inline_and_standalone() {
         std::fs::write(&path, &text).unwrap();
         let uri = url::Url::from_file_path(path).unwrap();
         open(&fixture, uri.as_str(), &text);
+        let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
+        assert!(
+            diagnostics.iter().all(|diagnostic| diagnostic["source"] != json!("darkmatter.links")),
+            "{name}: schema pattern keys must not be diagnosed as Markdown links: {diagnostics:?}"
+        );
         for (index, declares) in expected.iter().enumerate() {
             let line = first_line + index as u32;
             let hover = hover_markup(&mut fixture, uri.as_str(), line, 4);
@@ -5177,7 +5197,7 @@ fn meta_schema_standalone_scalar_reference_completion_survives_malformed_edit() 
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| diagnostic["code"] == json!("dm.schema.document_malformed")),
+            .any(|diagnostic| crate::common::matches_event_code(diagnostic, "schema/malformed")),
         "the current malformed buffer owns diagnostics: {diagnostics:?}"
     );
 
@@ -5228,7 +5248,7 @@ fn meta_schema_phase7_standalone_last_good_keeps_completion_and_current_diagnost
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| { diagnostic["code"] == json!("dm.schema.invalid_type_definition") }),
+            .any(|diagnostic| { crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition") }),
         "the current malformed definition owns diagnostics: {diagnostics:?}"
     );
 
@@ -5285,7 +5305,7 @@ fn meta_schema_standalone_with_description_keeps_last_good_while_mid_edit() {
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| diagnostic["code"] == json!("dm.schema.invalid_type_definition")),
+            .any(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition")),
         "the current malformed definition owns diagnostics: {diagnostics:?}"
     );
     let completion = fixture
@@ -5350,7 +5370,7 @@ fn meta_schema_explicit_mapping_pairs_retain_last_good_assistance() {
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| diagnostic["code"] == json!("dm.schema.invalid_type_definition")),
+            .any(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition")),
         "the current explicit-key buffer owns diagnostics: {diagnostics:?}"
     );
 
@@ -5390,7 +5410,7 @@ fn meta_schema_compact_explicit_pair_union_keeps_schema_assistance() {
     assert!(
         diagnostics
             .iter()
-            .all(|diagnostic| diagnostic["code"] != json!("dm.schema.document_malformed")),
+            .all(|diagnostic| !crate::common::matches_event_code(diagnostic, "schema/malformed")),
         "valid compact explicit mapping pair is not malformed: {diagnostics:?}"
     );
 
@@ -5455,7 +5475,7 @@ fn meta_schema_standalone_types_first_retains_last_good_across_nested_quote_edit
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| diagnostic["code"] == json!("dm.schema.invalid_type_definition")),
+            .any(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition")),
         "the current malformed definition owns diagnostics: {diagnostics:?}"
     );
 
@@ -5532,14 +5552,14 @@ fn meta_schema_standalone_block_plain_flow_indicator_retains_last_good() {
     let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
     assert!(
         diagnostics.iter().any(|diagnostic| {
-            diagnostic["code"] == json!("dm.schema.unknown_key")
+            crate::common::matches_event_code(diagnostic, "parameters/unknown")
                 && diagnostic["severity"] == json!(1)
                 && diagnostic["message"].as_str().is_some_and(|message| message.contains("notes"))
         }),
         "the current malformed envelope owns diagnostics: {diagnostics:?}"
     );
     assert!(
-        diagnostics.iter().all(|diagnostic| diagnostic["code"] != json!("dm.schema.document_malformed")),
+        diagnostics.iter().all(|diagnostic| !crate::common::matches_event_code(diagnostic, "schema/malformed")),
         "{diagnostics:?}"
     );
 
@@ -5594,7 +5614,7 @@ fn meta_schema_standalone_flow_types_first_retains_last_good_across_plain_quote_
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| diagnostic["code"] == json!("dm.schema.invalid_type_definition")),
+            .any(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition")),
         "the current malformed definition owns diagnostics: {diagnostics:?}"
     );
 
@@ -5669,7 +5689,7 @@ fn meta_schema_standalone_flow_envelopes_retain_last_good_across_malformed_edit(
         let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
         assert!(
             diagnostics.iter().any(|diagnostic| {
-                diagnostic["code"] == json!("dm.schema.invalid_type_definition")
+                crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition")
             }),
             "{name}: the current malformed buffer owns diagnostics: {diagnostics:?}"
         );
@@ -5892,7 +5912,7 @@ fn meta_schema_phase6_shipped_schema_activation_and_current_error() {
         }
     };
     assert_eq!(current.len(), 1, "the malformed current buffer must own exactly one diagnostic: {current:?}");
-    assert_eq!(current[0]["code"], json!("dm.frontmatter.yaml_parse"), "{current:?}");
+    assert_eq!(current[0]["code"], json!("frontmatter/malformed"), "{current:?}");
     assert_eq!(
         current[0]["range"]["start"],
         json!({ "line": 1, "character": 0 })
@@ -6053,14 +6073,14 @@ fn mixed_semantic_union_gates_the_specialized_diagnostic_on_whole_union_failure(
     let cases = [
         (
             "type-definition",
-            "dm.schema.invalid_type_definition",
+            "schema/malformed",
             "string",
             "value: hello",
             "value:\n  a: 1",
         ),
         (
             "schema",
-            "dm.schema.invalid_schema_shape",
+            "schema/malformed",
             "string",
             "value: https://example.com/schema.yaml",
             "value:\n  a: 1",
@@ -6082,7 +6102,9 @@ fn mixed_semantic_union_gates_the_specialized_diagnostic_on_whole_union_failure(
                 let uri = url::Url::from_file_path(path).unwrap();
                 open(&fixture, uri.as_str(), &text);
                 let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
-                let present = codes(&diagnostics).iter().any(|code| code == expected_code);
+                let present = diagnostics.iter().any(|diagnostic| {
+                    common::matches_event_code(diagnostic, expected_code)
+                });
                 assert_eq!(
                     present, whole_union_fails,
                     "{semantic} (semantic_first={semantic_first}, `{value_line}`): \
@@ -6111,15 +6133,18 @@ fn single_arm_semantic_type_keeps_its_specialized_diagnostic() {
     let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
     let codes = codes(&diagnostics);
     assert_eq!(
-        codes
+        diagnostics
             .iter()
-            .filter(|code| *code == "dm.schema.invalid_type_definition")
+            .filter(|diagnostic| {
+                common::matches_event_code(diagnostic, "schema/malformed")
+                    && diagnostic["data"]["user_event"]["detail"]["property"] == json!("value")
+            })
             .count(),
         1,
         "exactly one specialized diagnostic: {diagnostics:?}"
     );
     assert!(
-        !codes.iter().any(|code| code == "dm.schema.constraint"),
+        !codes.iter().any(|code| code == "parameters/invalid-value"),
         "the generic custom-keyword diagnostic stays replaced: {diagnostics:?}"
     );
 
@@ -6195,10 +6220,10 @@ fn whole_document_range(text: &str) -> Value {
     })
 }
 
-/// A rejected **outer** standalone declaration must carry the declaration-shape
-/// code over the smallest offending value or union arm; only a buffer that is
-/// not parseable YAML keeps the whole-document `document_malformed` contract,
-/// and a rejected **inner** definition keeps its own specialized code.
+/// A rejected standalone declaration must carry its classified schema event
+/// over the smallest offending value or union arm. Only a buffer that is not
+/// parseable YAML uses a whole-document range; inner definitions identify the
+/// rejected property in their structured detail.
 ///
 /// The ranges are the point of this test: a whole-document range on any of the
 /// first four cases is the defect it exists to catch.
@@ -6209,51 +6234,46 @@ fn standalone_outer_declaration_errors_are_shape_coded_and_precisely_ranged() {
         (
             "export-empty-union.yaml",
             "kind: schema\n$schema: []\n",
-            "dm.schema.invalid_schema_shape",
+            "schema/malformed",
             Some("[]"),
         ),
         (
             "tagged-empty-union.yaml",
             "kind: schema\ntypes: []\n",
-            "dm.schema.invalid_schema_shape",
+            "schema/malformed",
             Some("[]"),
         ),
         (
             "export-invalid-arm.yaml",
             "kind: schema\n$schema:\n  - title: string\n  - 42\n",
-            "dm.schema.invalid_schema_shape",
+            "schema/malformed",
             Some("42"),
         ),
         (
             "export-invalid-reference.yaml",
             "kind: schema\n$schema: \"   \"\n",
-            "dm.schema.invalid_schema_shape",
+            "schema/malformed-path",
             Some("\"   \""),
         ),
         (
             // A tab cannot indent YAML, so this never becomes a mapping at all.
             "malformed.yaml",
             "kind: schema\n$schema:\n\tbad: string\n",
-            "dm.schema.document_malformed",
+            "schema/malformed",
             None,
         ),
         (
             "export-invalid-inner.yaml",
             "kind: schema\n$schema:\n  title: str(\n",
-            "dm.schema.invalid_type_definition",
+            "schema/malformed",
             Some("str("),
         ),
         (
             "tagged-invalid-inner.yaml",
             "kind: schema\ntypes:\n  title: str(\n",
-            "dm.schema.invalid_type_definition",
+            "schema/malformed",
             Some("str("),
         ),
-    ];
-    let schema_codes = [
-        "dm.schema.invalid_schema_shape",
-        "dm.schema.document_malformed",
-        "dm.schema.invalid_type_definition",
     ];
 
     let workspace = LspWorkspace::new();
@@ -6266,18 +6286,19 @@ fn standalone_outer_declaration_errors_are_shape_coded_and_precisely_ranged() {
         open(&fixture, uri.as_str(), text);
         let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
 
-        let published = codes(&diagnostics);
-        let owned: Vec<&String> = published
+        let owned: Vec<&Value> = diagnostics
             .iter()
-            .filter(|code| schema_codes.contains(&code.as_str()))
+            .filter(|diagnostic| diagnostic["source"] == json!("darkmatter.schema"))
             .collect();
         assert_eq!(
-            owned,
-            vec![&expected_code.to_string()],
-            "{file}: exactly one schema-document diagnostic, with the stable code \
-             clients use to tell declaration shape from document YAML failure: \
-             {diagnostics:?}"
+            owned.len(),
+            1,
+            "{file}: exactly one schema-document diagnostic: {diagnostics:?}"
         );
+        assert!(common::matches_event_code(owned[0], expected_code), "{file}: {diagnostics:?}");
+        if file.contains("invalid-inner") {
+            assert_eq!(owned[0]["data"]["user_event"]["detail"]["property"], json!("title"), "{file}");
+        }
 
         let expected_range = match offending {
             Some(needle) => range_of(text, needle),
@@ -6285,7 +6306,7 @@ fn standalone_outer_declaration_errors_are_shape_coded_and_precisely_ranged() {
         };
         let reported = diagnostics
             .iter()
-            .find(|diagnostic| diagnostic["code"] == json!(expected_code))
+            .find(|diagnostic| crate::common::matches_event_code(diagnostic, expected_code))
             .expect("the asserted diagnostic");
         assert_eq!(
             reported["range"], expected_range,
@@ -6307,8 +6328,8 @@ fn standalone_outer_declaration_errors_are_shape_coded_and_precisely_ranged() {
 /// `document_malformed`.
 #[test]
 fn standalone_reference_declarations_match_the_shared_declaration_parser() {
-    // (file, text, offending substring — `None` = a valid, active document)
-    let cases: [(&str, &str, Option<&str>); 5] = [
+    // (file, text, offending substring and event code — `None` = a valid, active document)
+    let cases = [
         // None of these targets exist on disk: classification is passive, so a
         // valid reference must not depend on the file being present.
         (
@@ -6319,29 +6340,24 @@ fn standalone_reference_declarations_match_the_shared_declaration_parser() {
         (
             "whitespace-arm.yaml",
             "kind: schema\n$schema: [\"   \"]\n",
-            Some("\"   \""),
+            Some(("\"   \"", "schema/malformed-path")),
         ),
         (
             "remote-arm.yaml",
             "kind: schema\n$schema: [https://example.com/schema.yaml]\n",
-            Some("https://example.com/schema.yaml"),
+            Some(("https://example.com/schema.yaml", "schema/not-allowed")),
         ),
         (
             // The valid first arm must not launder the invalid second one.
             "mixed-union.yaml",
             "kind: schema\n$schema:\n  - ./valid.yaml\n  - https://example.com/schema.yaml\n",
-            Some("https://example.com/schema.yaml"),
+            Some(("https://example.com/schema.yaml", "schema/not-allowed")),
         ),
         (
             "valid-reference-union.yaml",
             "kind: schema\n$schema:\n  - ./a.yaml\n  - ./b.yaml\n",
             None,
         ),
-    ];
-    let schema_codes = [
-        "dm.schema.invalid_schema_shape",
-        "dm.schema.document_malformed",
-        "dm.schema.invalid_type_definition",
     ];
 
     let workspace = LspWorkspace::new();
@@ -6354,13 +6370,12 @@ fn standalone_reference_declarations_match_the_shared_declaration_parser() {
         open(&fixture, uri.as_str(), text);
         let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
 
-        let published = codes(&diagnostics);
-        let owned: Vec<&String> = published
+        let owned: Vec<&Value> = diagnostics
             .iter()
-            .filter(|code| schema_codes.contains(&code.as_str()))
+            .filter(|diagnostic| diagnostic["source"] == json!("darkmatter.schema"))
             .collect();
 
-        let Some(needle) = offending else {
+        let Some((needle, expected_code)) = offending else {
             assert!(
                 owned.is_empty(),
                 "{file}: a syntactically valid reference declaration is an active \
@@ -6370,13 +6385,14 @@ fn standalone_reference_declarations_match_the_shared_declaration_parser() {
         };
 
         assert_eq!(
-            owned,
-            vec![&"dm.schema.invalid_schema_shape".to_string()],
+            owned.len(),
+            1,
             "{file}: an unchecked reference arm must not be silently accepted: {diagnostics:?}"
         );
+        assert!(common::matches_event_code(owned[0], expected_code), "{file}: {diagnostics:?}");
         let reported = diagnostics
             .iter()
-            .find(|diagnostic| diagnostic["code"] == json!("dm.schema.invalid_schema_shape"))
+            .find(|diagnostic| crate::common::matches_event_code(diagnostic, expected_code))
             .expect("the asserted diagnostic");
         assert_eq!(
             reported["range"],
@@ -6968,7 +6984,7 @@ fn malformed_buffer_retains_nested_and_escaped_semantic_owners() {
 }
 
 /// A standalone inner property definition whose key contains punctuation must
-/// keep its specific `dm.schema.invalid_type_definition` code and its own range.
+/// identify the rejected property in its schema event and keep its own range.
 ///
 /// A dotted lookup string cannot distinguish the property `build.target` from
 /// the nested path `build` → `target`, so with both authored it resolved to
@@ -6977,29 +6993,32 @@ fn malformed_buffer_retains_nested_and_escaped_semantic_owners() {
 /// dotted spelling is blind to.
 #[test]
 fn standalone_inner_definition_diagnostics_address_punctuated_keys() {
-    // (file, text, offending substring)
-    let cases: [(&str, &str, &str); 3] = [
+    // (file, text, offending substring, property)
+    let cases: [(&str, &str, &str, &str); 3] = [
         (
             "pure-dotted.yaml",
             "$schema:\n  build:\n    target: number\n  \"build.target\": str(\n",
             "str(",
+            "build.target",
         ),
         (
             "pure-slash.yaml",
             "$schema:\n  a:\n    b: number\n  \"a/b\": str(\n",
             "str(",
+            "a/b",
         ),
         (
             "tagged-colon.yaml",
             "kind: schema\ntypes:\n  \"host: port\": str(\n",
             "str(",
+            "host: port",
         ),
     ];
 
     let workspace = LspWorkspace::new();
     let mut fixture = LspFixture::start(&workspace);
     fixture.initialize(neovim_like_initialize_params(workspace.path()));
-    for (file, text, offending) in cases {
+    for (file, text, offending, property) in cases {
         let path = workspace.path().join(file);
         std::fs::write(&path, text).unwrap();
         let uri = url::Url::from_file_path(path).unwrap();
@@ -7007,15 +7026,15 @@ fn standalone_inner_definition_diagnostics_address_punctuated_keys() {
         let diagnostics = fixture.wait_for_diagnostics(uri.as_str());
 
         assert!(
-            codes(&diagnostics)
-                .iter()
-                .any(|code| code == "dm.schema.invalid_type_definition"),
-            "{file}: a punctuated key must keep the inner-definition code rather \
-             than falling through to the document-malformed fallback: {diagnostics:?}"
+            diagnostics.iter().any(|diagnostic| {
+                common::matches_event_code(diagnostic, "schema/malformed")
+                    && diagnostic["data"]["user_event"]["detail"]["property"] == json!(property)
+            }),
+            "{file}: a punctuated key must retain its inner-definition detail: {diagnostics:?}"
         );
         let reported = diagnostics
             .iter()
-            .find(|d| d["code"] == json!("dm.schema.invalid_type_definition"))
+            .find(|d| crate::common::matches_event_code(d, "dm.schema.invalid_type_definition"))
             .expect("the inner-definition diagnostic");
         assert_eq!(
             reported["range"],
@@ -7146,7 +7165,7 @@ fn diagnostic_span(diagnostic: &Value) -> (u64, u64, u64) {
 fn undeclared_property_diagnostics(diagnostics: &[Value]) -> Vec<Value> {
     diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.expression.undeclared_property"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.expression.undeclared_property"))
         .cloned()
         .collect()
 }
@@ -7392,7 +7411,7 @@ fn tagged_anchored_and_aliased_expression_values_are_diagnosed_once_where_author
 
         let mut malformed: Vec<(u64, u64, u64)> = diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic["code"] == json!("dm.expression.malformed"))
+            .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "expression/malformed"))
             .map(|diagnostic| {
                 assert_eq!(diagnostic["severity"], json!(2), "WARNING: {diagnostic}");
                 diagnostic_span(diagnostic)
@@ -7716,7 +7735,7 @@ fn a_claimed_unparseable_trigger_envelope_is_diagnosed_at_its_yaml_position() {
         };
         let trigger: Vec<&Value> = diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic["code"] == json!("dm.schema.prepare"))
+            .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.prepare"))
             .collect();
         assert_eq!(trigger.len(), 1, "{encoding}: {diagnostics:#?}");
         let message = trigger[0]["message"].as_str().unwrap();

@@ -224,12 +224,13 @@ fn a_document_in_no_repository_resolves_against_its_own_folder() {
     let diagnostics = current_diagnostics(&mut fixture, &uri(&document));
     let broken: Vec<&Value> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.transclusion.broken_path"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "transclude/not-ready"))
         .collect();
     assert_eq!(broken.len(), 1, "{diagnostics:#?}");
     let mut data = broken[0]["data"].clone();
     let event = data.as_object_mut().unwrap().remove("user_event").unwrap();
     assert_eq!(event["code"], "transclude/not-ready");
+    assert_eq!(broken[0]["code"], event["code"]);
     assert_eq!(event["detail"]["failure"], "missing-context");
     assert_eq!(data, json!({ "resolution_failure": "MissingContext" }));
     assert!(!codes(&diagnostics).contains(&"dm.context.build_failure".to_string()));
@@ -277,7 +278,8 @@ fn a_literal_glob_miss_diagnostic_hints_at_glob_forms() {
     let message_of = |code: &str, needle: &str| -> String {
         diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic["code"] == json!(code))
+            .filter(|diagnostic| crate::common::matches_event_code(diagnostic, code))
+            .inspect(|diagnostic| assert_eq!(diagnostic["code"], diagnostic["data"]["user_event"]["code"], "{diagnostic:#?}"))
             .filter_map(|diagnostic| diagnostic["message"].as_str())
             .find(|message| message.contains(needle))
             .unwrap_or_else(|| panic!("no {code} diagnostic names {needle}: {diagnostics:#?}"))
@@ -285,11 +287,11 @@ fn a_literal_glob_miss_diagnostic_hints_at_glob_forms() {
     };
     let hinted = |message: &str| message.contains("::file-links");
 
-    assert!(hinted(&message_of("dm.transclusion.broken_path", "`docs/*.md`")));
-    assert!(!hinted(&message_of("dm.transclusion.broken_path", "docs/missing.md")));
-    assert!(!hinted(&message_of("dm.transclusion.broken_path", "&docs/*.md")), "a missing-context failure");
-    assert!(hinted(&message_of("dm.links.broken_path", "`docs/*.md`")));
-    assert!(!hinted(&message_of("dm.links.broken_path", "docs/missing.md")));
+    assert!(hinted(&message_of("transclude/missing-file", "`docs/*.md`")));
+    assert!(!hinted(&message_of("transclude/missing-file", "docs/missing.md")));
+    assert!(!hinted(&message_of("transclude/not-ready", "&docs/*.md")), "a missing-context failure");
+    assert!(hinted(&message_of("link/missing-file", "`docs/*.md`")));
+    assert!(!hinted(&message_of("link/missing-file", "docs/missing.md")));
     assert!(
         !diagnostics.iter().any(|diagnostic| diagnostic["message"].as_str().is_some_and(|m| m.contains("docs/a.md"))),
         "the control resolves: {diagnostics:#?}"
@@ -332,7 +334,7 @@ fn repository_sigils_resolve_in_every_feature() {
     // left to the value hover, never `dm.schema.invalid_file_reference`);
     // only `&missing.md`, a link, is broken.
     let diagnostics = current_diagnostics(&mut fixture, &doc_uri);
-    assert_eq!(codes(&diagnostics), vec!["dm.links.broken_path".to_string()], "{diagnostics:#?}");
+    assert_eq!(codes(&diagnostics), vec!["link/missing-file".to_string()], "{diagnostics:#?}");
     let mut data = diagnostics[0]["data"].clone();
     let event = data.as_object_mut().unwrap().remove("user_event").unwrap();
     assert_eq!(event["code"], "link/missing-file");
@@ -402,7 +404,7 @@ fn package_scope_fixture(workspace: &LspWorkspace) -> (PathBuf, PathBuf, &'stati
 }
 
 fn transclusion_broken(diagnostics: &[Value]) -> bool {
-    codes(diagnostics).contains(&"dm.transclusion.broken_path".to_string())
+    codes(diagnostics).contains(&"transclude/missing-file".to_string())
 }
 
 #[test]
@@ -562,7 +564,7 @@ fn a_failed_context_is_one_diagnostic_and_no_resolution_until_repaired() {
     let diagnostics = current_diagnostics(&mut fixture, &doc_uri);
     assert_eq!(diagnostics.len(), 1, "exactly the failure, no reference diagnostics: {diagnostics:#?}");
     let failure = &diagnostics[0];
-    assert_eq!(failure["code"], json!("dm.context.build_failure"));
+    assert!(crate::common::matches_event_code(failure, "dm.context.build_failure"));
     assert_eq!(failure["source"], json!("darkmatter.context"));
     assert_eq!(failure["severity"], json!(1));
     assert_eq!(failure["range"]["start"], json!({ "line": 0, "character": 0 }));
@@ -582,7 +584,7 @@ fn a_failed_context_is_one_diagnostic_and_no_resolution_until_repaired() {
     let diagnostics = current_diagnostics(&mut fixture, &doc_uri);
     let codes = codes(&diagnostics);
     assert!(!codes.contains(&"dm.context.build_failure".to_string()), "{diagnostics:#?}");
-    assert!(codes.contains(&"dm.transclusion.broken_path".to_string()), "{diagnostics:#?}");
+    assert!(codes.contains(&"transclude/missing-file".to_string()), "{diagnostics:#?}");
     // A missing `file(eager)` target is the value hover's to explain, never
     // an editor diagnostic.
     assert!(!codes.contains(&"dm.schema.invalid_file_reference".to_string()), "{diagnostics:#?}");

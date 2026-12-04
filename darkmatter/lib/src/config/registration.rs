@@ -830,18 +830,26 @@ impl Labeled {
             (Some(member), None) => format!(" at `{member}`"),
             (None, _) => String::new(),
         };
+        let message = format!(
+            "host registration `{}` (entry {} of `register` in `{}`) is not loaded{member}: {}",
+            entry.reference, entry.index + 1, entry.declared_in.display(), refusal.message,
+        );
+        if let Some(occurrence) = refusal.event.occurrence() {
+            let mut fields = serde_json::Map::from_iter([
+                ("reason".into(), message.clone().into()),
+                ("reference".into(), entry.reference.clone().into()),
+            ]);
+            if let Some(label) = &label { fields.insert("name".into(), label.clone().into()); }
+            if occurrence.facts().detail().get("property").is_none()
+                && let Some(member) = &refusal.member
+            { fields.insert("property".into(), member.clone().into()); }
+            refusal.event = occurrence.with_detail_fields(fields).into();
+        }
         RegistrationDiagnostic {
             event: refusal.event,
             code: refusal.code,
             severity: Severity::Warning,
-            message: format!(
-                "host registration `{}` (entry {} of `register` in `{}`) is not loaded{member}: {}",
-                entry.reference,
-                // `index` is the list offset; a person counts from 1.
-                entry.index + 1,
-                entry.declared_in.display(),
-                refusal.message
-            ),
+            message,
             file: refusal.file,
             line: refusal.at.as_ref().map(|at| at.line),
             column: refusal.at.as_ref().map(|at| at.column),

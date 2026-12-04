@@ -6,7 +6,7 @@
 //! are rejected so a late-arriving change can never roll a document back.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use lsp_types::Uri;
 use thiserror::Error;
@@ -41,15 +41,36 @@ pub enum DocumentError {
     },
 }
 
+/// Occurrences captured by a document snapshot without a frontmatter overlay.
+#[derive(Debug, Default)]
+pub struct DocumentEvents {
+    occurrences: Mutex<HashMap<String, darkmatter::user_events::catalog::EventOccurrence>>,
+}
+
+impl DocumentEvents {
+    pub(crate) fn capture(&self, key: String, build: impl FnOnce() -> darkmatter::user_events::catalog::EventOccurrence) -> darkmatter::user_events::catalog::EventOccurrence {
+        self.occurrences.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(key).or_insert_with(build).clone()
+    }
+
+    pub(crate) fn occurrence_for(&self, event: &serde_json::Value) -> Option<darkmatter::user_events::catalog::EventOccurrence> {
+        self.occurrences.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values().find(|occurrence| serde_json::to_value(occurrence.finished().as_ref()).ok().as_ref() == Some(event)).cloned()
+    }
+}
+
 /// One open document snapshot (client buffer authoritative).
 #[derive(Debug)]
 pub struct OpenDocument {
     text: Arc<str>,
     version: i32,
     source_map: Arc<SourceMap>,
+    events: DocumentEvents,
 }
 
 impl OpenDocument {
+    pub(crate) fn events(&self) -> &DocumentEvents { &self.events }
+
     /// The current buffer text.
     pub fn text(&self) -> &str {
         &self.text
@@ -166,6 +187,7 @@ impl DocumentStore {
             text,
             version,
             source_map,
+            events: DocumentEvents::default(),
         }
     }
 }

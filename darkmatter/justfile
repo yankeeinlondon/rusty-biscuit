@@ -110,6 +110,14 @@ user-event-catalog mode="--check":
         exit 2
     fi
     cargo run --quiet -p darkmatter --example user_event_catalog -- --check
+    if [[ "{{ mode }}" == "--write" ]]; then
+        gallery_tmp="$(mktemp lib/tests/fixtures/.user_event_gallery.XXXXXX)"
+        trap 'rm -f "$gallery_tmp"' EXIT
+        cargo run --quiet -p darkmatter --example user_event_gallery > "$gallery_tmp"
+        if ! cmp -s "$gallery_tmp" lib/tests/fixtures/user_event_gallery.md; then
+            mv "$gallery_tmp" lib/tests/fixtures/user_event_gallery.md
+        fi
+    fi
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
 slow-tests *args="":

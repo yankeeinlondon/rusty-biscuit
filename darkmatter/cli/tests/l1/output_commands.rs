@@ -14,7 +14,6 @@ use clap::CommandFactory as _;
 use common::CliProcessFixture;
 use darkmatter_cli::args::output::{COMMAND_LEAVES, CommandLeaf};
 use serde_json::{Value, json};
-use simplified_schema::SimplifiedSchema;
 use std::process::Output;
 
 const GOOD: &str = "---\ntitle: T\ntags:\n  - a\n  - b\n---\n# Head\n\none two\nthree four\n\n## Sub\n\nbody\n";
@@ -65,7 +64,7 @@ fn one_value(output: &Output) -> Value {
 /// Judges `value` against a schema file. A non-object root is judged as the
 /// `value` field TOML would write it under, since a schema's root is an object.
 fn validate_strictly(schema_text: &str, value: &Value) {
-    let schema = SimplifiedSchema::try_from(schema_text).expect("the schema file parses");
+    let schema = crate::common::output_schema(schema_text).expect("the schema file parses");
     let subject = if value.is_object() { value.clone() } else { json!({ "value": value }) };
     if let Err(failure) = schema.validate_strict(&subject) {
         panic!("{failure:?}\n{subject:#}");
@@ -207,16 +206,16 @@ fn conforms_get_failure_has_a_null_value() {
 fn a_file_argument_failure_carries_its_class_in_data() {
     let fixture = CliProcessFixture::named("output-argument-class");
     let missing = conforms(include_str!("../../schemas/output/get.yaml"), &fixture, &["get", "missing.md", "title"], 1);
-    assert_eq!(missing["diagnostics"][0]["code"], "dm.input.read_failure");
-    assert_eq!(missing["diagnostics"][0]["failure"], "no-match");
-    assert_eq!(missing["diagnostics"][0]["reference"], "missing.md");
+    assert_eq!(missing["diagnostics"][0]["code"], "parameters/missing-file");
+    assert_eq!(missing["diagnostics"][0]["detail"]["failure"], "no-match");
+    assert_eq!(missing["diagnostics"][0]["detail"]["reference"], "missing.md");
 
     let invalid = conforms(include_str!("../../schemas/output/compose.yaml"), &fixture, &["compose", "@", "--output", "json"], 1);
-    assert_eq!(invalid["diagnostics"][0]["failure"], "invalid-reference");
-    assert_eq!(invalid["diagnostics"][0]["reference"], "@");
+    assert_eq!(invalid["diagnostics"][0]["detail"]["failure"], "invalid-reference");
+    assert_eq!(invalid["diagnostics"][0]["detail"]["reference"], "@");
 
     let detect = conforms(include_str!("../../schemas/output/schema-detect.yaml"), &fixture, &["schema", "detect", "@", "--output", "json"], 1);
-    assert_eq!(detect["diagnostics"][0]["failure"], "invalid-reference");
+    assert_eq!(detect["diagnostics"][0]["detail"]["failure"], "invalid-reference");
 }
 
 #[test]
@@ -486,8 +485,8 @@ fn conforms_graph_validate_failure() {
     let value = conforms(include_str!("../../schemas/output/graph.yaml"), &fixture, &["graph", "doc.md", "--validate", "--output", "json"], 1);
     assert_eq!(value["outcome"], "failure");
     assert_eq!(value["validation"]["valid"], false);
-    assert_eq!(first_code(&value), "dm.reference.missing_hyperlink");
-    assert_eq!(value["diagnostics"][0]["source"]["line"], 6);
+    assert_eq!(first_code(&value), "link/missing-file");
+    assert_eq!(value["diagnostics"][0]["location"]["line"], 6);
 }
 
 #[test]
@@ -588,11 +587,11 @@ fn conforms_compose_attributes_a_default_problem_to_the_default() {
     fixture.write_file("cwd/doc-schema.yaml", "$schema:\n  doc: file(required; eager; default(./note.md))\n");
     let value = conforms(include_str!("../../schemas/output/compose.yaml"), &fixture, &["compose", "doc.md", "--output", "json"], 1);
     let diagnostic = &value["diagnostics"][0];
-    assert_eq!(diagnostic["code"], "dm.schema.invalid_file_reference", "{value:#}");
-    assert_eq!((&diagnostic["source"]["line"], &diagnostic["source"]["column"]), (&Value::Null, &Value::Null), "{value:#}");
-    assert_eq!(diagnostic["schema_default"]["path"], "doc", "{value:#}");
-    assert_eq!(diagnostic["schema_default"]["schema_location"], "/properties/doc/default", "{value:#}");
-    let schema_file = diagnostic["schema_default"]["schema_file"].as_str().expect("the schema file is named");
+    assert_eq!(diagnostic["code"], "parameters/missing-file", "{value:#}");
+    assert_eq!((&diagnostic["location"]["line"], &diagnostic["location"]["column"]), (&Value::Null, &Value::Null), "{value:#}");
+    assert_eq!(diagnostic["detail"]["schema_default"]["path"], "doc", "{value:#}");
+    assert_eq!(diagnostic["detail"]["schema_default"]["schema_location"], "/properties/doc/default", "{value:#}");
+    let schema_file = diagnostic["detail"]["schema_default"]["schema_file"].as_str().expect("the schema file is named");
     assert!(schema_file.ends_with("doc-schema.yaml"), "{value:#}");
 }
 
@@ -660,8 +659,8 @@ fn conforms_schema_validate_slots_failure_names_the_grants_needed() {
     let value = conforms(include_str!("../../schemas/output/schema-validate.yaml"), &fixture, &["schema", "validate", "doc.md", "--output", "json"], 1);
     let record = &value["files"][0];
     assert_eq!(record["error"], "slots", "{value:#}");
-    assert_eq!(record["diagnostics"][0]["code"], "dm.schema.slot_approval_required", "{value:#}");
-    assert_eq!(record["grants_needed"][0]["kind"], "file", "{value:#}");
+    assert_eq!(record["diagnostics"][0]["code"], "schema/not-approved/non-interactive", "{value:#}");
+    assert_eq!(record["diagnostics"][0]["detail"]["grants_needed"][0]["kind"], "file", "{value:#}");
 }
 
 #[test]
@@ -674,7 +673,7 @@ fn conforms_schema_validate_template_schema_file_resolves_its_slots() {
     assert_eq!(record["valid"], false, "{value:#}");
     assert_eq!(record["error"], "slots", "{value:#}");
     assert!(record.get("slots").is_none(), "{value:#}");
-    assert_eq!(record["diagnostics"][0]["code"], "dm.schema.slot_approval_required", "{value:#}");
+    assert_eq!(record["diagnostics"][0]["code"], "schema/not-approved/non-interactive", "{value:#}");
 }
 
 #[test]
@@ -682,8 +681,8 @@ fn conforms_clean_unapproved_slot_fails_with_the_grants_needed() {
     let fixture = with_template_document("output-clean-slots");
     let value = conforms(include_str!("../../schemas/output/clean.yaml"), &fixture, &["clean", "doc.md", "--output", "json"], 1);
     assert_eq!(value["outcome"], "failure", "{value:#}");
-    assert_eq!(value["run_diagnostics"][0]["code"], "dm.schema.slot_approval_required", "{value:#}");
-    assert_eq!(value["run_diagnostics"][0]["grants_needed"][0]["kind"], "file", "{value:#}");
+    assert_eq!(value["run_diagnostics"][0]["code"], "schema/not-approved/non-interactive", "{value:#}");
+    assert_eq!(value["run_diagnostics"][0]["detail"]["grants_needed"][0]["kind"], "file", "{value:#}");
 }
 
 #[test]
@@ -696,7 +695,8 @@ fn conforms_schema_validate_unloadable_baseline() {
         1,
     );
     assert_eq!(value["files"], json!([]));
-    assert_eq!(first_code(&value), "dm.schema.baseline");
+    assert_eq!(first_code(&value), "schema/missing-file", "{value:#}");
+    assert_eq!(value["diagnostics"][0]["detail"]["reference"], "missing.yaml", "{value:#}");
 }
 
 #[test]
@@ -768,8 +768,8 @@ fn conforms_schema_triggers_reports_a_skipped_trigger_as_a_warning() {
     let value = conforms(include_str!("../../schemas/output/schema-triggers.yaml"), &fixture, &["schema", "triggers", "doc.md", "--output", "json"], 0);
     assert_eq!(value["outcome"], "success");
     assert_eq!(value["skipped"].as_array().unwrap().len(), 1, "{value:#}");
-    assert_eq!(value["diagnostics"][0]["severity"], "warning");
-    assert_eq!(value["diagnostics"][0]["code"], value["skipped"][0]["code"]);
+    assert_eq!(value["diagnostics"][0]["severity"], "warn");
+    assert_eq!(value["diagnostics"][0]["code"], "schema/malformed");
 }
 
 #[test]
@@ -808,7 +808,7 @@ fn conforms_init_json_failure_outside_a_repository() {
     assert_eq!(value["outcome"], "failure");
     assert_eq!(value["files"], json!([]));
     let codes: Vec<&str> = value["diagnostics"].as_array().unwrap().iter().map(|record| record["code"].as_str().unwrap()).collect();
-    assert_eq!(codes, ["dm.config.not_saved"], "{value:#}");
+    assert_eq!(codes, ["config/invalid-value"], "{value:#}");
     assert!(!fixture.home().join(".darkmatter.yaml").exists(), "nothing is written outside a repository");
 }
 
@@ -1384,6 +1384,25 @@ fn without_nulls(value: &Value) -> Value {
     }
 }
 
+fn with_comparable_occurrence_times(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let event = map.get("code").and_then(Value::as_str)
+                .is_some_and(|code| code.parse::<darkmatter::user_events::Classification>().is_ok())
+                && map.contains_key("title");
+            if event {
+                let at = map.get("at").and_then(Value::as_str).expect("every event has its observed time");
+                assert!(at.ends_with('Z') && chrono::DateTime::parse_from_rfc3339(at).is_ok(), "{value:#}");
+            }
+            Value::Object(map.iter().map(|(key, value)| (key.clone(),
+                if event && key == "at" { json!("2026-11-30T09:34:00Z") } else { with_comparable_occurrence_times(value) }
+            )).collect())
+        }
+        Value::Array(items) => Value::Array(items.iter().map(with_comparable_occurrence_times).collect()),
+        other => other.clone(),
+    }
+}
+
 macro_rules! data_parity {
     ($($name:ident: [$($word:literal),+];)+) => {
         $(
@@ -1398,7 +1417,7 @@ macro_rules! data_parity {
                     assert!(output.stderr.is_empty(), "{format}: {}", stderr_of(&output));
                     let value = parsed(format, &stdout_of(&output));
                     let expected = if format == "toml" { without_nulls(&json) } else { json.clone() };
-                    assert_eq!(value, expected, "{format}: {}", stdout_of(&output));
+                    assert_eq!(with_comparable_occurrence_times(&value), with_comparable_occurrence_times(&expected), "{format}: {}", stdout_of(&output));
                 }
             }
         )+
@@ -1532,7 +1551,7 @@ fn schema_triggers_markdown_keeps_its_rows_apart() {
     for heading in ["**Schema roots (search order):**", "**Shadowed envelopes:**", "**Skipped invalid triggers:**", "**Triggers:**"] {
         assert!(lines.contains(&heading), "{heading} is not its own line: {text}");
     }
-    assert!(lines.iter().any(|line| line.starts_with("- `") && line.ends_with("`dm.schema.invalid_trigger`")), "{text}");
+    assert!(lines.iter().any(|line| line.starts_with("- `") && line.ends_with("`schema/malformed`")), "{text}");
 }
 
 #[test]
@@ -1574,18 +1593,18 @@ fn compose_shell_refuses_show() {
 fn render_deny_takes_the_style_codes_it_reports() {
     let fixture = with_document("output-render-deny-style-code", "---\nstyle:\n  page:\n    bogus: 1\n---\n# Head\n");
     // The denied code blocks.
-    let denied = run(&fixture, &["render", "doc.md", "--deny", "dm.style.unknown_key", "--output", "json"]);
+    let denied = run(&fixture, &["render", "doc.md", "--deny", "style/unknown", "--output", "json"]);
     assert_eq!(denied.status.code(), Some(1), "{}", stderr_of(&denied));
     assert_eq!(one_value(&denied)["outcome"], "failure");
-    let formatted = run(&fixture, &["render", "doc.md", "--deny", "dm.style.unknown_key", "--output", "plain"]);
+    let formatted = run(&fixture, &["render", "doc.md", "--deny", "style/unknown", "--output", "plain"]);
     assert_eq!(formatted.status.code(), Some(1), "{}", stderr_of(&formatted));
     assert!(formatted.stdout.is_empty(), "{}", stdout_of(&formatted));
     // Another code leaves the same warning a warning.
-    let other = run(&fixture, &["render", "doc.md", "--deny", "dm.style.deprecated", "--output", "json"]);
+    let other = run(&fixture, &["render", "doc.md", "--deny", "style/deprecated", "--output", "json"]);
     assert_eq!(other.status.code(), Some(0), "{}", stderr_of(&other));
     let value = one_value(&other);
     assert_eq!(value["outcome"], "success");
-    assert_eq!(first_code(&value), "dm.style.unknown_key");
+    assert_eq!(first_code(&value), "style/unknown");
     // A code the command does not report stays a usage error.
     let unknown = run(&fixture, &["render", "doc.md", "--deny", "dm.style.nonsense"]);
     assert_eq!(unknown.status.code(), Some(2), "{}", stderr_of(&unknown));
@@ -1598,6 +1617,8 @@ fn edit_refuses_a_configured_editor_that_is_missing() {
     assert_eq!(output.status.code(), Some(1), "{}", stderr_of(&output));
     let value = one_value(&output);
     validate_strictly(include_str!("../../schemas/output/edit.yaml"), &value);
+    assert_eq!(value["diagnostics"][0]["code"], "system/program/launch-failed", "{value:#}");
+    assert_eq!(value["diagnostics"][0]["detail"]["property"], "EDITOR", "{value:#}");
     assert!(value["diagnostics"][0]["message"].as_str().unwrap().contains("/definitely/missing/editor"), "{value:#}");
     assert!(!fixture.cwd().join("new.md").exists(), "a refused edit leaves nothing behind");
 }

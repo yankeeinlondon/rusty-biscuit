@@ -64,6 +64,7 @@ fn with_edited_document<R>(
     let graph = WorkspaceGraph::build(&BTreeMap::new(), 1, &crate::context::test_support::workspace_contexts());
     let profile = ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
     let ctx = DocumentContext {
+            events: None,
         uri: &uri,
         path: &path,
         text,

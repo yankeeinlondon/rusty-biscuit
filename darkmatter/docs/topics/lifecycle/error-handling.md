@@ -74,7 +74,7 @@ initialize:
 composed:
     - info: "never runs"
 failed:
-    - warn: "{{ err.msg }}"  # prints: Schema validation failed for "…": frontmatter did not satisfy the schema
+    - warn: "{{ err.message }}"  # prints: Schema validation failed for "…": frontmatter did not satisfy the schema
 ```
 
 ```yaml
@@ -83,7 +83,7 @@ initialize:
       then:
           - error: "CHANGELOG.md is missing"
 failed:
-    - warn: "not composed: {{ err.msg }}"
+    - warn: "not composed: {{ err.message }}"
 finalize:
     - info: "done"
 ```
@@ -108,7 +108,7 @@ composed:
 failed:
     - info: "never runs here"
 finalize:
-    - warn: "{{ err.msg }}"          # prints: refusing to publish
+    - warn: "{{ err.message }}"          # prints: refusing to publish
 ```
 
 An error in `composed` happens before the write, so no document is written.
@@ -129,7 +129,7 @@ the run's selected error, and cleanup never starts over:
 failed:
     - error: "cleanup broke"
 finalize:
-    - info: "{{ err.msg }}"     # prints: cleanup broke
+    - info: "{{ err.message }}"     # prints: cleanup broke
 ```
 
 ### When an `edit` fails
@@ -189,7 +189,7 @@ added in parentheses only when the reason does not already name it:
 Like every lifecycle failure message, it is folded onto one line; it is never
 shortened, so a long error stays whole. A channel that cannot show it all fits
 it itself. The command's own failure report (the terminal status line, or the
-diagnostic's `message` under `--output json`) and `err.msg`, which `failed`
+diagnostic's `message` under `--output json`) and `err.message`, which `failed`
 and `finalize` read, carry the same complete line, however long the paths in
 it are; see [Fields](#fields).
 
@@ -234,7 +234,7 @@ flowchart LR
 
 ```yaml
 cancelled:
-    - warn: "interrupted: {{ err.msg }}"
+    - warn: "interrupted: {{ err.message }}"
 finalize:
     - info: "closed"
 ```
@@ -262,54 +262,48 @@ write `fm.err`.
 finalize:
     - when: "err"
       then:
-          - warn: "failed: {{ err.msg }}"
+          - warn: "failed: {{ err.message }}"
       else:
           - success: "composed"
 ```
 
 ### Fields
 
+`err` is the finished classified event that the report and human entry also
+consume. Its fields have the same meaning under `md` and a host such as Claudine.
+Darkmatter names the event `failed`; Claudine uses `failure`.
+
 | Field | Meaning |
-|---|---|
-| `msg` | The complete, single-line, escape-free message. Always present, never shortened, so it can be long; do not branch on it. |
-| `code` | A stable dotted code such as `composition.invalid_file_reference`. |
-| `category` | The coarse domain: the dotted prefix of `code`. |
-| `disposition` | How to handle it: `transient`, `throttled`, `correctable`, `needs_input`, or `unrecoverable`. |
-| `origin` | Who must fix it: `provider`, `author`, `caller`, `environment`, or `internal`. |
-| `severity` | `info`, `warning`, or `error`. |
-| `detail` | The code's payload object; every field the code declares is present, `null` when unknown. |
-| `is_transient`, `is_throttled`, `is_correctable` | Booleans derived from `disposition`. |
-| `reset_at`, `retry_after_ms` | Shortcuts into `detail`, or `null`. |
-| `cause` | The next diagnostic in the chain, or `null`. |
+| --- | --- |
+| `code` | exact raisable slash-separated classification |
+| `type`, `subtype`, `kind` | derived segments; `kind` is omitted for two-segment codes |
+| `title`, `message` | prepared title and Markdown explanation |
+| `severity` | `error`, `warn`, `info` or `debug`, independent of whether policy stops the run |
+| `origin`, `disposition` | who can act and how the problem can resolve |
+| `at`, `retry_at` | UTC observation time and optional advised retry bound |
+| `location` | proven file and optional one-based line, column and section |
+| `trail`, `related` | lists, always present even when empty |
+| `detail` | object checked against the selected embedded template |
+| `cause` | optional immediate classified event, with no nested cause |
 
-Every field but `msg` is present only when the host can classify the failure.
-Under `md compose` the one classified family is a
-[list document](../list-documents.md#handling-a-list-failure) failure
-(`dm.list.*`, with its typed `detail`); for every other failure those fields
-are `null` and `msg` is the field to use. Under a host that classifies, branch
-on the stable fields:
-
-```yaml
-# under a classifying host
-failed:
-    - when: "err.code == 'composition.invalid_file_reference'"
-      then:
-          - warn: "a link is broken: {{ err.msg }}"
-```
-
-Because `msg` is never shortened, it can be long. Where a long message would
-be unwelcome, such as a notification banner, write fixed text and leave the
-full message to the terminal report:
+Unknown optional fields are omitted in data and read as `null` in expressions.
+There are no old category, message or boolean convenience aliases. A cause
+has its own code and detail; prove it independently of the outer event.
 
 ```yaml
 failed:
-    - warn: "{{ err.msg }}"          # the terminal gets the whole explanation
-    - notify: "the document did not compose"
+    - when: "err.code == 'interpolate/undefined-untyped'"
+      warn: "Check {{ err.detail.name }}: {{ err.message }}"
+    - when: "err.type == 'schema'"
+      warn: "Review the schema declaration at {{ err.location.file }}"
+    - when: "err.code == 'lifecycle/failed' && err.cause.code == 'shell/failed'"
+      warn: "Command failed: {{ err.cause.message }}"
 ```
 
-`notify` is a host verb (Claudine supplies it; `md` does not). Submitting the
-full message is not a promise that it is shown in full: a notification center
-or remote service may display only part of a long one.
+`err.message` is the full prepared explanation. For a short speech or
+notification, supply fixed text or use `err.title`. A delivery channel decides
+how much text it displays. See [user events](darkmatter/docs/errors/user-events.md)
+for detail schemas, selector migration and retry timing.
 
 ## Host-level rules
 

@@ -9,6 +9,10 @@ points. It applies to `md compose` and to library callers. The exact fields of a
 data output are in [Data contracts](../cli/data-contracts.md#diagnostics), and the
 exit statuses in [Output and width](../cli/output-and-width.md#exit-status).
 
+JSON examples below are diagnostic excerpts showing classification and evidence;
+the prepared title, message, and other occurrence fields are omitted. See the
+complete record in [Data contracts](../cli/data-contracts.md#diagnostics).
+
 ## What stops a run
 
 A run finds problems in **families**. Each family has a *stopping rule*, which
@@ -18,7 +22,7 @@ is the whole list, while an expression error may have another behind it.
 
 | Family | Stopping rule | What you see |
 | --- | --- | --- |
-| Setters | The run stops at the first setter that cannot be applied | One `dm.setter.invalid` error, before that document's stages run |
+| Setters | The run stops at the first setter that cannot be applied | One `command/malformed`, `parameters/ambiguous`, `parameters/invalid-type`, `parameters/invalid-value` error, before that document's stages run |
 | References | Every problem is collected, then reported together; the checks that do not depend on a reference still run, without running anything | One grouped report, before anything is composed; one [combined report](#a-reference-stop-with-other-findings) when another check also finds something |
 | Schema | Every problem in one document is collected, then the run stops | Every problem in that document, none from later documents |
 | Transclusion | A fatal failure, such as a cycle, stops the run; a tolerated failure is reported and composition continues | A fatal error, or a notice in the document and a warning |
@@ -46,7 +50,7 @@ run, because the document did not compose:
 ```text
 $ md compose doc.md
 doc.md
-  ■ Error (dm.reference.missing_hyperlink)
+  ■ Error (link/missing-file)
   ┃ file not found in hyperlink
   ┃
   ┃ hyperlink ./missing-one.md
@@ -59,7 +63,7 @@ doc.md
   ┃
   ┃ hint: create missing-one.md, or correct the hyperlink reference
 
-  ■ Error (dm.reference.missing_hyperlink)
+  ■ Error (link/missing-file)
   ┃ file not found in hyperlink
   ┃
   ┃ hyperlink ./missing-two.md
@@ -107,7 +111,7 @@ draft: false
 ```text
 $ md compose notes.md
 notes.md
-  ■ Error (dm.reference.missing_transclusion)
+  ■ Error (transclude/missing-file)
   ┃ file not found in `::file`
   ┃
   ┃ ::file ./missing.md
@@ -120,7 +124,7 @@ notes.md
   ┃
   ┃ hint: create missing.md, or correct the `::file` reference
 
-  ■ Warning (dm.compose.empty_body)
+  ■ Warning (body/empty)
   ┃ the body would be empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
   ┃
   ┃ notes.md:5:1
@@ -145,12 +149,12 @@ The full output, and the same report in `--output json`, are in
 ### An empty body warns
 
 A document that composes to an empty body is reported with the warning
-`dm.compose.empty_body`. If false conditions excluded the entire body, the
+`body/empty`. If false conditions excluded the entire body, the
 warning points to the first excluded block at its authored position. If
 other content also rendered empty, the warning names the file and suggests
 adding text to the body, `prologue:`, or `epilogue:`. For example, when an
 empty body has a prologue that rendered to nothing, write text in the
-prologue or add it to the body. Add `--deny dm.compose.empty_body` to make
+prologue or add it to the body. Add `--deny body/empty` to make
 this warning fail the command.
 
 `md validate refs --fail-fast` and the library's `fail_fast` option stop reference
@@ -249,12 +253,24 @@ JSON file that ends early (`bad.json` is `{"a": 1,`):
 ```
 
 The reference check fails on the child's data, and the record names the child
-as its `source`:
+as its `location`:
 
 ```json
-{ "code": "dm.data.malformed",
-  "source": { "file": "/work/child.md", "line": 1, "column": 1, "inserted": false },
-  "data_location": { "file": "/work/bad.json", "line": 2, "column": 1 } }
+{
+  "code": "data/malformed",
+  "location": {
+    "file": "/work/child.md",
+    "line": 1,
+    "column": 1
+  },
+  "detail": {
+    "data_location": {
+      "file": "/work/bad.json",
+      "line": 2,
+      "column": 1
+    }
+  }
+}
 ```
 
 The check proves every `dm.data.*` failure, a missing or unreadable data file,
@@ -289,12 +305,12 @@ direct: "{{ load_data('data.yaml') }}"
 
 | Location | Where it points |
 | --- | --- |
-| `source` | the `{{` of the property's expression in the document (here line 4, column 10), not the property's key |
+| `location` | the `{{` of the property's expression in the document (here line 4, column 10), not the property's key |
 | `data_location` | the failing value in the data file, such as `data.yaml` line 4, column 8, pointer `/1/age` |
 
 `data_location` appears for the call itself, the call in parentheses, and a
 conditional whose selected arm is the call. A value built from the data, by
-a callback, a spread, `try`, or `||`, has `source` alone. The record fields
+a callback, a spread, `try`, or `||`, has `location` alone. The record fields
 are in [Destination schema failures](../cli/data-contracts.md#destination-schema-failures).
 
 ## Every problem names its fix
@@ -346,51 +362,67 @@ person reading the report and its wording can change.
 
 ## How a problem is located
 
-In a data output, a problem's `source` says where to look. Its positions are always
+In a data output, a problem's `location` says where to look. Its positions are always
 **authored**: they point at the file as you wrote it, not at the text composition
 was working on, so you can jump straight to them. Here `shared/intro.md` has a
 broken `::code` target on line 9, and `types.md` pulled it in on line 8:
 
 ```json
 {
-  "code": "dm.reference.missing_transclusion",
-  "source": {
+  "code": "transclude/missing-file",
+  "location": {
     "file": "/work/repo/shared/intro.md",
     "line": 9,
     "column": 1,
-    "section": "getting-started",
-    "inserted": false
+    "section": "getting-started"
   },
-  "reason": "file not found",
-  "construct": "::code",
-  "reference": "./examples/basic.rs",
-  "failure": "no-match",
-  "included_via": [
-    { "file": "/work/repo/types.md", "line": 8 }
-  ]
+  "trail": [
+    {
+      "frame": "included",
+      "file": "/work/repo/types.md",
+      "line": 8
+    }
+  ],
+  "detail": {
+    "reason": "file not found",
+    "reference": "./examples/basic.rs",
+    "failure": "no-match",
+    "property": "::code"
+  }
 }
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `source.line`, `source.column` | The authored position. Both are 1-based and count the complete file, frontmatter included. For a reference, the column counts characters rather than bytes, and CRLF line endings do not change either number. A `prologue:` or `epilogue:` reference reports its own value, so each entry of a list has its own position: in `prologue: [./a.md, ./b.md]`, `./b.md` is at column 20, and an entry on a later line of a multi-line list is on that line. `null` when no position is proven: the document has no authored positions (built in memory or fetched from a URL), or the producer knows only the file. Never a placeholder. |
-| `source.inserted` | `true` when an expression, a shell step, or a `replace:` value wrote the reference. It has no authored text of its own, so `line` and `column` name the construct that wrote it: the `{{ … }}`, the `$( … )`, or the replaced key. |
-| `source.section` | The composed anchor slug of the innermost heading at or before the problem. `# Intro {{ title }}` with `title: Root` gives `intro-root`, the anchor that exists in the composed document. |
-| `reason`, `construct`, `reference`, `failure` | Reference problems, and an expression whose read-side function could not read its file (`frontmatter("missing.md")`, or a URL whose host is not allowed): the report's phrase (such as `file not found` or `remote check disabled`), the construct (for a function, its name and `()`, such as `frontmatter()`), the reference as written, and the [failure class](./file-reference-failures.md). The expression keeps the code `dm.expression.evaluation_failure`. |
+| `location.line`, `location.column` | The authored position. Both are 1-based and count the complete file, frontmatter included. For a reference, the column counts characters rather than bytes, and CRLF line endings do not change either number. A `prologue:` or `epilogue:` reference reports its own value, so each entry of a list has its own position: in `prologue: [./a.md, ./b.md]`, `./b.md` is at column 20, and an entry on a later line of a multi-line list is on that line. Omitted when no position is proven: the document has no authored positions (built in memory or fetched from a URL), or the producer knows only the file. Never a placeholder. |
+| display-only inserted-source evidence | `true` when an expression, a shell step, or a `replace:` value wrote the reference. It has no authored text of its own, so `line` and `column` name the construct that wrote it: the `{{ … }}`, the `$( … )`, or the replaced key. |
+| `location.section` | The composed anchor slug of the innermost heading at or before the problem. `# Intro {{ title }}` with `title: Root` gives `intro-root`, the anchor that exists in the composed document. |
+| `reason`, `construct`, `reference`, `failure` | Reference problems, and an expression whose read-side function could not read its file (`frontmatter("missing.md")`, or a URL whose host is not allowed): the report's phrase (such as `file not found` or `remote check disabled`), the construct (for a function, its name and `()`, such as `frontmatter()`), the reference as written, and the [failure class](./file-reference-failures.md). The expression keeps the code `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown`. |
 | `included_via` | Reference problems only: the directives that pulled the document in, outermost first, each with its `file` and authored `line`. Empty for the named document. |
 
-When a problem's position cannot be proven, `source` still names the file, with a
+When a problem's position cannot be proven, `location` still names the file, with a
 `null` line and column. A line counted in text a stage rewrote is never published as
 authored. A command `md compose` refuses before anything runs (its pre-flight approval
 check) is one such case: its message names the line the command was written on, but
-`source` names the file alone, because that check reports every document it walks
+`location` names the file alone, because that check reports every document it walks
 against the one it was asked about:
 
 ```json
 {
-  "code": "dm.shell.failure",
-  "message": "Approval required for 'echo hi' at line 8",
-  "source": { "file": "/work/repo/notes.md", "line": null, "column": null, "inserted": false }
+  "code": "shell/not-approved/non-interactive",
+  "type": "shell",
+  "subtype": "not-approved",
+  "kind": "non-interactive",
+  "severity": "error",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/repo/notes.md"
+  },
+  "trail": [],
+  "related": [],
+  "detail": {}
 }
 ```
 
@@ -400,9 +432,21 @@ no closing quote:
 
 ```json
 {
-  "code": "dm.shell.failure",
-  "message": "Shell block error: Shell block parse error at line 10: Command tokenization failed: Unterminated double quote",
-  "source": { "file": "/work/repo/notes.md", "line": 10, "column": 1, "inserted": false }
+  "code": "shell/malformed",
+  "type": "shell",
+  "subtype": "malformed",
+  "severity": "error",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/repo/notes.md",
+    "line": 10,
+    "column": 1
+  },
+  "trail": [],
+  "related": [],
+  "detail": {}
 }
 ```
 
@@ -412,15 +456,27 @@ after a false `::block` above it removed lines from the body:
 
 ```json
 {
-  "code": "dm.shell.failure",
-  "message": "Command not found: 'nonexistentcmd' at line 11",
-  "source": { "file": "/work/repo/notes.md", "line": 11, "column": 1, "inserted": false }
+  "code": "shell/failed",
+  "type": "shell",
+  "subtype": "failed",
+  "severity": "error",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/repo/notes.md",
+    "line": 11,
+    "column": 1
+  },
+  "trail": [],
+  "related": [],
+  "detail": {}
 }
 ```
 
 What each family reports:
 
-| Problem | `source` |
+| Problem | `location` |
 | --- | --- |
 | A schema problem | the file, at its [location](../topics/schemas/definition.md#problem-locations) when it has one; a schema that could not be prepared has the file alone; for a property whose whole value is one `{{ … }}` expression, the expression, with a [`data_location`](#a-loaded-value-that-fails-its-propertys-schema) when the value came straight from a `load_data` call |
 | A `load_data` failure | the start of the `{{ … }}` interpolation that holds the call; its `as` argument for a contract the call check rejects; its options argument for options the call check rejects; a position inside the data file is in [`data_location`](../cli/data-contracts.md#data-location) |
@@ -429,35 +485,35 @@ What each family reports:
 | A `::file`, `::code`, `::url`, or `::shell` directive that does not parse | the directive's opener in the file as written; the file alone when a stage wrote the opener or the body no longer matches the file |
 | A `::shell` command, or a `::shell-block` command, that fails while composing | the `::shell` directive's opener, or the block command's own line; the file alone when its position cannot be proven, and for a command the pre-flight approval check refuses |
 | A malformed `::block`, an `::end-block` with no opener, or a `::block` or `::shell-block` with no `::end-block` | the marker's line in the file as written; the file alone when its position cannot be proven |
-| A `prologue:` or `epilogue:` that is not a string or a list of strings (code `dm.directive.parse_failure`, with a hint naming the section's own fix: a string, a list of strings, or `[]`) | the file and the line of its key; the column is `null`. A value a caller supplied (`--set`, a `key=value` setter, a lifecycle `set`, a Claudine task's `with:`) is reported at the file alone, and the message names the supplier. An inline prompt's section is reported in the file that wrote the frontmatter |
+| A `prologue:` or `epilogue:` that is not a string or a list of strings (code `directive/invalid-option`, `directive/malformed`, `directive/unclosed`, `directive/unopened`, with a hint naming the section's own fix: a string, a list of strings, or `[]`) | the file and the line of its key; the column is `null`. A value a caller supplied (`--set`, a `key=value` setter, a lifecycle `set`, a Claudine task's `with:`) is reported at the file alone, and the message names the supplier. An inline prompt's section is reported in the file that wrote the frontmatter |
 | A `::file`, `::code`, `::url`, `prologue:`, or `epilogue:` whose target is invalid (a bare `@`), refused by its directive (a `::file`, `prologue:`, or `epilogue:` file that is not Markdown, a `::url` that is not an absolute URL), missing, unreadable, or refused by the network policy | the directive's opener, or the value (each list entry its own), in the file that wrote it, which may be a child rather than the named document; when a caller supplied the value instead (`--set`, a `key=value` setter, `--state` filling a key the document left out, a lifecycle `initialize` `set`, a Claudine task's `with:`), never the document's displaced value: the file alone, with the message ending `(the value came from …)` naming the supplier; the same from composition, its pre-flight check, `md graph`, and `md validate refs`, on the warning when a `::file` tolerates a child's failure, and on the warning, under the same code, when composition leaves the inclusion out instead (an absent target with `--allow missing-transclusions`, or any of these in a document that sets `ignore_invalid: true`); the file alone when its position cannot be proven |
 | A `::shell-block` with an invalid option, or a block command that does not parse | the opener's line (an option) or the command's line in the file that holds the block, which may be a child rather than the named document, also when the pre-flight approval check finds it; the file alone when its position cannot be proven |
 | A transclusion cycle | the document holding the directive that closes the cycle, which may be a child rather than the named document |
-| A `::toc-linking` or `::file-links` directive that fails, or whose failure a `::file` tolerated as a warning | the directive's opener in the file that holds it, which may be a child rather than the named document; the file alone when its position cannot be proven. A `::toc-linking` target it selected that cannot be read (`dm.input.read_failure`, a warning when composing) is placed there too, and its message names the selected file |
+| A `::toc-linking` or `::file-links` directive that fails, or whose failure a `::file` tolerated as a warning | the directive's opener in the file that holds it, which may be a child rather than the named document; the file alone when its position cannot be proven. A `::toc-linking` target it selected that cannot be read (the typed cause classification, a warning when composing) is placed there too, and its message names the selected file |
 | An undeclared property | the file and the line of its first read (for a read in frontmatter, its key's line; the file alone for a read in a [supplied](#a-value-the-document-did-not-write) value); the column is `null` |
 | Another warning | the document that reported it |
 | Any other failure that holds no file, such as a caller's `--set` value that could not bind | the document named on the command line |
 | A schema problem, or near-miss key advice, on a value a `key.path=value` setter supplied | the file, with a `null` line and column; the message names the setter, because the value was never at the on-disk scalar |
 | A schema problem, or near-miss key advice, on a value [another supplier](#a-value-the-document-did-not-write) wrote | the file, with a `null` line and column; the message ends `(the value came from …)` |
-| A `dm.setter.invalid` setter that cannot be applied | `null`, whatever the document; the message names the argument, its path, and the document a path could not reach |
+| A `command/malformed`, `parameters/ambiguous`, `parameters/invalid-type`, `parameters/invalid-value` setter that cannot be applied | `null`, whatever the document; the message names the argument, its path, and the document a path could not reach |
 
 A value on the command line was never in a file, so neither form points into one.
 Both name your argument, so you can tell which setter to fix:
 
 ```text
 $ md compose doc.md items.9.name=z
-■ Error (dm.setter.invalid)
+■ Error (parameters/malformed-path)
 ┃ Invalid setter `items.9.name=z` at `items.9.name`: `items.9` is out of range: the array has 2 element(s) in `/work/doc.md`
 ┃
 ┃ hint: correct the `key=value` setter argument so its path and value fit the document's schema
 
 $ md compose doc.md count=abc --output json
-"code": "dm.schema.type_mismatch",
+"code": "parameters/invalid-type",
 "message": "\"abc\" is not of type \"number\" (from the setter `count=abc` at `count`)",
-"source": { "file": "doc.md", "line": null, "column": null, "inserted": false }
+"location": { "file": "doc.md" }
 ```
 
-Apart from `dm.setter.invalid`, `source` is `null` only when no file is known: input read from stdin or built in
+Apart from `command/malformed`, `parameters/ambiguous`, `parameters/invalid-type`, `parameters/invalid-value`, `location` is omitted when no file is known: input read from stdin or built in
 memory, or a lifecycle `error:` step, whose message is the author's own text.
 
 ### A value the document did not write
@@ -472,9 +528,9 @@ and `count: 3`:
 
 ```text
 $ md compose doc.md --set '{"count":"abc"}' --output json
-"code": "dm.schema.type_mismatch",
+"code": "parameters/invalid-type",
 "message": "\"abc\" is not of type \"number\" (the value came from a command-line override (`--set`))",
-"source": { "file": "doc.md", "line": null, "column": null, "inserted": false }
+"location": { "file": "doc.md" }
 ```
 
 Without the override, the same value written in `doc.md` is reported at its
@@ -486,8 +542,8 @@ likewise reported without a line.
 Every failure has its own code, so a script branches on `code` and never on
 the message. A `::toc-linking` or `::file-links` directive reports what was
 wrong with it: for example, a level outside `h1`–`h6` is
-`dm.toc_linking.invalid_level`, and a `--depth` that is not a number is
-`dm.file_links.invalid_depth`. The full list is in
+`directive/invalid-option`, and a `--depth` that is not a number is
+`directive/invalid-option`. The full list is in
 [Data contracts](../cli/data-contracts.md#codes).
 
 ```md
@@ -496,10 +552,21 @@ wrong with it: for example, a level outside `h1`–`h6` is
 
 ```json
 {
-  "code": "dm.toc_linking.invalid_level",
+  "code": "directive/invalid-option",
+  "type": "directive",
+  "subtype": "invalid-option",
   "severity": "error",
-  "message": "TOC linking error: Invalid heading level 'h9' at line 3",
-  "source": { "file": "/work/repo/doc.md", "line": 3, "column": 1, "inserted": false }
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/repo/doc.md",
+    "line": 3,
+    "column": 1
+  },
+  "trail": [],
+  "related": [],
+  "detail": {}
 }
 ```
 
@@ -509,8 +576,8 @@ read the code from the data output:
 ```sh
 md compose doc.md --output json > result.json || {
     case "$(jq -r '.diagnostics[0].code' result.json)" in
-        dm.toc_linking.invalid_level) echo "use a level from h1 to h6 in ::toc-linking" ;;
-        dm.file_links.invalid_depth) echo "give ::file-links --depth a whole number" ;;
+        directive/invalid-option) echo "use a level from h1 to h6 in ::toc-linking" ;;
+        directive/invalid-option) echo "give ::file-links --depth a whole number" ;;
         *) jq -r '.diagnostics[0].message' result.json ;;
     esac
     exit 1
@@ -533,15 +600,26 @@ stops a run, so the script above works for both:
 
 ```json
 {
-  "code": "dm.file_links.invalid_glob",
-  "severity": "warning",
-  "message": "File-links error: glob reference `./notes/[.md` is not a valid glob: unclosed character class; missing ']' (line 3)",
-  "source": { "file": "/work/repo/doc.md", "line": 3, "column": 1, "inserted": false }
+  "code": "directive/invalid-option",
+  "type": "directive",
+  "subtype": "invalid-option",
+  "severity": "warn",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/repo/doc.md",
+    "line": 3,
+    "column": 1
+  },
+  "trail": [],
+  "related": [],
+  "detail": {}
 }
 ```
 
 To make such a failure stop the run instead, deny its code:
-`md compose doc.md --deny dm.file_links.invalid_glob`. See
+`md compose doc.md --deny directive/invalid-option --deny directive/not-allowed`. See
 [Policy](../cli/policy.md#diagnostics---deny).
 
 A directive's line is always its line in the file as you wrote it. The
@@ -562,15 +640,27 @@ draft
 
 ```json
 {
-  "code": "dm.directive.parse_failure",
-  "message": "Transclusion error: Failed to parse directive at line 7: Expected value, found end of directive",
-  "source": { "file": "/work/repo/doc.md", "line": 7, "column": 1, "inserted": false }
+  "code": "directive/malformed",
+  "type": "directive",
+  "subtype": "malformed",
+  "severity": "error",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/repo/doc.md",
+    "line": 7,
+    "column": 1
+  },
+  "trail": [],
+  "related": [],
+  "detail": {}
 }
 ```
 
 When Darkmatter cannot prove where the directive was written (a stage wrote
 it, or a caller changed the text after loading the file), the message names
-no line and `source.line` is `null`.
+no line and `location.line` is `null`.
 
 A directive that parses but names a target that cannot be used is reported at
 the same place, and the message starts with that place as `file:line:column`.
@@ -579,15 +669,27 @@ bare `@` names no file:
 
 ```json
 {
-  "code": "dm.reference.failure",
-  "message": "Transclusion error: /work/repo/nested.md:7:1: File reference error: file reference syntax is invalid: the `@` sigil requires a relative payload: `@`",
-  "source": { "file": "/work/repo/nested.md", "line": 7, "column": 1, "inserted": false }
+  "code": "link/malformed",
+  "type": "link",
+  "subtype": "malformed",
+  "severity": "error",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/repo/nested.md",
+    "line": 7,
+    "column": 1
+  },
+  "trail": [],
+  "related": [],
+  "detail": {}
 }
 ```
 
 A `prologue: "@"` on line 3 is reported at its value, `line: 3` and
 `column: 11`. A target that does not exist keeps
-`dm.reference.missing_transclusion`, at the same place.
+`transclude/missing`, `transclude/missing-file`, at the same place.
 
 When a caller supplies the value, the document's own line no longer holds it.
 `md compose doc.md --set '{"prologue":"./clip.md"}'` over a document that
@@ -596,9 +698,19 @@ never at the `./old.md` it replaced, and names who supplied it:
 
 ```json
 {
-  "code": "dm.reference.missing_transclusion",
-  "message": "Missing local target: ./clip.md (the value came from a command-line override (`--set`))",
-  "source": { "file": "/work/repo/doc.md", "line": null, "column": null, "inserted": false }
+  "code": "transclude/missing-file",
+  "type": "transclude",
+  "subtype": "missing-file",
+  "severity": "error",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/repo/doc.md"
+  },
+  "trail": [],
+  "related": [],
+  "detail": {}
 }
 ```
 
@@ -625,31 +737,42 @@ check knows about it:
 
 ```json
 {
-  "code": "dm.reference.missing_transclusion",
-  "severity": "warning",
-  "message": "file not found in `::code`",
-  "source": { "file": "/work/repo/doc.md", "line": 6, "column": 1, "inserted": false },
-  "reason": "file not found",
-  "construct": "::code",
-  "reference": "./gone.rs",
-  "failure": "no-match",
-  "base": "/work/repo",
-  "resolved": "/work/repo/gone.rs",
-  "hint": "create gone.rs, or correct the `::code` reference"
+  "code": "transclude/missing-file",
+  "type": "transclude",
+  "subtype": "missing-file",
+  "severity": "warn",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/repo/doc.md",
+    "line": 6,
+    "column": 1
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "file not found",
+    "construct": "::code",
+    "reference": "./gone.rs",
+    "failure": "no-match",
+    "base": "/work/repo",
+    "resolved": "/work/repo/gone.rs"
+  }
 }
 ```
 
 `md compose` checks references before it composes, so for a named file it
 reports that miss once, as its reference-check record. You see the
 composition warning above where only composition can report the miss, such as
-a document read from stdin (with a `null` `source`) or a host's dry run.
+a document read from stdin (with a `null` `location`) or a host's dry run.
 
 In a terminal, the entry for such a failure gives the place as
 `file:line:column`, with the directive's line under it:
 
 ```text
 $ md compose doc.md
-■ Error (dm.reference.failure)
+■ Error (link/malformed)
 ┃ Transclusion error: /work/repo/nested.md:7:1: File reference error: file reference syntax is invalid: the `@` sigil requires a relative payload: `@`
 ┃
 ┃ failure: invalid-reference
@@ -693,22 +816,31 @@ H7, becomes `**Details**`:
 
 ```json
 {
-  "code": "dm.transclusion.heading_overflow",
-  "severity": "warning",
-  "message": "Heading overflow at line 3: converted to bold text (would become H7)",
-  "source": { "file": "/work/repo/doc.md", "line": null, "column": null, "inserted": false }
+  "code": "heading/invalid-value",
+  "type": "heading",
+  "subtype": "invalid-value",
+  "severity": "warn",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "/work/repo/doc.md"
+  },
+  "trail": [],
+  "related": [],
+  "detail": {}
 }
 ```
 
-The line in the message is the heading's line in `steps.md`; `source` names
+The line in the message is the heading's line in `steps.md`; `location` names
 the composed document, with no line, because the bold text is not where the
 author wrote the heading. To stop the run instead, deny the code:
-`md compose doc.md --deny dm.transclusion.heading_overflow`.
+`md compose doc.md --deny heading/invalid-value`.
 
 The library's `Markdown::normalize` and `Markdown::relevel` return a
 `NormalizationError` when a target level would push a heading past H6.
-`error_diagnostics` reports it as `dm.normalization.level_overflow`
-(`dm.normalization.validation_failed` for a heading structure rule), so a
+`error_diagnostics` reports it as `heading/invalid-value`
+(`heading/conflict`, `heading/invalid-value` for a heading structure rule), so a
 caller branches on the code, never on the message:
 
 ```rust
@@ -717,5 +849,5 @@ use darkmatter::markdown::{HeadingLevel, Markdown};
 
 let doc = Markdown::from("#### Four\n\n###### Six\n".to_string());
 let error = doc.relevel(HeadingLevel::H5).unwrap_err();
-assert_eq!(error_diagnostics(&error)[0].code, "dm.normalization.level_overflow");
+assert_eq!(error_diagnostics(&error)[0].code, "heading/invalid-value");
 ```

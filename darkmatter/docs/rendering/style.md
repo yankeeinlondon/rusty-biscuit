@@ -381,7 +381,7 @@ The rules each step applies:
 - **Nulls.** In a file or setter layer `null` is absence, never a reset.
 - **Admission.** The document's effective schema (selected once from the
   original frontmatter) decides which keys a layer may hold; a key it does not
-  admit is a warning in the document or a file and `dm.schema.unknown_key` for
+  admit is a warning in the document or a file and `parameters/unknown` for
   a setter. An undeclared member of a compound value's object form
   (`table.border.glow`) is an unknown key in the same way. Admitted keys the
   renderer does not know (a custom schema field, `style.markdown`) go to
@@ -1046,7 +1046,7 @@ style:
 
 ### `style.page.code.theme`
 
-Overrides the page-level default code-block theme. The string value parses via `ThemePair::try_from`, using the same accepted names as `style.page.theme`, in any case; `md list-themes` lists them. An unknown theme name fails while the style is prepared (`StyleParseError::InvalidValue`, reported as `dm.style.invalid_value` by `md`), before anything is applied.
+Overrides the page-level default code-block theme. The string value parses via `ThemePair::try_from`, using the same accepted names as `style.page.theme`, in any case; `md list-themes` lists them. An unknown theme name fails while the style is prepared (`StyleParseError::InvalidValue`, reported as `style/invalid-value` by `md`), before anything is applied.
 
 A command-line setter (`style.page.code.theme=NAME`) or `--style` file wins over the document's value, like any later style layer.
 

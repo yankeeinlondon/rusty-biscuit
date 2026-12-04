@@ -559,7 +559,7 @@ A scope here is one document's registry, logged under the document's folder.
   are refreshed, and one `info` line is logged.
 
 Each skipped trigger is published as a **warning** diagnostic
-(`dm.schema.invalid_trigger`) on its trigger file, whether or not the file is
+(the typed cause classification) on its trigger file, whether or not the file is
 open, inside the workspace, or used by an open document. The diagnostic is
 published once per trigger file, however many scopes skip it, and cleared
 only when no prepared scope reports it any more, so one healthy scope never
@@ -652,11 +652,11 @@ Some diagnostics depend on which paths exist. Publishing them before the list
 is ready could report a link broken that is not. While the list is pending,
 these codes are withheld:
 
-- `dm.links.broken_path` and `dm.links.missing_anchor`
-- `dm.transclusion.broken_path` and `dm.transclusion.cycle` (`::file` and
+- `link/missing-file` and `link/missing-anchor`
+- `transclude/missing-file` and `transclude/cycle` (`::file` and
   `::code`)
-- `wiki.unresolved-target`, `wiki.ambiguous-target`, and
-  `wiki.heading-missing-in-target`
+- `link/missing-file`, `link/malformed`, and
+  `link/missing-anchor`
 
 Every other diagnostic (syntax, frontmatter, schema) publishes at once. When
 the list is installed, the open documents' diagnostics are refreshed with
@@ -1405,7 +1405,7 @@ first appears or its reason changes, and one `info` line when no prepared
 scope skips it any more:
 
 ```text
-2026-10-17T10:02:13.552018Z  WARN dmls::overlay::registry: ignoring invalid schema trigger /Users/me/repo/schemas/prompt.trigger.yaml: not valid YAML at line 17, column 93: mapping values are not allowed in this context trigger=/Users/me/repo/schemas/prompt.trigger.yaml code=dm.schema.invalid_trigger
+2026-10-17T10:02:13.552018Z  WARN dmls::overlay::registry: ignoring invalid schema trigger /Users/me/repo/schemas/prompt.trigger.yaml: not valid YAML at line 17, column 93: mapping values are not allowed in this context trigger=/Users/me/repo/schemas/prompt.trigger.yaml code=schema/malformed
 2026-10-17T10:04:40.008163Z  INFO dmls::overlay::registry: invalid schema trigger no longer reported trigger=/Users/me/repo/schemas/prompt.trigger.yaml
 ```
 
@@ -1542,7 +1542,7 @@ stages. The code is
   until the registry is prepared and the refresh runs; preparing the
   registry is logged by the registry worker, not here.
 - A schema that fails to resolve still logs its event, with the stages
-  that ran, beside its usual `dm.schema.prepare` diagnostic.
+  that ran, beside its usual the typed cause classification diagnostic.
 
 ```text
 2026-10-23T10:02:11.402116Z  WARN dmls::validation_timing: slow schema validation path="/Users/me/repo/.claude/agents/review.md" matched_triggers="agent.trigger.yaml" discover_ms=0 match_ms=3 resolve_ms=96 compile_ms=268 validate_ms=4 total_ms=372 unassigned_ms=1 compile_cache="miss"

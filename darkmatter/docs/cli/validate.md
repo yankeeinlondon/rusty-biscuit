@@ -20,7 +20,7 @@ $ md validate refs broken.md
 Broken references in broken.md
 
 broken.md
-  ■ Error (dm.reference.missing_hyperlink)
+  ■ Error (link/missing-file)
   ┃ Missing local target: ./missing.md
   ┃
   ┃ file not found
@@ -34,7 +34,7 @@ broken.md
   ┃ hint: create missing.md, or correct the hyperlink reference
 
 child.md (transcluded at broken.md:5)
-  ■ Error (dm.reference.missing_image)
+  ■ Error (image/missing-file)
   ┃ Missing local target: ./nope.png
   ┃
   ┃ file not found
@@ -103,7 +103,7 @@ missing, whatever it looks like:
 
 An inclusion whose target composition cannot use at all, such as a bare
 `::file @` or `prologue: "@"`, also exits 1 with composition's error
-(`dm.reference.failure`), reported at the directive or `prologue`/`epilogue`
+(the typed cause classification), reported at the directive or `prologue`/`epilogue`
 value that wrote the target, in the file that wrote it. For a transcluded
 child that is the child's file and line, not the document you named.
 
@@ -114,14 +114,14 @@ the check never opens it as a document or sends a request for it:
 
 | Directive | Accepts | Refused example | Error |
 | --- | --- | --- | --- |
-| `::file`, `prologue`, `epilogue` | an existing Markdown file (`.md`, `.markdown`) | `::file ./notes.txt` | `dm.transclusion.failure` (unsupported file type) |
+| `::file`, `prologue`, `epilogue` | an existing Markdown file (`.md`, `.markdown`) | `::file ./notes.txt` | the typed cause classification (unsupported file type) |
 | `::code` | any existing file | `::code ./src` (a directory: reported as `file not found`) | |
-| `::url` | an absolute URL | `::url ./guide.md`, `::url "#intro"`, `::url //cdn.example.com/a.md` | `dm.transclusion.failure` (URL does not parse) |
-| `::url` | | `::url mailto:team@example.com` | `dm.reference.failure` |
+| `::url` | an absolute URL | `::url ./guide.md`, `::url "#intro"`, `::url //cdn.example.com/a.md` | the typed cause classification (URL does not parse) |
+| `::url` | | `::url mailto:team@example.com` | the typed cause classification |
 
 ```text
 $ md validate refs doc.md --output plain     # line 7 of doc.md is `::file ./notes.txt`
-■ Error (dm.transclusion.failure)
+■ Error (transclude/missing-file)
 ┃ Transclusion error: /work/doc.md:7:1: Unsupported file type for transclusion: /work/notes.txt
 ┃
 ┃ doc.md:7:1
@@ -137,13 +137,13 @@ leaves a refused target to composition, which reports the same error.
 
 Two more cases exit 1 with composition's error:
 an included file that exists but cannot be loaded (it cannot be read, code
-`dm.input.read_failure` at the directive that included it, or its
-frontmatter does not parse, code `dm.frontmatter.yaml_parse` naming that file;
+the typed cause classification at the directive that included it, or its
+frontmatter does not parse, code `frontmatter/malformed` naming that file;
 a `::toc-linking` target that cannot be read, such as a file saved as UTF-16,
 is the same read failure at the `::toc-linking` line, and the message names
 the file it selected),
 and a `when=` condition that fails to evaluate, such as `when="1 / 0"`
-(code `dm.expression.evaluation_failure`, at the directive's line). A
+(code `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown`, at the directive's line). A
 condition that is false, or reads a value that is unset or missing, just
 leaves the directive out. A chain of inclusions deeper than the transclusion
 depth limit also exits 1 with composition's depth error, while a cycle of
@@ -153,7 +153,7 @@ check:
 
 ```text
 $ md validate refs doc.md --output plain     # line 3 of doc.md is a bare `::file`
-■ Error (dm.directive.parse_failure)
+■ Error (directive/malformed)
 ┃ Transclusion error: Failed to parse directive at line 3: Expected value, found end of directive
 ┃
 ┃ doc.md:3:1
@@ -179,7 +179,7 @@ the command exits 1, but the rest of the document is still checked:
 
 ```text
 doc.md
-  ■ Error (dm.reference.failure)
+  ■ Error (link/malformed)
   ┃ Cannot resolve local target @: file reference syntax is invalid: the `@`
   ┃ sigil requires a relative payload: `@`
   ┃
@@ -192,7 +192,7 @@ doc.md
   ┃   │ ^
 ```
 
-In `--output json` its diagnostic is `dm.reference.failure` with
+In `--output json` its diagnostic is the typed cause classification with
 `"failure": "invalid-reference"` and the link's `source.line` and `column`. An
 inclusion's invalid target (`::file @`) still stops the run, as `md compose`
 stops on it.
@@ -241,7 +241,7 @@ $ md validate refs broken.md --fail-fast
 Broken references in broken.md
 
 broken.md
-  ■ Error (dm.reference.missing_hyperlink)
+  ■ Error (link/missing-file)
   ┃ Missing local target: ./missing.md
   ┃
   ┃ file not found
@@ -403,6 +403,15 @@ The reasons are:
 | `no document context` | a relative reference has no document to resolve against |
 | `remote check disabled` | the remote check is turned off |
 
+The command's raw issue `reason` remains `unreachable` for a failed remote
+check. Its classified diagnostic records the observed transport outcome:
+`system/network/error-response` includes `detail.status_code`,
+`system/network/slow` includes `detail.timeout_ms`,
+`system/network/unreachable` identifies a refused connection, and
+`system/network/failed` covers other transport failures. Timeouts and connection
+failures have transient disposition; an HTTP response retains its actual status.
+
+
 The construct says what wrote the reference: *in hyperlink*, *in image*, *in
 `::file`*, *in `::code`*, *in `::url`*, *in `::toc-linking`*, *in `::file-links`*,
 *in `prologue:`*, *in `epilogue:`*, and the HTML forms such as *in `<video>`*;
@@ -431,7 +440,7 @@ width is cut with `…`, and its caret still points at the column. At
 
 ```text
 d.md
-  ■ Error (dm.reference.missing_hyperlink)
+  ■ Error (link/missing-file)
   ┃ Missing local target:
   ┃ ./missing.md
   ┃
@@ -503,14 +512,14 @@ and nothing else: no separate error count follows it.
   "warnings": [],
   "outcome": "failure",
   "diagnostics": [
-    { "code": "dm.reference.missing_image", "severity": "error", "...": "..." }
+    { "code": "image/missing-file", "severity": "error", "...": "..." }
   ]
 }
 ```
 
 A success has no `outcome` or `diagnostics`. A failure adds one
 [diagnostic](./data-contracts.md#diagnostics) per problem. A file that cannot be read,
-or a document with a malformed inclusion (code `dm.directive.parse_failure` for
+or a document with a malformed inclusion (code `directive/invalid-option`, `directive/malformed`, `directive/unclosed`, `directive/unopened` for
 a body directive or frontmatter field), has no result to report, so it is
 `{ "outcome": "failure", "diagnostics": [...], "value": null }`. See
 [Data Contracts](./data-contracts.md#other-commands).

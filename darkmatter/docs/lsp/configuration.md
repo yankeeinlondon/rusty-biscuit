@@ -431,8 +431,8 @@ strict = false
 ```
 
 `strict` (default `false`) is **parsed only**. Unknown and deprecated
-`style:` keys are reported (`dm.style.unknown_key`,
-`dm.style.deprecated_key`) whatever its value.
+`style:` keys are reported (`style/unknown`,
+`style/deprecated`) whatever its value.
 
 ## `[expressions]`
 
@@ -445,8 +445,8 @@ strict = true
 
 `strict` (default `false`) decides which call arguments warn. Off: an argument
 that might not convert to its parameter's type warns
-(`dm.expression.uncertain_call`), and one that can never bind is an error
-(`dm.expression.incompatible_call`). On: an argument that may be `null` where
+(`expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many`), and one that can never bind is an error
+(`expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many`). On: an argument that may be `null` where
 the parameter does not accept `null`, or whose type is unknown, warns as well.
 
 ```markdown
@@ -465,7 +465,7 @@ Both calls are silent by default and warn in strict mode: `maybe` may be
 
 Two call warnings ignore `strict` and appear either way:
 
-- `dm.expression.always_false_call`: a `file_exists` call on literal text
+- `expression/arguments/invalid-value`: a `file_exists` call on literal text
   that can never be a file reference (`file_exists("https://")`).
 - `dm.expression.incomplete_analysis`: a call to a host function (one a host
   such as Claudine registers) whose facts artifact, `<catalog>.facts.json`

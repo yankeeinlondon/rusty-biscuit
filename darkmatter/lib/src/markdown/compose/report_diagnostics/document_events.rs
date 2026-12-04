@@ -88,6 +88,15 @@ pub fn collection(record: &mut Diagnostic, error: &CollectionError, certain: boo
 /// A passive or evaluated expression keeps the check that actually decided its
 /// failure. This projector performs no reads and never evaluates an expression.
 pub fn expression(record: &mut Diagnostic, error: &ExpressionError, certain: bool) {
+    if let ExpressionError::SlotReadRefused {
+        refusal: crate::markdown::compose::expression::read_gate::GateRefusal::InvalidPermissions(config), ..
+    } = error.without_callbacks()
+    {
+        if let Some(projected) = super::config_error_diagnostics(config).into_iter().next() {
+            record.event = projected.event.occurrence().map(|event| event.pin_location()).map(Into::into).unwrap_or_default();
+        }
+        return;
+    }
     if let Some(DataError::ContractSchema { source, .. }) = error.data_failure().map(AsRef::as_ref) {
         crate::user_events::document_schema::schema_error(record, source, certain);
         return;
@@ -169,9 +178,9 @@ fn expression_placement(error: &ExpressionError, record: &Diagnostic) -> Option<
         ExpressionError::IterationLimit(error) => Placement::new("expression/runaway", error)
             .field("limit", error.limit).field("used", error.used).field("requested", error.requested)
             .field("what", match error.kind { crate::markdown::compose::expression::iteration::IterationLimitKind::Visits => "visits", crate::markdown::compose::expression::iteration::IterationLimitKind::ExpansionBytes => "expansion-bytes" }),
-        ExpressionError::FileReference(file) => file_placement(file, false),
+        ExpressionError::FileReference(file) => file_placement(file, false, &record.message),
         ExpressionError::GlobReference { function, source } => glob_placement(source, false).field("name", *function),
-        ExpressionError::SchemaFileRead { file, .. } => file_placement(file, true),
+        ExpressionError::SchemaFileRead { file, .. } => file_placement(file, true, &record.message),
         ExpressionError::RemoteRead { function, reference, kind, .. } => {
             use crate::markdown::compose::expression::RemoteReadKind;
             let code = match kind { RemoteReadKind::Transport | RemoteReadKind::Infrastructure => "transclude/not-readable", RemoteReadKind::Policy => "transclude/not-approved", RemoteReadKind::InvalidReference => "transclude/malformed-url" };
@@ -189,7 +198,7 @@ fn expression_placement(error: &ExpressionError, record: &Diagnostic) -> Option<
         ExpressionError::Binding(error) => {
             use crate::markdown::compose::expression::binding::BindingError;
             match error.as_ref() {
-                BindingError::Unavailable(_) => return None,
+                BindingError::Unavailable(read) => Placement::new("expression/not-allowed", error).field("name", read.path.clone()),
                 BindingError::ReservedName { .. } | BindingError::InvalidRoot { .. } | BindingError::Duplicate { .. }
                 | BindingError::UnknownGlobal { .. } | BindingError::OmittedDeclaredGlobal { .. }
                 | BindingError::ContradictsDeclaration { .. } | BindingError::InvalidReasonCode { .. } => Placement::new("expression/not-allowed", error),
@@ -226,7 +235,8 @@ fn binding_placement(error: &CallBindingError) -> Placement {
 fn call_placement(check: &CallCheck, record: &Diagnostic) -> Placement {
     if let Some(error) = &check.binding_error { return binding_placement(error); }
     if let Some(problem) = &check.data_problem { return data_problem_placement(problem.code, &problem.message).field("name", check.function.clone()); }
-    let base = |code| Placement::new(code, &record.message).field("name", check.function.clone());
+    let reason = if check.is_rejected() { check.rejection_message() } else { record.message.clone() };
+    let base = |code| Placement::new(code, &reason).field("name", check.function.clone());
     let mut placement = match &check.problem {
         Some(CallProblem::InvalidCallback { .. }) => base("expression/malformed").field("what", "callback"),
         Some(CallProblem::Arity { supplied, signatures }) => {
@@ -262,8 +272,8 @@ fn data_problem_placement(code: &str, reason: &str) -> Placement {
 
 fn data_placement(error: &DataError, record: &Diagnostic) -> Option<Placement> {
     let placement = match error {
-        DataError::FileReference(file) => file_placement(file, false),
-        DataError::ContractImport(file) => file_placement(file, true),
+        DataError::FileReference(file) => file_placement(file, false, &record.message),
+        DataError::ContractImport(file) => file_placement(file, true, &record.message),
         DataError::NotAContainer { written } => Placement::new("data/invalid-type", error).field("expected_type", written.clone()),
         DataError::RowShapeConflict { written, .. } => Placement::new("data/ambiguous", error).field("expected_type", written.clone()),
         DataError::ThisImportRejected { written, name } => Placement::new("data/not-allowed", error).field("expected_type", written.clone()).field("name", name.clone()),
@@ -280,7 +290,7 @@ fn data_placement(error: &DataError, record: &Diagnostic) -> Option<Placement> {
     Some(placement)
 }
 
-fn file_placement(file: &FileReferenceDiagnostic, schema: bool) -> Placement {
+fn file_placement(file: &FileReferenceDiagnostic, schema: bool, reason: &str) -> Placement {
     let typed_failure = file.source.as_ref().map(|source| source.resolution_failure());
     let code = match (schema, file.kind, typed_failure) {
         (false, _, Some(biscuit_file::ResolutionFailure::Io)) => "transclude/not-readable",
@@ -296,7 +306,7 @@ fn file_placement(file: &FileReferenceDiagnostic, schema: bool) -> Placement {
         (false, FileRefFailure::RemoteNotEnabled | FileRefFailure::RemoteNeedsApproval, _) => "transclude/not-approved/non-interactive",
         (true, FileRefFailure::RemoteNotEnabled | FileRefFailure::RemoteNeedsApproval, _) => "schema/not-approved/non-interactive",
     };
-    Placement::new(code, file.reference.clone()).field("reference", file.reference.clone()).field("name", file.function).field("failure", file.kind.as_str())
+    Placement::new(code, reason).field("reference", file.reference.clone()).field("name", file.function).field("failure", file.kind.as_str())
 }
 
 fn resolution_code(failure: biscuit_file::ResolutionFailure) -> &'static str {
@@ -429,7 +439,8 @@ pub fn attach_warning(warning: &ComposeWarning, record: &mut Diagnostic) {
         Some(crate::markdown::compose::expression::ALWAYS_FALSE_CALL_CODE) => "expression/arguments/invalid-value",
         _ => return,
     };
-    let mut placement = Placement::new(code, &warning.message);
+    let reason = warning.diagnostic.as_deref().map_or(warning.message.as_str(), |diagnostic| diagnostic.message.as_str());
+    let mut placement = Placement::new(code, reason);
     if warning.code.as_deref() == Some(policy::CTX_OVERRIDE_CODE) {
         placement = placement.field("property", "ctx").field("expected_type", "object").field("via", "frontmatter").field("consequence", "replaced");
     }
@@ -455,7 +466,11 @@ pub fn style_warning(record: &mut Diagnostic, diagnostic: &crate::style::StyleDi
         StyleSourceKind::Document => "frontmatter", StyleSourceKind::File => "file", StyleSourceKind::Setters => "setter",
     });
     if let Some(suggestion) = &diagnostic.warning.suggestion { placement = placement.field("suggestions", json!([suggestion])); }
-    placement.apply(record, certain);
+    if diagnostic.origin.kind == StyleSourceKind::Setters {
+        placement = placement.field("value", diagnostic.origin.source.clone());
+        crate::user_events::document::attach_with_origin(record, placement.code, placement.detail, certain,
+            Some(crate::user_events::EventOrigin::Caller));
+    } else { placement.apply(record, certain); }
 }
 
 /// The style validator currently retains its closed diagnostic discriminator
@@ -477,7 +492,22 @@ pub fn style_problem(record: &mut Diagnostic, problem: &crate::style::StyleProbl
         simplified_schema::SCHEMA_CONSTRAINT_CODE | simplified_schema::SCHEMA_KIND_CHECK_CODE => "parameters/invalid-value",
         _ => { Placement::new("internal/bug", "a style validator verdict has no registered classification").apply(record, certain); return; }
     };
-    Placement::new(code, &problem.message).field("property", format!("style.{}", problem.path)).apply(record, certain);
+    let property = if problem.path.is_empty() { "style".to_owned() } else { format!("style.{}", problem.path) };
+    let mut placement = Placement::new(code, &problem.message).field("property", property);
+    if let Some(origin) = &problem.origin {
+        if origin.kind == crate::style::StyleSourceKind::Setters {
+            placement = placement.field("value", origin.source.clone()).field("via", "caller");
+            crate::user_events::document::attach_with_origin(record, placement.code, placement.detail, certain,
+                Some(crate::user_events::EventOrigin::Caller));
+            return;
+        }
+        placement = placement.field("via", match origin.kind {
+            crate::style::StyleSourceKind::Document => "frontmatter",
+            crate::style::StyleSourceKind::File => "file",
+            crate::style::StyleSourceKind::Setters => unreachable!("setters have caller attribution"),
+        });
+    }
+    placement.apply(record, certain);
 }
 
 fn reference_placement(error: &crate::markdown::reference::ReferenceError, record: &Diagnostic) -> Option<Placement> {

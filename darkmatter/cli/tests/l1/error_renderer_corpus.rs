@@ -1,5 +1,5 @@
 //! The `md compose` half of the one-error-renderer acceptance corpus: the
-//! nine document mistakes under the feature's `corpus/`, each composed in
+//! nine document mistakes frozen under `lib/tests/fixtures/error_renderer_corpus`, each composed in
 //! its own fixture as `doc.md`, once for the terminal (plain, stderr pinned
 //! to 80 columns) and once with `--output json`. Additional checks cover
 //! input failures before the command can compose or render the document.
@@ -8,7 +8,7 @@
 //! `tests/fixtures/error_renderer/`, named `md-compose-<case>.stderr.txt`.
 //! The JSON route checks the envelope's machine fields and then that every
 //! record appears, in record order, as one entry of the terminal report of
-//! the same fixture (code, severity, message, location, hint; wrapping
+//! the same fixture (code, title, severity, message, location, advice; wrapping
 //! aside). Set `BLESS_ERROR_RENDERER_CORPUS=1` to rewrite the snapshots after
 //! a reviewed change.
 //!
@@ -295,7 +295,7 @@ fn assert_input_failure(
     assert!(human.stdout.is_empty(), "{human:?}");
     assert_plain(&human);
     assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
-    assert!(stderr.contains(&format!("■ Error ({code})\n")), "{stderr}");
+    assert!(stderr.contains("■ Error:") && stderr.contains(&format!("({code})")), "{stderr}");
     assert!(!stderr.lines().any(|line| line.starts_with("Error:")), "{stderr}");
     assert!(squashed(&stderr).contains(&squashed(message)), "{stderr}");
 
@@ -306,16 +306,19 @@ fn assert_input_failure(
     assert_eq!(envelope["outcome"], "failure", "{envelope:#}");
     let records = envelope["diagnostics"].as_array().expect("diagnostics");
     assert_eq!(records.len(), 1, "{envelope:#}");
-    assert_eq!(records[0], serde_json::json!({
-        "code": code,
-        "severity": "error",
-        "message": message,
-        "source": source,
-        "expected_type": null,
-        "actual_type": null,
-        "span": null,
-        "iteration_path": [],
-    }));
+    let record = &records[0];
+    assert_eq!(record["code"], code, "{record:#}");
+    assert_eq!(record["severity"], "error", "{record:#}");
+    assert!(squashed(&message_plain(record["message"].as_str().unwrap())).contains(&squashed(message)), "{record:#}");
+    let expected_location = source.as_object().map(|fields| {
+        fields.iter().filter(|(key, value)| key.as_str() != "inserted" && !value.is_null())
+            .map(|(key, value)| (key.clone(), value.clone())).collect::<serde_json::Map<_, _>>()
+    });
+    match expected_location {
+        Some(location) => assert_eq!(record["location"], Value::Object(location), "{record:#}"),
+        None => assert!(record.get("location").is_none(), "{record:#}"),
+    }
+    assert!(record.get("source").is_none() && record.get("iteration_path").is_none(), "{record:#}");
     stderr
 }
 
@@ -324,7 +327,6 @@ fn assert_compose_baseline_failure(baseline: &[u8], code: &str, message: &str) -
     let path = fixture.cwd().join("baseline.yaml");
     std::fs::write(&path, baseline).unwrap();
     let path = biscuit_file::canonicalize_simplified(&path).unwrap();
-    let document = biscuit_file::canonicalize_simplified(&fixture.cwd().join("doc.md")).unwrap();
     assert_input_failure(
         &fixture,
         &["compose", "doc.md", "--baseline-schema", "baseline.yaml"],
@@ -332,9 +334,9 @@ fn assert_compose_baseline_failure(baseline: &[u8], code: &str, message: &str) -
         code,
         &format!("{message}: {}", path.display()),
         serde_json::json!({
-            "file": biscuit_file::to_forward_slash_string(&document),
-            "line": null,
-            "column": null,
+            "file": biscuit_file::to_forward_slash_string(&path),
+            "line": (code == "schema/malformed").then_some(3),
+            "column": (code == "schema/malformed").then_some(1),
             "inserted": false,
         }),
     )
@@ -344,15 +346,15 @@ fn assert_compose_baseline_failure(baseline: &[u8], code: &str, message: &str) -
 fn malformed_compose_baseline_is_a_document_failure() {
     let stderr = assert_compose_baseline_failure(
         b"$schema:\n  name: [\n",
-        "dm.compose.failure",
+        "schema/malformed",
         "Failed to parse baseline schema YAML",
     );
-    assert!(stderr.contains("line 3 column 1"), "{stderr}");
+    assert!(stderr.contains("baseline.yaml:3:1"), "{stderr}");
 }
 
 #[test]
 fn unreadable_compose_baseline_is_a_document_failure() {
-    assert_compose_baseline_failure(b"\xff", "dm.input.read_failure", "Failed to read baseline schema");
+    assert_compose_baseline_failure(b"\xff", "schema/not-readable", "Failed to read baseline schema");
 }
 
 #[test]
@@ -365,7 +367,7 @@ fn unreadable_clean_file_is_a_document_failure() {
         &fixture,
         &["clean", "doc.md"],
         b"",
-        "dm.input.read_failure",
+        "system/file/not-readable",
         &format!("Failed to read file: {path:?}"),
         Value::Null,
     );
@@ -381,7 +383,7 @@ fn unreadable_hash_save_file_is_a_document_failure() {
         &fixture,
         &["hash", "doc.md", "--save"],
         b"",
-        "dm.input.read_failure",
+        "system/file/not-readable",
         &format!("Failed to read file: {path:?}"),
         Value::Null,
     );
@@ -393,7 +395,7 @@ fn assert_unreadable_stdin(args: &[&str]) {
         &fixture,
         args,
         b"\xff",
-        "dm.input.read_failure",
+        "system/file/not-readable",
         "Failed to read from stdin",
         Value::Null,
     );
@@ -441,7 +443,7 @@ fn unreadable_delta_stdin_retains_its_outer_message() {
         &fixture,
         &["delta", "-", "doc.md"],
         b"\xff",
-        "dm.input.read_failure",
+        "system/file/not-readable",
         "Failed to read base file: \"-\"",
         Value::Null,
     );
@@ -454,7 +456,7 @@ fn unreadable_delta_updated_stdin_retains_its_outer_message() {
         &fixture,
         &["delta", "doc.md", "-"],
         b"\xff",
-        "dm.input.read_failure",
+        "system/file/not-readable",
         "Failed to read updated file: \"-\"",
         Value::Null,
     );
@@ -464,6 +466,15 @@ fn unreadable_delta_updated_stdin_retains_its_outer_message() {
 /// compares with the record that holds it on one line.
 fn squashed(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace() && *c != '┃').collect()
+}
+
+fn message_plain(message: &str) -> String {
+    let document = darkmatter::markdown::Markdown::from(message).as_document().unwrap();
+    let options = biscuit_terminal::render_tree::TerminalRenderOptions::from_output_options(
+        &renderable::OutputOptions::new(renderable::Width::Unlimited, renderable::TerminalProfile::plain()),
+        renderable::tree::RenderStrictness::default(),
+    );
+    biscuit_terminal::render_tree::render_terminal_node(&document.root, &options).unwrap().output
 }
 
 fn capitalized(severity: &str) -> String {
@@ -484,7 +495,7 @@ fn entries(stderr: &str) -> Vec<Vec<&str>> {
     entries
 }
 
-/// `source.file` as the terminal displays it: relative to the launch
+/// `location.file` as the terminal displays it: relative to the launch
 /// directory, with `/` separators.
 fn display_path(fixture: &CliProcessFixture, file: &str) -> String {
     let file = file.replace('\\', "/");
@@ -507,11 +518,11 @@ fn assert_parity(envelope: &Value, stderr: &str, fixture: &CliProcessFixture) {
     for (record, entry) in records.iter().zip(&entries) {
         let code = record["code"].as_str().expect("a code");
         let severity = record["severity"].as_str().expect("a severity");
-        assert_eq!(entry[0].trim_start(), format!("■ {} ({code})", capitalized(severity)), "{stderr}");
+        assert_eq!(entry[0].trim_start(), format!("■ {}: {} ({code})", if severity == "warn" { "Warning".to_string() } else { capitalized(severity) }, record["title"].as_str().unwrap()), "{stderr}");
         let body = squashed(&entry[1..].join("\n"));
         let message = record["message"].as_str().expect("a message");
-        assert!(body.contains(&squashed(message)), "message {message:?} in:\n{stderr}");
-        let source = &record["source"];
+        assert!(body.contains(&squashed(&message_plain(message))), "message {message:?} in:\n{stderr}");
+        let source = &record["location"];
         let mut location = format!(
             "{}:{}",
             display_path(fixture, source["file"].as_str().expect("a source file")),
@@ -522,6 +533,17 @@ fn assert_parity(envelope: &Value, stderr: &str, fixture: &CliProcessFixture) {
         }
         let row = format!("┃ {location}");
         assert!(entry.iter().any(|line| line.trim_start() == row), "location row {location} in:\n{stderr}");
+        let reference = &record["detail"]["reference_details"];
+        if let Some(written) = reference["reference"].as_str() {
+            assert!(body.contains(&squashed(written)), "written reference {written}: {stderr}");
+        }
+        if let Some(resolved) = reference["resolved"].as_str() {
+            let resolved = display_path(fixture, resolved);
+            assert!(body.contains(&squashed(&format!("resolved to {resolved}"))), "resolved candidate {resolved}: {stderr}");
+        }
+        if let Some(failure) = reference["failure"].as_str() {
+            assert!(body.contains(&squashed(&format!("failure: {failure}"))), "failure class {failure}: {stderr}");
+        }
         if let Some(hint) = record.get("hint").and_then(Value::as_str) {
             assert!(body.contains(&squashed(&format!("hint: {hint}"))), "hint {hint:?} in:\n{stderr}");
         }
@@ -549,15 +571,25 @@ fn assert_json(prefix: &str, input: &str, status: i32, document: Option<&str>, e
         assert_eq!(record["code"], expected.code, "{record:#}");
         assert_eq!(record["severity"], expected.severity, "{record:#}");
         assert_eq!(normalize_field(record["message"].as_str().expect("a message"), &fixture), expected.message, "{record:#}");
-        assert_eq!(record["source"]["line"].as_u64(), Some(expected.line), "{record:#}");
-        assert_eq!(record["source"]["column"].as_u64(), expected.column, "{record:#}");
-        assert_eq!(record.get("hint").and_then(Value::as_str), expected.hint, "{record:#}");
+        assert_eq!(record["location"]["line"].as_u64(), Some(expected.line), "{record:#}");
+        assert_eq!(record["location"]["column"].as_u64(), expected.column, "{record:#}");
+        assert!(record.get("source").is_none(), "{record:#}");
+        assert!(record.get("span").is_none(), "{record:#}");
+        assert!(record["detail"].is_object(), "{record:#}");
+        assert!(record["trail"].is_array() && record["related"].is_array(), "{record:#}");
+        assert!(chrono::DateTime::parse_from_rfc3339(record["at"].as_str().unwrap()).is_ok(), "{record:#}");
     }
 
     let human = compose_human(&fixture, Some("80"));
     assert_eq!(human.status.code(), Some(status), "the terminal run agrees on the verdict");
     assert_plain(&human);
-    assert_parity(&envelope, &text_of(&human.stderr), &fixture);
+    let stderr = text_of(&human.stderr);
+    assert_parity(&envelope, &stderr, &fixture);
+    for expected in expected {
+        if let Some(hint) = expected.hint {
+            assert!(squashed(&stderr).contains(&squashed(hint)), "{hint}: {stderr}");
+        }
+    }
 }
 
 const SCHEMA_HINT: &str = "correct the frontmatter so it satisfies the declared `$schema` (or baseline schema)";
@@ -568,7 +600,7 @@ const SCHEMA_HINT: &str = "correct the frontmatter so it satisfies the declared 
 fn md_compose_01_undeclared_property_human() {
     assert_human(
         "erc01h",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/01-undeclared-property/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/01-undeclared-property/doc.md"),
         0,
         "Hello .\n",
         include_str!("../fixtures/error_renderer/md-compose-01-undeclared-property.stderr.txt"),
@@ -580,13 +612,13 @@ fn md_compose_01_undeclared_property_human() {
 fn md_compose_01_undeclared_property_json() {
     assert_json(
         "erc01j",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/01-undeclared-property/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/01-undeclared-property/doc.md"),
         0,
         Some("Hello ."),
         &[Record {
-            code: "dm.expression.undeclared_property",
-            severity: "warning",
-            message: "`nmae` at [ROOT]/cwd/doc.md:5 is an undeclared document property (unknown type; `null` unless supplied at runtime)",
+            code: "interpolate/undefined-untyped",
+            severity: "warn",
+            message: "While substituting values into the document, Darkmatter found\na variable with no value at run time and no type in the document's schema.\n\n- Check the spelling.\n- If the variable is optional, declare it in the document's `$schema` so\n  Darkmatter knows an empty value is allowed.",
             line: 5,
             column: None,
             hint: None,
@@ -600,7 +632,7 @@ fn md_compose_01_undeclared_property_json() {
 fn md_compose_02_expression_parse_error_human() {
     assert_human(
         "erc02h",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/02-expression-parse-error/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/02-expression-parse-error/doc.md"),
         1,
         "",
         include_str!("../fixtures/error_renderer/md-compose-02-expression-parse-error.stderr.txt"),
@@ -612,13 +644,13 @@ fn md_compose_02_expression_parse_error_human() {
 fn md_compose_02_expression_parse_error_json() {
     assert_json(
         "erc02j",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/02-expression-parse-error/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/02-expression-parse-error/doc.md"),
         1,
         None,
         &[Record {
-            code: "dm.expression.parse_failure",
+            code: "expression/malformed",
             severity: "error",
-            message: "interpolation of `upper(name` failed: parse error: Expected ')', found '<EOF>' at position 10",
+            message: "Expression: \\`upper(name\\`\n\nparse error: Expected ')', found '\\<EOF>' at position 10\n\nCorrect the expression at the indicated position using the available values and functions.",
             line: 5,
             column: Some(7),
             hint: Some("review the expression and the values it references"),
@@ -631,8 +663,8 @@ fn md_compose_02_expression_parse_error_json() {
 /// line, which the pinned run wraps.
 #[test]
 fn md_compose_02_expression_parse_error_unlimited_pipe() {
-    let input = include_str!("../../../features/2026-11-30-one-error-renderer/corpus/02-expression-parse-error/doc.md");
-    let message = "┃ interpolation of `upper(name` failed: parse error: Expected ')', found '<EOF>' at position 10";
+    let input = include_str!("../../../lib/tests/fixtures/error_renderer_corpus/02-expression-parse-error/doc.md");
+    let message = "┃ Correct the expression at the indicated position using the available values and functions.";
     assert!(message.chars().count() > 80);
 
     let fixture = fixture_with("erc02u", input);
@@ -653,7 +685,7 @@ fn md_compose_02_expression_parse_error_unlimited_pipe() {
 fn md_compose_03_missing_file_transclusion_human() {
     assert_human(
         "erc03h",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/03-missing-file-transclusion/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/03-missing-file-transclusion/doc.md"),
         1,
         "",
         include_str!("../fixtures/error_renderer/md-compose-03-missing-file-transclusion.stderr.txt"),
@@ -665,13 +697,13 @@ fn md_compose_03_missing_file_transclusion_human() {
 fn md_compose_03_missing_file_transclusion_json() {
     assert_json(
         "erc03j",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/03-missing-file-transclusion/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/03-missing-file-transclusion/doc.md"),
         1,
         None,
         &[Record {
-            code: "dm.reference.missing_transclusion",
+            code: "transclude/missing-file",
             severity: "error",
-            message: "Missing local target: ./missing.md",
+            message: "file not found\n\nCheck the reference and inclusion options at the indicated source.",
             line: 6,
             column: Some(1),
             hint: Some("create missing.md, or correct the `::file` reference"),
@@ -685,7 +717,7 @@ fn md_compose_03_missing_file_transclusion_json() {
 fn md_compose_04_missing_prologue_human() {
     assert_human(
         "erc04h",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/04-missing-prologue/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/04-missing-prologue/doc.md"),
         1,
         "",
         include_str!("../fixtures/error_renderer/md-compose-04-missing-prologue.stderr.txt"),
@@ -697,13 +729,13 @@ fn md_compose_04_missing_prologue_human() {
 fn md_compose_04_missing_prologue_json() {
     assert_json(
         "erc04j",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/04-missing-prologue/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/04-missing-prologue/doc.md"),
         1,
         None,
         &[Record {
-            code: "dm.reference.missing_transclusion",
+            code: "transclude/missing-file",
             severity: "error",
-            message: "Missing local target: ./intro.md",
+            message: "file not found\n\nCheck the reference and inclusion options at the indicated source.",
             line: 3,
             column: Some(11),
             hint: Some("create intro.md, or correct the `prologue:` reference"),
@@ -717,7 +749,7 @@ fn md_compose_04_missing_prologue_json() {
 fn md_compose_05_frontmatter_yaml_syntax_human() {
     assert_human(
         "erc05h",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/05-frontmatter-yaml-syntax/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/05-frontmatter-yaml-syntax/doc.md"),
         1,
         "",
         include_str!("../fixtures/error_renderer/md-compose-05-frontmatter-yaml-syntax.stderr.txt"),
@@ -729,13 +761,13 @@ fn md_compose_05_frontmatter_yaml_syntax_human() {
 fn md_compose_05_frontmatter_yaml_syntax_json() {
     assert_json(
         "erc05j",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/05-frontmatter-yaml-syntax/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/05-frontmatter-yaml-syntax/doc.md"),
         1,
         None,
         &[Record {
-            code: "dm.frontmatter.yaml_parse",
+            code: "frontmatter/malformed",
             severity: "error",
-            message: "Failed to parse frontmatter in [ROOT]/cwd/doc.md: did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 8",
+            message: "did not find expected ',' or '\\]' at line 3 column 1, while parsing a flow sequence at line 2 column 8\n\nCorrect the YAML frontmatter before retrying this operation.",
             line: 4,
             column: Some(1),
             hint: Some("check the YAML between the leading `---` markers for syntax errors"),
@@ -749,7 +781,7 @@ fn md_compose_05_frontmatter_yaml_syntax_json() {
 fn md_compose_06_unterminated_block_human() {
     assert_human(
         "erc06h",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/06-unterminated-block/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/06-unterminated-block/doc.md"),
         1,
         "",
         include_str!("../fixtures/error_renderer/md-compose-06-unterminated-block.stderr.txt"),
@@ -761,13 +793,13 @@ fn md_compose_06_unterminated_block_human() {
 fn md_compose_06_unterminated_block_json() {
     assert_json(
         "erc06j",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/06-unterminated-block/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/06-unterminated-block/doc.md"),
         1,
         None,
         &[Record {
-            code: "dm.directive.parse_failure",
+            code: "directive/unclosed",
             severity: "error",
-            message: "Page block error: Unterminated ::block starting at line 5",
+            message: "Unterminated ::block starting at line 5\n\nCorrect the directive at the indicated position and check its options and closing marker.",
             line: 5,
             column: Some(1),
             hint: Some("add a matching `::end-block` directive to close the block"),
@@ -781,7 +813,7 @@ fn md_compose_06_unterminated_block_json() {
 fn md_compose_07_invalid_block_condition_human() {
     assert_human(
         "erc07h",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/07-invalid-block-condition/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/07-invalid-block-condition/doc.md"),
         1,
         "",
         include_str!("../fixtures/error_renderer/md-compose-07-invalid-block-condition.stderr.txt"),
@@ -793,13 +825,13 @@ fn md_compose_07_invalid_block_condition_human() {
 fn md_compose_07_invalid_block_condition_json() {
     assert_json(
         "erc07j",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/07-invalid-block-condition/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/07-invalid-block-condition/doc.md"),
         1,
         None,
         &[Record {
-            code: "dm.expression.parse_failure",
+            code: "expression/malformed",
             severity: "error",
-            message: "Page block error: Failed to parse condition 'name == ' at line 5: Expected expression, found '<EOF>'",
+            message: "Expression: \\`name \\== \\`\n\nFailed to parse condition 'name \\== ' at line 5: Expected expression, found '\\<EOF>'\n\nCorrect the expression at the indicated position using the available values and functions.",
             line: 5,
             column: Some(1),
             hint: Some("correct the `when=` condition's expression syntax"),
@@ -813,7 +845,7 @@ fn md_compose_07_invalid_block_condition_json() {
 fn md_compose_08_required_input_missing_human() {
     assert_human(
         "erc08h",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/08-required-input-missing/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/08-required-input-missing/doc.md"),
         1,
         "",
         include_str!("../fixtures/error_renderer/md-compose-08-required-input-missing.stderr.txt"),
@@ -825,13 +857,13 @@ fn md_compose_08_required_input_missing_human() {
 fn md_compose_08_required_input_missing_json() {
     assert_json(
         "erc08j",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/08-required-input-missing/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/08-required-input-missing/doc.md"),
         1,
         None,
         &[Record {
-            code: "dm.schema.missing_required",
+            code: "parameters/missing",
             severity: "error",
-            message: "\"topic\" is a required property",
+            message: "\"topic\" is a required property\n\nCorrect the indicated input or its declaration; check which source supplied the value.",
             line: 2,
             column: Some(1),
             hint: Some(SCHEMA_HINT),
@@ -845,7 +877,7 @@ fn md_compose_08_required_input_missing_json() {
 fn md_compose_09_schema_type_mismatch_human() {
     assert_human(
         "erc09h",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/09-schema-type-mismatch/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/09-schema-type-mismatch/doc.md"),
         1,
         "",
         include_str!("../fixtures/error_renderer/md-compose-09-schema-type-mismatch.stderr.txt"),
@@ -857,13 +889,13 @@ fn md_compose_09_schema_type_mismatch_human() {
 fn md_compose_09_schema_type_mismatch_json() {
     assert_json(
         "erc09j",
-        include_str!("../../../features/2026-11-30-one-error-renderer/corpus/09-schema-type-mismatch/doc.md"),
+        include_str!("../../../lib/tests/fixtures/error_renderer_corpus/09-schema-type-mismatch/doc.md"),
         1,
         None,
         &[Record {
-            code: "dm.schema.type_mismatch",
+            code: "parameters/invalid-type",
             severity: "error",
-            message: "\"abc\" is not of type \"number\"",
+            message: "\"abc\" is not of type \"number\"\n\nCorrect the indicated input or its declaration; check which source supplied the value.",
             line: 5,
             column: Some(8),
             hint: Some(SCHEMA_HINT),

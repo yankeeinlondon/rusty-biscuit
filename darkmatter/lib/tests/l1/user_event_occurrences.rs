@@ -51,7 +51,7 @@ fn authored_typo_succeeds_with_one_shared_warning_and_optional_suggestion_absent
     assert!(event.facts().detail().get("member").is_none());
     assert!(event.message().contains("no value at run time"));
     assert!(!event.message().contains("or try"));
-    assert_eq!(projected.code, ROOT_CODE, "the public diagnostic cutover is a later phase");
+    assert_eq!(projected.code, ROOT_CODE, "the Rust adapter retains its internal producer identity");
     assert_eq!(projected.severity, darkmatter::findings::Severity::Warning);
 }
 
@@ -78,6 +78,11 @@ fn deny_all_keeps_the_stopping_warning_occurrence_and_producer_severity() {
         &darkmatter::lifecycle::md_host::MdDiagnostics, "compose", &failure.error,
     );
     assert!(Arc::ptr_eq(&event, &lifecycle.user_event().unwrap()));
+    let machine = serde_json::to_value(projected).unwrap();
+    assert_eq!(machine, lifecycle.to_value(), "machine and selected lifecycle share every public field");
+    for retired in ["msg", "variant", "category", "is_transient", "is_throttled", "is_correctable", "reset_at", "retry_after_ms", "source"] {
+        assert!(machine.get(retired).is_none(), "retired public field: {retired}");
+    }
     let lifecycle_records = darkmatter::markdown::compose::report_diagnostics::lifecycle_failure_diagnostics(&lifecycle);
     assert_eq!(lifecycle_records.len(), 1);
     let lifecycle_event = lifecycle_records[0].user_event().unwrap();
@@ -161,7 +166,8 @@ fn repeated_reads_keep_warning_identity_and_legacy_record_equality() {
     let mut legacy_record = attached_record.clone();
     legacy_record.event = Default::default();
     assert_eq!(legacy_record, attached_record);
-    assert_eq!(serde_json::to_value(&legacy_record).unwrap(), serde_json::to_value(&attached_record).unwrap());
+    assert_eq!(serde_json::to_value(&legacy_record).unwrap()["code"], ROOT_CODE);
+    assert_eq!(serde_json::to_value(&attached_record).unwrap(), serde_json::to_value(&*attached_record.user_event().unwrap()).unwrap());
 }
 
 #[test]
@@ -261,6 +267,11 @@ fn a_prepared_template_evaluation_failure_keeps_one_literal_stopping_occurrence(
         &darkmatter::lifecycle::md_host::MdDiagnostics, "compose", &failure.error,
     );
     assert!(Arc::ptr_eq(&event, &lifecycle.user_event().unwrap()));
+    let machine = serde_json::to_value(&machine[0]).unwrap();
+    assert_eq!(machine, lifecycle.to_value(), "machine and selected lifecycle share every public field");
+    for retired in ["msg", "variant", "category", "is_transient", "is_throttled", "is_correctable", "reset_at", "retry_after_ms", "source"] {
+        assert!(machine.get(retired).is_none(), "retired public field: {retired}");
+    }
     let from_lifecycle = darkmatter::markdown::compose::report_diagnostics::lifecycle_failure_diagnostics(&lifecycle);
     assert_eq!(from_lifecycle.len(), 1);
     assert!(Arc::ptr_eq(&event, &from_lifecycle[0].user_event().unwrap()));
@@ -363,4 +374,22 @@ fn a_literal_fallback_preserves_the_lifecycle_driver_delivery_order_and_outcome(
         assert_eq!(event.severity(), EventSeverity::Warn);
         assert_eq!(end.late_replies, 0);
     }
+}
+
+#[test]
+fn refreshing_display_evidence_retains_the_finished_public_occurrence() {
+    use darkmatter::findings::{Diagnostic, DiagnosticSource, ReferenceDetails, Severity};
+    let dir = TempDir::new().unwrap();
+    let mut record = Diagnostic::projected("test.adapter", Severity::Warning, "original", None);
+    record.source = Some(DiagnosticSource::file_only(Some(dir.path().join("doc.md"))));
+    record.hint = Some("Use the optional reference allowance".into());
+    darkmatter::user_events::document::attach(&mut record, "transclude/missing-file", json!({"reason":"missing", "reference":"missing.md"}), true);
+    let before = record.user_event().unwrap();
+    assert_eq!(serde_json::to_value(before.as_ref()).unwrap()["detail"]["hint"], "Use the optional reference allowance");
+    record.reference_details = Some(ReferenceDetails { reference: Some("missing.md".into()), failure: Some("no-match".into()), ..Default::default() });
+    darkmatter::user_events::document::refresh(&mut record);
+    assert!(Arc::ptr_eq(&before, &record.user_event().unwrap()), "display evidence does not re-evaluate the public message");
+    let entry = darkmatter::user_events::presentation::LogEntry::new(record.event.occurrence().unwrap(), Some(dir.path()));
+    assert!(entry.plain().contains("failure: no-match"));
+    assert!(entry.plain().contains("missing.md"));
 }

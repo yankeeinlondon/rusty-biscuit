@@ -59,6 +59,9 @@ const SELECTED: Exposure = Exposure { completes: true, incompatible: 1, unknown:
 const NONE: Exposure = Exposure { completes: false, incompatible: 0, unknown: 1 };
 
 fn exposure(fixture: &mut LspFixture<'_>, document: &Document, diagnostics: &[Value]) -> Exposure {
+    for diagnostic in with_code(diagnostics, INCOMPATIBLE).into_iter().chain(with_code(diagnostics, UNKNOWN_FUNCTION)) {
+        assert_eq!(diagnostic["data"]["user_event"]["code"], diagnostic["code"], "{diagnostic:#?}");
+    }
     Exposure {
         completes: completion_at(fixture, document, "{{ acme_lab").contains(&"acme_label".to_string()),
         incompatible: with_code(diagnostics, INCOMPATIBLE).len(),

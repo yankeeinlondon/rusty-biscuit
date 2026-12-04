@@ -47,9 +47,9 @@ fn compose_reports_an_undeclared_property_once_and_still_succeeds() {
 
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
     assert_eq!(run.stdout.trim_end(), "[]\n\n[]", "the value renders empty");
-    assert_eq!(run.stderr.matches("■ Warning (dm.expression.undeclared_property)").count(), 1, "{}", run.stderr);
+    assert_eq!(run.stderr.matches("■ Warning: Undefined Variable: iteration-1 (interpolate/undefined-untyped)").count(), 1, "{}", run.stderr);
     assert_eq!(run.stderr.matches("■ ").count(), 1, "{}", run.stderr);
-    assert!(run.stderr.contains("`iteration-1` at"), "{}", run.stderr);
+    assert!(run.stderr.contains("Undefined Variable: iteration-1"), "{}", run.stderr);
     assert!(run.stderr.contains("doc.md:4"), "the first read's file and line: {}", run.stderr);
     assert!(!run.stdout.contains("undeclared"), "warnings stay on stderr: {}", run.stdout);
 }
@@ -96,11 +96,11 @@ fn compose_json_output_carries_the_warning_as_one_diagnostic() {
     let envelope: serde_json::Value = serde_json::from_str(&run.stdout).expect("stdout is one JSON document");
     let diagnostics = envelope["diagnostics"].as_array().expect("diagnostics");
     assert_eq!(diagnostics.len(), 1, "{envelope:#}");
-    assert_eq!(diagnostics[0]["code"], "dm.expression.undeclared_property", "{envelope:#}");
+    assert_eq!(diagnostics[0]["code"], "interpolate/undefined-untyped", "{envelope:#}");
     assert!(run.stderr.is_empty(), "{}", run.stderr);
 }
 
-/// The entry displays the published escaped message and the authored location.
+/// The entry displays the prepared warning and the authored location.
 #[test]
 fn compose_renders_an_underscored_path_literally() {
     let run = compose(
@@ -111,8 +111,8 @@ fn compose_renders_an_underscored_path_literally() {
     );
 
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
-    assert!(run.stderr.contains("`some_root` at"), "{}", run.stderr);
-    assert!(common::unwrapped(&run.stderr).contains(r"\_part.md:1 is an undeclared document property"), "{}", run.stderr);
+    assert!(run.stderr.contains("Undefined Variable: some_root"), "{}", run.stderr);
+    assert!(common::unwrapped(&run.stderr).contains("found a variable with no value at run time"), "{}", run.stderr);
     assert!(run.stderr.lines().any(|line| line.ends_with("_part.md:1") && !line.contains(r"\_part.md:1")), "{}", run.stderr);
 }
 
@@ -139,6 +139,6 @@ fn deny_all_accepts_a_direct_nullable_argument_and_blocks_a_nested_one() {
     );
     assert_ne!(nested.code, Some(0), "stdout: {}", nested.stdout);
     let stderr = common::unwrapped(&nested.stderr);
-    assert!(stderr.contains("dm.expression.undeclared_property"), "{stderr}");
-    assert!(stderr.contains("`w` at"), "the nested read names `w`: {stderr}");
+    assert!(stderr.contains("interpolate/undefined-untyped"), "{stderr}");
+    assert!(stderr.contains("Undefined Variable: w"), "the nested read names `w`: {stderr}");
 }

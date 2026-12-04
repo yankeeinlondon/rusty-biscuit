@@ -114,7 +114,7 @@ fn invalid_trigger_warnings(diagnostics: &[Value]) -> Vec<&Value> {
     diagnostics
         .iter()
         .filter(|diagnostic| {
-            diagnostic["code"] == json!("dm.schema.invalid_trigger") && diagnostic["severity"] == json!(2)
+            crate::common::matches_event_code(diagnostic, "dm.schema.invalid_trigger") && diagnostic["severity"] == json!(2)
         })
         .collect()
 }
@@ -157,10 +157,9 @@ fn startup_reports_a_renamed_trigger_kind_as_a_broken_trigger_in_its_scope_only(
     let diagnostics = fixture.wait_for_diagnostics(&uri(&renamed));
     let warnings = invalid_trigger_warnings(&diagnostics);
     assert_eq!(warnings.len(), 1, "{diagnostics:#?}");
-    assert!(
-        !diagnostics.iter().any(|diagnostic| diagnostic["code"] == json!("dm.schema.prepare")),
-        "{diagnostics:#?}"
-    );
+    assert_eq!(diagnostics.len(), 1, "no second preparation failure: {diagnostics:#?}");
+    assert_eq!(warnings[0]["severity"], 2, "{diagnostics:#?}");
+    assert_eq!(warnings[0]["code"], warnings[0]["data"]["user_event"]["code"], "{diagnostics:#?}");
     let message = warnings[0]["message"].as_str().unwrap_or_default();
     assert!(message.starts_with("ignoring invalid schema trigger "), "{message}");
     assert!(message.contains("trigger-schema") && message.contains("schema-trigger"), "{message}");

@@ -65,7 +65,7 @@ scope accepts:
 | `@x/*.md`, `vault:x/*.md`, URLs | search roots and remote | no | no |
 
 A form a scope does not accept is a configuration error
-(`dm.config.invalid`), located at the entry; it is never silently ignored.
+(`config/invalid-value`), located at the entry; it is never silently ignored.
 
 An entry is judged for the **document doing the read**: `./*.yaml` means
 YAML files beside that document (for a schema slot, beside the schema file
@@ -294,8 +294,8 @@ host=HOST` still allows one host for one run on top.
 When any `permissions` block fails to load (an invalid entry, or a
 reference whose target is missing or invalid), nothing falls back to the
 defaults or to an empty policy. Every operation that needs the policy fails
-with that configuration error (`dm.config.invalid` or
-`dm.config.reference`), and nothing is asked. No current-run approval
+with that configuration error (`config/invalid-value` or
+`config/malformed-path`, `config/missing-file`, `shell/allowlist/malformed`, `shell/allowlist/missing-file`), and nothing is asked. No current-run approval
 overrides it: a `--allow host=HOST` host is not fetched, and a pre-flight
 or cached shell approval does not run. The built-in shell blacklist still
 refuses first.
@@ -308,7 +308,7 @@ forgotten when the run ends (unless you choose "always allow"):
 | Policy | Current-run approval |
 | --- | --- |
 | `shell-commands` | a prompt answer ("allow once", or an "always allow" choice), or a host's pre-approval (Claudine's pre-flight, `--yolo`); it can approve an excluded command, never a blacklisted one |
-| `file-read` | "allow this file for this run" lets the read happen even when an exclusion matches; "deny for this run" refuses it (`dm.schema.slot_denied`) even when the configuration pre-approves it |
+| `file-read` | "allow this file for this run" lets the read happen even when an exclusion matches; "deny for this run" refuses it (`schema/not-approved/rejected`) even when the configuration pre-approves it |
 | `network` | `--allow host=HOST`; under `ask`, a schema slot's URL read also takes an "allow this URL for this run" or "deny for this run" answer |
 
 Where nothing can ask (a data output such as `--output json`, `md graph`,
@@ -364,7 +364,7 @@ such as Claudine's `config.yaml`. A repository file is never edited, a `!`
 entry is never removed, and a site or `network` grant is never saved. The
 entry takes effect from the next run; the current run already treats it as
 approved. When it cannot be saved, the operation is still approved for this
-run and a `dm.config.not_saved` warning says why.
+run and a `system/file/not-writable` warning says why.
 
 The writer's exact rules are in
 [Saving an "Always Allow" Approval](./configuration.md#saving-an-always-allow-approval).

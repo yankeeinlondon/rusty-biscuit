@@ -3,5 +3,7 @@ source: darkmatter/lib/tests/l1/findings.rs
 expression: "portable(&plain, &root)"
 ---
 doc.md
-  ■ Warning (dm.compose.warning)
-  ┃ a producer reported a warning without a code
+  ■ Warning: Internal Error (internal/bug)
+  ┃ The tool encountered an unexpected internal failure: a producer reported a warning without a code.
+  ┃
+  ┃ Keep the command and input that produced this failure and report them to the tool's maintainers. Retrying with the same input may produce the same failure.

@@ -155,7 +155,7 @@ whether anything **declares** the name:
 | declared by the effective schema (the document's `$schema`, the configured baseline, or a matched trigger) | silent; a `required` property left unset already failed schema validation |
 | a reserved namespace (`fm`, `ctx`, `env`, `current`, `local`) | silent |
 | bound by an enclosing `::map` or `::filter` scope, even to `null` | silent |
-| none of the above, including a runtime-context name such as `branch` | advisory `dm.expression.undeclared_property`, once per name per source document |
+| none of the above, including a runtime-context name such as `branch` | advisory `interpolate/undefined-untyped` or `condition/undefined-untyped`, once per name per source document |
 
 ```text
 `colour` at docs/page.md:5 is an undeclared document property (unknown type;
@@ -165,7 +165,7 @@ whether anything **declares** the name:
 The advisory is decided by the name's root: `{{ user.name }}` is reported when
 nothing declares `user`. A misspelled member of a declared, typed root
 (`{{ user.nmae }}` when `user` is `{ name: string }`) is a separate advisory,
-`dm.expression.undeclared_member`, which follows the same absence rules (see
+`interpolate/undefined-untyped` or `condition/undefined-untyped`, which follows the same absence rules (see
 [Misspelled members](../topics/darkmatter-expressions.md#misspelled-members)). It is suppressed where the author has handled the
 absence:
 

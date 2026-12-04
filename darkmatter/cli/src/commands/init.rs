@@ -94,6 +94,12 @@ fn failure(error: InitError) -> Report {
                 _ => None,
             };
             record.source = file.map(|file| DiagnosticSource::file_only(Some(file)));
+            let code = match other {
+                InitError::Read { .. } => "system/file/not-readable",
+                InitError::Write(_) => "system/file/not-writable",
+                _ => "config/invalid-value",
+            };
+            darkmatter::user_events::document::attach(&mut record, code, serde_json::json!({"reason": other.to_string()}), true);
             vec![record]
         }
     };

@@ -528,7 +528,7 @@ the rest of the run. Saving never changes what the run already captured,
 never edits a repository's file, and never removes an exclusion. When the
 rule cannot be saved (an exclusion still matches it, there is no home, or
 the file cannot be written), the command is still approved for this run and
-the run reports a `dm.config.not_saved` warning saying why. A saved rule
+the run reports a `system/file/not-writable` warning saying why. A saved rule
 answers the next run without a prompt, and a rule already in the list is not
 written again.
 
@@ -641,8 +641,8 @@ keeps its own text: a span, a whole `::block` region, a whole `::map` or
 A collection that meets an unavailable value at a later item keeps none of
 the copies earlier items produced. A failure on values the dry run does
 know is still a failure: a boolean `sort=` key is
-`dm.collection.invalid_sort_key` and `i => i / 0` is
-`dm.collection.callback_failed`, dry run or not. The session is shared by every clone of the
+`directive/invalid-option` and `i => i / 0` is
+`expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/unknown`, dry run or not. The session is shared by every clone of the
 options, so a transcluded document, a schema slot, and a callback report
 into the same list.
 

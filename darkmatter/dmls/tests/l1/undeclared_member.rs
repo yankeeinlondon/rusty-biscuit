@@ -47,7 +47,7 @@ type Reported = (u64, u64, u64, String, u64, String);
 fn members(diagnostics: &[Value]) -> Vec<Reported> {
     let mut found: Vec<Reported> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!(MEMBER))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, MEMBER))
         .map(|diagnostic| {
             let range = &diagnostic["range"];
             assert_eq!(range["start"]["line"], range["end"]["line"], "{diagnostic:#?}");
@@ -286,7 +286,7 @@ S {{ server.nmae }} {{ min(maybe, 5) }}
         let diagnostics = session.diagnostics();
         session.shutdown();
         assert_eq!(members(&diagnostics), expected, "strict = {strict}: {diagnostics:#?}");
-        uncertain.push(diagnostics.iter().any(|diagnostic| diagnostic["code"] == json!("dm.expression.uncertain_call")));
+        uncertain.push(diagnostics.iter().any(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.expression.uncertain_call")));
     }
     // Control: the setting is live; strict shows the nullable call argument.
     assert_eq!(uncertain, [false, true]);
@@ -362,7 +362,7 @@ fn pending_template() {
     fixture.flush_server();
     let resolved = fixture.wait_for_diagnostics(&uri(&doc));
     assert!(
-        !resolved.iter().any(|diagnostic| diagnostic["code"] == json!("dm.schema.slot_pending")),
+        !resolved.iter().any(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.slot_pending")),
         "{resolved:#?}"
     );
     assert_eq!(members(&resolved), expected, "{resolved:#?}");
@@ -401,7 +401,7 @@ P {{ server.nmae }}
     fixture.flush_server();
     let expected = vec![at(text, "P ", "nmae", 0, COMPOSE, "server")];
     let first = fixture.wait_for_diagnostics(&uri(&doc));
-    assert!(!first.iter().any(|diagnostic| diagnostic["code"] == json!("dm.schema.slot_pending")), "{first:#?}");
+    assert!(!first.iter().any(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.slot_pending")), "{first:#?}");
     assert_eq!(members(&first), expected, "{first:#?}");
 
     // A refresh is held: the last-good snapshot is served, marked stale, and
@@ -412,7 +412,7 @@ P {{ server.nmae }}
     fixture.round_trip();
     let held = fixture.wait_for_diagnostics(&uri(&doc));
     assert_eq!(
-        held.iter().filter(|diagnostic| diagnostic["code"] == json!("dm.schema.slot_pending")).count(),
+        held.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.slot_pending")).count(),
         1,
         "control: the snapshot is refreshing: {held:#?}"
     );
@@ -464,13 +464,17 @@ fn library_and_editor(text: &str, files: &[(&str, &str)]) -> (Vec<darkmatter::ma
         .warnings
         .iter()
         .filter(|warning| warning.code.as_deref() == Some(MEMBER))
-        .map(|warning| *warning.diagnostic.clone().expect("a member warning carries its diagnostic"))
+        .map(|warning| {
+            let mut diagnostic = *warning.diagnostic.clone().expect("a member warning carries its diagnostic");
+            diagnostic.event = warning.event.clone();
+            diagnostic
+        })
         .collect();
 
     let mut session = Session::open(&workspace, text);
     let diagnostics = session.diagnostics();
     session.shutdown();
-    let edited = diagnostics.into_iter().filter(|diagnostic| diagnostic["code"] == json!(MEMBER)).collect();
+    let edited = diagnostics.into_iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, MEMBER)).collect();
     (composed, edited)
 }
 
@@ -490,7 +494,13 @@ fn assert_agree(text: &str, files: &[(&str, &str)]) {
     let ([library], [editor]) = (composed.as_slice(), edited.as_slice()) else {
         panic!("one reached member on each side: composition {composed:#?}, editor {edited:#?}");
     };
-    assert_eq!(library.code, editor["code"].as_str().unwrap(), "{library:#?} {editor:#?}");
+    let occurrence = library.user_event().expect("the reached member retains its occurrence");
+    assert_eq!(occurrence.facts().classification.as_str(), editor["code"].as_str().unwrap(), "{library:#?} {editor:#?}");
+    let passive = &editor["data"]["user_event"]["detail"];
+    for field in ["name", "member", "declared_type", "site"] {
+        assert_eq!(occurrence.facts().detail().get(field), passive.get(field), "{field}: {library:#?} {editor:#?}");
+    }
+    assert_eq!(passive["certain"], false);
     assert_eq!(library.message, editor["message"].as_str().unwrap(), "{library:#?} {editor:#?}");
     assert_eq!(library.severity, Severity::Warning, "{library:#?}");
     assert_eq!(editor["severity"], json!(WARNING), "{editor:#?}");
@@ -548,6 +558,7 @@ mod library_and_editor_agree {
             &[("hosts.yaml", NAMED_HOSTS)];
         shell_placeholder: "pick: \"$( echo {{ server.nmae }} )\"\n", "{{ pick }}\n", &[];
         shell_condition: "pick: \"$( server.nmae == 'x' ? echo yes : '' )\"\n", "{{ pick }}\n", &[];
+        shell_condition_single_quoted: "pick: '$( server.nmae == \"x\" ? echo yes : \"\" )'\n", "{{ pick }}\n", &[];
         shell_then: "pick: \"$( server.name ? fm.server.nmae : echo no )\"\n", "{{ pick }}\n", &[];
         shell_else: "pick: \"$( server.port < 0 ? echo no : fm.server.nmae )\"\n", "{{ pick }}\n", &[];
         shell_condition_beside_placeholder:
@@ -607,3 +618,15 @@ fn reachability_differs() {
     assert_eq!(members(&edited), [at(text, "T ", "nmae", 0, COMPOSE, "server")], "{edited:#?}");
 }
 
+
+#[test]
+fn unquoted_shell_ternary_reports_its_yaml_error_before_member_analysis() {
+    let workspace = LspWorkspace::new();
+    let text = "---\n$schema:\n  server: \"{ name: string }\"\nserver: { name: web }\npick: $( server.nmae == 'x' ? echo yes : '' )\n---\nBody\n";
+    let mut session = Session::open(&workspace, text);
+    let diagnostics = session.diagnostics();
+    session.shutdown();
+    let malformed = diagnostics.iter().find(|row| row["code"] == "frontmatter/malformed").expect("the unquoted colon-space is invalid YAML");
+    assert_eq!(malformed["range"]["start"]["line"], 4);
+    assert!(members(&diagnostics).is_empty(), "invalid YAML establishes no member finding: {diagnostics:#?}");
+}

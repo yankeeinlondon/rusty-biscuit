@@ -10,7 +10,6 @@ use crate::common;
 
 use common::CliProcessFixture;
 use serde_json::{Value, json};
-use simplified_schema::SimplifiedSchema;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use test_toolkit::argv_recorder::ARGV_RECORDER_FILE;
@@ -28,7 +27,7 @@ const FRACTIONAL_WIDTH: &str = "dm.output.fractional_width";
 const OPEN_FAILED: &str = "dm.output.open_failed";
 
 #[test]
-fn undeclared_property_message_preserves_the_published_escapes_in_each_format() {
+fn undeclared_property_keeps_a_literal_location_in_each_format() {
     let fixture = CliProcessFixture::named("undeclared-message");
     fixture.write_file("cwd/doc_under.md", "---\nname_key: \"{{ nmae }}\"\n---\nOkay.\n");
 
@@ -39,12 +38,14 @@ fn undeclared_property_message_preserves_the_published_escapes_in_each_format() 
         let envelope = parse_data(format, &stdout_of(&output));
         let diagnostics = envelope["diagnostics"].as_array().unwrap();
         let [warning] = diagnostics.as_slice() else { panic!("{format}: {envelope:#}") };
-        assert_eq!(warning["code"], "dm.expression.undeclared_property", "{format}: {warning:#}");
-        let message = warning["message"].as_str().unwrap();
-        assert!(
-            message.ends_with(r"doc\_under.md:2 (frontmatter key 'name\_key') is an undeclared document property (unknown type; `null` unless supplied at runtime)"),
-            "{format}: {message}",
-        );
+        assert_eq!(warning["code"], "interpolate/undefined-untyped", "{format}: {warning:#}");
+        assert_eq!(warning["title"], "Undefined Variable: nmae", "{format}: {warning:#}");
+        let file = warning["location"]["file"].as_str().unwrap();
+        assert_eq!(file.rsplit('/').next(), Some("doc_under.md"), "{format}: {warning:#}");
+        assert_eq!(warning["location"]["line"], 2, "{format}: {warning:#}");
+        assert_eq!(warning["detail"]["name"], "nmae", "{format}: {warning:#}");
+        assert_eq!(warning["detail"]["consequence"], "null", "{format}: {warning:#}");
+        assert_eq!(envelope["document"].as_str().unwrap().trim(), "Okay.");
     }
 }
 
@@ -113,7 +114,7 @@ fn without_nulls(value: &Value) -> Value {
 }
 
 fn validate_strictly(schema_text: &str, value: &Value) {
-    let schema = SimplifiedSchema::try_from(schema_text).expect("the schema file parses");
+    let schema = crate::common::output_schema(schema_text).expect("the schema file parses");
     if let Err(failure) = schema.validate_strict(value) {
         panic!("{failure:?}\n{value:#}");
     }
@@ -157,9 +158,9 @@ fn conform(schema_text: &str, name: &str, document: Option<&str>, args: &[&str],
             assert_eq!(envelope["outcome"], "failure", "{envelope:#}");
             assert_eq!(envelope["document"], Value::Null, "{envelope:#}");
             for row in envelope["diagnostics"].as_array().expect("diagnostics") {
-                if row["code"].as_str().expect("a code").starts_with("dm.reference.") {
-                    assert!(row["source"]["line"].is_u64(), "{row:#}");
-                    assert!(row["source"]["column"].is_u64(), "{row:#}");
+                if row["type"] == "link" || row["type"] == "image" {
+                    assert!(row["location"]["line"].is_u64(), "{row:#}");
+                    assert!(row["location"]["column"].is_u64(), "{row:#}");
                 }
             }
         }
@@ -209,7 +210,7 @@ fn conforms_compose_broken_link() {
         Some(BROKEN),
         &["compose", "doc.md"],
         Expect::Failure,
-        &["dm.reference.missing_image"],
+        &["image/missing-file"],
     );
 }
 
@@ -221,7 +222,7 @@ fn conforms_compose_unreadable_input() {
         None,
         &["compose", "missing.md"],
         Expect::Failure,
-        &["dm.input.read_failure"],
+        &["parameters/missing-file"],
     );
 }
 
@@ -233,7 +234,7 @@ fn conforms_render_unreadable_input() {
         None,
         &["render", "missing.md"],
         Expect::Failure,
-        &["dm.input.read_failure"],
+        &["parameters/missing-file"],
     );
 }
 
@@ -245,7 +246,7 @@ fn conforms_compose_denied_warning() {
         Some(LEGACY_TITLE),
         &["compose", "doc.md", "--deny", "all"],
         Expect::Failure,
-        &["dm.link.legacy_structured_title"],
+        &["link/deprecated"],
     );
 }
 
@@ -257,7 +258,7 @@ fn conforms_render_denied_warning() {
         Some(LEGACY_TITLE),
         &["render", "doc.md", "--deny", "all"],
         Expect::Failure,
-        &["dm.link.legacy_structured_title"],
+        &["link/deprecated"],
     );
 }
 
@@ -269,7 +270,7 @@ fn conforms_compose_legacy_title_warning() {
         Some(LEGACY_TITLE),
         &["compose", "doc.md"],
         Expect::Success,
-        &["dm.link.legacy_structured_title"],
+        &["link/deprecated"],
     );
 }
 
@@ -281,7 +282,7 @@ fn conforms_render_legacy_title_warning() {
         Some(LEGACY_TITLE),
         &["render", "doc.md"],
         Expect::Success,
-        &["dm.link.legacy_structured_title"],
+        &["link/deprecated"],
     );
 }
 
@@ -319,7 +320,7 @@ fn conforms_with_a_null_file_for_stdin_and_a_failure_location() {
     assert_eq!(envelope["summary"], Value::Null, "stdin runs no reference check: {envelope:#}");
 
     let envelope = conform(include_str!("../../schemas/output/compose.yaml"), "conforms_location", Some(BROKEN), &["compose", "doc.md"], Expect::Failure);
-    let source = &envelope["diagnostics"][0]["source"];
+    let source = &envelope["diagnostics"][0]["location"];
     assert_eq!((&source["line"], &source["column"]), (&json!(3), &json!(5)), "{envelope:#}");
     assert_eq!(envelope["summary"], json!({ "references": 1, "documents": 1, "ok": 0, "broken": 1 }));
 }
@@ -327,11 +328,14 @@ fn conforms_with_a_null_file_for_stdin_and_a_failure_location() {
 /// The conformance tests prove something only if the schema can refuse.
 #[test]
 fn the_schema_refuses_a_payload_outside_the_contract() {
-    let schema = SimplifiedSchema::try_from(include_str!("../../schemas/output/compose.yaml")).expect("the schema file parses");
+    let schema = crate::common::output_schema(include_str!("../../schemas/output/compose.yaml")).expect("the schema file parses");
     let valid = json!({ "outcome": "success", "document": "x", "diagnostics": [], "lifecycle_output": [], "read_set": [] });
     assert!(schema.validate_strict(&valid).is_ok());
     let located = |data_location: Value| {
-        json!({ "outcome": "failure", "diagnostics": [{ "code": "x", "severity": "error", "message": "m", "iteration_path": [], "data_location": data_location }], "lifecycle_output": [], "read_set": [] })
+        json!({ "outcome": "failure", "diagnostics": [{ "code": "data/malformed", "type":"data", "subtype":"malformed",
+            "severity": "error", "title":"Malformed Data", "message": "m", "at":"2026-11-30T09:34:00Z",
+            "origin":"author", "disposition":"correctable", "trail":[], "related":[],
+            "detail": { "reason":"bad data", "data_location": data_location } }], "lifecycle_output": [], "read_set": [] })
     };
     assert!(schema.validate_strict(&located(json!({ "file": "/d.json", "pointer": "/0", "line": 1, "column": 2 }))).is_ok());
     assert!(schema.validate_strict(&located(json!({ "file": "/d.csv", "byte_offset": 7 }))).is_ok());
@@ -342,14 +346,32 @@ fn the_schema_refuses_a_payload_outside_the_contract() {
         json!({ "outcome": "success", "diagnostics": [{ "code": "x", "severity": "warn", "message": "m", "iteration_path": [] }], "lifecycle_output": [], "read_set": [] }),
         json!({ "outcome": "success", "diagnostics": [], "lifecycle_output": [] }),
         json!({ "outcome": "success", "diagnostics": [], "lifecycle_output": [], "read_set": [1] }),
-        located(json!({ "pointer": "/0" })),
-        located(json!({ "file": "/d.json", "offset": 3 })),
     ] {
         assert!(schema.validate_strict(&invalid).is_err(), "{invalid:#}");
+    }
+    let template = darkmatter::user_events::catalog::embedded_catalog().unwrap()
+        .select("data/malformed".parse().unwrap()).unwrap();
+    for (location, valid) in [
+        (json!({ "file": "/d.json", "pointer": "/0", "line": 1, "column": 2 }), true),
+        (json!({ "file": "/d.csv", "byte_offset": 7 }), true),
+        (json!({ "pointer": "/0" }), false),
+        (json!({ "file": "/d.json", "offset": 3 }), false),
+    ] {
+        let payload = located(location);
+        assert_eq!(template.detail_schema().validate_strict(&payload["diagnostics"][0]["detail"]).is_ok(), valid, "{payload:#}");
     }
 }
 
 // ── 2. Format parity ───────────────────────────────────────────────────────
+
+fn without_observation_times(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(map.iter().filter(|(key, _)| key.as_str() != "at")
+            .map(|(key, value)| (key.clone(), without_observation_times(value))).collect()),
+        Value::Array(items) => Value::Array(items.iter().map(without_observation_times).collect()),
+        other => other.clone(),
+    }
+}
 
 fn assert_parity(name: &str, command: &str, failing: bool, format: &str) {
     let fixture = with_document(name, GOOD);
@@ -361,7 +383,7 @@ fn assert_parity(name: &str, command: &str, failing: bool, format: &str) {
 
     let baseline = parse_data("json", &stdout_of(&json_run));
     let expected = if format == "toml" { without_nulls(&baseline) } else { baseline };
-    assert_eq!(parse_data(format, &stdout_of(&run_in_format)), expected);
+    assert_eq!(without_observation_times(&parse_data(format, &stdout_of(&run_in_format))), without_observation_times(&expected));
 }
 
 macro_rules! parity {
@@ -466,10 +488,10 @@ fn assert_warning_then_failure(format: &str) {
         .iter()
         .map(|row| (row["code"].as_str().expect("a code"), row["severity"].as_str().expect("a severity")))
         .collect();
-    assert_eq!(records, [("dm.expression.uncertain_call", "warning"), ("dm.expression.evaluation_failure", "error")], "{envelope:#}");
+    assert_eq!(records, [("expression/arguments/invalid-type", "warn"), ("expression/arguments/invalid-value", "error")], "{envelope:#}");
 
     let baseline = parse_data("json", &stdout_of(&run(&fixture, &["compose", "doc.md", "--output", "json"])));
-    assert_eq!(envelope, if format == "toml" { without_nulls(&baseline) } else { baseline });
+    assert_eq!(without_observation_times(&envelope), without_observation_times(&if format == "toml" { without_nulls(&baseline) } else { baseline }));
 }
 
 macro_rules! warning_then_failure {
@@ -705,7 +727,7 @@ fn a_lifecycle_failure_is_one_payload() {
     validate_strictly(include_str!("../../schemas/output/compose.yaml"), &envelope);
     assert_eq!(envelope["outcome"], "failure", "{envelope:#}");
     assert_eq!(envelope["document"], Value::Null, "{envelope:#}");
-    assert_eq!(codes(&envelope), ["dm.lifecycle.failure"], "{envelope:#}");
+    assert_eq!(codes(&envelope), ["lifecycle/failed"], "{envelope:#}");
     assert_eq!(envelope["lifecycle_output"][0]["text"], "hi", "{envelope:#}");
 }
 
@@ -737,7 +759,7 @@ macro_rules! broken_reference_exits_1 {
                 assert!(output.stderr.is_empty(), "{}", stderr_of(&output));
                 let envelope = parse_data("json", &stdout_of(&output));
                 assert_eq!(envelope["outcome"], "failure", "{envelope:#}");
-                assert_eq!(codes(&envelope), ["dm.reference.missing_image"], "{envelope:#}");
+                assert_eq!(codes(&envelope), ["image/missing-file"], "{envelope:#}");
             }
         }
     )*};
@@ -976,7 +998,7 @@ fn a_style_warning_is_a_diagnostic_with_an_empty_stderr_in_a_data_output() {
     assert_eq!(stderr_of(&output), "");
     let envelope: serde_json::Value = serde_json::from_str(&stdout_of(&output)).expect("one value");
     let codes: Vec<&str> = envelope["diagnostics"].as_array().unwrap().iter().map(|d| d["code"].as_str().unwrap()).collect();
-    assert_eq!(codes, ["dm.style.unknown_key"]);
+    assert_eq!(codes, ["style/unknown"]);
 }
 
 #[test]
@@ -1058,7 +1080,7 @@ fn a_document_error_from_render_is_one_entry_at_its_line() {
     assert!(output.stdout.is_empty(), "{}", stdout_of(&output));
     assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
     assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
-    assert!(stderr.starts_with("■ Error (dm.frontmatter.yaml_parse)\n"), "{stderr}");
+    assert!(stderr.starts_with("■ Error: Malformed Frontmatter (frontmatter/malformed)\n"), "{stderr}");
     assert!(stderr.contains("┃ doc.md:3:1\n┃ 3 │ ---\n┃   │ ^\n"), "{stderr}");
 }
 
@@ -1072,21 +1094,23 @@ fn an_unresolved_file_argument_is_one_entry_with_its_hint() {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
     assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
-    assert!(stderr.starts_with("■ Error (dm.input.read_failure)\n┃ Failed to load file: \"nope.md\"\n"), "{stderr}");
+    assert!(stderr.starts_with("■ Error: Missing File for Parameter: nope.md (parameters/missing-file)\n┃ Failed to load file: \"nope.md\"\n"), "{stderr}");
     assert!(stderr.contains("┃ failure: no-match\n"), "{stderr}");
     assert!(common::unwrapped(&stderr).contains("hint: Check the path, or the sigil"), "{stderr}");
 }
 
-/// An error about something other than a document keeps its own block.
+/// A repository argument failure has its own entry without an authored excerpt.
 #[test]
-fn an_error_that_is_not_about_a_document_keeps_its_block() {
+fn a_repository_argument_error_uses_a_classified_entry_without_document_excerpt() {
     let fixture = with_document("render_entry_not_document", GOOD);
     let output = run_at_80(&fixture, &["schema", "triggers", "doc.md", "--output", "plain"]);
     let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
-    assert!(!stderr.contains("■ "), "{stderr}");
-    assert!(stderr.contains("FileReferenceError: document outside every repository"), "{stderr}");
+    assert!(output.stdout.is_empty());
+    assert!(stderr.starts_with("■ Error: Invalid Command Argument (command/invalid-value)\n"), "{stderr}");
+    assert!(common::unwrapped(&stderr).contains("no repository boundary found"), "{stderr}");
+    assert!(!stderr.contains(" │ "), "{stderr}");
 }
 
 /// A data output carries the failure in its value; stderr stays empty.
@@ -1171,11 +1195,11 @@ fn a_failed_frontmatter_read_reports_its_reference_details() {
     );
     assert!(envelope["read_set"].is_array(), "{envelope:#}");
     let record = &envelope["diagnostics"][0];
-    assert_eq!(record["code"], "dm.expression.evaluation_failure", "{envelope:#}");
-    assert_eq!(record["construct"], "frontmatter()", "{record:#}");
-    assert_eq!(record["reference"], "missing.md", "{record:#}");
-    assert!(record["reason"].is_string(), "{record:#}");
-    assert!(record["failure"].is_string(), "{record:#}");
+    assert_eq!(record["code"], "transclude/missing-file", "{envelope:#}");
+    assert_eq!(record["detail"]["reference_details"]["construct"], "frontmatter()", "{record:#}");
+    assert_eq!(record["detail"]["reference"], "missing.md", "{record:#}");
+    assert!(record["detail"]["reason"].is_string(), "{record:#}");
+    assert!(record["detail"]["reference_details"]["failure"].is_string(), "{record:#}");
 }
 
 /// The reference check reads the data before composition starts, so its
@@ -1207,14 +1231,14 @@ fn assert_mismatch_record(envelope: &Value, data: &Path) {
         .as_array()
         .expect("diagnostics")
         .iter()
-        .find(|record| record["code"] == "dm.data.contract_mismatch")
+        .find(|record| record["code"] == "data/invalid-type")
         .unwrap_or_else(|| panic!("no contract mismatch: {envelope:#}"));
     assert_eq!(
-        record["data_location"],
+        record["detail"]["data_location"],
         json!({ "file": read_entry(data), "pointer": "/1", "line": 1, "column": 5 }),
         "{record:#}"
     );
-    assert_eq!((&record["expected_type"], &record["actual_type"]), (&json!("number"), &json!("string")), "{record:#}");
+    assert_eq!((&record["detail"]["expected_type"], &record["detail"]["actual_type"]), (&json!("number"), &json!("string")), "{record:#}");
 }
 
 #[test]
@@ -1264,17 +1288,18 @@ fn a_missing_frontmatter_file_reports_its_entry_on_stderr() {
     assert_eq!(output.status.code(), Some(1), "{}", stderr_of(&output));
     assert!(output.stdout.is_empty(), "{}", stdout_of(&output));
     let expected = concat!(
-        "■ Error (dm.expression.evaluation_failure)\n",
+        "■ Error: Missing File for Transclusion: frontmatter (transclude/missing-file)\n",
         "┃ interpolation of `frontmatter(\"missing.md\").title` failed: invalid file path: missing.md\n",
         "┃\n",
+        "┃ Check the reference and inclusion options at the indicated source.\n",
+        "┃\n",
+        "┃ confirm the path is correct, or guard an optional reference with `file_exists(...)` so a missing file is not treated as an error\n",
         "┃ frontmatter() missing.md\n",
         "┃ failure: no-match\n",
         "┃\n",
         "┃ doc.md:4:8\n",
         "┃ 4 │ Value: {{ frontmatter(\"missing.md\").title }}\n",
         "┃   │        ^\n",
-        "┃\n",
-        "┃ hint: confirm the path is correct, or guard an optional reference with `file_exists(...)` so a missing file is not treated as an error\n",
     );
     assert_eq!(stderr_of(&output).replace("\r\n", "\n"), expected);
 }

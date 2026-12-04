@@ -42,9 +42,11 @@ fn shell_terminal_and_approval_failures_keep_legacy_fields_and_typed_facts() {
         assert_eq!(event.facts().detail()["property"], "run");
         assert!(event.facts().detail().get("stdout").is_none());
         assert!(!event.message().contains("secret output"));
-        let mut legacy = record.clone();
-        legacy.event = Default::default();
-        assert_eq!(serde_json::to_value(record).unwrap(), serde_json::to_value(&legacy).unwrap());
+        let published = serde_json::to_value(record).unwrap();
+        assert_eq!(published, serde_json::to_value(event.as_ref()).unwrap());
+        for retired in ["source", "span", "iteration_path", "expected_type", "actual_type"] {
+            assert!(published.get(retired).is_none(), "{code}: {retired}");
+        }
         if code == "shell/timed-out" { assert_eq!(event.facts().detail()["timeout_ms"], 125); }
         if matches!(error, ShellExpansionError::ExecutionFailed { .. }) { assert_eq!(event.facts().detail()["exit_code"], 7); }
     }
@@ -75,13 +77,16 @@ fn lifecycle_parser_shapes_placement_and_conflict_keep_authored_properties() {
 }
 
 #[test]
-fn runtime_shell_exit_shares_occurrence_with_report_and_leaves_err_unchanged() {
+fn runtime_shell_exit_shares_occurrence_with_report_and_retains_internal_context() {
     let mut info = LifecycleErrorInfo::from_action_failure_with(&md_host::MdDiagnostics, "shell", "command `tool` exited with code 3");
-    let legacy = info.to_value();
+    let message = info.msg.clone();
+    let snapshot = serde_json::to_value(&info.snapshot).unwrap();
     execution::shell_exit("tool", 3, &mut info);
     let records = lifecycle_failure_diagnostics(&info);
     assert_eq!(records[0].code, "dm.lifecycle.failure");
-    assert_eq!(legacy, info.to_value());
+    assert_eq!(info.msg, message);
+    assert_eq!(serde_json::to_value(&info.snapshot).unwrap(), snapshot);
+    assert_eq!(info.to_value()["code"], "shell/failed");
     let report = records[0].user_event().unwrap();
     let handler = info.user_event().unwrap();
     assert!(Arc::ptr_eq(&report, &handler));

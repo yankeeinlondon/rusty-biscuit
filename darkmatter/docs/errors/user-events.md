@@ -2,9 +2,8 @@
 
 Library consumers can use `darkmatter::user_events` to describe a problem
 with a typed classification and serialize its facts independently of its
-presentation. These APIs coexist with the current diagnostic records. The
-CLI, lifecycle `err` values, and DMLS still expose their existing codes and
-fields; switching those consumers is **planned**.
+presentation. The CLI, lifecycle `err` values, and DMLS expose this classified record.
+Routine notices keep their existing command-specific shape.
 
 ## Select a classification
 
@@ -89,7 +88,12 @@ keeps outer-to-inner `included`, `iteration`, `task`, `group`, and `sequence`
 frames. Iterations retain their original zero-based index or mapping key and
 collection; host frames retain their property path. `EventRelated` pairs a
 location with a note. Excerpts, byte spans, and internal identity stay outside
-the serialized record.
+the serialized record. When available, `detail.hint` carries the concrete remedy
+and `detail.notes` carries additional evidence. List events also retain the
+validator's actionable description in `detail.explanation`, separately from
+its machine-readable `detail.reason`. Reference events retain their
+typed target and search candidates in `detail.reference_details`; these fields
+remain available in machine reports as well as human entries.
 
 `UserEventCause::from(event)` retains the immediate cause's own classification,
 facts, and finished text. Its shape cannot contain another cause. Set
@@ -112,7 +116,9 @@ and `user_event@darkmatter:user-event`.
 ## Prepare an embedded message
 
 Templates ship with Darkmatter; they are not loaded from the working directory
-at runtime. `user_events::catalog::EventOccurrence::new(facts)` captures one
+at runtime. A short CLI invocation prepares only its selected templates and
+ancestors, cached for reuse. Authoring tools and the required catalog verifier
+prepare and check the full inventory. `user_events::catalog::EventOccurrence::new(facts)` captures one
 occurrence, and `finished()` returns a shared `Arc<UserEvent>`. Cloning the
 occurrence preserves its memoized result, observation time, and facts. A
 preparation failure uses the classification as its title and a literal fallback
@@ -128,7 +134,7 @@ reads attach occurrences in composition, Claudine, and DMLS. Document checks
 also attach typed occurrences for parameters, frontmatter, schema definitions,
 expressions, directives, transclusions, collections, data, references, headings,
 styles, lists, and code-block languages. Execution and provider verdicts also
-carry typed occurrences alongside their compatibility diagnostics.
+carry typed occurrences shared by reports, handlers and display.
 
 ```mermaid
 flowchart LR
@@ -145,7 +151,7 @@ After composition, `ComposeWarning::user_event()` and the projected
 `Diagnostic::user_event()` return the same `Arc<UserEvent>`. A blocking policy
 uses the original warning occurrence, so `--deny all` changes the run outcome
 while the event keeps severity `warn`. The lifecycle failure adapter retains
-that occurrence too; its existing `err.*` fields keep their legacy contract.
+that occurrence too; its `err.*` value is the same finished event.
 
 For `Hello {{ nmae }}`, the event has code
 `interpolate/undefined-untyped`, title `Undefined Variable: nmae`, and detail:
@@ -167,7 +173,8 @@ a returned value it has not observed. Optional or absence-handled reads keep
 the existing warning selection rules.
 
 DMLS attaches the same classified shape under diagnostic `data.user_event`.
-It retains the legacy code, message, range, hover, and fixes. Directive
+Its public code and message use the finished event, while ranges and fixes
+retain their original identity. Directive
 predicates are checked for missing roots as well as missing members and
 invalid calls. Repeated publications of one frontmatter analysis snapshot
 reuse the same occurrence and observation time. Passive predictions use `certain: false`, omit a recovery consequence, and keep any
@@ -222,8 +229,8 @@ recover a classification from its displayed error text. Context-availability
 and disabled remote-check notices keep their existing routine contract.
 
 DMLS attaches document events as `data.user_event` while preserving each
-published diagnostic's code, text, severity, source range, related positions,
-and code-action payload. Passive checks set `detail.certain: false`; an
+published diagnostic's protocol severity, source range, related positions,
+and code-action payload. Its code and message come from the finished event. Passive checks set `detail.certain: false`; an
 observed worker result retains the certainty of the check that ran. Reusing
 one analysis snapshot reuses its captured occurrences. A host retaining a more
 precise checker-proven source can call `EventOccurrence::pin_location()` before
@@ -259,11 +266,31 @@ An established operation uses `system/file/not-readable` or
 `system/file/not-writable`. Unavailable provider identities remain omitted.
 
 `user_events::migration::CROSSWALK` lists exact selector expansions from the
-legacy inventories. For example, `dm.expression.undeclared_property` expands
+legacy inventories. For example, the retired undeclared-property selector expands
 to both `interpolate/undefined-untyped` and `condition/undefined-untyped`.
 Routine notices and command results keep their existing contracts. The CLI,
-handler selectors, and public report fields still use the legacy contract;
-switching them together remains **planned**.
+handler selectors, editor and public reports all use the classified contract.
+
+## Handle a remote check failure
+
+A received HTTP response differs from a timeout or a refused connection. For
+example, a document can handle a missing remote page by its status code:
+
+```yaml
+failed:
+    - when: "err.code == 'system/network/error-response' && err.detail.status_code == 404"
+      then:
+          - warn: "Check the published URL: {{ err.detail.reference }}"
+    - when: "err.code == 'system/network/slow'"
+      then:
+          - warn: "The check exceeded {{ err.detail.timeout_ms }} ms; retry when the service responds."
+```
+
+Claudine uses `failure` for the same event record. A connection refusal uses
+`system/network/unreachable`; other transport failures use
+`system/network/failed`. Timeout and connection events have transient disposition.
+A retry handler still decides whether retrying is appropriate and honors
+`err.retry_at` when the source supplied it.
 
 ## Render an entry for each reader
 
@@ -288,6 +315,11 @@ let data = serde_json::to_value(&entry)?;
 ```
 
 Choose the terminal profile and width for the stream receiving the entry.
+A host that reports a failure immediately and later propagates it can call
+`occurrence.claim_terminal_delivery()` at emission. Its first call returns true;
+clones and placement refinements share that claim. Rendering and serialization
+do not claim delivery, and a new occurrence remains independently deliverable.
+
 A plain profile disables terminal formatting. An unlimited width adds no
 right-side fill. Supplied values stay literal, even when they contain Markdown,
 HTML, or expression syntax. A supplied value without a proven authored position
@@ -297,15 +329,16 @@ Call `.with_timestamps(true)` to show the event's occurrence time in the header
 using the local timezone. `.with_time_offset(offset)` pins the display offset
 for a reproducible rendering. A timestamp that does not fit beside the header
 wraps onto another line. The serialized event always retains the original UTC
-`at`; the display setting changes no facts. The public `md --timestamps` flag
-is **planned** for the coordinated switch. Until then, ordinary CLI output keeps
-its existing presentation.
+`at`; the display setting changes no facts. Use `md --timestamps` for human entries; Claudine enables header times
+for its user entries. Markdown and data stdout remain unchanged.
 
 DMLS prepares Markdown or plain event hovers according to the client's first
 supported `textDocument.hover.contentFormat` preference. Missing advertisement
-keeps its existing Markdown default. The prepared adapter leaves diagnostic
-ranges, related positions, severity, and data intact; using it in the hover
-router is **planned** for the public switch.
+uses plain text for event hovers. The router retains occurrences with the
+published document version and range, replaces them on refresh and clears
+them on close. It chooses the narrowest matching range, then publication
+order. Without a current event it uses the existing hover provider. Protocol
+ranges, related positions, severity and code-action data remain intact.
 
 ```mermaid
 flowchart LR
@@ -320,10 +353,10 @@ flowchart LR
 
 Generate a deterministic comparison with
 `cargo run -p darkmatter --example user_event_gallery` from the repository root.
+`just user-event-catalog --write` also refreshes the package's stable gallery
+golden; its L1 test compares every rendered projection against that artifact.
 The example embeds its catalog, uses a fixed clock, timezone offset, and width,
-and prints terminal, HTML, JSON, and a preview of the classified `err` record.
-Existing lifecycle expressions continue using their legacy fields until the
-public switch.
+and prints terminal, HTML, JSON, and the same classified `err` record exposed to lifecycle handlers.
 
 ## Author and verify a template
 
@@ -362,11 +395,14 @@ trigger path rules. `md schema validate` and DMLS use the same
 passive preparation as `PreparedTemplate::parse(prefix, text)`. These checks
 parse expressions and validate facts without evaluating expressions or running
 document actions. Editor completion exposes event facts and the declared detail
-fields. DMLS keeps legacy diagnostic codes while carrying the new `classification`,
-field `path`, and failure reason in diagnostic data. It offers facts-only
-completion in both the title and body and schedules no property observations or
-schema imports from the detail declaration. Existing lifecycle `err` completion
-keeps its legacy contract.
+fields. DMLS uses active classifications and retains field `path` and
+failure reasons in diagnostic data. It offers facts-only completion in the
+title and body without observations or imports from the detail declaration.
+Lifecycle completion uses the classification and prepared template schemas.
+Exact codes expose their detail fields; type-only conditions expose the
+intersection across reachable events, narrowed further by subtype and kind.
+The outer event and its cause are proved independently. External hosts
+continue to use their declared code metadata when no embedded schema exists.
 
 Expressions may read declared facts and constant indexes and use pure operators,
 including ternary and short-circuit operators. Calls, mutation, dynamic indexes,
@@ -397,3 +433,57 @@ The build script rejects invalid or stale paths, including a newly added file
 missing from the inventory. After editing shipped schema partials, run
 `just shipped-schemas` from the repository root. Required L1 tests run catalog
 semantic checks without a separate CI job.
+
+## Use the record in a lifecycle
+
+Darkmatter calls its failure event `failed`, while Claudine calls it `failure`.
+Both receive the same finished fields used by machine diagnostics:
+
+```yaml
+failed:
+    - when: "err.code == 'interpolate/undefined-untyped'"
+      warn: "Check the variable {{ err.detail.name }}: {{ err.message }}"
+```
+
+Use a partial classification condition to include a raisable parent and all
+its child codes. Ordinary code equality remains exact:
+
+```yaml
+failure:
+    - when: "err.type == 'agent' && err.subtype == 'plan-capped'"
+      warn: "Account limit; retry no earlier than {{ err.retry_at }}"
+    - when: "err.code == 'lifecycle/failed' && err.cause.code == 'shell/failed'"
+      warn: "Command failed: {{ err.cause.message }}"
+```
+
+Read `message`, `location` and explicit `disposition` values instead of the
+removed message, category and predicate convenience aliases. `kind` now names
+the third classification segment. A cause is optional and cannot nest again.
+
+### Supporting context added by a host
+
+A host can add a published supporting note to a captured diagnostic with
+`Diagnostic::with_note`. The resulting entry keeps its original observation
+time, classification, cause and terminal delivery identity, and includes the
+new context in `detail.notes`. `with_display_note` adds presentation evidence
+for human entries only. Neither operation re-reads the source document.
+
+Enclosing placement retains the producer's supporting `related` locations
+and appends newly proven sites without duplication. For example, a failed
+`prep` target keeps the child's `agent` setting location while its task
+frame identifies the parent's call. Repeated placement preserves the same
+finished entry when nothing changes.
+
+When a list declaration fails because of a referenced schema, its event uses
+the typed schema cause's reason and preserves the reference in both
+`detail.reference` and the finished message. A reason such as `unresolved`
+alone cannot tell an author which schema needs correction.
+
+A host that has additional typed facts for fields admitted by the selected
+message template can use `EventOccurrence::with_detail_fields`. It preserves
+observation, immediate cause, evidence and the shared delivery claim, and
+prepares the changed view once on its first read. Enclosing calls usually
+belong in `trail` and display evidence instead: adding an undeclared detail
+field makes template validation fail. A collected parameter verdict uses
+`document_schema::validation_problems` to keep every remaining problem while
+the first typed problem selects the classification and primary property.

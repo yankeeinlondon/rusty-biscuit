@@ -2,27 +2,27 @@
 
 Darkmatter shows a problem with a document in one of two forms:
 
-- **A log entry**, for every coded finding (a record with a `dm.*` code) that
+- **A log entry**, for every classified user event (a slash-separated code) that
   `md` shows on a terminal or in plain text: a failed `md compose`, a warning
   from `md render`, a broken reference in `md validate refs`. This is what an
   author sees almost every time; see [Log entries](#log-entries).
 - **A typed error block**, built by the `BlockError` trait in
   `biscuit-terminal`, for output that does not come from a coded record: a
   library caller printing a typed error, the per-file rows of
-  `md schema validate` that could not be checked, and Claudine's provider,
-  runtime, and usage errors. Claudine draws document failures and warnings
+  `md schema validate` that could not be checked, and library-only typed errors. Claudine draws classified provider and
+  document failures and warnings
   as log entries in live runs, previews, and preflight reports. Its rules start at [Body Contract](#body-contract-vecprose).
 
 ## Log entries
 
 An entry is one finding drawn as a header and a body. The header gives the
-severity and the code; the body sits beside a thick bar and holds everything
+severity, prepared title and code; the body sits beside a thick bar and holds everything
 else, in a fixed order. For a document `e.md` whose fourth line has an
 unclosed call:
 
 ```text
 $ md compose e.md
-■ Error (dm.expression.parse_failure)
+■ Error: Invalid Expression (expression/malformed)
 ┃ interpolation of `upper(name` failed: parse error: Expected ')', found '<EOF>' at position 10
 ┃
 ┃ e.md:4:7
@@ -34,12 +34,12 @@ $ md compose e.md
 
 From top to bottom, an entry shows:
 
-1. **The header**, `■ <Severity> (<code>)`. The severity is `Error`,
+1. **The header**, `■ <Severity>: <Title> (<code>)`. The severity is `Error`,
    `Warning`, or `Info`, as recorded. On a color terminal the square and the
    bar share the severity's color: red for an error, orange for a warning,
    blue for info. A pipe, `--output plain`, or `NO_COLOR` draws the same
    layout with no color.
-2. **The message.**
+2. **The prepared Markdown message**, selected from the embedded template catalog.
 3. **Evidence**, one line each, when the finding has it: notes, the
    reference as written (`::file ./gone.md`), where it resolved
    (`resolved to gone.md`), the failure class (`failure: no-match`, see
@@ -59,6 +59,11 @@ Blank lines separate the message, the location, and the hint. Every word of
 the body that came from a document (a path, a value, a line of source) is
 shown as literal text: it never becomes styling, a link, or a terminal
 control.
+
+Claudine shows local occurrence time in the header. `md --timestamps` opts
+into that time for human entries. Machine and lifecycle records always retain
+the original UTC `at`. See [the shared user-event contract](./user-events.md)
+for template authoring, migration, detail and cause fields.
 
 A warning made blocking by [`--deny`](../cli/policy.md) keeps its `Warning`
 header; the command still exits 1.
@@ -84,7 +89,7 @@ Excerpts remain display-only and do not change report data or equality.
 A line-only location, here an undeclared property:
 
 ```text
-■ Warning (dm.expression.undeclared_property)
+■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)
 ┃ `nmae` at /work/u.md:4 is an undeclared document property (unknown type; `null` unless supplied at runtime)
 ┃
 ┃ u.md:4
@@ -97,7 +102,7 @@ value came from (see the
 
 ```text
 $ md compose u.md --set '{"name":"{{ nope( }}"}'
-■ Error (dm.expression.parse_failure)
+■ Error: Invalid Expression (expression/malformed)
 ┃ interpolation of `nope(` failed: parse error: Expected expression, found '<EOF>' at position 5
 ┃
 ┃ the value of `name` came from a command-line override (`--set`), not from the document
@@ -134,7 +139,7 @@ expression that cannot be evaluated:
 ```text
 $ md compose doc.md
 doc.md
-  ■ Error (dm.reference.missing_hyperlink)
+  ■ Error (link/missing-file)
   ┃ file not found in hyperlink
   ┃
   ┃ hyperlink ./missing-one.md
@@ -147,7 +152,7 @@ doc.md
   ┃
   ┃ hint: create missing-one.md, or correct the hyperlink reference
 
-  ■ Error (dm.reference.missing_hyperlink)
+  ■ Error (link/missing-file)
   ┃ file not found in hyperlink
   ┃
   ┃ hyperlink ./missing-two.md

@@ -43,6 +43,45 @@ pub(crate) struct Finding {
     pub message: String,
     pub primary: Site,
     pub reference: Option<Site>,
+    pub event: darkmatter::user_events::catalog::EventAttachment,
+}
+
+impl Finding {
+    fn diagnostic(&self) -> darkmatter::findings::Diagnostic {
+        use darkmatter::findings::{Diagnostic, DiagnosticRelated, DiagnosticSource, Severity};
+        let source = |site: &Site| {
+            let span = darkmatter::markdown::AuthoredSpan::locate(&site.text, site.span.clone());
+            DiagnosticSource {
+                file: Some(site.path.clone()), line: span.as_ref().map(|span| span.line()),
+                column: span.as_ref().map(|span| span.column()), section: None, inserted: false,
+            }
+        };
+        let mut record = Diagnostic::projected(&self.code, Severity::Error, self.message.clone(), None)
+            .with_source(source(&self.primary));
+        if let Some(reference) = &self.reference {
+            record.related.push(DiagnosticRelated { message: "referenced here".into(), source: source(reference) });
+        }
+        record
+    }
+
+    fn classified(mut self, code: &str, what: &str, property: Option<&str>) -> Self {
+        let mut detail = self.detail.as_object().cloned().unwrap_or_default();
+        detail.retain(|_, value| !value.is_null());
+        detail.insert("reason".into(), self.message.clone().into());
+        detail.insert("what".into(), what.into());
+        if let Some(property) = property { detail.insert("property".into(), property.into()); }
+        let mut record = self.diagnostic();
+        darkmatter::user_events::document::attach(&mut record, code, Value::Object(detail), false);
+        self.event = record.event;
+        self
+    }
+
+    fn list_error(mut self, error: &darkmatter::markdown::lists::ListError) -> Self {
+        let mut record = self.diagnostic();
+        darkmatter::user_events::document_schema::list_error(&mut record, error, false);
+        self.event = record.event;
+        self
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -94,8 +133,8 @@ fn no_action(document: &Document<'_>) -> Finding {
         detail: json!({"document": path_text(document.path), "property": "sequence"}),
         message: "A Markdown sequence needs a prompt, body, prologue, or epilogue to run for each state.".into(),
         primary: document.site("/sequence", true),
-        reference: None,
-    }
+        reference: None, event: Default::default(),
+    }.classified("sequence/missing", "markdown-sequence-action", None)
 }
 
 /// Inline facts, which require only the author's buffer and the installed descriptor.
@@ -175,7 +214,7 @@ impl States<'_, '_> {
             !actions.contains(&key.as_str()) && !options.contains(&key.as_str())
         }).cloned());
         let option_code = if ordinal.is_some() { TASK_OPTION } else { TEMPLATE_OPTION };
-        for (keys, code) in [(&actions, ROW_ACTION), (&options, option_code)] {
+        for (keys, code, what) in [(&actions, ROW_ACTION, "markdown-row-action"), (&options, option_code, "task-option")] {
             for key in present_keys(row, &order, keys) {
                 let (primary, reference) = match self.projection.as_ref().filter(|_| projected == Some(key)) {
                     Some(suffix) => (suffix.clone(), Some(self.source.site(pointer, false))),
@@ -192,8 +231,8 @@ impl States<'_, '_> {
                 self.result.findings.push(Finding {
                     code: code.into(), detail,
                     message: format!("Move `{key}` to a YAML sequence task. Markdown sequence rows supply state fields."),
-                    primary, reference,
-                });
+                    primary, reference, event: Default::default(),
+                }.classified("sequence/not-allowed", what, Some(key)));
             }
         }
     }
@@ -391,8 +430,8 @@ pub(crate) fn observe_markdown(
             let span = loaded.as_ref().and_then(|loaded| darkmatter::markdown::schemas::yaml_documents::list_finding_range(loaded, &error)).unwrap_or(0..0);
             result.findings.push(Finding {
                 code: error.code().as_str().into(), detail: error.detail(), message: error.message().into(),
-                primary: Site::new(&target.path, &target.text, span), reference: Some(reference.clone()),
-            });
+                primary: Site::new(&target.path, &target.text, span), reference: Some(reference.clone()), event: Default::default(),
+            }.list_error(&error));
         }
     } else {
         let mut pointer = String::new();
@@ -550,8 +589,8 @@ pub(crate) fn observe_dispatch(
             detail: json!({"source": path_text(source.path), "document": path_text(path), "property": dotted(&pointer)}),
             message: "A list supplies data. Use a Markdown sequence to run one action for each state.".into(),
             primary: source.site("/kind", true),
-            reference: Some(owner.site(&pointer, true)),
-        });
+            reference: Some(owner.site(&pointer, true)), event: Default::default(),
+        }.classified("sequence/not-allowed", "list-dispatch", None));
     }
     DispatchObservation { findings, observations, targets: targets.into_iter().flatten().collect() }
 }
@@ -561,4 +600,22 @@ pub(crate) struct DispatchObservation {
     pub findings: Vec<Finding>,
     pub observations: Vec<darkmatter::markdown::compose::expression::data::Observation>,
     pub targets: Vec<darkmatter::markdown::schemas::slots::observe::ObservedLocalDocument>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unlocated_finding_keeps_the_file_without_inventing_coordinates() {
+        let text: Arc<str> = Arc::from("{}");
+        let document = Document { path: Path::new("rows.yaml"), text: &text, ast: None };
+        let finding = no_action(&document);
+        let event = finding.event.finished().unwrap();
+        let location = event.facts().location.as_ref().unwrap();
+        assert_eq!(location.file, "rows.yaml");
+        assert!(location.line.is_none());
+        assert!(location.column.is_none());
+        assert_eq!(event.facts().detail()["certain"], false);
+    }
 }

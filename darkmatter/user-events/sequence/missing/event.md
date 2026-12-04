@@ -4,8 +4,12 @@ severity: error
 $schema:
     detail:
         $constraints: {closed: true}
+        hint: string
+        notes: string[]
         reason: string
         property: string
+        document: string
+        row: number
         file: string
         event: string
         action: string
@@ -91,6 +95,16 @@ $schema:
         value: any
         context: any
         problems: any[]
+        reference_details:
+            $constraints: {closed: true}
+            reason: string
+            construct: string
+            reference: string
+            failure: string
+            base: string
+            resolved: string
+            searched: string[]
+            suggestions: string[]
 example:
     code: sequence/missing
     origin: author

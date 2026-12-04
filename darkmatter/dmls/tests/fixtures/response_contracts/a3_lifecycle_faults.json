@@ -210,7 +210,7 @@
             "certain": false
           },
           "title": "Malformed Expression: /initialize/0/when",
-          "message": "Expected expression, found '\\<EOF>'\n\nCorrect the expression at the indicated position using the available values and functions."
+          "message": "Expression: \\`1 +\\`\n\nExpected expression, found '\\<EOF>'\n\nCorrect the expression at the indicated position using the available values and functions."
         }
       }
     },

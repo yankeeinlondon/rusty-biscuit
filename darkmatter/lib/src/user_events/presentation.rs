@@ -42,11 +42,17 @@ impl LogEntry {
         let event = occurrence.finished();
         let facts = event.facts();
         let mut diagnostic = Diagnostic::projected(facts.classification.as_str(), Severity::Info, "", None);
-        diagnostic.source = facts.location.as_ref().map(source);
+        diagnostic.source = facts.location.as_ref().map(source).or_else(|| occurrence.evidence().source.clone());
         diagnostic.related = facts.related.iter().map(|related| DiagnosticRelated {
             source: source(&related.location), message: related.note.clone(),
         }).collect();
         diagnostic.display = occurrence.evidence().clone();
+        diagnostic.reference_details = occurrence.evidence().reference_details.clone();
+        diagnostic.data_location = occurrence.evidence().data_location.clone();
+        diagnostic.trail = occurrence.evidence().trail.clone();
+        let iteration = diagnostic.iteration_path();
+        if !iteration.is_empty() { diagnostic.notes.push(format!("at {iteration}")); }
+        if let Some(source) = diagnostic.source.as_mut() { source.inserted = occurrence.evidence().inserted; }
         // The Markdown writer escaped substituted values as literal text. Parse
         // that finished body, never compose it or run its expressions again.
         let body = crate::markdown::render_tree::to_render_document(&Markdown::from(event.message()))
@@ -57,6 +63,12 @@ impl LogEntry {
             timestamps: false, time_offset: None,
             layout: Layout { margin: Edges::default(), ..Layout::default() },
         }
+    }
+
+    /// Grouped reports already show the inclusion context in their heading.
+    pub(crate) fn without_context(mut self) -> Self {
+        self.evidence = self.evidence.without_context();
+        self
     }
 
     /// Display the occurrence time in the header without changing its UTC facts.
@@ -70,7 +82,7 @@ impl LogEntry {
     #[allow(missing_docs)]
     pub fn event(&self) -> &Arc<UserEvent> { &self.event }
 
-    fn frame(&self, width: Option<u32>) -> StatusBlock {
+    fn frame(&self, width: Option<u32>, portable: bool) -> StatusBlock {
         let (state, severity) = match self.event.severity() {
             EventSeverity::Error => (StatusState::Error, "Error"),
             EventSeverity::Warn => (StatusState::Warning, "Warning"),
@@ -78,9 +90,19 @@ impl LogEntry {
             EventSeverity::Debug => (StatusState::Info, "Debug"),
         };
         let mut body = self.body.clone();
-        body.extend(self.evidence.evidence_nodes(width.map(|columns| columns.saturating_sub(2).max(1) as usize)));
+        body.extend(self.evidence.evidence_nodes(width.map(|columns| columns.saturating_sub(2).max(1) as usize), portable));
+        let title = format!("{severity}: {} ({})", self.event.title(), self.event.facts().classification);
+        let rows = match width {
+            Some(width) => biscuit_terminal::utils::word_wrap::word_wrap(title, biscuit_terminal::utils::wrap_policy::WordWrap::BespokeProse(None, vec![' '], None), width.saturating_sub(2).max(1)),
+            None => vec![title],
+        };
+        let mut header = Vec::new();
+        for (index, row) in rows.into_iter().enumerate() {
+            if index != 0 { header.push(RenderNode::hard_break()); header.push(RenderNode::text("  ")); }
+            header.push(RenderNode::text(row));
+        }
         let mut block = StatusBlock::new(state).with_rectangle_marker()
-            .header_nodes(vec![RenderNode::text(format!("{severity}: {} ({})", self.event.title(), self.event.facts().classification))])
+            .header_nodes(header)
             .body_nodes(body);
         if self.event.severity() == EventSeverity::Debug {
             block = block.border_color(Color::Tailwind(Tailwind::Gray500));
@@ -121,12 +143,12 @@ impl Serialize for LogEntry {
 }
 
 impl TreeRenderable for LogEntry {
-    fn render_tree(&self) -> RenderNode { self.frame(None).render_tree() }
+    fn render_tree(&self) -> RenderNode { self.frame(None, true).render_tree() }
 }
 
 impl TerminalRenderable for LogEntry {
     fn render(&self, term: &Terminal) -> String {
-        self.frame(term.columns()).render(term).trim_end_matches('\n')
+        self.frame(term.columns(), false).render(term).trim_end_matches('\n')
             .lines().map(str::trim_end).collect::<Vec<_>>().join("\n")
     }
     fn layout(&self) -> &Layout { &self.layout }
@@ -137,6 +159,6 @@ impl TerminalRenderable for LogEntry {
 }
 
 impl BrowserRenderable for LogEntry {
-    fn render_html_fragment(&self) -> BrowserFragment<Ready> { self.frame(None).render_html_fragment() }
+    fn render_html_fragment(&self) -> BrowserFragment<Ready> { self.frame(None, true).render_html_fragment() }
     fn as_any(&self) -> &dyn Any { self }
 }

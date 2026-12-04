@@ -1,11 +1,13 @@
-■ Error (dm.schema.type_mismatch)
+■ Error: Wrong Type for Parameter: /count (parameters/invalid-type)
 ┃ "abc" is not of type "number"
 ┃
+┃ Correct the indicated input or its declaration; check which source supplied
+┃ the value.
+┃
 ┃ property: count
+┃ correct the frontmatter so it satisfies the declared `$schema` (or baseline
+┃ schema)
 ┃
 ┃ doc.md:5:8
 ┃ 5 │ count: abc
 ┃   │        ^
-┃
-┃ hint: correct the frontmatter so it satisfies the declared `$schema` (or
-┃ baseline schema)

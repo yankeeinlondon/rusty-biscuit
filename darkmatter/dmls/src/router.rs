@@ -1031,6 +1031,7 @@ impl ServerState {
             None => self.overlay.unframed_host(&path, &resolution),
         };
         let ctx = DocumentContext {
+            events: Some(open.events()),
             uri,
             path: &path,
             text: open.text(),
@@ -2771,9 +2772,30 @@ impl Router {
         let hover = self
             .state
             .with_document(&uri, |ctx| {
-                ctx.source_map
-                    .lsp_to_byte(position)
-                    .and_then(|offset| self.state.registry.hover(ctx, offset))
+                let authoring = ctx.source_map.lsp_to_byte(position)
+                    .and_then(|offset| self.state.registry.hover(ctx, offset));
+                {
+                    for diagnostic in self.state.registry.diagnostics(ctx) {
+                        if diagnostic.range.start <= position && position <= diagnostic.range.end
+                            && let Some(event) = diagnostic.data.as_ref().and_then(|data| data.get("user_event"))
+                            && let Some(occurrence) = ctx.occurrence_for(event)
+                        {
+                            if let Some(range) = authoring.as_ref().and_then(|hover| hover.range)
+                                && diagnostic.range.start <= range.start && range.end <= diagnostic.range.end
+                            { continue; }
+                            let entry = darkmatter::user_events::presentation::LogEntry::new(&occurrence, None);
+                            let mut hover = self.state.profile.user_event_hover(&entry, Some(diagnostic.range));
+                            if let Some(lsp_types::Hover { contents: lsp_types::HoverContents::Markup(help), .. }) = &authoring
+                                && let lsp_types::HoverContents::Markup(content) = &mut hover.contents
+                            {
+                                content.value.push_str("\n\n");
+                                content.value.push_str(&help.value);
+                            }
+                            return Some(hover);
+                        }
+                    }
+                }
+                authoring
             })
             .flatten();
         Response::new_ok(id, hover)
@@ -2867,7 +2889,25 @@ impl Router {
         let actions = self
             .state
             .with_document(&uri, |ctx| {
-                crate::providers::code_actions::code_actions(ctx, &diagnostics)
+                let current = self.state.registry.diagnostics(ctx);
+                let diagnostics: Vec<_> = diagnostics.iter().filter_map(|supplied| {
+                    current.iter().find(|candidate| {
+                        candidate.range == supplied.range
+                            && (supplied.data.is_none() || candidate.data == supplied.data)
+                            && crate::diagnostics::user_events::publish((*candidate).clone()).code == supplied.code
+                    }).cloned()
+                }).collect();
+                let mut actions = crate::providers::code_actions::code_actions(ctx, &diagnostics);
+                for action in &mut actions {
+                    if let lsp_types::CodeActionOrCommand::CodeAction(action) = action
+                        && let Some(diagnostics) = &mut action.diagnostics
+                    {
+                        for diagnostic in diagnostics {
+                            *diagnostic = crate::diagnostics::user_events::publish(diagnostic.clone());
+                        }
+                    }
+                }
+                actions
             })
             .unwrap_or_default();
         Response::new_ok(id, actions)

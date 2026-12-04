@@ -1,28 +1,35 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
-assertion_line: 752
 expression: "portable(&json, &root)"
 ---
 {
   "diagnostics": [
     {
-      "code": "dm.transclusion.remote_needs_approval",
+      "code": "transclude/not-approved/non-interactive",
+      "type": "transclude",
+      "subtype": "not-approved",
+      "kind": "non-interactive",
       "severity": "error",
-      "message": "Transclusion error: [ROOT]/work/doc.md:3:1: Remote fetch of http://127.0.0.1:9/child.md was not made: remote read of host '127.0.0.1' needs approval: `permissions.network` is `ask`, and a composition does not ask; allow the host for this run (`--allow host=127.0.0.1`) or set `permissions.network: allow`",
-      "source": {
+      "at": "<at>",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "[ROOT]/work/doc.md",
         "line": 3,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": {
-        "start": 9,
-        "end": 10
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "[ROOT]/work/doc.md:3:1: Remote fetch of http://127.0.0.1:9/child.md was not made: remote read of host '127.0.0.1' needs approval: `permissions.network` is `ask`, and a composition does not ask; allow the host for this run (`--allow host=127.0.0.1`) or set `permissions.network: allow`",
+        "reference": "http://127.0.0.1:9/child.md",
+        "host": "127.0.0.1",
+        "permission": "network",
+        "certain": true,
+        "hint": "allow the host for this run (`--allow host=127.0.0.1`), or set `permissions.network: allow`"
       },
-      "iteration_path": [],
-      "hint": "allow the host for this run (`--allow host=127.0.0.1`), or set `permissions.network: allow`"
+      "title": "Approval Required for Transclusion: http://127.0.0.1:9/child.md",
+      "message": "[ROOT]/work/doc.md:3:1: Remote fetch of http://127.0.0.1:9/child.md was not made: remote read of host '127.0.0.1' needs approval: \\`permissions.network\\` is \\`ask\\`, and a composition does not ask; allow the host for this run (\\`--allow host=127.0.0.1\\`) or set \\`permissions.network: allow\\`\n\nCheck the reference and inclusion options at the indicated source."
     }
   ],
   "counts": {

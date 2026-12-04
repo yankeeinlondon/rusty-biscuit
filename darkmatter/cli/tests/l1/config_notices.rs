@@ -10,7 +10,6 @@ use crate::common;
 
 use common::CliProcessFixture;
 use serde_json::Value;
-use simplified_schema::SimplifiedSchema;
 use std::path::Path;
 use std::process::Output;
 
@@ -37,7 +36,7 @@ fn run(fixture: &CliProcessFixture, args: &[&str]) -> Output {
 fn data_value(output: &Output, schema_text: &str) -> Value {
     assert!(output.stderr.is_empty(), "a data output owns stderr too: {}", stderr_of(output));
     let value: Value = serde_json::from_slice(&output.stdout).expect("one JSON value");
-    let schema = SimplifiedSchema::try_from(schema_text).expect("the schema file parses");
+    let schema = crate::common::output_schema(schema_text).expect("the schema file parses");
     if let Err(failure) = schema.validate_strict(&value) {
         panic!("{failure:?}\n{value:#}");
     }
@@ -157,11 +156,11 @@ fn a_user_file_that_does_not_load_stops_a_command_that_reads_it() {
     assert_eq!(data.status.code(), Some(1));
     let value = data_value(&data, include_str!("../../schemas/output/compose.yaml"));
     let error = &value["diagnostics"][0];
-    assert_eq!(error["code"], "dm.config.invalid", "{value:#}");
+    assert_eq!(error["code"], "config/invalid-value", "{value:#}");
     assert_eq!(error["severity"], "error");
-    assert_eq!(error["source"]["file"].as_str(), Some(biscuit_file::to_forward_slash_string(&config).as_str()));
-    assert_eq!(error["source"]["line"], 2, "{value:#}");
-    assert!(error["source"]["column"].is_u64(), "{value:#}");
+    assert_eq!(error["location"]["file"].as_str(), Some(biscuit_file::to_forward_slash_string(&config).as_str()));
+    assert_eq!(error["location"]["line"], 2, "{value:#}");
+    assert!(error["location"]["column"].is_u64(), "{value:#}");
     assert!(unread.status.success(), "a command that reads no configuration runs: {}", stderr_of(&unread));
 }
 
@@ -199,7 +198,7 @@ fn assert_refused_naming(name: &str, config: &str, also_named: fn(&Path) -> Vec<
         .expect("diagnostics")
         .iter()
         .filter(|record| record["severity"] == "error")
-        .filter_map(|record| record["message"].as_str())
+        .filter_map(|record| record["detail"]["reason"].as_str())
         .collect();
     assert!(
         errors.iter().any(|message| message.contains(&location) && also_named.iter().all(|named| message.contains(named.as_str()))),
@@ -236,7 +235,7 @@ fn a_broken_repository_reference_names_a_direct_correction_not_md_init() {
         .expect("diagnostics")
         .iter()
         .filter(|record| record["severity"] == "error")
-        .filter_map(|record| record["message"].as_str())
+        .filter_map(|record| record["detail"]["reason"].as_str())
         .find(|message| message.contains("`./policy.yaml`"))
         .unwrap_or_else(|| panic!("a reference error: {value:#}"));
     assert!(message.contains("which does not exist; create it"), "{message}");

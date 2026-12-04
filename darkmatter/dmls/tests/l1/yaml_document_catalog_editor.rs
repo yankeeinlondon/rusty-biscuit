@@ -238,7 +238,8 @@ fn a_repeated_yaml_key_is_the_loaders_error_at_the_repetition_with_the_first_spe
     let diagnostics = probe.diagnostics(NAME, &text);
     // The catalog's envelope does not publish its own malformed-document
     // error beside the loader's.
-    assert_eq!(codes(&diagnostics), vec!["dm.frontmatter.yaml_parse"], "{diagnostics:#?}");
+    assert_eq!(codes(&diagnostics), vec!["dm.frontmatter.yaml_parse"], "the native loader diagnostic: {diagnostics:#?}");
+    assert_eq!(diagnostics[0].data.as_ref().unwrap()["user_event"]["code"], "frontmatter/malformed");
     let repeated = text.rfind("is_project_file:").unwrap();
     assert_eq!(diagnostics[0].range.start, position_at(&text, repeated), "{diagnostics:#?}");
     let first = text.find("is_project_file:").unwrap();
@@ -331,7 +332,9 @@ fn a_catalog_keeps_its_kind_claim_and_its_root_schema_is_data() {
 
     let text = format!("{CATALOG}$schema: ./missing.yaml\n");
     assert_eq!(probe.outcome(NAME, &text), "validated");
-    assert_eq!(codes(&probe.schema_diagnostics(NAME, &text)), vec!["dm.schema.unknown_key"]);
+    let diagnostics = probe.schema_diagnostics(NAME, &text);
+    assert_eq!(codes(&diagnostics), vec!["dm.schema.unknown_key"]);
+    assert_eq!(diagnostics[0].data.as_ref().unwrap()["user_event"]["code"], "parameters/unknown");
 }
 
 // ── Authoring ───────────────────────────────────────────────────────────────
@@ -384,7 +387,9 @@ fn a_catalogs_local_types_are_authored_as_in_a_schema_document() {
 
 /// The `dm.schema.callable_catalog` diagnostics among `diagnostics`.
 fn catalog_errors(diagnostics: &[Value]) -> Vec<&Value> {
-    diagnostics.iter().filter(|diagnostic| diagnostic["code"] == CALLABLE_CATALOG_CODE).collect()
+    diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, CALLABLE_CATALOG_CODE)).inspect(|diagnostic| {
+        assert_eq!(diagnostic["code"], diagnostic["data"]["user_event"]["code"], "{diagnostic:#?}");
+    }).collect()
 }
 
 /// Valid, invalid, and valid again with the same `kind`: each buffer version

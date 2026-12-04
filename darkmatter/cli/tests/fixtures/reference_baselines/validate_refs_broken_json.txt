@@ -67,81 +67,115 @@ exit: 1
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "dm.reference.missing_hyperlink",
+      "code": "link/missing-file",
+      "type": "link",
+      "subtype": "missing-file",
       "severity": "error",
-      "message": "Missing local target: ./gone.md",
-      "source": {
+      "at": "<at>",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "<WS>/cwd/docs/root.md",
         "line": 3,
         "column": 1,
-        "section": "root",
-        "inserted": false
+        "section": "root"
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": {
-        "start": 8,
-        "end": 25
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "file not found",
+        "reference": "./gone.md",
+        "property": "hyperlink",
+        "failure": "no-match",
+        "certain": true,
+        "hint": "create gone.md, or correct the hyperlink reference",
+        "reference_details": {
+          "reason": "file not found",
+          "construct": "hyperlink",
+          "reference": "./gone.md",
+          "failure": "no-match",
+          "base": "<WS>/cwd/docs",
+          "resolved": "<WS>/cwd/docs/gone.md"
+        }
       },
-      "iteration_path": [],
-      "reason": "file not found",
-      "construct": "hyperlink",
-      "reference": "./gone.md",
-      "failure": "no-match",
-      "included_via": []
+      "title": "Missing File for Link: hyperlink",
+      "message": "file not found\n\nCorrect the link target or the heading it names."
     },
     {
-      "code": "dm.reference.missing_hyperlink",
+      "code": "link/missing-file",
+      "type": "link",
+      "subtype": "missing-file",
       "severity": "error",
-      "message": "Missing local target: ./child-gone.md",
-      "source": {
+      "at": "<at>",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "<WS>/cwd/docs/child.md",
         "line": 3,
         "column": 1,
-        "section": "child",
-        "inserted": false
+        "section": "child"
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": {
-        "start": 9,
-        "end": 32
-      },
-      "iteration_path": [],
-      "reason": "file not found",
-      "construct": "hyperlink",
-      "reference": "./child-gone.md",
-      "failure": "no-match",
-      "included_via": [
+      "trail": [
         {
+          "frame": "included",
           "file": "<WS>/cwd/docs/root.md",
           "line": 5
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "file not found",
+        "reference": "./child-gone.md",
+        "property": "hyperlink",
+        "failure": "no-match",
+        "certain": true,
+        "hint": "create child-gone.md, or correct the hyperlink reference",
+        "reference_details": {
+          "reason": "file not found",
+          "construct": "hyperlink",
+          "reference": "./child-gone.md",
+          "failure": "no-match",
+          "base": "<WS>/cwd/docs",
+          "resolved": "<WS>/cwd/docs/child-gone.md"
+        }
+      },
+      "title": "Missing File for Link: hyperlink",
+      "message": "file not found\n\nCorrect the link target or the heading it names."
     },
     {
-      "code": "dm.reference.missing_image",
+      "code": "image/missing-file",
+      "type": "image",
+      "subtype": "missing-file",
       "severity": "error",
-      "message": "Missing local target: ./image.png",
-      "source": {
+      "at": "<at>",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "<WS>/cwd/docs/root.md",
         "line": 7,
         "column": 1,
-        "section": "root",
-        "inserted": false
+        "section": "root"
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": {
-        "start": 44,
-        "end": 65
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "file not found",
+        "reference": "./image.png",
+        "property": "image",
+        "failure": "no-match",
+        "certain": true,
+        "hint": "create image.png, or correct the image reference",
+        "reference_details": {
+          "reason": "file not found",
+          "construct": "image",
+          "reference": "./image.png",
+          "failure": "no-match",
+          "base": "<WS>/cwd/docs",
+          "resolved": "<WS>/cwd/docs/image.png"
+        }
       },
-      "iteration_path": [],
-      "reason": "file not found",
-      "construct": "image",
-      "reference": "./image.png",
-      "failure": "no-match",
-      "included_via": []
+      "title": "Missing File for Image: image",
+      "message": "file not found\n\nCorrect the image target or provide a supported image file."
     }
   ]
 }

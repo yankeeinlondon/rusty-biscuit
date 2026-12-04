@@ -1,4 +1,4 @@
-//! F2/L1: typed producer failures retain their legacy report and gain document events.
+//! F2/L1: typed producer failures share the finished report and lifecycle event.
 
 use darkmatter::markdown::compose::expression::{ExpressionError, Severity};
 use darkmatter::markdown::compose::report_diagnostics::error_diagnostics;
@@ -15,9 +15,11 @@ fn classified(error: &(dyn std::error::Error + 'static), code: &str) -> Vec<dark
         assert_eq!(event.facts().classification.as_str(), code);
         assert!(!event.message().contains("could not be prepared"), "{event:#?}");
         assert_eq!(event.severity(), darkmatter::user_events::EventSeverity::Error);
-        let mut legacy = record.clone();
-        legacy.event = Default::default();
-        assert_eq!(serde_json::to_value(record).unwrap(), serde_json::to_value(&legacy).unwrap());
+        let published = serde_json::to_value(record).unwrap();
+        assert_eq!(published, serde_json::to_value(event.as_ref()).unwrap());
+        for retired in ["source", "span", "iteration_path", "expected_type", "actual_type"] {
+            assert!(published.get(retired).is_none(), "{code}: {retired}");
+        }
     }
     records
 }
@@ -453,4 +455,22 @@ fn reference_section_shape_keeps_the_typed_value_verdict_and_legacy_parse_family
         assert!(records[0].message.contains("Failed to parse directive in"));
         assert!(records[0].message.ends_with("Frontmatter 'prologue' must be a string or array of strings"));
     }
+}
+
+#[test]
+fn supporting_notes_added_after_capture_retain_public_context_and_delivery_identity() {
+    use darkmatter::findings::{Diagnostic, Severity};
+    let mut record = Diagnostic::actionable("dm.schema.missing_required", Severity::Error, "missing", "supply topic");
+    darkmatter::user_events::document::attach(&mut record, "parameters/missing", serde_json::json!({"reason":"missing", "property":"topic"}), true);
+    let original = record.event.occurrence().unwrap().clone();
+    let before = serde_json::to_value(original.finished()).unwrap();
+    let record = record.with_note("a real run stops here: autocomplete requires an interactive terminal");
+    let after = serde_json::to_value(&record).unwrap();
+    assert_eq!(after["at"], before["at"]);
+    assert_eq!(after["code"], before["code"]);
+    assert!(before["detail"].get("notes").is_none());
+    assert_eq!(after["detail"]["notes"], serde_json::json!(["a real run stops here: autocomplete requires an interactive terminal"]));
+    assert!(record.event.occurrence().unwrap().evidence().notes.iter().any(|note| note.contains("interactive terminal")));
+    assert!(original.claim_terminal_delivery());
+    assert!(!record.event.occurrence().unwrap().claim_terminal_delivery());
 }

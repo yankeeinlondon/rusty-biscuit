@@ -44,7 +44,8 @@ macro_rules! reference_cases {
             assert!(Arc::ptr_eq(&event, &again.user_event().unwrap()));
             assert_eq!(legacy.code, record.code);
             let wire = serde_json::to_value(&legacy).unwrap();
-            assert!(wire.get("at").is_none());
+            assert_eq!(wire, serde_json::to_value(event.as_ref()).unwrap());
+            assert!(wire["at"].is_string());
             assert!(wire.get("event").is_none());
             assert!(wire.get("user_event").is_none());
         }
@@ -172,4 +173,23 @@ fn collector_enrichment_keeps_the_event_trail_and_related_locations() {
     assert_eq!(event.facts().related[0].location.line.unwrap().get(), 4);
     assert_eq!(event.facts().related[0].note, "The caller reaches this document here.");
     assert_eq!(serde_json::to_value(event.as_ref()).unwrap()["trail"][0]["frame"], "task");
+}
+
+#[test]
+fn routine_reference_projection_keeps_the_original_notice_evidence() {
+    use darkmatter::findings::{Diagnostic, Severity};
+    let dir = tempfile::tempdir().unwrap();
+    let base = issues(dir.path(), "[Guide](./gone.md)\n", false).remove(0);
+    for code in [ReferenceIssueCode::RemoteDisallowed, ReferenceIssueCode::MissingSourceContext] {
+        let mut issue = base.clone();
+        issue.code = code;
+        issue.supplier = Some("the command line".into());
+        issue.event = Default::default();
+        let mut record = Diagnostic::projected("dm.reference.remote_disallowed", Severity::Info, "original notice", None)
+            .with_display_note("original notice evidence");
+        darkmatter::user_events::document_reference::attach(&issue, &mut record);
+        assert!(record.user_event().is_none(), "routine context is not an action");
+        assert_eq!(record.message, "original notice");
+        assert_eq!(record.display.notes, ["original notice evidence"]);
+    }
 }

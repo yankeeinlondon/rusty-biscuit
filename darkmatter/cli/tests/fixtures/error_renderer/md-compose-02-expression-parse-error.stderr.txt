@@ -1,9 +1,13 @@
-■ Error (dm.expression.parse_failure)
-┃ interpolation of `upper(name` failed: parse error: Expected ')', found
-┃ '<EOF>' at position 10
+■ Error: Malformed Expression (expression/malformed)
+┃ Expression: `upper(name`
+┃
+┃ parse error: Expected ')', found '<EOF>' at position 10
+┃
+┃ Correct the expression at the indicated position using the available values
+┃ and functions.
+┃
+┃ review the expression and the values it references
 ┃
 ┃ doc.md:5:7
 ┃ 5 │ Hello {{ upper(name }}.
 ┃   │       ^
-┃
-┃ hint: review the expression and the values it references

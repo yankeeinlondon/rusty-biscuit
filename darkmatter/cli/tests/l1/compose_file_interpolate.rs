@@ -120,12 +120,12 @@ macro_rules! invalid_interpolate_values {
                 let [diagnostic] = envelope["diagnostics"].as_array().expect("diagnostics").as_slice() else {
                     panic!("one diagnostic: {envelope:#}");
                 };
-                assert_eq!(diagnostic["code"], "dm.directive.parse_failure");
+                assert_eq!(diagnostic["code"], "directive/malformed");
                 assert!(
-                    same_file(diagnostic["source"]["file"].as_str().expect("a file"), &mid),
+                    same_file(diagnostic["location"]["file"].as_str().expect("a file"), &mid),
                     "the including file, not the root: {diagnostic:#}"
                 );
-                let message = diagnostic["message"].as_str().expect("message");
+                let message = diagnostic["detail"]["reason"].as_str().expect("message");
                 assert!(message.contains("line 3") && message.contains($reason), "{message}");
             }
 
@@ -137,7 +137,7 @@ macro_rules! invalid_interpolate_values {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 assert!(stderr.contains(concat!("3 │ ::file ./child.md ", $options)), "{stderr}");
                 // The entry shows the record's location, the directive's line.
-                assert!(stderr.contains("■ Error (dm.directive.parse_failure)"), "{stderr}");
+                assert!(stderr.lines().any(|line| line.starts_with("■ Error: ") && line.ends_with("(directive/malformed)")), "{stderr}");
                 assert!(stderr.contains("┃ mid.md:3:1"), "{stderr}");
                 assert!(stderr.contains($reason), "{stderr}");
             }

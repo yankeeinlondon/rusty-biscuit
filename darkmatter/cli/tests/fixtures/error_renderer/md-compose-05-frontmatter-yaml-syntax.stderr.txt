@@ -1,8 +1,11 @@
-■ Error (dm.frontmatter.yaml_parse)
-┃ Failed to parse frontmatter in [ROOT]/cwd/doc.md: did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 8
+■ Error: Malformed Frontmatter (frontmatter/malformed)
+┃ did not find expected ',' or ']' at line 3 column 1, while parsing a flow
+┃ sequence at line 2 column 8
+┃
+┃ Correct the YAML frontmatter before retrying this operation.
+┃
+┃ check the YAML between the leading `---` markers for syntax errors
 ┃
 ┃ doc.md:4:1
 ┃ 4 │ ---
 ┃   │ ^
-┃
-┃ hint: check the YAML between the leading `---` markers for syntax errors

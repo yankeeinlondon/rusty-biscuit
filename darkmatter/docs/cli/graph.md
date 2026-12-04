@@ -301,7 +301,7 @@ When `--validate` is enabled:
   Broken references in broken.md
 
   broken.md
-    ■ Error (dm.reference.missing_hyperlink)
+    ■ Error (link/missing-file)
     ┃ Missing local target: ./missing.md
     ┃
     ┃ file not found

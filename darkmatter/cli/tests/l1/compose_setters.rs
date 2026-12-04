@@ -53,13 +53,15 @@ fn failure(fixture: &CliProcessFixture, args: &[&str]) -> Value {
     report
 }
 
-fn assert_setter_failure(report: &Value, argument: &str, path: &str) -> String {
+fn assert_setter_failure(report: &Value, argument: &str, path: &str, code: &str) -> String {
     let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["code"], "dm.setter.invalid", "{report:#}");
-    assert_eq!(diagnostic["source"], Value::Null, "{report:#}");
-    let message = diagnostic["message"].as_str().unwrap().to_string();
-    assert!(message.contains(argument), "{message}");
-    assert!(message.contains(&format!("`{path}`")), "{message}");
+    assert_eq!(diagnostic["code"], code, "{report:#}");
+    assert_eq!(diagnostic["location"], Value::Null, "{report:#}");
+    let message = diagnostic["detail"]["reason"].as_str().unwrap().to_string();
+    assert_eq!(diagnostic["detail"]["value"], argument, "{report:#}");
+    assert_eq!(diagnostic["detail"]["property"], path, "{report:#}");
+    assert_eq!(diagnostic["origin"], "caller", "{report:#}");
+    assert_eq!(diagnostic["detail"]["via"], "setter", "{report:#}");
     message
 }
 
@@ -219,16 +221,16 @@ mod precedence {
     fn a_scalar_ancestor_fails_in_both_orders_and_composes_nothing() {
         let fixture = with_document("setters-scalar-ancestor", AUTHOR);
         for args in [["doc.md", "author=x", "author.name=Bob"], ["doc.md", "author.name=Bob", "author=x"]] {
-            assert_setter_failure(&failure(&fixture, &args), "author.name=Bob", "author.name");
+            assert_setter_failure(&failure(&fixture, &args), "author.name=Bob", "author.name", "parameters/invalid-type");
         }
-        assert_setter_failure(&failure(&fixture, &["doc.md", "author=null", "author.name=Bob"]), "author.name=Bob", "author.name");
+        assert_setter_failure(&failure(&fixture, &["doc.md", "author=null", "author.name=Bob"]), "author.name=Bob", "author.name", "parameters/invalid-type");
     }
 
     #[test]
     fn a_scalar_ancestor_is_found_before_the_document_is_read() {
         let fixture = CliProcessFixture::named("setters-no-read");
         let report = failure(&fixture, &["missing.md", "a=1", "a.b=2"]);
-        assert_setter_failure(&report, "a.b=2", "a.b");
+        assert_setter_failure(&report, "a.b=2", "a.b", "parameters/invalid-type");
     }
 
     #[test]
@@ -250,7 +252,7 @@ mod failing {
     #[test]
     fn an_index_out_of_range_names_the_length_and_has_no_source() {
         let fixture = with_document("setters-range", "---\nitems: [a, b]\n---\n{{ items }}\n");
-        let message = assert_setter_failure(&failure(&fixture, &["doc.md", "items.9=x"]), "items.9=x", "items.9");
+        let message = assert_setter_failure(&failure(&fixture, &["doc.md", "items.9=x"]), "items.9=x", "items.9", "parameters/invalid-value");
         assert!(message.contains("2 element(s)"), "{message}");
     }
 
@@ -258,24 +260,24 @@ mod failing {
     fn bounds_are_checked_against_an_ancestor_setter() {
         let fixture = with_document("setters-range-ancestor", "---\nitems: [a, b, c]\n---\n{{ items }}\n");
         let report = failure(&fixture, &["doc.md", "items=[\"x\"]", "items.2=y"]);
-        let message = assert_setter_failure(&report, "items.2=y", "items.2");
+        let message = assert_setter_failure(&report, "items.2=y", "items.2", "parameters/invalid-value");
         assert!(message.contains("1 element(s)"), "{message}");
     }
 
     #[test]
     fn a_scalar_parent_and_a_number_under_a_missing_parent_fail() {
         let fixture = with_document("setters-parents", "---\nauthor: Ken\n---\n{{ author }}\n");
-        assert_setter_failure(&failure(&fixture, &["doc.md", "author.name=Bob"]), "author.name=Bob", "author.name");
-        assert_setter_failure(&failure(&fixture, &["doc.md", "items.0.name=x"]), "items.0.name=x", "items.0.name");
+        assert_setter_failure(&failure(&fixture, &["doc.md", "author.name=Bob"]), "author.name=Bob", "author.name", "parameters/invalid-type");
+        assert_setter_failure(&failure(&fixture, &["doc.md", "items.0.name=x"]), "items.0.name=x", "items.0.name", "parameters/ambiguous");
     }
 
     #[test]
     fn an_inadmissible_container_never_becomes_text() {
         let fixture = with_document("setters-inadmissible", AUTHOR);
-        let message = assert_setter_failure(&failure(&fixture, &["doc.md", "meta={a:1,a:2}"]), "meta={a:1,a:2}", "meta");
+        let message = assert_setter_failure(&failure(&fixture, &["doc.md", "meta={a:1,a:2}"]), "meta={a:1,a:2}", "meta", "command/malformed");
         assert!(message.contains("duplicate key `a`"), "{message}");
-        assert_setter_failure(&failure(&fixture, &["doc.md", "meta={a:NaN}"]), "meta={a:NaN}", "meta");
-        assert_setter_failure(&failure(&fixture, &["doc.md", "meta={a:9007199254740993}"]), "meta={a:9007199254740993}", "meta");
+        assert_setter_failure(&failure(&fixture, &["doc.md", "meta={a:NaN}"]), "meta={a:NaN}", "meta", "parameters/invalid-value");
+        assert_setter_failure(&failure(&fixture, &["doc.md", "meta={a:9007199254740993}"]), "meta={a:9007199254740993}", "meta", "parameters/invalid-value");
     }
 
     #[test]
@@ -284,7 +286,7 @@ mod failing {
         let (code, stdout, stderr) = run(&fixture, &["compose", "doc.md", "items.9=x"]);
         assert_eq!(code, Some(1), "{stderr}");
         assert!(stdout.is_empty(), "{stdout}");
-        assert!(stderr.contains("items.9=x"), "{stderr}");
+        assert!(stderr.contains("(parameters/invalid-value)") && stderr.contains("items.9") && stderr.contains("array has 1 element(s)"), "{stderr}");
     }
 }
 
@@ -323,12 +325,12 @@ mod values {
         let fixture = with_document("setters-wrong", "---\n$schema:\n  count: number\ncount: 3\n---\n{{ count }}\n");
         let report = failure(&fixture, &["doc.md", "count=abc"]);
         let diagnostic = &report["diagnostics"][0];
-        assert_eq!(diagnostic["code"], "dm.schema.type_mismatch", "{report:#}");
-        let message = diagnostic["message"].as_str().unwrap();
+        assert_eq!(diagnostic["code"], "parameters/invalid-type", "{report:#}");
+        let message = diagnostic["detail"]["reason"].as_str().unwrap();
         assert!(message.contains("abc") && message.contains("`count=abc`") && message.contains("at `count`"), "{message}");
         // The command-line value was never at the on-disk `count: 3`.
-        assert_eq!(diagnostic["source"]["line"], Value::Null, "{report:#}");
-        assert_eq!(diagnostic["source"]["column"], Value::Null, "{report:#}");
+        assert_eq!(diagnostic["location"]["line"], Value::Null, "{report:#}");
+        assert_eq!(diagnostic["location"]["column"], Value::Null, "{report:#}");
     }
 
     #[test]
@@ -337,15 +339,15 @@ mod values {
         assert_eq!(composed(&fixture, &["doc.md", "a=null"]), "[]");
         let fixture = with_document("setters-required", "---\n$schema:\n  b: string(required)\nb: text\n---\n{{ b }}\n");
         let report = failure(&fixture, &["doc.md", "b=null"]);
-        assert!(report["diagnostics"][0]["code"].as_str().unwrap().starts_with("dm.schema."), "{report:#}");
+        assert_eq!(report["diagnostics"][0]["code"], "parameters/invalid-type", "{report:#}");
     }
 
     #[test]
     fn a_closed_object_refuses_an_undeclared_child_and_a_pattern_opens_it() {
         let closed = with_document("setters-closed", "---\n$schema:\n  author:\n    name: string\nauthor:\n  name: Ann\n---\n{{ author.name }}\n");
         let report = failure(&closed, &["doc.md", "author.mistake=1"]);
-        assert_eq!(report["diagnostics"][0]["code"], "dm.schema.unknown_key", "{report:#}");
-        assert!(report["diagnostics"][0]["message"].as_str().unwrap().contains("`author.mistake=1`"), "{report:#}");
+        assert_eq!(report["diagnostics"][0]["code"], "parameters/unknown", "{report:#}");
+        assert!(report["diagnostics"][0]["detail"]["reason"].as_str().unwrap().contains("`author.mistake=1`"), "{report:#}");
 
         let open = with_document(
             "setters-open",
@@ -362,9 +364,9 @@ mod values {
         );
         let report = failure(&fixture, &["doc.md", "author.mistake=1"]);
         let diagnostic = &report["diagnostics"][0];
-        assert_eq!(diagnostic["code"], "dm.schema.unknown_key", "{report:#}");
-        assert!(diagnostic["message"].as_str().unwrap().contains("`author.mistake=1`"), "{report:#}");
-        assert_eq!(diagnostic["source"]["line"], Value::Null, "{report:#}");
+        assert_eq!(diagnostic["code"], "parameters/unknown", "{report:#}");
+        assert!(diagnostic["detail"]["reason"].as_str().unwrap().contains("`author.mistake=1`"), "{report:#}");
+        assert_eq!(diagnostic["location"]["line"], Value::Null, "{report:#}");
     }
 
     #[test]
@@ -411,8 +413,8 @@ mod selecting_a_schema {
         );
         let report = failure(&fixture, &["doc.md", "count=5"]);
         let diagnostic = &report["diagnostics"][0];
-        assert!(diagnostic["code"].as_str().unwrap().starts_with("dm.schema."), "{report:#}");
-        let message = diagnostic["message"].as_str().unwrap();
+        assert_eq!(diagnostic["code"], "parameters/missing", "{report:#}");
+        let message = diagnostic["detail"]["reason"].as_str().unwrap();
         assert!(message.contains("extra"), "{message}");
         // The missing key is the trigger's, and no setter supplied it.
         assert!(!message.contains("from the setter"), "{message}");
@@ -443,7 +445,7 @@ mod reaching_children {
         let fixture = with_document("setters-child-scalar", "---\ntitle: T\n---\n::file ./child.md\n");
         fixture.write_file("cwd/child.md", "---\na: 1\n---\nchild\n");
         let report = failure(&fixture, &["doc.md", "a.b=2"]);
-        let message = assert_setter_failure(&report, "a.b=2", "a.b");
+        let message = assert_setter_failure(&report, "a.b=2", "a.b", "parameters/invalid-type");
         assert!(message.contains("child.md"), "{message}");
     }
 
@@ -572,7 +574,7 @@ mod pending_values {
         let fixture = with_document("setters-shell-failure", "---\nitems: [a]\n---\nbody\n");
         let (code, _, stderr) = run(&fixture, &["compose", "doc.md", "items.9=x", "--shell"]);
         assert_eq!(code, Some(1), "{stderr}");
-        assert!(stderr.contains("items.9=x"), "{stderr}");
+        assert!(stderr.contains("(parameters/invalid-value)") && stderr.contains("items.9") && stderr.contains("array has 1 element(s)"), "{stderr}");
     }
 }
 
@@ -788,7 +790,7 @@ mod set_parity {
                 "properties":{"all_of":{"allOf":[{"type":"number"},{"minimum":0}]}}}"##,
         );
         let envelope = failure(&fixture, &["doc.md", r#"all_of="5""#]);
-        assert_eq!(envelope["diagnostics"][0]["code"], json!("dm.schema.type_mismatch"), "{envelope}");
+        assert_eq!(envelope["diagnostics"][0]["code"], json!("parameters/invalid-type"), "{envelope}");
     }
 
     #[test]

@@ -388,7 +388,7 @@ template is offered.
 **A fresh session, no prompt.** The worker resolves each job with a new
 `SlotSession` built for the document's context, with no approval handler:
 the automatic, persisted, and in-memory grants decide every read, and
-anything else becomes `dm.schema.slot_approval_required`. Each slot gets
+anything else becomes `schema/not-approved/non-interactive`. Each slot gets
 `DMLS_SLOT_LIMITS`, a quarter of a command's work allowance (25,000 item
 visits, 4 MiB of expansion), so a runaway slot fails with the ordinary
 `dm.iteration.*` code in tens of milliseconds instead of occupying the

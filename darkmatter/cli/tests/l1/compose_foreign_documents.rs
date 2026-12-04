@@ -16,11 +16,10 @@ use crate::host_fixtures::relay_files;
 
 use common::CliProcessFixture;
 use serde_json::Value;
-use simplified_schema::SimplifiedSchema;
 use std::process::Output;
 
 const NOTICE: &str = "dm.host.foreign_document";
-const UNDECLARED: &str = "dm.expression.undeclared_property";
+const UNDECLARED: &str = "interpolate/undefined-untyped";
 
 /// A fixture whose home registers the relay host, installed under
 /// `home/.relay/`.
@@ -46,7 +45,7 @@ fn stderr_of(output: &Output) -> String {
 fn envelope(output: &Output, schema_text: &str) -> Value {
     assert!(output.stderr.is_empty(), "a data output owns stderr too: {}", stderr_of(output));
     let value: Value = serde_json::from_slice(&output.stdout).expect("one JSON value");
-    let schema = SimplifiedSchema::try_from(schema_text).expect("the schema file parses");
+    let schema = crate::common::output_schema(schema_text).expect("the schema file parses");
     if let Err(failure) = schema.validate_strict(&value) {
         panic!("{failure:?}\n{value:#}");
     }
@@ -115,9 +114,10 @@ fn the_motivating_document_is_clean_in_analysis_and_fails_normally_reading_seq()
     assert_eq!(value["outcome"], "failure", "{value:#}");
     assert!(value["document"].is_null(), "nothing is written: {value:#}");
     assert!(records(&value, UNDECLARED).is_empty(), "`seq` is declared by the host: {value:#}");
-    let text = value["diagnostics"].to_string();
+    let unavailable = records(&value, "expression/not-allowed");
+    assert_eq!(unavailable.len(), 1, "{value:#}");
     assert!(
-        text.contains("reads the global `seq`, which is unavailable") && text.contains("dm.host.runtime_only"),
+        unavailable[0]["detail"]["reason"].as_str().is_some_and(|reason| reason.contains("reads the global `seq`, which is unavailable")),
         "the read fails as an unavailable global: {value:#}"
     );
     assert_eq!(
@@ -155,10 +155,10 @@ fn composed_and_failed_are_rejected_by_the_host_schema_never_run_as_md_stacks() 
 
     assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stdout));
     let value = envelope(&output, include_str!("../../schemas/output/compose.yaml"));
-    let mismatches: Vec<u64> = records(&value, "dm.schema.type_mismatch")
+    let mismatches: Vec<u64> = records(&value, "parameters/invalid-type")
         .iter()
         .filter(|record| record["message"].as_str().unwrap().contains("is not of type \"null\""))
-        .map(|record| record["source"]["line"].as_u64().unwrap())
+        .map(|record| record["location"]["line"].as_u64().unwrap())
         .collect();
     assert_eq!(mismatches, [4, 6], "the host schema rejects `composed` and `failed`: {value:#}");
     assert!(!value["diagnostics"].to_string().contains("renamed"), "no md lifecycle collision is reported: {value:#}");
@@ -268,7 +268,7 @@ fn assert_event_verdict(name: &str, key: &str, verdict: Verdict) {
         Verdict::Schema => {
             assert!(value["document"].is_null(), "nothing is written: {value:#}");
             assert!(
-                errors.iter().any(|record| record["code"] == "dm.schema.type_mismatch" && record["source"]["line"] == 3),
+                errors.iter().any(|record| record["code"] == "parameters/invalid-type" && record["location"]["line"] == 3),
                 "the host schema rejects `{key}` at its line: {value:#}"
             );
         }
@@ -276,7 +276,7 @@ fn assert_event_verdict(name: &str, key: &str, verdict: Verdict) {
             assert!(value["document"].is_null(), "nothing is written: {value:#}");
             let needle = format!("lifecycle stack item in `{key}`");
             assert!(
-                errors.iter().any(|record| record["message"].as_str().is_some_and(|text| text.contains(&needle))),
+                errors.iter().any(|record| record["detail"]["reason"].as_str().is_some_and(|text| text.contains(&needle))),
                 "md's lifecycle parser rejects `{key}`: {value:#}"
             );
         }

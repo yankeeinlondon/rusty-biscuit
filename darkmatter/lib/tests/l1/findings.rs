@@ -749,11 +749,18 @@ mod reported_codes {
         // length differs by OS, so a wrapped row would break differently.
         let plain = report.render_human(&term, &HumanLayout { width: None, launch_dir: Some(root.join("work")) });
         insta::assert_snapshot!(format!("reported_{}_plain", snapshot_name(code)), portable(&plain, &root));
-        let json = serde_json::to_string_pretty(&serde_json::json!({
+        let mut value = serde_json::json!({
             "diagnostics": report.diagnostics(),
             "counts": report.counts(),
-        }))
-        .unwrap();
+        });
+        for record in value["diagnostics"].as_array_mut().unwrap() {
+            if let Some(at) = record.get_mut("at") {
+                let parsed = chrono::DateTime::parse_from_rfc3339(at.as_str().unwrap()).unwrap();
+                assert_eq!(parsed.offset().local_minus_utc(), 0);
+                *at = "<at>".into();
+            }
+        }
+        let json = serde_json::to_string_pretty(&value).unwrap();
         insta::assert_snapshot!(format!("reported_{}_json", snapshot_name(code)), portable(&json, &root));
     }
 
@@ -821,5 +828,32 @@ mod reported_codes {
 
     fn fixtures_case(code: &str, kind: &str) -> PathBuf {
         fixtures().join(code).join(kind)
+    }
+}
+
+#[test]
+fn a_skipped_check_retains_its_classified_blockers_original_reason() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("sequence.yaml");
+    let legacy = "sequence shell source requires approval";
+    for reason in [Some("the authored shell command was rejected"), None] {
+        let mut sink = FindingSink::new();
+        let task = sink.register_subject(Subject::construct("task", "review", "sequence[0]", None));
+        let mut blocker = Diagnostic::projected("composition.shell_not_approved", Severity::Error, legacy, None)
+            .with_source(DiagnosticSource::at(Some(file.clone()), 4, 9));
+        let mut detail = json!({"command": "printf denied"});
+        if let Some(reason) = reason { detail["reason"] = json!(reason); }
+        darkmatter::user_events::document::attach(&mut blocker, "shell/not-approved/rejected", detail, true);
+        let blocker = sink.push(task, blocker);
+        sink.not_checked(task, "provider", "shell refused", Some(blocker));
+        let report = sink.finish();
+        let skipped = report.diagnostics().into_iter().find(|record| record.code == NOT_CHECKED_CODE).unwrap();
+        let value = serde_json::to_value(skipped).unwrap();
+        assert_eq!(value["code"], NOT_CHECKED_CODE);
+        assert_eq!(value["related"][0]["message"], reason.unwrap_or(legacy));
+        assert_eq!(skipped.related[0].source.file.as_ref(), Some(&file));
+        assert_eq!(skipped.related[0].source.line, Some(4));
+        assert_eq!(skipped.related[0].source.column, Some(9));
+        assert_eq!(report.counts().info, 1);
     }
 }

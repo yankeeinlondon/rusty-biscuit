@@ -4,6 +4,8 @@ severity: error
 $schema:
     detail:
         $constraints: {closed: true}
+        hint: string
+        notes: string[]
         context: any
         reason: string(required)
         name: string
@@ -78,6 +80,8 @@ example:
     detail:
         reason: Expression failed its malformed check.
 ---
+
+{{ detail.expression ? "Expression: `" + detail.expression + "`" : "" }}
 
 {{ detail.reason }}
 

@@ -1,38 +1,9 @@
-//! Stable diagnostic source names and codes.
+//! Internal checker identities and public diagnostic source names.
 //!
-//! These strings are part of the user-facing contract: editors key
-//! suppression config on them, so renaming a code later breaks users. The
-//! frontmatter/schema taxonomy (`dm.*`) is fixed by R-5 and the wiki taxonomy
-//! (`wiki.*`) by R-8; Phase 4 ships only the Layer-0 Markdown link subset
-//! (`darkmatter.links.*` source, `dm.links.*` codes). The rest are declared
-//! here so later phases add rows without renaming existing ones.
-//!
-//! ## Severity ladder
-//!
-//! A **warning** means the construct *might* be wrong; an **error** means it
-//! *will never work*. The expression family applies it as:
-//!
-//! | Code | Severity | Why |
-//! | --- | --- | --- |
-//! | `dm.expression.malformed`, exactly projected schema-typed frontmatter value | `ERROR` | The schema declares the value is an expression. |
-//! | `dm.expression.malformed`, document-body span | `WARNING` | A body `{{ … }}` is only inferred to be an expression. |
-//! | `dm.expression.undeclared_property` | `WARNING` | Advisory: the property is valid and `null` unless supplied at runtime. |
-//! | `dm.expression.unknown_function` | `ERROR` | The function catalog is closed, so compose fails on the call. |
-//! | `dm.expression.unknown_current_member` | `ERROR` | A dotted `current` read names a member the selected host's catalog does not have, so the lazy root fails the read. |
-//! | `dm.expression.undeclared_member` | `WARNING` | Advisory: the member's base has a known closed object type that does not declare it, so the read is `null`; composition warns only where it reaches the read. |
-//! | `dm.expression.unavailable_global` | `ERROR` | The event's view declares the global unavailable, so the read fails when the stack runs. |
-//! | `dm.expression.unknown_error_code` | `WARNING` | Inside a lifecycle stack of a host that publishes its error codes, a string compared with `err.code` is none of them, so the comparison never holds. |
-//! | `dm.expression.nested_span_in_literal` | `ERROR` | Its surfaces never re-interpolate the literal. |
-//! | `dm.expression.incompatible_call` | `ERROR` | Argument category 5 (or a wrong argument count or ambiguous overload): composition rejects the document. |
-//! | `dm.data.not_a_container`, `dm.data.this_import_rejected`, `dm.data.row_shape_conflict` | `ERROR` | A literal `load_data` contract (with a literal CSV/TSV path or `format`, and for row shape a literal `header: false`) the passive call check proves wrong, ranged at `as`; composition rejects the document under the same code. |
-//! | `dm.data.invalid_options` | `ERROR` | A literal `load_data` options object the passive call check proves wrong for its format (a bad `delimiter`, or `delimiter`/`header` on a non-tabular format), ranged at the third argument; composition rejects the document under the same code. |
-//! | `dm.expression.uncertain_call` | `WARNING` | Argument category 3; with `expressions.strict`, also 2 (may be `null`) and 4 (type unknown). |
-//! | `dm.expression.always_false_call` | `WARNING` | An authored literal argument is not a well-formed file reference (`file_exists("https://")`), so the call is always `false`; composition reports the same warning. |
-//! | `dm.expression.incomplete_analysis` | `WARNING` | The host function's facts artifact is missing, stale, or invalid, so nothing is known about the call; it may still be right. |
-//! | `dm.collection.malformed`, `dm.expression.invalid_callback`, `dm.collection.invalid_source`, `dm.collection.pattern_mismatch`, `dm.collection.invalid_sort_key`, `dm.collection.untyped_*_source` | `ERROR` | A `::map` / `::filter` region composition rejects. Darkmatter owns each code and span; DMLS reports the same. |
-//! | `dm.expression.invalid_spread_operand` | `ERROR` | An object spread whose operand is provably neither an object nor `null` (`{ ...5 }`), ranged at the operand; composition rejects the document under the same code. |
-//!
-//! Design: `claudine/fixes/2026-09-13-better-static-analysis/spec.md` (D7).
+//! Classified publications replace these checker codes with the captured event's
+//! active classification. The internal identities still select the exact typed
+//! checker and its quick fix when several checks share one classification.
+//! Routine analysis notices without user events retain their original codes.
 
 /// Namespaced diagnostic `source` values (LSP `Diagnostic.source`).
 pub mod source {
@@ -56,7 +27,7 @@ pub mod source {
     pub const CONTEXT: &str = "darkmatter.context";
 }
 
-/// Stable diagnostic `code` values (LSP `Diagnostic.code`).
+/// Checker identities before classified publication.
 pub mod code {
     /// A relative link path matched no indexed document.
     pub const BROKEN_PATH: &str = "dm.links.broken_path";
@@ -190,8 +161,7 @@ pub mod code {
     /// A string compared with `err.code`, inside a lifecycle stack of a host
     /// whose lifecycle artifact publishes its error codes, that is none of
     /// them. Its attached event is `expression/unknown`, with
-    /// `detail.what: error-code`; this legacy protocol code survives until
-    /// the public event-contract switch.
+    /// `detail.what: error-code`; classified publication uses that event code.
     pub const EXPRESSION_UNKNOWN_ERROR_CODE: &str = "dm.expression.unknown_error_code";
     /// A `{{ … }}` span inside a quoted string literal on a single-pass
     /// lifecycle surface, where it is never interpolated.

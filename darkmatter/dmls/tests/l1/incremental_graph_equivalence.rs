@@ -1101,6 +1101,7 @@ impl ProviderEnv {
         let source_map = SourceMap::new(uri.clone(), 1, PositionEncoding::Utf16, Arc::from(text));
         let resolution = self.contexts.for_document(path);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text,
