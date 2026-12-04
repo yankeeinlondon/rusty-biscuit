@@ -131,9 +131,37 @@ prefix keeps the marker too.
 | Method | Description |
 |--------|-------------|
 | `.body(prose)` / `.body_line(prose)` | Body items as `Prose`; their markup (`<b>`, backticks) is interpreted |
+| `.header_nodes(nodes)` | Structured inline header; literal text, links, and emphasis survive Terminal, HTML, and Markdown |
+| `.header_timestamp(text)` | Caller-formatted time, without reading a clock or selecting a timezone |
+| `.render_tree_for_width(columns)` | Frame tree prepared for a known destination width; `None` keeps natural width |
 | `.body_nodes(nodes)` | Prebuilt render-tree blocks, replacing any earlier body; text nodes stay literal, so authored text cannot create styling or links |
 | `.hint(text)` | A hint after the body, in italics |
 | `.border_color(color)` | Overrides the severity color of the bar (and of the marker) |
+
+### Structured headers and time
+
+Use `header_nodes` when a header contains user-provided text or links. Unlike
+`header`, it does not interpret Prose markup in a text node. The caller includes
+the severity label so the entry remains understandable without color.
+
+```rust
+let entry = StatusBlock::new(StatusState::Warning)
+    .with_rectangle_marker()
+    .header_nodes(vec![RenderNode::text("warn: Undefined variable")])
+    .header_timestamp("09:34:00")
+    .body_nodes(vec![RenderNode::paragraph(vec![
+        RenderNode::text("Declare the variable before using it."),
+    ])]);
+```
+
+The time follows the header at its natural width in HTML and Markdown. Terminal
+rendering uses visible character columns, including wide Unicode text, to align
+it at the right edge of the available frame width. If it does not fit, it starts
+on a separate line under the title. The frame's margins and marker are included
+in that calculation. Rendering a prebuilt tree through the shared terminal
+renderer uses `render_tree_for_width(Some(columns))`; use `None` for unlimited
+width. Existing headers and layout defaults remain the same unless these
+methods are used.
 
 ## CLI
 

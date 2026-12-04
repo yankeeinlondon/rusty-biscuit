@@ -1191,3 +1191,145 @@ fn border_chrome_stays_fixed_across_width_modes() {
         );
     }
 }
+
+#[test]
+fn structured_header_preserves_links_and_literal_text() {
+    let block = StatusBlock::new(StatusState::Warning)
+        .with_rectangle_marker()
+        .header_nodes(vec![
+            RenderNode::text("warn: <b>literal</b> "),
+            RenderNode::link("https://example.com/help", None, vec![RenderNode::text("help")]),
+        ])
+        .body_nodes(vec![RenderNode::paragraph(vec![RenderNode::text("body")])]);
+    let mut term = test_terminal(100);
+    term.osc_link_support = true;
+    let rendered = block.render(&term);
+    assert!(rendered.contains("\x1b]8;;https://example.com/help"), "{rendered:?}");
+    assert!(strip_ansi(&rendered).starts_with("■ warn: <b>literal</b> help"));
+    let html = block.render_html_fragment().render();
+    assert!(html.contains("&lt;b&gt;literal&lt;/b&gt;"), "{html}");
+    assert!(html.contains("href=\"https://example.com/help\""));
+}
+
+#[test]
+fn structured_body_keeps_list_code_and_excerpt() {
+    let block = StatusBlock::new(StatusState::Error)
+        .with_rectangle_marker()
+        .header_nodes(vec![RenderNode::text("error: failed")])
+        .body_nodes(vec![
+            RenderNode::list(false, None, vec![RenderNode::list_item(None, vec![
+                RenderNode::paragraph(vec![RenderNode::text("fix the spelling")]),
+            ])]),
+            RenderNode::code(Some("text".into()), None, "5 | {{ nmae }}"),
+        ]);
+    let text = strip_ansi(&block.render(&test_terminal(80)));
+    assert!(text.starts_with("■ error: failed"));
+    assert!(text.contains("fix the spelling"));
+    assert!(text.contains("5 | {{ nmae }}"));
+    let html = block.render_html_fragment().render();
+    assert!(html.contains("<ul>"), "{html}");
+    assert!(html.contains("<li>"));
+    assert!(html.contains("<pre"));
+    assert!(html.contains("5 | {{ nmae }}"));
+}
+
+#[test]
+fn timestamp_reserves_marker_and_visible_columns() {
+    use biscuit_terminal::utils::block_constraint::visible_width;
+    use renderable::output::{OutputOptions, TerminalProfile, Width};
+    let mut block = StatusBlock::new(StatusState::Warning)
+        .with_rectangle_marker()
+        .header_nodes(vec![RenderNode::text("warn: 界")])
+        .header_timestamp("12:34:56")
+        .body("detail");
+    block.layout_mut().margin = Default::default();
+    for width in [Some(30), Some(19), Some(18), None] {
+        let options = OutputOptions::new(width.map(Width::Columns).unwrap_or(Width::Unlimited), TerminalProfile::plain());
+        let rendered = render_terminal_node(
+            &block.render_tree_for_width(width),
+            &TerminalRenderOptions::from_output_options(&options, RenderStrictness::Strict),
+        ).unwrap().output;
+        assert!(!rendered.contains('\x1b'));
+        if let Some(width) = width {
+            assert!(rendered.lines().all(|line| visible_width(line) <= width), "width {width}: {rendered:?}");
+        }
+        let lines: Vec<_> = rendered.lines().collect();
+        if width == Some(18) {
+            assert_eq!(lines[0], "■ warn: 界");
+            assert_eq!(lines[1], "  12:34:56");
+        } else {
+            assert!(lines[0].contains("12:34:56"), "{rendered:?}");
+        }
+        assert!(lines.iter().any(|line| line.contains("detail")));
+    }
+}
+
+#[test]
+fn structured_level_colors_and_plain_profile() {
+    use renderable::output::{OutputOptions, TerminalProfile, Width};
+    for state in [StatusState::Error, StatusState::Warning, StatusState::Info,
+        StatusState::NotStarted, StatusState::Active, StatusState::Success,
+        StatusState::ToolUse, StatusState::Subagent] {
+        let label = format!("{state:?}");
+        let color = state.default_color().to_rgb().unwrap();
+        let block = StatusBlock::new(state)
+            .with_rectangle_marker()
+            .header_nodes(vec![RenderNode::text(&label)])
+            .body("detail");
+        let color_output = block.render(&test_terminal(80));
+        let (r, g, b) = color;
+        assert!(color_output.contains(&format!("38;2;{r};{g};{b}")), "{label}: {color_output:?}");
+        let options = OutputOptions::new(Width::Columns(80), TerminalProfile::plain());
+        let plain = render_terminal_node(&block.render_tree_for_width(Some(80)),
+            &TerminalRenderOptions::from_output_options(&options, RenderStrictness::Strict)).unwrap().output;
+        assert!(!plain.contains('\x1b'));
+        assert!(plain.starts_with(&format!("■ {label}")));
+    }
+}
+
+#[test]
+fn timestamp_preserves_prose_header_links() {
+    let block = StatusBlock::new(StatusState::Warning)
+        .with_rectangle_marker()
+        .header("warn: [help](https://example.com/help)")
+        .header_timestamp("12:34:56");
+    let mut term = test_terminal(80);
+    term.osc_link_support = true;
+    let output = block.render(&term);
+    assert!(output.contains("\x1b]8;;https://example.com/help"), "{output:?}");
+    assert!(output.contains("12:34:56"));
+    let html = block.render_html_fragment().render();
+    assert!(html.contains("status-block__timestamp"));
+    assert!(html.contains("href=\"https://example.com/help\""));
+}
+
+#[test]
+fn no_color_disables_structured_frame_styles_after_profile_resolution() {
+    use biscuit_terminal::discovery::detection::color_depth;
+    use biscuit_terminal::output::{OutputTarget, terminal_target_options};
+    use renderable::output::{OutputOptions, TerminalProfile, Width};
+    use test_toolkit::EnvGuard;
+
+    let _no_color = EnvGuard::set_safe("NO_COLOR", "1");
+    let _force = EnvGuard::remove_safe("FORCE_COLOR");
+    let _clicolor = EnvGuard::remove_safe("CLICOLOR_FORCE");
+    let _colorterm = EnvGuard::set_safe("COLORTERM", "truecolor");
+    let detected = color_depth();
+    assert_eq!(detected, biscuit_terminal::discovery::detection::ColorDepth::None);
+    let mut profile = test_terminal(80).output_profile();
+    profile.color_depth = renderable::color::ColorDepth::None;
+    let options = terminal_target_options(OutputTarget::Terminal,
+        &OutputOptions::new(Width::Columns(80), profile));
+    assert_eq!(options.terminal_profile, TerminalProfile::plain());
+    let block = StatusBlock::new(StatusState::Warning)
+        .with_rectangle_marker()
+        .header_nodes(vec![RenderNode::text("warn: plain")])
+        .body_nodes(vec![RenderNode::paragraph(vec![RenderNode::link(
+            "https://example.com/help", None, vec![RenderNode::text("help")],
+        )])]);
+    let output = render_terminal_node(&block.render_tree_for_width(Some(80)),
+        &TerminalRenderOptions::from_output_options(&options, RenderStrictness::Strict)).unwrap().output;
+    assert!(!output.contains('\x1b'));
+    assert!(output.starts_with("■ warn: plain"));
+    assert!(output.contains("help"));
+}
