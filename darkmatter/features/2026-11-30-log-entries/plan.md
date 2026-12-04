@@ -3,7 +3,7 @@ kind: plan
 total-phases: 8
 created: 2026-12-01
 status: planned
-phase: 6
+phase: 8
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1: []
@@ -203,6 +203,375 @@ skills_files_updated_during_phase_5:
 - .claude/skills/biscuit-terminal/components.md
 - .claude/skills/darkmatter/SKILL.md
 - darkmatter/docs/use-skills/use-darkmatter/library.md
+source_files_during_phase_6:
+- claudine/lib/src/composition/runtime_state.rs
+- claudine/lib/src/composition/runtime_state/tests.rs
+- claudine/lib/src/composition/types.rs
+- darkmatter/cli/src/commands/compose/combined.rs
+- darkmatter/cli/src/render_style.rs
+- darkmatter/cli/tests/l1/schema_validate_shipped_artifacts.rs
+- darkmatter/dmls/src/diagnostics/call_check.rs
+- darkmatter/dmls/src/diagnostics/codes.rs
+- darkmatter/dmls/src/diagnostics/document_events.rs
+- darkmatter/dmls/src/diagnostics/frontmatter.rs
+- darkmatter/dmls/src/diagnostics/mod.rs
+- darkmatter/dmls/src/diagnostics/named_types.rs
+- darkmatter/dmls/src/diagnostics/nested_span.rs
+- darkmatter/dmls/src/diagnostics/nested_span/nested_span_tests.rs
+- darkmatter/dmls/src/diagnostics/observed.rs
+- darkmatter/dmls/src/diagnostics/slots.rs
+- darkmatter/dmls/src/diagnostics/yaml_document.rs
+- darkmatter/dmls/src/overlay/collections.rs
+- darkmatter/dmls/src/overlay/expressions.rs
+- darkmatter/dmls/src/providers/collections.rs
+- darkmatter/dmls/src/providers/diagnostics.rs
+- darkmatter/dmls/src/providers/dsl.rs
+- darkmatter/dmls/tests/fixtures/response_contracts/a3_diagnostics.json
+- darkmatter/dmls/tests/fixtures/response_contracts/a3_lifecycle_faults.json
+- darkmatter/dmls/tests/fixtures/shared_type_editor/claudine_lifecycle.json
+- darkmatter/dmls/tests/l1/current_member_diagnostics.rs
+- darkmatter/dmls/tests/l1/document_user_events.rs
+- darkmatter/dmls/tests/l1/incremental_graph_equivalence.rs
+- darkmatter/dmls/tests/l1/main.rs
+- darkmatter/dmls/tests/l1/recursive_schema_editor.rs
+- darkmatter/dmls/tests/l1/registered_error_codes.rs
+- darkmatter/dmls/tests/l1/repository_contexts.rs
+- darkmatter/dmls/tests/l1/typed_load_data_editor.rs
+- darkmatter/dmls/tests/l1/user_event_occurrences.rs
+- darkmatter/dmls/tests/l1/yaml_document_session.rs
+- darkmatter/lib/examples/user_event_gallery.rs
+- darkmatter/lib/src/findings/sink.rs
+- darkmatter/lib/src/markdown/compose/expression/call_check.rs
+- darkmatter/lib/src/markdown/compose/expression/diagnostics.rs
+- darkmatter/lib/src/markdown/compose/interpolation/rewrite.rs
+- darkmatter/lib/src/markdown/compose/mod.rs
+- darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+- darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs
+- darkmatter/lib/src/markdown/compose/schema_validation.rs
+- darkmatter/lib/src/markdown/compose/value_origin.rs
+- darkmatter/lib/src/markdown/lists/error.rs
+- darkmatter/lib/src/markdown/reference/errors.rs
+- darkmatter/lib/src/markdown/reference/mod.rs
+- darkmatter/lib/src/markdown/reference/validate.rs
+- darkmatter/lib/src/markdown/types.rs
+- darkmatter/lib/src/user_events/catalog.rs
+- darkmatter/lib/src/user_events/document.rs
+- darkmatter/lib/src/user_events/document_reference.rs
+- darkmatter/lib/src/user_events/document_schema.rs
+- darkmatter/lib/src/user_events/embedded_templates.rs
+- darkmatter/lib/src/user_events/mod.rs
+- darkmatter/lib/tests/l1/document_data_events.rs
+- darkmatter/lib/tests/l1/document_reference_events.rs
+- darkmatter/lib/tests/l1/document_schema_events.rs
+- darkmatter/lib/tests/l1/document_user_events.rs
+- darkmatter/lib/tests/l1/dynamic_schema_slot_positions.rs
+- darkmatter/lib/tests/l1/load_data_diagnostics.rs
+- darkmatter/lib/tests/l1/main.rs
+- darkmatter/lib/tests/l1/reference_malformed_inclusions.rs
+- darkmatter/lib/tests/l1/reference_report.rs
+- darkmatter/lib/tests/l1/section_site_guard.rs
+- darkmatter/lib/tests/l1/user_event_catalog.rs
+- darkmatter/user-events/body/empty/event.md
+- darkmatter/user-events/code-block/unknown/event.md
+- darkmatter/user-events/collection/invalid-type/event.md
+- darkmatter/user-events/collection/not-iterable/event.md
+- darkmatter/user-events/collection/untyped-source/event.md
+- darkmatter/user-events/data/ambiguous/event.md
+- darkmatter/user-events/data/invalid-option/event.md
+- darkmatter/user-events/data/invalid-type/event.md
+- darkmatter/user-events/data/malformed/event.md
+- darkmatter/user-events/data/not-allowed/event.md
+- darkmatter/user-events/data/unsupported/event.md
+- darkmatter/user-events/directive/invalid-option/event.md
+- darkmatter/user-events/directive/malformed/event.md
+- darkmatter/user-events/directive/not-allowed/event.md
+- darkmatter/user-events/directive/unclosed/event.md
+- darkmatter/user-events/directive/unknown/event.md
+- darkmatter/user-events/directive/unopened/event.md
+- darkmatter/user-events/expression/arguments/ambiguous/event.md
+- darkmatter/user-events/expression/arguments/invalid-type/event.md
+- darkmatter/user-events/expression/arguments/invalid-value/event.md
+- darkmatter/user-events/expression/arguments/missing/event.md
+- darkmatter/user-events/expression/arguments/too-many/event.md
+- darkmatter/user-events/expression/invalid-type/event.md
+- darkmatter/user-events/expression/malformed/event.md
+- darkmatter/user-events/expression/not-allowed/event.md
+- darkmatter/user-events/expression/runaway/event.md
+- darkmatter/user-events/expression/unknown/event.md
+- darkmatter/user-events/frontmatter/malformed/event.md
+- darkmatter/user-events/heading/conflict/event.md
+- darkmatter/user-events/heading/invalid-value/event.md
+- darkmatter/user-events/image/empty/event.md
+- darkmatter/user-events/image/malformed-url/event.md
+- darkmatter/user-events/image/missing-file/event.md
+- darkmatter/user-events/image/unsupported/event.md
+- darkmatter/user-events/internal/bug/event.md
+- darkmatter/user-events/link/deprecated/event.md
+- darkmatter/user-events/link/empty/event.md
+- darkmatter/user-events/link/malformed-url/event.md
+- darkmatter/user-events/link/malformed/event.md
+- darkmatter/user-events/link/missing-anchor/event.md
+- darkmatter/user-events/link/missing-file/event.md
+- darkmatter/user-events/list/cycle/event.md
+- darkmatter/user-events/list/empty/event.md
+- darkmatter/user-events/list/invalid-type/event.md
+- darkmatter/user-events/list/invalid-value/event.md
+- darkmatter/user-events/list/malformed/event.md
+- darkmatter/user-events/list/missing/event.md
+- darkmatter/user-events/list/not-allowed/event.md
+- darkmatter/user-events/list/runaway/event.md
+- darkmatter/user-events/list/unknown/event.md
+- darkmatter/user-events/parameters/invalid-type/event.md
+- darkmatter/user-events/parameters/invalid-value/event.md
+- darkmatter/user-events/parameters/malformed-path/event.md
+- darkmatter/user-events/parameters/missing-file/event.md
+- darkmatter/user-events/parameters/missing/event.md
+- darkmatter/user-events/parameters/removed/event.md
+- darkmatter/user-events/parameters/unknown/event.md
+- darkmatter/user-events/schema/conflict/event.md
+- darkmatter/user-events/schema/cycle/event.md
+- darkmatter/user-events/schema/empty/event.md
+- darkmatter/user-events/schema/invalid-type/event.md
+- darkmatter/user-events/schema/malformed-path/event.md
+- darkmatter/user-events/schema/malformed/event.md
+- darkmatter/user-events/schema/missing-file/event.md
+- darkmatter/user-events/schema/not-allowed/event.md
+- darkmatter/user-events/schema/not-approved/event.md
+- darkmatter/user-events/schema/not-readable/event.md
+- darkmatter/user-events/schema/unknown/event.md
+- darkmatter/user-events/style/conflict/event.md
+- darkmatter/user-events/style/deprecated/event.md
+- darkmatter/user-events/style/empty/event.md
+- darkmatter/user-events/style/invalid-type/event.md
+- darkmatter/user-events/style/invalid-value/event.md
+- darkmatter/user-events/style/unknown/event.md
+- darkmatter/user-events/system/file/not-readable/event.md
+- darkmatter/user-events/system/network/unreachable/event.md
+- darkmatter/user-events/transclude/conflict/event.md
+- darkmatter/user-events/transclude/cycle/event.md
+- darkmatter/user-events/transclude/invalid-option/event.md
+- darkmatter/user-events/transclude/malformed-path/event.md
+- darkmatter/user-events/transclude/malformed-url/event.md
+- darkmatter/user-events/transclude/missing-file/event.md
+- darkmatter/user-events/transclude/missing/event.md
+- darkmatter/user-events/transclude/not-approved/event.md
+- darkmatter/user-events/transclude/not-readable/event.md
+- darkmatter/user-events/transclude/not-ready/event.md
+docs_updated_during_phase_6:
+- claudine/docs/topics/error-architecture.md
+- darkmatter/README.md
+- darkmatter/docs/errors/user-events.md
+- darkmatter/features/2026-11-30-log-entries/gallery.md
+- darkmatter/features/2026-11-30-log-entries/implementation-log.md
+- darkmatter/features/2026-11-30-log-entries/plan.md
+docs_created_during_phase_6: []
+skills_files_updated_during_phase_6:
+- .claude/skills/claudine/SKILL.md
+- .claude/skills/darkmatter/SKILL.md
+source_files_during_phase_7:
+- claudine/cli/src/commands/compose/loop_run.rs
+- claudine/cli/src/commands/compose/prep.rs
+- claudine/cli/src/commands/prep_target.rs
+- claudine/cli/src/commands/wrap/exec/spawn/semantic.rs
+- claudine/cli/src/commands/wrap/harness_orch/attempt.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+- claudine/cli/src/commands/wrap/sequence/task_run.rs
+- claudine/cli/src/output/error_report.rs
+- claudine/cli/src/output/error_report/tests.rs
+- claudine/cli/src/output/error_walker/tests.rs
+- claudine/cli/tests/l1/dry_run_source_effects.rs
+- claudine/cli/tests/l1/error_guards.rs
+- claudine/docs/providers/dispatch-inventory.json
+- claudine/lib/generated/shipped.json
+- claudine/lib/src/composition/error/mod.rs
+- claudine/lib/src/composition/error/render/mod.rs
+- claudine/lib/src/composition/error/render/schema.rs
+- claudine/lib/src/composition/error/tests.rs
+- claudine/lib/src/composition/error/user_events.rs
+- claudine/lib/src/composition/error/user_events/tests.rs
+- claudine/lib/src/composition/lifecycle/context.rs
+- claudine/lib/src/composition/lifecycle/context/tests.rs
+- claudine/lib/src/composition/lifecycle/executor.rs
+- claudine/lib/src/composition/lifecycle/prep.rs
+- claudine/lib/src/composition/lifecycle/runtime.rs
+- claudine/lib/src/composition/lifecycle/tests/break_prep.rs
+- claudine/lib/src/composition/looping/engine.rs
+- claudine/lib/src/composition/preflight.rs
+- claudine/lib/src/composition/preflight/tests.rs
+- claudine/lib/src/composition/registration/published.rs
+- claudine/lib/src/composition/report_diagnostics/failure.rs
+- claudine/lib/src/composition/report_diagnostics/mod.rs
+- claudine/lib/src/composition/report_diagnostics/tests.rs
+- claudine/lib/src/composition/report_diagnostics/warning.rs
+- claudine/lib/src/composition/schema/findings.rs
+- claudine/lib/src/composition/schema/mod.rs
+- claudine/lib/src/composition/schema/tests.rs
+- claudine/lib/src/composition/schema/translate.rs
+- claudine/lib/src/composition/sequence/preflight/mod.rs
+- claudine/lib/src/composition/sequence/preflight/tests.rs
+- claudine/lib/src/composition/sequence/task/sequence.rs
+- claudine/lib/src/diagnostics/discovery/tests.rs
+- claudine/lib/src/diagnostics/mod.rs
+- claudine/lib/src/diagnostics/snapshot/tests.rs
+- claudine/lib/src/diagnostics/user_events.rs
+- claudine/lib/src/diagnostics/user_events/tests.rs
+- claudine/lib/src/harness/audit.rs
+- claudine/lib/src/harness/error.rs
+- claudine/lib/src/harness/shell.rs
+- claudine/lib/src/harness/shell/tests.rs
+- claudine/lib/src/reporting/mod.rs
+- claudine/lib/src/signals/hub.rs
+- claudine/lib/src/signals/project.rs
+- claudine/lib/src/signals/sink.rs
+- claudine/lib/src/stream/reporting/tests.rs
+- claudine/lib/tests/l1/diagnostic_detail_conformance.rs
+- claudine/lib/tests/l1/invalid_trigger_findings.rs
+- claudine/lib/tests/l1/main.rs
+- claudine/lib/tests/l1/user_event_migration.rs
+- darkmatter/cli/tests/l1/schema_validate_shipped_artifacts.rs
+- darkmatter/dmls/tests/l1/main.rs
+- darkmatter/dmls/tests/l1/user_event_migration.rs
+- darkmatter/lib/examples/user_event_gallery.rs
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/src/config/load.rs
+- darkmatter/lib/src/config/load/error.rs
+- darkmatter/lib/src/config/load/reference.rs
+- darkmatter/lib/src/config/registration.rs
+- darkmatter/lib/src/config/registration/bundle.rs
+- darkmatter/lib/src/config/registration/manifest.rs
+- darkmatter/lib/src/config/registration/selection.rs
+- darkmatter/lib/src/lifecycle/context.rs
+- darkmatter/lib/src/lifecycle/executor.rs
+- darkmatter/lib/src/lifecycle/executor/host.rs
+- darkmatter/lib/src/lifecycle/executor/tests.rs
+- darkmatter/lib/src/lifecycle/md_host.rs
+- darkmatter/lib/src/lifecycle/md_host/tests.rs
+- darkmatter/lib/src/markdown/compose/context/report.rs
+- darkmatter/lib/src/markdown/compose/frontmatter_interpolation.rs
+- darkmatter/lib/src/markdown/compose/link_resolve.rs
+- darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+- darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs
+- darkmatter/lib/src/markdown/compose/setters.rs
+- darkmatter/lib/src/markdown/compose/transclusion/engine.rs
+- darkmatter/lib/src/markdown/schemas/slots/session.rs
+- darkmatter/lib/src/markdown/types.rs
+- darkmatter/lib/src/user_events/catalog.rs
+- darkmatter/lib/src/user_events/classification.rs
+- darkmatter/lib/src/user_events/classification_table.rs
+- darkmatter/lib/src/user_events/document_schema.rs
+- darkmatter/lib/src/user_events/embedded_templates.rs
+- darkmatter/lib/src/user_events/execution.rs
+- darkmatter/lib/src/user_events/migration.rs
+- darkmatter/lib/src/user_events/mod.rs
+- darkmatter/lib/tests/l1/document_reference_events.rs
+- darkmatter/lib/tests/l1/document_schema_events.rs
+- darkmatter/lib/tests/l1/dynamic_schema_slot_positions.rs
+- darkmatter/lib/tests/l1/execution_user_events.rs
+- darkmatter/lib/tests/l1/main.rs
+- darkmatter/lib/tests/l1/user_event_catalog.rs
+- darkmatter/lib/tests/l1/user_event_gallery.rs
+- darkmatter/lib/tests/l1/user_event_migration.rs
+- darkmatter/schemas/partials/classification.yaml
+- darkmatter/user-events/agent/exited/event.md
+- darkmatter/user-events/agent/launch-failed/event.md
+- darkmatter/user-events/agent/malformed/event.md
+- darkmatter/user-events/agent/missing/event.md
+- darkmatter/user-events/agent/not-authorized/event.md
+- darkmatter/user-events/agent/not-installed/event.md
+- darkmatter/user-events/agent/out-of-credit/event.md
+- darkmatter/user-events/agent/plan-capped/event.md
+- darkmatter/user-events/agent/plan-capped/weekly/event.md
+- darkmatter/user-events/agent/rate-limited/event.md
+- darkmatter/user-events/agent/unknown/event.md
+- darkmatter/user-events/agent/unsupported/event.md
+- darkmatter/user-events/body/empty/event.md
+- darkmatter/user-events/changes/missing/event.md
+- darkmatter/user-events/changes/unexpected/event.md
+- darkmatter/user-events/command/invalid-type/event.md
+- darkmatter/user-events/command/invalid-value/event.md
+- darkmatter/user-events/command/malformed-url/event.md
+- darkmatter/user-events/command/malformed/event.md
+- darkmatter/user-events/config/invalid-value/event.md
+- darkmatter/user-events/config/malformed-path/event.md
+- darkmatter/user-events/config/malformed/event.md
+- darkmatter/user-events/config/missing-file/event.md
+- darkmatter/user-events/directive/invalid-option/event.md
+- darkmatter/user-events/directive/malformed/event.md
+- darkmatter/user-events/expression/invalid-type/event.md
+- darkmatter/user-events/expression/malformed/event.md
+- darkmatter/user-events/expression/not-allowed/event.md
+- darkmatter/user-events/frontmatter/malformed/event.md
+- darkmatter/user-events/integration/always-true/event.md
+- darkmatter/user-events/integration/ambiguous/event.md
+- darkmatter/user-events/integration/conflict/event.md
+- darkmatter/user-events/integration/malformed/event.md
+- darkmatter/user-events/integration/missing-file/event.md
+- darkmatter/user-events/integration/not-approved/event.md
+- darkmatter/user-events/internal/bug/event.md
+- darkmatter/user-events/interpolate/not-allowed/event.md
+- darkmatter/user-events/lifecycle/conflict/event.md
+- darkmatter/user-events/lifecycle/failed/event.md
+- darkmatter/user-events/lifecycle/invalid-type/event.md
+- darkmatter/user-events/lifecycle/invalid-value/event.md
+- darkmatter/user-events/lifecycle/not-allowed/event.md
+- darkmatter/user-events/lifecycle/removed/event.md
+- darkmatter/user-events/lifecycle/unknown/event.md
+- darkmatter/user-events/loop/never-ends/event.md
+- darkmatter/user-events/output/empty/event.md
+- darkmatter/user-events/output/invalid-value/event.md
+- darkmatter/user-events/output/missing/event.md
+- darkmatter/user-events/output/unchanged/event.md
+- darkmatter/user-events/parameters/ambiguous/event.md
+- darkmatter/user-events/parameters/invalid-type/event.md
+- darkmatter/user-events/parameters/invalid-value/event.md
+- darkmatter/user-events/parameters/malformed-path/event.md
+- darkmatter/user-events/parameters/missing-file/event.md
+- darkmatter/user-events/parameters/missing/event.md
+- darkmatter/user-events/parameters/removed/event.md
+- darkmatter/user-events/schema/invalid-type/event.md
+- darkmatter/user-events/schema/malformed-path/event.md
+- darkmatter/user-events/schema/malformed/event.md
+- darkmatter/user-events/schema/missing-file/event.md
+- darkmatter/user-events/schema/not-approved/event.md
+- darkmatter/user-events/schema/not-readable/event.md
+- darkmatter/user-events/sequence/conflict/event.md
+- darkmatter/user-events/sequence/invalid-type/event.md
+- darkmatter/user-events/sequence/missing-file/event.md
+- darkmatter/user-events/sequence/missing/event.md
+- darkmatter/user-events/sequence/not-allowed/event.md
+- darkmatter/user-events/session/conflict/event.md
+- darkmatter/user-events/session/context/low/event.md
+- darkmatter/user-events/session/incomplete/event.md
+- darkmatter/user-events/session/interrupted/event.md
+- darkmatter/user-events/session/runaway/event.md
+- darkmatter/user-events/session/timed-out/event.md
+- darkmatter/user-events/shell/allowlist/malformed/event.md
+- darkmatter/user-events/shell/allowlist/missing-file/event.md
+- darkmatter/user-events/shell/failed/event.md
+- darkmatter/user-events/shell/malformed/event.md
+- darkmatter/user-events/shell/not-approved/event.md
+- darkmatter/user-events/shell/timed-out/event.md
+- darkmatter/user-events/system/file/not-allowed/event.md
+- darkmatter/user-events/system/file/not-readable/event.md
+- darkmatter/user-events/system/file/not-writable/event.md
+- darkmatter/user-events/system/network/error-response/event.md
+- darkmatter/user-events/system/network/failed/event.md
+- darkmatter/user-events/system/network/slow/event.md
+- darkmatter/user-events/system/network/unreachable/event.md
+- darkmatter/user-events/system/program/launch-failed/event.md
+- darkmatter/user-events/transclude/missing-file/event.md
+docs_updated_during_phase_7:
+- claudine/docs/providers/dispatch-inventory.json
+- claudine/docs/topics/error-architecture.md
+- darkmatter/README.md
+- darkmatter/docs/errors/user-events.md
+- darkmatter/features/2026-11-30-log-entries/gallery.md
+- darkmatter/features/2026-11-30-log-entries/implementation-log.md
+- darkmatter/features/2026-11-30-log-entries/plan.md
+docs_created_during_phase_7: []
+skills_files_updated_during_phase_7:
+- .claude/skills/claudine/SKILL.md
+- .claude/skills/darkmatter/SKILL.md
 ---
 
 # Log entries implementation plan
@@ -339,37 +708,37 @@ For the event-template frontmatter loader and the trigger envelope this feature 
 
 ### Wave 14
 
-- [ ] Document producer migration
+- [x] Document producer migration
   - Migrate `parameters`, `frontmatter`, `body`, `schema`, `expression`, `condition`, `directive`, `transclude`, `collection`, `data`, `link`, `image`, `heading`, `code-block`, `style`, and `list`. Extend separate typed projectors beneath `darkmatter/lib/src/markdown/compose/report_diagnostics.rs` for the types it already owns. Wire `findings/reference.rs`, `markdown/reference/validate.rs`, `schema_validation/`, `markdown/schemas/`, `markdown/lists/error.rs`, `normalize/types.rs`, and `dmls/src/diagnostics/{frontmatter,observed,slots,codes}.rs`. Keep `FindingSink` ordering, per-document identity, `ReferenceIssue` candidate evidence, supplier attribution, schema problems and pointers, default provenance, related locations, and existing approval details. Verify grouped reports and DMLS code actions still find the same spans.
   - Use each typed schema problem and each normalization issue as one event in existing validation order. Apply the reference and heading rules from Phase 1. Map invalid slot result contracts through `schema/*` and a failed slot's typed evaluation through `expression/*`. Keep richer typed causes where the current wrapper carries only display text. Keep authority with the actual check. Have DMLS consume the passive outcome.
 ### Wave 15
 
-- [ ] Document event templates
+- [x] Document event templates
   - Write the active templates and their closed detail schemas in the corresponding template directories, using the classification and crosswalk above. For reference templates retain the exact spelling, candidate paths, property, failure discriminator, and proven origin in detail or evidence. Reuse the facts captured in the existing reference check.
   - Use `name`, `property` for authored paths or pointers, `expected_type`, `actual_type`, `file` with role-specific names for distinct files, and `via` for frontmatter, `with`, setter, or parent. Preserve structured former values such as grants and data positions under declared detail. Supply one finite fixture per typed split and one representative example per active template. Add a gallery section for the document group and show the related-location and multi-problem entries in the established report order.
 
 ### Wave 16
 
-- [ ] Document checkpoint
+- [x] Document checkpoint
   - Regenerate the inventory and run `just user-event-catalog --check`, the scoped Darkmatter and Claudine L1 slices, and the gallery. Confirm the public output still matches the baseline except for previously verified frame changes. Confirm all document producers have a typed placement, including data loaders, alternate host input paths, and DMLS-only issues. Keep any established reference identity and approved-read metadata observable at the next boundary.
 
 ## Phase 7 — Migrate execution diagnostics
 
 ### Wave 17
 
-- [ ] Lifecycle producer migration
+- [x] Lifecycle producer migration
   - Migrate `shell`, `lifecycle`, `loop`, `command`, `config`, `integration`, and `sequence`. Use the typed stages and causes in `darkmatter/lib/src/lifecycle/{executor,md_host}.rs`, `markdown/compose/report_diagnostics.rs`, `config/registration/`, `claudine/lib/src/composition/error/mod.rs`, `composition/lifecycle/`, and `composition/sequence/preflight/`. Move Claudine schema and document wrapper branches to the typed Darkmatter projections from Phase 6. Apply the Phase 1 rules for wrappers and approval. Preserve typed validation problems for dropped optional values at the two source modules named there.
-- [ ] Provider producer migration
+- [x] Provider producer migration
   - Migrate `agent`, `system`, `session`, `output`, `changes`, and `internal` in `claudine/lib/src/{error.rs,diagnostics/}` and `claudine/cli/src/{output/error_report.rs,commands/wrap/exec/spawn/semantic.rs,commands/wrap/harness_orch/loop_control/error_routing.rs}`. Preserve the existing provider attribution, cause selection, retry state, redaction, public-stream behavior through this phase, and run-control outcomes. Project typed runtime signals once and share their occurrence between live and final reporting. Keep raw output, tool calls, thinking, hooks, and final session prose on existing routes. Use `agent/rate-limited` for a short throttle, `agent/plan-capped[/5-hour|/weekly]` for the account window, `agent/out-of-credit` only for typed billing exhaustion, and `agent/exited` for a provider's nonzero exit without a narrower signal. The native exit classifier, `ProviderLimitKind`, and Claudine's existing registry expose the terminal and transient branches.
   - Apply the Phase 1 rule for generic network and filesystem errors. Carry a verified operation, reason, and path in the classified facts.
 ### Wave 18
 
-- [ ] Execution event templates
+- [x] Execution event templates
   - Write the execution templates using the classified inputs above and the draft crosswalk. Keep severity defaults independent of stopping policy. Finish the provider cap and auth parent templates plus the weekly child override, with the five-hour child inheriting the cap parent. Use the same detail types and presence for inherited fields. Update the parent-inheritance gallery case to use the five-hour child after adding the weekly override. Extend the deterministic gallery with retry timing, an uncertain preflight case, a dropped optional input, and selected failure/cause pairs. Keep planned system detections and passive always-true/always-false checks without producers, consistent with the draft tree's later-detector comments.
 
 ### Wave 19
 
-- [ ] Migration completeness
+- [x] Migration completeness
   - Join the two producer paths and templates. Regenerate the inventory, classification schema, and gallery. Make the crosswalk used by the cutover test cover the live Darkmatter diagnostic constants, DMLS code table, `ListErrorCode::ALL`, and Claudine `CodeSpec` registry with exact replacements or the routine-record cases listed in Phase 1. Test each catch-all's typed split through the owning report/failure boundary, including `composition.failed`, `dm.reference.failure`, `dm.compose.failure`, unclassified compose warnings, and `io.network`. Verify no typed production variant falls through to a message-based category. Run the embedded catalog verifier and scoped L1s in both areas, and assert that both public surfaces still emit their legacy codes and fields together.
 
 ## Phase 8 — Switch the public contract
