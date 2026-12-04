@@ -3,7 +3,7 @@ kind: plan
 total-phases: 8
 created: 2026-12-01
 status: planned
-phase: 4
+phase: 6
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1: []
@@ -13,10 +13,11 @@ docs_created_during_phase_1:
 - darkmatter/features/2026-11-30-log-entries/implementation-log.md
 skills_files_updated_during_phase_1: []
 packages:
-- darkmatter
-- darkmatter-cli
+- biscuit-terminal
 - claudine
 - claudine-cli
+- darkmatter
+- darkmatter-cli
 - darkmatter-lsp
 source_files_during_phase_2:
 - claudine/cli/tests/l1/error_renderer_corpus.rs
@@ -101,6 +102,107 @@ skills_files_updated_during_phase_3:
 - .claude/skills/darkmatter/SKILL.md
 - darkmatter/docs/use-skills/use-darkmatter/library.md
 - .claude/skills/darkmatter/testing.md
+source_files_during_phase_4:
+- claudine/cli/src/commands/compose/mod.rs
+- claudine/cli/src/commands/wrap/sequence/jit.rs
+- claudine/cli/tests/l1/main.rs
+- claudine/cli/tests/l1/user_event_occurrences.rs
+- claudine/lib/src/composition/lifecycle/context/tests.rs
+- claudine/lib/src/composition/lifecycle/executor/tests/binding_contract.rs
+- claudine/lib/src/composition/lifecycle/executor/tests/conditions_control.rs
+- claudine/lib/src/composition/lifecycle/executor/tests/event_time_interpolation.rs
+- claudine/lib/src/composition/lifecycle/executor/tests/recovery.rs
+- claudine/lib/src/composition/report_diagnostics/warning.rs
+- claudine/lib/src/diagnostics/snapshot/tests.rs
+- darkmatter/cli/src/output/mod.rs
+- darkmatter/cli/tests/l1/main.rs
+- darkmatter/cli/tests/l1/user_event_occurrences.rs
+- darkmatter/dmls/src/diagnostics/call_check.rs
+- darkmatter/dmls/src/diagnostics/frontmatter.rs
+- darkmatter/dmls/src/diagnostics/mod.rs
+- darkmatter/dmls/src/diagnostics/user_events.rs
+- darkmatter/dmls/src/overlay/analysis.rs
+- darkmatter/dmls/src/overlay/mod.rs
+- darkmatter/dmls/src/providers/collections.rs
+- darkmatter/dmls/src/providers/dsl.rs
+- darkmatter/dmls/tests/fixtures/mapping_only_corpus/baseline.json
+- darkmatter/dmls/tests/fixtures/response_contracts/a3_lifecycle_faults.json
+- darkmatter/dmls/tests/l1/expression_call_diagnostics.rs
+- darkmatter/dmls/tests/l1/file_interpolate_option.rs
+- darkmatter/dmls/tests/l1/frontmatter_response_contracts.rs
+- darkmatter/dmls/tests/l1/lsp_session.rs
+- darkmatter/dmls/tests/l1/main.rs
+- darkmatter/dmls/tests/l1/mapping_only_corpus.rs
+- darkmatter/dmls/tests/l1/undeclared_member.rs
+- darkmatter/dmls/tests/l1/user_event_occurrences.rs
+- darkmatter/lib/src/findings/sink.rs
+- darkmatter/lib/src/lifecycle/context.rs
+- darkmatter/lib/src/lifecycle/preflight/tests.rs
+- darkmatter/lib/src/markdown/compose/call_precheck.rs
+- darkmatter/lib/src/markdown/compose/collection_blocks/analysis.rs
+- darkmatter/lib/src/markdown/compose/context/report.rs
+- darkmatter/lib/src/markdown/compose/expression/diagnostics.rs
+- darkmatter/lib/src/markdown/compose/expression/member_check.rs
+- darkmatter/lib/src/markdown/compose/interpolation/rewrite.rs
+- darkmatter/lib/src/markdown/compose/member_sites.rs
+- darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+- darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+- darkmatter/lib/src/markdown/compose/unknown_identifiers.rs
+- darkmatter/lib/src/user_events/catalog.rs
+- darkmatter/lib/src/user_events/interpolation.rs
+- darkmatter/lib/src/user_events/mod.rs
+- darkmatter/lib/tests/l1/diagnostic_projection.rs
+- darkmatter/lib/tests/l1/main.rs
+- darkmatter/lib/tests/l1/report_diagnostics.rs
+- darkmatter/lib/tests/l1/shared_diagnostics.rs
+- darkmatter/lib/tests/l1/user_event_occurrences.rs
+- darkmatter/lib/tests/l1/user_event_templates.rs
+- darkmatter/user-events/condition/undefined-untyped/event.md
+- darkmatter/user-events/interpolate/undefined-untyped/event.md
+docs_updated_during_phase_4:
+- claudine/docs/topics/error-architecture.md
+- darkmatter/README.md
+- darkmatter/docs/errors/user-events.md
+- darkmatter/docs/use-skills/use-darkmatter/library.md
+- darkmatter/features/2026-11-30-log-entries/implementation-log.md
+- darkmatter/features/2026-11-30-log-entries/plan.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+- .claude/skills/darkmatter/SKILL.md
+- darkmatter/docs/use-skills/use-darkmatter/library.md
+source_files_during_phase_5:
+- biscuit-terminal/lib/src/components/status_block.rs
+- biscuit-terminal/lib/tests/l1/status_block_parity.rs
+- darkmatter/cli/src/commands/compose.rs
+- darkmatter/cli/src/output/mod.rs
+- darkmatter/cli/src/output/report.rs
+- darkmatter/cli/tests/l1/context_construction_guard.rs
+- darkmatter/cli/tests/l1/main.rs
+- darkmatter/cli/tests/l1/user_event_timestamps.rs
+- darkmatter/dmls/src/capabilities.rs
+- darkmatter/dmls/src/providers/code_actions.rs
+- darkmatter/dmls/src/providers/dsl.rs
+- darkmatter/dmls/src/providers/semantic_tokens.rs
+- darkmatter/lib/examples/user_event_gallery.rs
+- darkmatter/lib/src/findings/presentation/entry.rs
+- darkmatter/lib/src/user_events/mod.rs
+- darkmatter/lib/src/user_events/presentation.rs
+- darkmatter/lib/tests/l1/main.rs
+- darkmatter/lib/tests/l1/user_event_gallery.rs
+- darkmatter/lib/tests/l1/user_event_presentation.rs
+docs_updated_during_phase_5:
+- biscuit-terminal/docs/components/status.md
+- darkmatter/README.md
+- darkmatter/docs/errors/user-events.md
+- darkmatter/docs/use-skills/use-darkmatter/library.md
+- darkmatter/features/2026-11-30-log-entries/implementation-log.md
+- darkmatter/features/2026-11-30-log-entries/plan.md
+docs_created_during_phase_5:
+- darkmatter/features/2026-11-30-log-entries/gallery.md
+skills_files_updated_during_phase_5:
+- .claude/skills/biscuit-terminal/components.md
+- .claude/skills/darkmatter/SKILL.md
+- darkmatter/docs/use-skills/use-darkmatter/library.md
 ---
 
 # Log entries implementation plan
@@ -203,33 +305,33 @@ For the event-template frontmatter loader and the trigger envelope this feature 
 
 ### Wave 9
 
-- [ ] Darkmatter occurrence
+- [x] Darkmatter occurrence
   - Capture `name`, optional `suggestion`, optional `member` and `declared_type`, authored `site`, and observed `consequence` from the typed warning paths in `unknown_identifiers.rs`, `member_sites.rs`, and `context/report.rs::ComposeWarning`. Use the authored name as `name` and keep the suggestion optional. The runtime root warning currently supplies the name without a suggestion. Put observation and display evidence on the shared occurrence, with `WarningIdentity` and `FindingKey` unchanged. Make policy stops use the very same warning already placed in the report. Exercise `blocked_diagnostics` and `ComposeHost::fail` through a test of the new projection. Keep legacy CLI envelopes and handler views in the live route.
 
 ### Wave 10
 
-- [ ] Claudine occurrence
+- [x] Claudine occurrence
   - Use the Darkmatter occurrence from the projector in `composition/findings.rs`, `document_check/preview.rs`, and `compose/loop_run.rs`. Apply the existing dry-run, real-run, silent, and lifecycle selection filters before delivery. Prove real compose, inline-compose, and a sequence task report the same classified facts where those facts are equally established. Use the fake provider and assert it launches on the successful warning, and that the relevant dry-run routes retain their recorded exit outcomes.
-- [ ] Editor occurrence
+- [x] Editor occurrence
   - In `dmls/src/providers/dsl.rs` and `diagnostics/frontmatter.rs`, derive typed facts from the existing `UndeclaredPropertyFinding`, predicate context, and member finding. Preserve the span and code-action adapters, and prepare only from proven passive evidence. Compare the finished record in a focused test and confirm that potential findings carry `certain: false`. Reuse the Phase 3 passive schema helper for template fact completion. Leave the public diagnostic code and hover unchanged until cutover.
 
 ### Wave 11
 
-- [ ] Shared occurrence proof
+- [x] Shared occurrence proof
   - For the authored `nmae` example, verify successful compose and `--deny all` both keep `severity: warn`. Check equal `at`, code, title, message, detail, and evidence between machine and lifecycle projections of the stopping occurrence. Exercise an earlier warning followed by a distinct failure, a supplied value without an authored line, and a proved source column. Force a prepared-template evaluation error using test-only injected template data and verify one delivery, unchanged run outcome and lifecycle timing, and a literal fallback. Run the catalog verifier and the focused `just test-slice` modules in Darkmatter and Claudine in sequence.
 
 ## Phase 5 — Multi-target log entry
 
 ### Wave 12
 
-- [ ] Structured status frame
+- [x] Structured status frame
   - Extend `StatusBlock` with structured body and header methods. Keep the header and body tree usable by Terminal and Browser rendering. Place the timestamp using visible columns measured with the existing width utility, reserve the marker/bar width, and verify at narrow widths, on a plain profile, on a color profile with OSC 8, and with width unlimited. Keep the old header default and the width of existing callers. Test lists, links, code blocks, excerpts, severity text and all implemented level colors. Use `NO_COLOR` and per-stream capability settings.
-- [ ] Timestamp plumbing
+- [x] Timestamp plumbing
   - Carry the timestamp setting through the resolved output environment to human diagnostics, with a private test input until cutover. Add global `--timestamps` in `darkmatter/cli/src/args/` at cutover. Reuse the event's UTC `at` when printing the local time. The flag applies only to log entries on their destination stream. Test unchanged data and Markdown stdout, including a parsed data error with zero stderr. Inject a known timezone offset at the render boundary for snapshot tests and keep production on `chrono::Local`.
 
 ### Wave 13
 
-- [ ] Entry and gallery
+- [x] Entry and gallery
   - Put `LogEntry` in `darkmatter/lib/src/user_events/presentation.rs` and reuse the Phase 1 adapter's evidence builder. Lower the body and frame through the common Renderable tree for terminal and HTML. Serialize the existing `UserEvent` for data and offer plain and Markdown views for DMLS. Reuse `dmls/src/capabilities.rs` and `router.rs::hover` to choose the client's hover format at cutover. Provide one test for Markdown and one for plain client preferences, preserving position, related locations, and severity in the protocol objects.
   - Add `darkmatter/lib/examples/user_event_gallery.rs` with a fixed clock, deterministic local offset and width, and terminal, HTML, JSON and `err` views of each example. Generate `./gallery.md` with the warning, the denied warning, the fallback, the capability parent/child cases, and the authored and supplied source cases. Link the slice 0 comparison by its feature directory name. Assert that every entry uses the rectangle marker, that values stay inert, and that a supplied source without an authored position has no excerpt. Run the scoped terminal and Darkmatter L1 tests and review the HTML fragment structure in-process.
 
