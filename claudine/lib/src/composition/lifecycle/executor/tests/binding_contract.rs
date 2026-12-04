@@ -361,6 +361,7 @@ fn lifecycle_globals_shadow_frontmatter_keys_that_fm_still_reads() {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     };
     let timing = crate::composition::lifecycle::context::LifecycleTiming {
         document_ms: Some(42),

@@ -484,3 +484,5 @@ mod yaml_serializer_guard;
 
 #[cfg(feature = "test-fixtures")]
 mod error_renderer_corpus;
+#[cfg(feature = "test-fixtures")]
+mod user_event_occurrences;

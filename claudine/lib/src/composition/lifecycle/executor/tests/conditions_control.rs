@@ -327,6 +327,7 @@ fn err_global_visible_in_failure_stack_when() {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     };
     let (_dir, engine) = temp_engine();
     let shell = MockShell::new(0);

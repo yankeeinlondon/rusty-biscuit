@@ -71,6 +71,7 @@ fn error_info_to_value_has_kind_variant_msg() {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     };
     let value = info.to_value();
     assert_eq!(value.get("kind"), Some(&json!("ClaudineError")));
@@ -353,6 +354,7 @@ fn cap_detail_promotes_reset_at_and_retry_after_ms_to_top_level() {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     };
     let value = info.to_value();
     // Promoted to the top level …
@@ -383,6 +385,7 @@ fn null_detail_field_promotes_to_null() {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     };
     let value = info.to_value();
     assert_eq!(value.get("reset_at"), Some(&Value::Null));
@@ -501,6 +504,7 @@ fn the_catalog_supplies_err_and_timing_values() {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     };
     let timing = LifecycleTiming {
         document_ms: Some(100),
@@ -535,6 +539,7 @@ fn err_global_resolves_through_dm2_subtree() {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     };
     let (view, globals) = catalog(LifecycleSignal::Failure, Some(&info), None);
     let state = state(json!({}));
@@ -577,6 +582,7 @@ fn fm_namespace_reaches_literal_err_property_through_dm2() {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     };
     let (view, globals) = catalog(LifecycleSignal::Failure, Some(&info), None);
     let state = state(json!({"err": "literal-value"}));

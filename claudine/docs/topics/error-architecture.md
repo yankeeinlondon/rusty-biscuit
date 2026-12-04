@@ -119,6 +119,20 @@ renders the finished `FindingReport`. The same record reaches
 `md --output json`, DMLS, and Claudine's `--json` envelope; its fields are
 documented in [Darkmatter's data contracts](darkmatter/docs/cli/data-contracts.md).
 
+Undefined-property and member warnings additionally retain Darkmatter's shared
+classified occurrence. Library callers read it with `ComposeWarning::user_event()`
+or the projected record's `user_event()`; repeated projections share the same
+observation time and prepared message. A denied warning remains severity `warn`
+in this view, including when carried into the lifecycle failure adapter. The
+existing JSON envelope and lifecycle `err.*` fields retain their legacy codes.
+
+A live sequence task delivers ordinary composition warnings once, after its
+actual preparation and before provider dispatch. For example, a task body
+`Hello {{ nmae }}` reports the missing property and still launches its provider.
+The earlier validation probe does not deliver a duplicate warning. `--silent`
+suppresses these warnings on compose, inline-compose, and sequence routes;
+dry-run checks retain their existing warning verdict and do not launch providers.
+
 Who supplies a finding's code follows who owns the fact:
 
 | Fact | Code namespace | Examples |

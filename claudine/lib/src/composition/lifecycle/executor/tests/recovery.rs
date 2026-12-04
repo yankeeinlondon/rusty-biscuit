@@ -113,6 +113,7 @@ fn claudine_lifecycle_try_keeps_binding_failure_fatal() {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     };
     let source_path = dir.path().join("t.md");
     let config =

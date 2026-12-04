@@ -97,6 +97,8 @@ pub fn trigger_warning_diagnostic(warning: &TriggerWarning) -> Diagnostic {
 /// Darkmatter's records for a composition's `warnings`, except a skipped
 /// trigger, which the invocation reports once through its trigger record
 /// ([`trigger_warning_diagnostic`]).
+/// A migrated warning keeps Darkmatter's shared event occurrence, including
+/// its observation time and prepared message; projection never observes it again.
 #[must_use]
 pub fn composition_warning_diagnostics(warnings: &[ComposeWarning]) -> Vec<Diagnostic> {
     warning_diagnostics(warnings.iter().filter(|warning| warning.invalid_trigger_source().is_none()))

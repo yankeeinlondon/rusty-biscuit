@@ -315,6 +315,7 @@ fn an_unknown_code_and_detail_survive_the_err_star_projection() {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     };
     let value = info.to_value();
 

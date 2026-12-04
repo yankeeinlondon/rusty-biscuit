@@ -41,7 +41,7 @@ mod setters;
 #[cfg(test)]
 pub(crate) use setters::merge_set_overrides;
 pub(crate) use setters::{has_setters_beyond_selection_flags, json_type_name, parse_composition_positionals, project_caller_flags};
-pub(crate) use loop_run::{TriggerWarningDrain, emit_trigger_warnings};
+pub(crate) use loop_run::{TriggerWarningDrain, emit_compose_warnings, emit_trigger_warnings};
 
 /// The invocation document's declaration, before optional schema cleanup or
 /// caller overlays. An omitted value is available to a later input layer.

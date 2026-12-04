@@ -37,6 +37,7 @@ fn io_err(msg: &str) -> LifecycleErrorInfo {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     }
 }
 

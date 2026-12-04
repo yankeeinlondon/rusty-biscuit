@@ -10,6 +10,8 @@
 //! function against the initial source and an empty runtime cell. Sharing one
 //! option builder preserves the approval context; validation probes disable
 //! shell stages and execution proves membership in their approval set.
+//! Only the live preparation delivers composition warnings; a validation
+//! probe's speculative reads never deliver them.
 //!
 //! What is *not* re-derived at a step boundary: the step list itself. Dynamic
 //! sources snapshot once during static preflight (spec → *Phase 1 — Static
@@ -308,6 +310,11 @@ pub(super) fn compose_step_selecting(
         composition::prepare_direct_with_schema(&step_source, prepare_options)?
     };
     emit_dropped_optional_warnings(&prepared.dropped_optionals, &step_source.resolved_path, Some(&step_source));
+    if !ctx.validation_probe {
+        crate::commands::compose::emit_compose_warnings(
+            &prepared.warnings, ctx.invocation.trigger_findings(), ctx.shared.silent,
+        );
+    }
 
     // Lifecycle preparation has its own mode settlement; share the invocation
     // cache while keeping document approvals fixed by the validation probe.
