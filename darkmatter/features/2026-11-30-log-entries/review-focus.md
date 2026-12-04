@@ -139,3 +139,26 @@ likely to need the author.
 - Phase 8 was verified on Linux only. Read the changed path handling and
   process spawning for macOS and Windows differences, using the `os` skill.
   Do not start a CI run to find out.
+
+#### 6. Windows failures the implementation did not see
+
+The implementation log says the Windows functional checks passed. It ran only
+selected tests there. The author ran the whole Darkmatter L1 suite on native
+Windows against this branch on 2026-12-04: 19,586 tests, 9 failed, 199 slow
+(the host was heavily loaded, so judge the slow tests separately).
+
+Treat each failure as a finding unless you can show it also fails on `main`:
+
+- `darkmatter::l1 declined_path_transclusion::fail_fast_surfaces_the_declined_child_link_as_an_error`
+- `darkmatter::l1 findings::reported_codes::pending_section_target`
+- `darkmatter::l1 findings::reported_codes::remote_needs_approval`
+- `darkmatter::l1 findings::reported_codes::transclusion_failure`
+- `darkmatter::l1 findings_portable_paths::windows::a_drive_letter_absolute_reference_is_slash_data_and_relative_for_a_person`
+- `darkmatter-cli::l1 compose_combined_report::notes_md_json_carries_both_findings_in_one_envelope`
+- `darkmatter-cli::l1 schema_validate_baseline_selection::a_broken_baseline_is_one_coded_entry_on_stderr`
+- `darkmatter-lsp::l1 claudine_editor_parity::the_cli_accepted_depth3_raises_no_schema_diagnostic`
+- `darkmatter-lsp::l1 recursive_schema_editor::claudine_loop_and_bundle_keep_their_completion_hover_and_diagnostics`
+
+Biscuit Terminal passed on Windows. Claudine on Windows has not been run in
+full. Use the `os` skill to reach a Windows host, run each area once to
+completion there, and fix from that list; do not rerun the suite per fix.
