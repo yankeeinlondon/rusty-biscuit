@@ -1,0 +1,344 @@
+--- a/darkmatter/dmls/src/router.rs
++++ b/darkmatter/dmls/src/router.rs
+@@ -804,7 +804,74 @@
+     sequence_sources: std::cell::RefCell<HashMap<Uri, Vec<crate::overlay::sequence_states::Finding>>>,
+ }
+ 
++fn spike(flag: char) -> bool {
++    static FLAGS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
++    FLAGS.get_or_init(|| std::env::var("DMLS_SPIKE").unwrap_or_default()).contains(flag)
++}
++thread_local! {
++    static SPIKE_EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
++    static SPIKE_OVERLAYS: std::cell::RefCell<HashMap<(usize, String), (u64, Arc<Option<crate::overlay::DocumentOverlay>>)>> = Default::default();
++    static SPIKE_DIAGS: std::cell::RefCell<HashMap<(usize, String), (u64, usize, Vec<lsp_types::Diagnostic>)>> = Default::default();
++}
++thread_local! { static SPIKE_US: std::cell::RefCell<[u128; 8]> = const { std::cell::RefCell::new([0; 8]) }; }
++fn spike_time<R>(slot: usize, f: impl FnOnce() -> R) -> R {
++    let start = std::time::Instant::now();
++    let result = f();
++    SPIKE_US.with(|us| us.borrow_mut()[slot] += start.elapsed().as_micros());
++    result
++}
++fn spike_bump() { SPIKE_EPOCH.with(|e| e.set(e.get() + 1)); }
++
+ impl ServerState {
++    fn spike_diagnostics(&self, ctx: &DocumentContext) -> Vec<lsp_types::Diagnostic> {
++        if !spike('m') { return self.registry.diagnostics(ctx); }
++        let key = (self as *const _ as usize, ctx.uri.as_str().to_string());
++        let epoch = SPIKE_EPOCH.with(|e| e.get());
++        let graph = ctx.graph as *const _ as usize;
++        if let Some(hit) = SPIKE_DIAGS.with(|m| m.borrow().get(&key).filter(|(e, g, _)| *e == epoch && *g == graph).map(|(_, _, d)| d.clone())) {
++            return hit;
++        }
++        let fresh = self.registry.diagnostics(ctx);
++        SPIKE_DIAGS.with(|m| m.borrow_mut().insert(key, (epoch, graph, fresh.clone())));
++        fresh
++    }
++
++    fn spike_referrers(&self, graph: &WorkspaceGraph, path: &Path, out: &mut Vec<PathBuf>) {
++        let Some(id) = graph.document_id(path) else { return };
++        let Some(record) = graph.document(id) else { return };
++        let mut targets = vec![record.root];
++        targets.extend(graph.headings(id).map(|(node, _)| node));
++        for target in targets {
++            for kind in crate::graph::EdgeKind::ALL {
++                for edge in graph.incoming(target, kind) {
++                    if let Some(source) = graph.node(edge.source)
++                        && let Some(doc) = graph.document(source.document)
++                        && doc.path != path
++                        && !out.contains(doc.path)
++                    {
++                        out.push(doc.path.clone());
++                    }
++                }
++            }
++        }
++    }
++
++    fn spike_refresh_narrow(&self, edited: &[Uri], referrers: &[PathBuf]) {
++        self.sequence_sources.borrow_mut().retain(|uri, _| self.documents.is_open(uri));
++        for uri in edited {
++            self.refresh_diagnostics(uri);
++        }
++        for path in referrers {
++            if let Some(uri) = crate::workspace::file_path_to_uri(path)
++                && self.documents.is_open(&uri)
++                && !edited.contains(&uri)
++            {
++                self.refresh_diagnostics(&uri);
++            }
++        }
++        self.publish_trigger_transitions();
++    }
++
+     /// Re-indexes an open buffer into the workspace index and publishes the
+     /// resulting snapshot. A URI without a filesystem path is ignored.
+     fn index_buffer(&self, uri: &lsp_types::Uri, text: &str) {
+@@ -1014,7 +1081,7 @@
+         let open = self.documents.get(uri)?;
+         let (path, resolution) = self.document_resolution(uri)?;
+         let doc_id = graph.document_id(&path);
+-        let overlay = self.timings.time(Stage::OverlayBuild, || {
++        let build = || self.timings.time(Stage::OverlayBuild, || {
+             self.overlay.for_document_timed(
+                 uri,
+                 Some(open.version()),
+@@ -1026,6 +1093,21 @@
+                 &self.timings,
+             )
+         });
++        let overlay: Arc<Option<crate::overlay::DocumentOverlay>> = if spike('m') {
++            let key = (self as *const _ as usize, uri.as_str().to_string());
++            let epoch = SPIKE_EPOCH.with(|e| e.get());
++            match SPIKE_OVERLAYS.with(|m| m.borrow().get(&key).filter(|(e, _)| *e == epoch).map(|(_, o)| Arc::clone(o))) {
++                Some(hit) => hit,
++                None => {
++                    let built = Arc::new(build());
++                    SPIKE_OVERLAYS.with(|m| m.borrow_mut().insert(key, (epoch, Arc::clone(&built))));
++                    built
++                }
++            }
++        } else {
++            Arc::new(build())
++        };
++        let overlay: &Option<crate::overlay::DocumentOverlay> = &overlay;
+         let host = match overlay.as_ref().and_then(|overlay| overlay.host.as_ref()) {
+             Some(_) => None,
+             None => self.overlay.unframed_host(&path, &resolution),
+@@ -1175,17 +1257,18 @@
+         let version = self.documents.get(uri).map(|doc| doc.version());
+         let (computed, validation) = validation_timing::collect(|| {
+             if self.documents.is_open(uri) {
+-                let need = validation_timing::part(|| {
++                let need = spike_time(2, || validation_timing::part(|| {
+                     ValidationStage::Discover.time(|| self.registry_need(uri))
+-                });
++                }));
+                 if let Some(need) = need {
+                     self.registries.borrow_mut().wait_for(need, Some(uri.clone()), None);
+                     return None;
+                 }
+-                self.prepare_document(uri);
++                spike_time(3, || self.prepare_document(uri));
+             }
+-            Some(self.with_document(uri, |ctx| {
+-                let mut diagnostics = self.registry.diagnostics(ctx);
++            let spike_start = std::time::Instant::now();
++            let spike_result = Some(self.with_document(uri, |ctx| {
++                let mut diagnostics = self.spike_diagnostics(ctx);
+                 let path = biscuit_file::PathIdentity::new(ctx.path);
+                 let cross_file = self.sequence_sources.borrow();
+                 for (owner, findings) in cross_file.iter() {
+@@ -1211,7 +1294,9 @@
+                     }
+                 }
+                 (diagnostics, ctx.path.to_path_buf(), crate::diagnostics::observed::sequence_observations(ctx))
+-            }))
++            }));
++            SPIKE_US.with(|us| us.borrow_mut()[4] += spike_start.elapsed().as_micros());
++            spike_result
+         });
+         let Some(computed) = computed else {
+             return Vec::new();
+@@ -1246,7 +1331,7 @@
+             .filter(|diagnostic| !listing_gates(listing, diagnostic))
+             .chain(registration)
+             .collect();
+-        self.diagnostics.publish(uri.clone(), version, diagnostics);
++        spike_time(5, || self.diagnostics.publish(uri.clone(), version, diagnostics));
+         targets
+     }
+ 
+@@ -1270,11 +1355,12 @@
+     /// Refreshes diagnostics for every open document — a change to one file can
+     /// flip another's link validity, so the whole open set is re-published.
+     fn refresh_all_diagnostics(&self) {
++        spike_bump();
+         self.sequence_sources.borrow_mut().retain(|uri, _| self.documents.is_open(uri));
+         for uri in self.documents.open_uris() {
+             self.refresh_diagnostics(&uri);
+         }
+-        self.publish_trigger_transitions();
++        spike_time(6, || self.publish_trigger_transitions());
+     }
+ 
+     /// Publishes the skipped-trigger warnings registry preparations changed
+@@ -1287,6 +1373,7 @@
+         // configuration.
+         let generation = self.overlay.hosts_generation();
+         if self.hosts_generation.replace(generation) != generation {
++            spike_bump();
+             for uri in self.documents.open_uris() {
+                 self.refresh_diagnostics(&uri);
+             }
+@@ -1842,9 +1929,49 @@
+     /// The configuration notices already shown this session, by code and
+     /// file (by code alone for `dm.config.missing`).
+     config_notices_shown: HashSet<(&'static str, PathBuf)>,
++    spike_dirty: Vec<Uri>,
++    spike_unsynced: Vec<Uri>,
++    spike_referrers: Vec<PathBuf>,
+ }
+ 
+ impl Router {
++    fn spike_sync(&mut self) {
++        for uri in std::mem::take(&mut self.spike_unsynced) {
++            let Some(text) = self.state.documents.get(&uri).map(|d| d.text().to_string()) else { continue };
++            spike_time(0, || self.state.note_schema_buffer(&uri, Some(&text)));
++            let path = uri_to_file_path(&uri);
++            if let Some(path) = &path {
++                let graph = self.state.snapshot.load();
++                self.state.spike_referrers(graph.as_ref(), path, &mut self.spike_referrers);
++            }
++            spike_time(1, || self.state.index_buffer(&uri, &text));
++            if let Some(path) = &path {
++                let graph = self.state.snapshot.load();
++                self.state.spike_referrers(graph.as_ref(), path, &mut self.spike_referrers);
++            }
++        }
++    }
++
++    fn spike_refresh(&mut self) {
++        self.spike_sync();
++        let dirty = std::mem::take(&mut self.spike_dirty);
++        let referrers = std::mem::take(&mut self.spike_referrers);
++        if dirty.is_empty() {
++            return;
++        }
++        spike_bump();
++        let markdown = dirty.iter().all(|uri| uri_to_file_path(uri).is_some_and(|path| crate::graph::is_markdown_path(&path)));
++        spike_time(7, || {
++            if spike('n') && markdown {
++                self.state.spike_refresh_narrow(&dirty, &referrers);
++            } else {
++                self.state.refresh_all_diagnostics();
++            }
++        });
++        let us = SPIKE_US.with(|us| std::mem::take(&mut *us.borrow_mut()));
++        tracing::debug!(schema_buffer_us = us[0], index_buffer_us = us[1], registry_need_us = us[2], prepare_document_us = us[3], with_document_us = us[4], publish_us = us[5], trigger_transitions_us = us[6], refresh_us = us[7], "spike stages");
++    }
++
+     /// Builds a router over an initialized connection.
+     pub fn new(connection: Connection, state: ServerState) -> Self {
+         Self {
+@@ -1861,6 +1988,9 @@
+             next_build: 0,
+             revalidated: HashSet::new(),
+             config_notices_shown: HashSet::new(),
++            spike_dirty: Vec::new(),
++            spike_unsynced: Vec::new(),
++            spike_referrers: Vec::new(),
+         }
+     }
+ 
+@@ -1879,7 +2009,26 @@
+ 
+     /// Runs until `shutdown`/`exit` (Ok) or a protocol-fatal error.
+     pub fn run(mut self) -> Result<(), ServerError> {
++        if spike('c') {
++            // The stdio transport's channel has no capacity, so the loop can
++            // never see a second queued message; a pump thread moves messages
++            // into an unbounded inbox.
++            let (tx, rx) = crossbeam_channel::unbounded();
++            let source = std::mem::replace(&mut self.connection.receiver, rx);
++            std::thread::spawn(move || {
++                for message in source {
++                    if tx.send(message).is_err() {
++                        break;
++                    }
++                }
++            });
++        }
+         loop {
++            if !self.spike_dirty.is_empty() && self.connection.receiver.is_empty() {
++                self.state.timings = RequestTimings::start(Arc::clone(&self.state.clock));
++                self.spike_refresh();
++                self.after_message();
++            }
+             // An installed property observation whose cached remote response
+             // expires is refreshed at that instant, by its document's own
+             // refresh path.
+@@ -1903,17 +2052,19 @@
+                 }
+                 recv(self.internal) -> event => {
+                     match event {
+-                        Ok(event) => self.handle_internal(event),
++                        Ok(event) => { self.spike_sync(); spike_bump(); self.handle_internal(event) }
+                         // The background worker is gone; stop selecting on it.
+                         Err(_) => self.internal = crossbeam_channel::never(),
+                     }
+                     continue;
+                 }
+                 recv(expiry) -> _ => {
++                    self.spike_sync(); spike_bump();
+                     self.expire_observations();
+                     continue;
+                 }
+                 recv(host_reload) -> _ => {
++                    self.spike_sync(); spike_bump();
+                     self.start_due_host_reloads();
+                     self.after_message();
+                     continue;
+@@ -1921,6 +2072,13 @@
+             };
+             // Before the message, so a reload whose window ended (on a
+             // clock a test advances) is queued ahead of the message's reply.
++            let lazy = matches!(&message, Message::Notification(n) if n.method == DidChangeTextDocument::METHOD || n.method == Cancel::METHOD);
++            if !lazy {
++                self.spike_sync();
++            }
++            if !matches!(&message, Message::Request(r) if r.method != "workspace/executeCommand") {
++                spike_bump();
++            }
+             self.start_due_host_reloads();
+             match message {
+                 Message::Request(request) => {
+@@ -2775,7 +2933,7 @@
+                 let authoring = ctx.source_map.lsp_to_byte(position)
+                     .and_then(|offset| self.state.registry.hover(ctx, offset));
+                 {
+-                    for diagnostic in self.state.registry.diagnostics(ctx) {
++                    for diagnostic in self.state.spike_diagnostics(ctx) {
+                         if diagnostic.range.start <= position && position <= diagnostic.range.end
+                             && let Some(event) = diagnostic.data.as_ref().and_then(|data| data.get("user_event"))
+                             && let Some(occurrence) = ctx.occurrence_for(event)
+@@ -2889,7 +3047,7 @@
+         let actions = self
+             .state
+             .with_document(&uri, |ctx| {
+-                let current = self.state.registry.diagnostics(ctx);
++                let current = self.state.spike_diagnostics(ctx);
+                 let diagnostics: Vec<_> = diagnostics.iter().filter_map(|supplied| {
+                     current.iter().find(|candidate| {
+                         candidate.range == supplied.range
+@@ -3194,10 +3352,16 @@
+                 Err(error) => tracing::warn!("{error}"),
+             }
+         }
+-        if let Some(text) = applied_text {
+-            self.state.note_schema_buffer(&uri, Some(&text));
+-            self.state.index_buffer(&uri, &text);
+-            self.state.refresh_all_diagnostics();
++        if applied_text.is_some() {
++            if !self.spike_dirty.contains(&uri) {
++                self.spike_dirty.push(uri.clone());
++            }
++            if !self.spike_unsynced.contains(&uri) {
++                self.spike_unsynced.push(uri);
++            }
++            if !spike('c') {
++                self.spike_refresh();
++            }
+         }
+     }
+ 
+@@ -3217,7 +3381,7 @@
+         });
+         let changes = coalesce_changes(events);
+         self.state
+-            .invalidate_contexts(changes.iter().map(|change| change.path.as_path()));
++            .invalidate_contexts(changes.iter().filter(|change| !spike('x') || is_context_input(&change.path)).map(|change| change.path.as_path()));
+         // A manifest can add, remove, or move a schema root of any document.
+         if changes.iter().any(|change| is_context_input(&change.path)) {
+             self.state.overlay.invalidate_all_trigger_registries();
