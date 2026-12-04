@@ -81,6 +81,14 @@ against the corpus.
   raw-text elements spanning nodes, container prefixes, `\r\n`), and they ran
   with pulldown-cmark as the node source. No L1 suite and none of
   `cli/tests/fixtures/reference_baselines/` was run.
+- **A block's end is computed wrongly in the prototype** (found in the spec
+  review, not by the spike). The adapter sets a block's end to its start plus
+  the length of the joined event text. Inside a block quote or list item that
+  text omits each continuation line's prefix, so the end falls short of the
+  real one. The end is where an inert range begins when a raw-text element
+  opens in that block and closes in a later node. No file in the corpus has
+  that shape, which is why zero differences were seen. The implementation
+  takes the end from the event offsets.
 - **Other callers.** `inert_ranges` and `blank_raw_text_bodies` also go through
   `visit_html_elements`, so composition (`markdown/mod.rs`, `inline_html.rs`)
   changed parser too in the prototype. Its tests were in the 714 only where the
