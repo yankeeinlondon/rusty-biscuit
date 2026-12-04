@@ -1,10 +1,15 @@
 pub mod api;
+pub mod changed_paths;
 #[cfg(test)]
 mod changed_paths_tests;
 pub mod commit_links;
 pub mod committed_tree;
 pub mod comparison;
 pub mod discovery;
+pub mod eol_reader;
+#[cfg(test)]
+mod eol_reader_tests;
+pub mod git_path;
 mod merge_conflicts;
 pub mod open;
 pub mod recent_commits;
@@ -13,6 +18,7 @@ pub mod remote_observation;
 pub mod remote_refresh;
 pub mod remote_resolver;
 pub mod status;
+pub mod status_report;
 pub mod tracked_state;
 #[cfg(test)]
 mod tracked_state_tests;
@@ -45,12 +51,18 @@ pub use recent_commits::{
     RecentCommitFileKind, RecentCommitFileTypes, RecentCommitPackages, RecentCommits,
     RecentCommitsOptions, RecentCommitsProjection, RecentCommitsVerbosity, Selection,
 };
-pub use committed_tree::{CommittedEntry, CommittedTreeSnapshot};
+pub use changed_paths::{ChangedPaths, ResolvedChangedBase};
+pub use committed_tree::{
+    CommittedEntry, CommittedEntryKind, CommittedPathKind, CommittedTreeEntry, CommittedTreeSnapshot,
+};
 pub use comparison::{
     IndexError, IndexLeaf, LeafMode, ObjectError, ObjectReader, PinnedIndex, PinnedObjects,
     TreeLeaf, UntrackedKind, UntrackedScan, WorktreeCapabilities,
 };
+pub use eol_reader::{EolConversion, EolReader};
+pub use git_path::GitPath;
 pub use status::detect_merge_conflicts;
+pub use status_report::{GitStatusOptions, PreparedGitStatus};
 pub use types::{
     BehindStatus, BranchInfo, ChangedBase, CommitInfo, ConventionalCommit, FileAction, FileChange,
     FileStatus, GitConfig, GitHostingProvider, GitHostingProviderMetadata, GitInfo, GitRepo,

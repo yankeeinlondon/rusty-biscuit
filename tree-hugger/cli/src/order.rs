@@ -1,8 +1,9 @@
 //! Declaration order for the symbol commands (`--sort`).
 //!
 //! Every order ends with the same tie-breakers: portable file path, start
-//! byte, end byte, kind (in [`kind_rank`] order) and record ID, so two runs
-//! over the same tree always agree. `--sort file` is exactly those
+//! byte, end byte, kind (in [`kind_rank`] order), name start byte and record
+//! ID, so two runs over the same tree always agree. The name start orders the
+//! names of one shared member declaration (`int a, b;`) as written. `--sort file` is exactly those
 //! tie-breakers. See `docs/symbol-reports.md` for the user-facing contract.
 
 use std::cmp::Ordering;
@@ -71,7 +72,12 @@ pub(crate) fn compare(
         .then_with(|| left_span.start_byte.cmp(&right_span.start_byte))
         .then_with(|| left_span.end_byte.cmp(&right_span.end_byte))
         .then_with(|| kind_rank(left.kind).cmp(&kind_rank(right.kind)))
+        .then_with(|| name_start(left).cmp(&name_start(right)))
         .then_with(|| left.id.0.cmp(&right.id.0))
+}
+
+fn name_start(record: &SymbolRecord) -> Option<u32> {
+    record.source.name_span.as_ref().map(|span| span.start_byte)
 }
 
 /// Sorts one file's records under `order`.

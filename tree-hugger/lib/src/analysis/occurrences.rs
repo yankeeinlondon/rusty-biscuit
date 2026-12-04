@@ -17,13 +17,15 @@ use super::scope::{
     is_direct_eval,
 };
 use super::declaration_names::{declaration_names, declared_name_tokens, scala_import_path_start};
+use super::field_uses::{FieldSite, field_site};
 use super::syntax_markers::{SyntaxMarkers, syntax_markers};
 use super::symbol_ref;
+use crate::file::extract::attributes::{rust_cfg_gate, rust_has_outer_attribute};
 use crate::file::parents::IndexedParent as _;
 use crate::file::extract::{is_definition_like_reference, next_named_syntax_sibling, text_span_for_node};
 use crate::file::tree_file::{ExtractedSymbol, ReferenceCapture};
 use crate::shared::{
-    Confidence, CoverageState, ImportSymbol, LimitReason, Occurrence, OccurrenceKind, ProgrammingLanguage,
+    Confidence, CoverageState, FieldAccess, FieldUse, ImportSymbol, LimitReason, Occurrence, OccurrenceKind, ProgrammingLanguage,
     ReferenceCoverage, ReferenceEvidence, SymbolId, SymbolKind, SymbolKindV2, SymbolRecord, SymbolRef, SymbolScope,
     TextPoint, TextSpan,
 };
@@ -145,6 +147,14 @@ impl<'tree> OccurrenceSyntax<'tree> {
         })
     }
 
+    /// Whether `receiver` is a bare name some import of the file binds.
+    fn names_import(&self, receiver: Node<'_>) -> bool {
+        receiver.kind() == "identifier"
+            && self.source.get(receiver.start_byte()..receiver.end_byte()).is_some_and(|name| {
+                self.imports.iter().any(|site| super::name_identity::equal(self.language, &site.name, name))
+            })
+    }
+
     /// Resolves every captured reference against `records` (one per
     /// definition, in the same order).
     pub(crate) fn resolve(mut self, records: &[SymbolRecord]) -> ResolvedOccurrences {
@@ -198,10 +208,24 @@ impl<'tree> OccurrenceSyntax<'tree> {
 
         let resolver = Resolver::new(&self, records, rules, &walk, placed);
         let mut resolved = Vec::new();
-        for capture in self.captures.iter().flatten() {
+        for capture in self.captures.iter().flatten().filter(|capture| !walk.field_only.contains(&capture.node.id())) {
             if let Some((mut occurrence, import)) = resolver.occurrence(*capture, &mut regions) {
                 occurrence.import_span = import.map(|idx| self.imports[idx].span.clone());
                 resolved.push((occurrence, import));
+            }
+        }
+        if self.captures.is_some() {
+            for &(name, site) in &walk.field_uses {
+                // A Go selector on an import (`geo.Max`) names a package
+                // member, not a field: a plain occurrence.
+                if self.language == ProgrammingLanguage::Go && self.names_import(site.receiver) {
+                    let capture = ReferenceCapture { node: name, is_reference: false, is_member: false };
+                    if let Some((occurrence, _)) = resolver.occurrence(capture, &mut regions) {
+                        resolved.push((occurrence, None));
+                    }
+                } else if let Some(occurrence) = resolver.field_occurrence(name, site, &mut regions) {
+                    resolved.push((occurrence, None));
+                }
             }
         }
         resolved.sort_by(|(left, _), (right, _)| occurrence_order(left).cmp(&occurrence_order(right)));
@@ -217,8 +241,12 @@ impl<'tree> OccurrenceSyntax<'tree> {
     }
 }
 
-/// The canonical order: span, owner span, kind, written target, confidence.
-pub(crate) fn occurrence_order(occurrence: &Occurrence) -> (u32, u32, u32, u32, OccurrenceKind, &str, Option<&str>, Confidence) {
+/// The canonical order: span, owner span, kind, written target, confidence,
+/// then field use (a shorthand's value before its field).
+#[allow(clippy::type_complexity)]
+pub(crate) fn occurrence_order(
+    occurrence: &Occurrence,
+) -> (u32, u32, u32, u32, OccurrenceKind, &str, Option<&str>, Confidence, Option<(FieldAccess, &str)>) {
     (
         occurrence.span.start_byte,
         occurrence.span.end_byte,
@@ -228,6 +256,7 @@ pub(crate) fn occurrence_order(occurrence: &Occurrence) -> (u32, u32, u32, u32, 
         occurrence.target.name.as_str(),
         occurrence.target.qualified_name.as_deref(),
         occurrence.confidence,
+        occurrence.field_use.as_ref().map(|field| (field.access, field.receiver.as_str())),
     )
 }
 
@@ -271,6 +300,12 @@ struct Walk<'tree> {
     /// The TS/JS tokens that name a module export
     /// ([`is_ecma_export_name`]), by id.
     export_names: HashSet<usize>,
+    /// Field-use name tokens ([`field_site`]), in walk order.
+    field_uses: Vec<(Node<'tree>, FieldSite<'tree>)>,
+    /// The field-use tokens that are no value reference as well
+    /// ([`FieldSite::value`]), by id: never plain occurrences.
+    field_only: HashSet<usize>,
+    rust_macro_scopes: super::rust_macro::ArgumentScopes,
 }
 
 /// What [`Walk::run`] knows of the nodes on its path.
@@ -318,6 +353,16 @@ impl<'tree> Walk<'tree> {
                         syntax_markers(node, language, source, &mut walk.markers);
                     }
                 }
+                // A wrapped callee (`((p->cb))()`) is a call occurrence;
+                // Rust keeps its own reading of calls (`rust_field_site`).
+                if let Some(site) = field_site(node, language)
+                    && (language == ProgrammingLanguage::Rust || !is_call_target(node, language, source))
+                {
+                    if !site.value {
+                        walk.field_only.insert(node.id());
+                    }
+                    walk.field_uses.push((node, site));
+                }
             }
             if cursor.goto_first_child() {
                 let frame = WalkFrame {
@@ -352,14 +397,16 @@ impl<'tree> Walk<'tree> {
         }
         self.dynamics.extend(rules.dynamic(node, source));
         match rules {
-            LanguageRules::Rust => self.visit_rust(node),
+            LanguageRules::Rust => self.visit_rust(node, source),
             LanguageRules::Ecma { .. } => self.visit_ecma(node, rules.language(), source),
         }
     }
 
-    fn visit_rust(&mut self, node: Node<'tree>) {
+    fn visit_rust(&mut self, node: Node<'tree>, source: &str) {
         match node.kind() {
             "macro_invocation" => self.reasons.push((node, LimitReason::UnexpandedMacro)),
+            "token_tree" => self.rust_macro_scopes.record(node, source),
+            "use_as_clause" => self.rust_macro_scopes.record_alias(node, source),
             "call_expression" => {
                 let function = node
                     .child_by_field_name("function")
@@ -642,8 +689,43 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
             span: text_span_for_node(node),
             kind,
             confidence,
+            field_use: None,
         };
         Some((occurrence, import))
+    }
+
+    /// The field-use occurrence of the field name token `node`: a `Usage`
+    /// whose target is the field name, `NameOnly` over the file's same-named
+    /// field records, else `Unresolved`. Only a read or write has a written
+    /// path (`p.x`).
+    fn field_occurrence(&self, node: Node<'tree>, site: FieldSite<'tree>, regions: &mut Regions) -> Option<Occurrence> {
+        let name = self.text(node);
+        if name.is_empty() || self.walk.in_excluded_context.contains(&node.id()) {
+            return None;
+        }
+        let fields = self.records_named(name, |idx| {
+            self.records[idx].kind == SymbolKindV2::Field && self.syntax.definitions[idx].scope == SymbolScope::Member
+        });
+        let (confidence, id, candidates) = self.name_only(&fields);
+        let path = matches!(site.access, FieldAccess::Read | FieldAccess::Write)
+            .then(|| written_path(node, self.syntax.source, self.syntax.language))
+            .flatten();
+        let region = regions.around(node);
+        Some(Occurrence {
+            owner: regions.owner_ref(region, self.records),
+            owner_span: regions.regions[region].span.clone(),
+            target: SymbolRef { id, name: name.to_string(), qualified_name: path, source_span: None },
+            import_span: None,
+            candidates,
+            span: text_span_for_node(node),
+            kind: OccurrenceKind::Usage,
+            confidence,
+            field_use: Some(FieldUse {
+                access: site.access,
+                receiver: self.text(site.receiver).to_string(),
+                receiver_span: text_span_for_node(site.receiver),
+            }),
+        })
     }
 
     /// An uncertain resolution over `candidates` (record indexes, in
@@ -692,6 +774,9 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
         scopes: &ScopeTree<'tree>,
         rules: LanguageRules,
     ) -> Resolution {
+        if rules == LanguageRules::Rust && self.walk.rust_macro_scopes.possibly_shadowed(node, self.syntax.source) {
+            return self.uncertain(&self.item_records(name), false);
+        }
         if is_member {
             // `x.f()`: dispatch can select another implementation.
             let members = self.records_named(name, |idx| {
@@ -713,6 +798,12 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
         {
             return self.resolve_rust_path(path, name, scopes);
         }
+        if rules == LanguageRules::Rust && super::rust_macro::is_qualified(node) {
+            // A written selector reaches package lookup even when a local
+            // with the same name is in scope.
+            let candidates = self.records_named(name, |idx| self.syntax.definitions[idx].scope != SymbolScope::Local);
+            return self.uncertain(&candidates, false);
+        }
         if self.pattern_reads.unknown.contains(&(node.start_byte(), node.end_byte())) {
             // A bare pattern name that may bind or read a constant.
             return self.uncertain(&self.item_records(name), false);
@@ -724,7 +815,13 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
             return self.uncertain(&self.item_records(name), false);
         }
 
-        match scopes.lookup(node, name, rules.reference_category(node)) {
+        let category = rules.reference_category(node);
+        let (lookup, conditional) = if rules == LanguageRules::Rust {
+            self.rust_lookup(scopes, node, name, category)
+        } else {
+            (scopes.lookup(node, name, category), false)
+        };
+        match lookup {
             Lookup::Found(bindings)
                 if bindings.len() == 1 && scopes.binding(bindings[0]).target == BindingTarget::Unknown =>
             {
@@ -732,7 +829,7 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
                 // holds) or the constant an import or glob supplies.
                 self.uncertain(&self.item_records(name), true)
             }
-            Lookup::Found(bindings) if bindings.len() == 1 => {
+            Lookup::Found(bindings) if bindings.len() == 1 && !conditional => {
                 let binding = scopes.binding(bindings[0]);
                 Resolution {
                     confidence: Confidence::Scoped,
@@ -763,17 +860,49 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
         }
     }
 
+    /// A gated binding is a scoped proof only when removing it would leave
+    /// no visible alternative. Keep a record candidate if a glob might win.
+    fn rust_lookup(&self, scopes: &ScopeTree<'tree>, node: Node<'tree>, name: &str, category: u8) -> (Lookup, bool) {
+        let lookup = scopes.lookup(node, name, category);
+        let Lookup::Found(ref bindings) = lookup else { return (lookup, false) };
+        let [only] = bindings.as_slice() else { return (lookup, false) };
+        let binding = scopes.binding(*only);
+        let declaration = match binding.target {
+            BindingTarget::Record(idx) => Some(self.syntax.definitions[idx].declaration),
+            BindingTarget::Import => self.syntax.root
+                .descendant_for_byte_range(binding.name_start, binding.name_start + 1)
+                .and_then(|name| ancestors(name).find(|node| node.kind() == "use_declaration")),
+            _ => None,
+        };
+        if !declaration.is_some_and(|declaration| rust_has_outer_attribute(declaration, self.syntax.source, |name| {
+            matches!(name, "cfg" | "cfg_attr")
+        })) {
+            return (lookup, false);
+        }
+        match scopes.lookup_skipping(node, name, category, *only) {
+            Lookup::Found(mut alternatives) => {
+                alternatives.push(*only);
+                (Lookup::Found(alternatives), true)
+            }
+            Lookup::Glob => (lookup, true),
+            Lookup::NotFound => (lookup, false),
+        }
+    }
+
     /// `Self::f`/`Type::f`: `Scoped` only when the path is `Self` in an
     /// inherent or trait `impl` of one in-file type, or a name that lookup
     /// establishes as one in-file type, and exactly one inherent `impl` of
-    /// that type (or the enum itself, for a variant) declares `f`. Calling a
+    /// that type (or the enum itself, for a variant) declares `f`. An
+    /// impl with arguments, omitted defaults, or bounds needs package
+    /// applicability evidence. `Self` supplies it inside that very impl. Calling a
     /// value member or candidate (`Self::C()` with `const C: fn()`) is
-    /// indirect either way.
+    /// indirect either way. Outside a member's activation gate, another
+    /// impl can supply the same name through a package route.
     fn resolve_rust_path(&self, path: Node<'tree>, name: &str, scopes: &ScopeTree<'tree>) -> Resolution {
+        let self_impl = (path.kind() == "identifier" && self.text(path) == "Self")
+            .then(|| ancestors(path).find(|ancestor| ancestor.kind() == "impl_item")).flatten();
         let owner = match path.kind() {
-            "identifier" if self.text(path) == "Self" => ancestors(path)
-                .find(|ancestor| ancestor.kind() == "impl_item")
-                .and_then(|impl_item| self.rust_impl_type(impl_item, scopes)),
+            "identifier" if self.text(path) == "Self" => self_impl.and_then(|impl_item| self.rust_impl_type(impl_item, scopes)),
             "identifier" | "type_identifier" => self.rust_type_record(path, scopes),
             _ => None,
         };
@@ -785,7 +914,32 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
                 })
             })
             .unwrap_or_default();
-        if let [idx] = members[..] {
+        let outside_gate = members.iter().any(|&idx| {
+            let definition = &self.syntax.definitions[idx];
+            definition.container_impl.is_some() && std::iter::once(definition.declaration)
+                .chain(ancestors(definition.declaration))
+                .take_while(|scope| !scope.byte_range().contains(&path.start_byte()))
+                .any(|scope| rust_cfg_gate(scope, self.syntax.source))
+        });
+        if let [idx] = members[..]
+            && !outside_gate
+            && self.syntax.definitions[idx].container_impl.is_none_or(|impl_item| {
+                if self_impl == Some(impl_item) {
+                    return true;
+                }
+                let mut cursor = impl_item.walk();
+                !impl_item.named_children(&mut cursor).any(|node| node.kind() == "where_clause")
+                    && impl_item.child_by_field_name("type").is_some_and(|ty| ty.kind() != "generic_type")
+                    && owner.is_some_and(|owner| {
+                        let Some(params) = self.syntax.definitions[owner].declaration.child_by_field_name("type_parameters")
+                        else { return true };
+                        let mut cursor = params.walk();
+                        !params.named_children(&mut cursor).any(|param| {
+                            crate::file::extract::rust_impl::generic_parameter_default(param).is_some()
+                        })
+                    })
+            })
+        {
             return Resolution {
                 confidence: Confidence::Scoped,
                 id: Some(self.records[idx].id.clone()),
@@ -796,7 +950,16 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
                 import: None,
             };
         }
-        let candidates = if members.is_empty() {
+        let candidates = if let Some(owner) = owner && outside_gate {
+            self.records_named(name, |idx| {
+                let definition = &self.syntax.definitions[idx];
+                definition.scope == SymbolScope::Member && (members.contains(&idx)
+                    || match definition.container_impl {
+                        Some(impl_item) => self.rust_impl_type(impl_item, scopes).is_none_or(|found| found == owner),
+                        None => ancestors(definition.declaration).any(|scope| scope.kind() == "trait_item"),
+                    })
+            })
+        } else if members.is_empty() {
             self.records_named(name, |idx| self.syntax.definitions[idx].scope != SymbolScope::Local)
         } else {
             members
@@ -806,7 +969,7 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
 
     /// The record of the one in-file type `path` establishes.
     fn rust_type_record(&self, path: Node<'tree>, scopes: &ScopeTree<'tree>) -> Option<usize> {
-        let Lookup::Found(bindings) = scopes.lookup(path, self.text(path), super::scope::TYPE) else {
+        let (Lookup::Found(bindings), false) = self.rust_lookup(scopes, path, self.text(path), super::scope::TYPE) else {
             return None;
         };
         let [binding] = bindings.as_slice() else { return None };
@@ -826,16 +989,7 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
             self_type = self_type.child_by_field_name("type")?;
         }
         (self_type.kind() == "type_identifier").then_some(())?;
-        let Lookup::Found(bindings) = scopes.lookup(self_type, self.text(self_type), super::scope::TYPE) else {
-            return None;
-        };
-        let [binding] = bindings.as_slice() else { return None };
-        match scopes.binding(*binding).target {
-            BindingTarget::Record(idx) if matches!(self.syntax.definitions[idx].kind, SymbolKind::Type | SymbolKind::Enum) => {
-                Some(idx)
-            }
-            _ => None,
-        }
+        self.rust_type_record(self_type, scopes)
     }
 
     /// Whether `member` is declared by an inherent `impl` of the type record
@@ -1360,6 +1514,11 @@ fn is_rooted(path: Node<'_>, name: Node<'_>) -> bool {
 /// (`B` in `A::B::f`, written right-nested), so an outer namespace is never
 /// lost.
 fn written_path(node: Node<'_>, source: &str, language: ProgrammingLanguage) -> Option<String> {
+    if language == ProgrammingLanguage::Rust
+        && let Some(path) = super::rust_macro::written_path(node, source)
+    {
+        return Some(path.to_string());
+    }
     if let Some(start) = php_namespace_segment_start(node) {
         return source.get(start..node.end_byte()).map(str::to_string);
     }

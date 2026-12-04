@@ -23,6 +23,7 @@
 use tree_sitter::Node;
 
 use super::{ANY_CATEGORY, BindingRule, BindingSite, Boundary, MACRO, Placement, Refutability, TYPE, VALUE};
+use crate::file::extract::next_syntax_sibling;
 use crate::file::parents::IndexedParent as _;
 
 /// Scopes the vendored locals query lacks: an inline `mod` body, a trait,
@@ -40,7 +41,7 @@ pub(super) fn extra_scope(node: Node<'_>) -> bool {
 /// What leaving `node` leaves behind: an inline `mod` its parent's names,
 /// any other item that is not an associated item its enclosing locals (an
 /// associated item still sees its `impl`'s or trait's generic parameters).
-pub(super) fn boundary(node: Node<'_>) -> Boundary {
+pub(crate) fn boundary(node: Node<'_>) -> Boundary {
     match node.kind() {
         "mod_item" => Boundary::Module,
         "function_item" | "function_signature_item" | "const_item" | "static_item" | "type_item"
@@ -75,7 +76,7 @@ const fn local(categories: u8) -> BindingRule {
 /// Where an `if let` condition's bindings stop being visible: the end of
 /// the consequence (through a `let` chain). `None` elsewhere (`while let`,
 /// a match guard), whose scope ends with the body anyway.
-fn conditional_end(condition: Node<'_>) -> Option<usize> {
+pub(crate) fn conditional_end(condition: Node<'_>) -> Option<usize> {
     let mut node = condition;
     while let Some(parent) = node.indexed_parent() {
         match parent.kind() {
@@ -93,6 +94,18 @@ fn conditional_end(condition: Node<'_>) -> Option<usize> {
         }
     }
     None
+}
+
+/// The loop's pattern is absent from its iterator expression.
+pub(crate) fn for_visible_from(expression: Node<'_>) -> usize {
+    expression.child_by_field_name("body").map_or(expression.end_byte(), |body| body.start_byte())
+}
+
+/// The pattern part of a match arm, separate from its optional guard.
+pub(crate) fn match_binding_pattern(pattern: Node<'_>) -> Option<Node<'_>> {
+    pattern.named_child(0).filter(|first| {
+        pattern.child_by_field_name("condition").is_none_or(|condition| condition.id() != first.id())
+    })
 }
 
 /// An `impl` or `trait` member: reached only through a path or a receiver.
@@ -168,19 +181,12 @@ pub(super) fn binding_sites<'tree>(node: Node<'tree>, sites: &mut Vec<BindingSit
             }
         }
         "for_expression" => {
-            let visible_from = node
-                .child_by_field_name("body")
-                .map_or(node.end_byte(), |body| body.start_byte());
+            let visible_from = for_visible_from(node);
             let rule = BindingRule { visible_from, ..local(VALUE) };
             pattern_sites(node.child_by_field_name("pattern"), rule, false, Refutability::Irrefutable, sites);
         }
         "match_pattern" => {
-            // The guard (`condition`) reads the bindings; it binds none.
-            let pattern = node.named_child(0).filter(|pattern| {
-                node.child_by_field_name("condition")
-                    .is_none_or(|condition| condition.id() != pattern.id())
-            });
-            pattern_sites(pattern, local(VALUE), false, Refutability::Refutable, sites);
+            pattern_sites(match_binding_pattern(node), local(VALUE), false, Refutability::Refutable, sites);
         }
         "let_condition" => {
             let rule = BindingRule {
@@ -275,7 +281,7 @@ fn use_names<'tree>(node: Option<Node<'tree>>, bind: &mut impl FnMut(Node<'tree>
 /// when it names no constant in view ([`BindingSite::bare_pattern`]),
 /// in every pattern position alike (`let`, parameters, `for`, `match`,
 /// `if let`/`while let`), since rustc resolves them all the same way.
-fn pattern_names<'tree>(pattern: Option<Node<'tree>>, bind: &mut impl FnMut(Node<'tree>, bool)) {
+pub(crate) fn pattern_names<'tree>(pattern: Option<Node<'tree>>, bind: &mut impl FnMut(Node<'tree>, bool)) {
     let Some(pattern) = pattern else { return };
     // `(node, explicit)`: whether a binding mode or `@` was written for it.
     let mut stack = vec![(pattern, false)];
@@ -347,6 +353,11 @@ pub(super) fn reference_category(node: Node<'_>) -> u8 {
     let is_field = |field: &str| parent.child_by_field_name(field).is_some_and(|child| child.id() == node.id());
     match parent.kind() {
         "macro_invocation" if is_field("macro") => MACRO,
+        "token_tree" => match next_syntax_sibling(node).map(|next| next.kind()) {
+            Some("::") => TYPE,
+            Some("!") => MACRO,
+            _ => VALUE,
+        },
         "scoped_identifier" | "scoped_type_identifier" | "scoped_use_list" if is_field("path") => TYPE,
         _ => VALUE,
     }

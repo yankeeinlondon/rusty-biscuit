@@ -1,6 +1,6 @@
 //! `--sort` and grouping: each order against an oracle built here from the
 //! JSON records and the documented keys (name / kind, then portable path,
-//! start byte, end byte, kind and ID), JSON's per-file ordering, and the
+//! start byte, end byte, kind, name start and ID), JSON's per-file ordering, and the
 //! argument errors of the removed and misplaced flags.
 
 use std::cmp::Ordering;
@@ -47,6 +47,10 @@ fn compare(order: &str, left: &Value, right: &Value) -> Ordering {
         .then_with(|| span(left, "start_byte").cmp(&span(right, "start_byte")))
         .then_with(|| span(left, "end_byte").cmp(&span(right, "end_byte")))
         .then_with(|| kind_rank(left).cmp(&kind_rank(right)))
+        .then_with(|| {
+            let name_start = |record: &Value| record["source"]["name_span"]["start_byte"].as_u64();
+            name_start(left).cmp(&name_start(right))
+        })
         .then_with(|| left["id"].as_str().cmp(&right["id"].as_str()))
 }
 
@@ -225,15 +229,13 @@ fn json_full_default_order_lists_nested_declarations_by_position() {
 
 /// A C `typedef int A, B, …;` gives every alias the whole typedef as its
 /// declaration span, so the aliases tie on path, start, end and kind and
-/// only the record ID orders them. Every output branch must reach it.
+/// the name start orders them as written. Every output branch must reach it.
 ///
-/// IDs hash the scratch directory's absolute path, so the expected order is
-/// computed from the output's own IDs. Eight types make it near certain
-/// (all but 1 in 8!) that the ID order differs from source order, so a
-/// branch that skipped the ID tie-breaker would fail; the assertions
-/// themselves never depend on which order the IDs fall in.
+/// IDs hash the scratch directory's absolute path; eight types make it near
+/// certain (all but 1 in 8!) that the ID order differs from source order, so
+/// a branch that ordered the tie by ID alone would fail.
 #[test]
-fn equal_declaration_spans_fall_through_to_the_id_tie_breaker() {
+fn equal_declaration_spans_list_in_written_order() {
     const NAMES: [&str; 8] = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta"];
     let source = format!("typedef int {};\n", NAMES.join(", "));
     let scratch = Scratch::new(&[("group.c", source.as_str())]);
@@ -267,9 +269,7 @@ fn equal_declaration_spans_fall_through_to_the_id_tie_breaker() {
         "the aliases tie on file, start, end and kind: {:?}",
         types.iter().map(tie).collect::<Vec<_>>()
     );
-    let mut by_id: Vec<&Value> = types.iter().collect();
-    by_id.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
-    let by_id = names(&by_id);
+    let written: Vec<String> = NAMES.iter().map(|name| (*name).to_string()).collect();
 
     for order in ["file", "kind"] {
         for mode in ["--json", "--json-full"] {
@@ -277,7 +277,7 @@ fn equal_declaration_spans_fall_through_to_the_id_tie_breaker() {
             let key = if mode == "--json" { "files" } else { "indexes" };
             assert_records_sorted(&json, key, order, mode);
             let listed = grouped(&json, key);
-            assert_eq!(names(&listed.iter().collect::<Vec<_>>()), by_id, "{mode} --sort {order}: tied types by ID");
+            assert_eq!(names(&listed.iter().collect::<Vec<_>>()), written, "{mode} --sort {order}: tied types as written");
         }
         let plain = scratch.stdout(&["--plain", "types", "--sort", order]);
         let listed: Vec<String> = plain
@@ -286,7 +286,7 @@ fn equal_declaration_spans_fall_through_to_the_id_tie_breaker() {
                 NAMES.into_iter().find(|name| line.contains(&format!(" {name} "))).map(str::to_string)
             })
             .collect();
-        assert_eq!(listed, by_id, "terminal --sort {order}: tied types by ID\n{plain}");
+        assert_eq!(listed, written, "terminal --sort {order}: tied types as written\n{plain}");
     }
 }
 

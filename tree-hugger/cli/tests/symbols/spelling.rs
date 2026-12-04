@@ -6,7 +6,7 @@ use std::path::Path;
 
 use tree_hugger::file_identity;
 
-use crate::{Scratch, cache_entries, stdout_of};
+use crate::{Scratch, stdout_of, stored_analyses};
 
 const ALPHA: &str = include_str!("../fixtures/prelude_pkg/src/alpha.rs");
 
@@ -67,7 +67,7 @@ fn equivalent_spellings_share_one_cache_entry() {
             "cache: 1 hits, 0 partial hits, 0 misses; parsed 0 files"
         };
         assert!(line.starts_with(expected), "hug {args:?}: {line}");
-        assert_eq!(cache_entries(scratch.temp.path()).len(), 1, "hug {args:?}: one entry per file");
+        assert_eq!(stored_analyses(scratch.temp.path()).len(), 1, "hug {args:?}: one analysis per file");
     }
 }
 
@@ -124,7 +124,7 @@ fn literal_and_glob_selections_share_one_identity() {
             "cache: 1 hits, 0 partial hits, 0 misses; parsed 0 files"
         };
         assert!(line.starts_with(expected), "{input}: {line}");
-        assert_eq!(cache_entries(scratch.temp.path()).len(), 1, "{input}: one entry");
+        assert_eq!(stored_analyses(scratch.temp.path()).len(), 1, "{input}: one analysis");
         reports.push(scratch.stdout(&["--json", "functions", input]));
     }
     assert!(reports.windows(2).all(|pair| pair[0] == pair[1]), "one report: {reports:#?}");

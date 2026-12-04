@@ -85,7 +85,7 @@ A selected file uses its deepest package boundary and only a manifest-backed
 name; unnamed owners and files outside the catalog belong to Unassigned.
 Selected files with zero matches or failed analysis retain a zero group with
 `n/a` coverage. Packages without selected files are absent. An empty successful
-`--changed` selection emits overall zeros and no groups; ordinary empty scans
+`--changed-files` selection emits overall zeros and no groups; ordinary empty scans
 retain their existing error. Synthetic exports belong to the prelude file
 even when their displayed declaration location points elsewhere.
 

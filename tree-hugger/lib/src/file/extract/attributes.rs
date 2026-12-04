@@ -143,6 +143,201 @@ pub(crate) fn declaration_attributes(
     attributes
 }
 
+/// Whether an outer attribute of an item has a matching Rust name.
+pub(crate) fn rust_has_outer_attribute(item: Node<'_>, source: &str, matches: impl Fn(&str) -> bool) -> bool {
+    let mut previous = item.prev_sibling();
+    while let Some(sibling) = previous {
+        match sibling.kind() {
+            "attribute_item" if rust_attribute_matches(sibling, source, &matches) => return true,
+            "attribute_item" | "line_comment" | "block_comment" => {}
+            _ => break,
+        }
+        previous = sibling.prev_sibling();
+    }
+    false
+}
+
+/// Whether an outer or inner attribute wrapper has a matching Rust name.
+pub(crate) fn rust_attribute_matches(attribute: Node<'_>, source: &str, matches: impl Fn(&str) -> bool) -> bool {
+    rust_attribute_node(attribute)
+        .and_then(first_named_non_comment)
+        .and_then(|name| source.get(name.byte_range()))
+        .is_some_and(matches)
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) enum RustModulePath {
+    #[default]
+    Conventional,
+    Literal(String),
+    /// A path attribute that can disappear, revealing the next attribute
+    /// or the conventional route.
+    Conditional { paths: Vec<String>, conventional: bool },
+    Limited,
+}
+
+impl RustModulePath {
+    pub(crate) fn followed_by(self, next: Self) -> Self {
+        match self {
+            Self::Conventional => next,
+            Self::Conditional { mut paths, conventional: true } => {
+                let conventional = match next {
+                    Self::Conventional => true,
+                    Self::Literal(path) => {
+                        paths.push(path);
+                        false
+                    }
+                    Self::Conditional { paths: next, conventional } => {
+                        paths.extend(next);
+                        conventional
+                    }
+                    Self::Limited => return Self::Limited,
+                };
+                Self::Conditional { paths, conventional }
+            }
+            selected => selected,
+        }
+    }
+}
+
+/// Whether an outer attribute or an inner attribute on the item's body
+/// can remove the item in another configuration.
+pub(crate) fn rust_is_conditional(node: Node<'_>, source: &str) -> bool {
+    rust_outer_attribute_nodes(node).any(|attribute| rust_module_attribute(attribute, source).1)
+        || node.child_by_field_name("body").is_some_and(|body| rust_inner_cfg(body, source))
+}
+
+fn rust_inner_cfg(body: Node<'_>, source: &str) -> bool {
+    let mut cursor = body.walk();
+    body.named_children(&mut cursor)
+        .take_while(|child| matches!(child.kind(), "inner_attribute_item" | "line_comment" | "block_comment"))
+        .filter_map(rust_attribute_node)
+        .any(|attribute| rust_module_attribute(attribute, source).1)
+}
+
+/// Whether this node gates declarations within its lexical span.
+pub(crate) fn rust_cfg_gate(node: Node<'_>, source: &str) -> bool {
+    rust_is_conditional(node, source) || match node.kind() {
+        "block" => rust_inner_cfg(node, source),
+        "match_arm" => node.child_by_field_name("pattern").is_some_and(|pattern| rust_is_conditional(pattern, source)),
+        _ => false,
+    }
+}
+
+fn rust_attribute_name<'s>(name: Node<'_>, source: &'s str) -> std::borrow::Cow<'s, str> {
+    let written = name.utf8_text(source.as_bytes()).unwrap_or_default();
+    crate::analysis::name_identity::key(ProgrammingLanguage::Rust, written)
+}
+
+/// A module's path and whether this attribute can change the namespace
+/// itself. A conditional directory can leave the inline namespace definite.
+pub(crate) fn rust_module_attribute(attribute: Node<'_>, source: &str) -> (RustModulePath, bool) {
+    let name = first_named_non_comment(attribute).map(|name| rust_attribute_name(name, source));
+    match name.as_deref() {
+        Some("path") => {
+            let path = attribute.child_by_field_name("value").and_then(|value| module_path_literal(value, source));
+            (path.map_or(RustModulePath::Limited, RustModulePath::Literal), false)
+        }
+        Some("cfg") => (RustModulePath::Conventional, true),
+        Some("cfg_attr") => attribute.child_by_field_name("arguments")
+            .map_or((RustModulePath::Conventional, true), |arguments| conditional_module_attributes(arguments, source)),
+        _ => (RustModulePath::Conventional, false),
+    }
+}
+
+fn conditional_module_attributes(arguments: Node<'_>, source: &str) -> (RustModulePath, bool) {
+    let mut path = RustModulePath::Conventional;
+    let mut cfg = false;
+    let mut cursor = arguments.walk();
+    let mut tokens = arguments.children(&mut cursor)
+        .skip_while(|token| token.kind() != ",")
+        .skip(1)
+        .filter(|token| !matches!(token.kind(), "line_comment" | "block_comment"))
+        .peekable();
+    while let Some(name) = tokens.next() {
+        match rust_attribute_name(name, source).as_ref() {
+            "path" => {
+                let literal = tokens.next_if(|token| token.kind() == "=")
+                    .and_then(|_| tokens.next_if(|token| token.kind() != ","))
+                    .and_then(|value| module_path_literal(value, source));
+                let nested = literal.map_or(RustModulePath::Limited, |path| RustModulePath::Conditional {
+                    paths: vec![path],
+                    conventional: true,
+                });
+                path = path.followed_by(nested);
+            }
+            "cfg_attr" => {
+                if let Some(arguments) = tokens.next_if(|token| token.kind() == "token_tree") {
+                    let (nested_path, nested_cfg) = conditional_module_attributes(arguments, source);
+                    path = path.followed_by(nested_path);
+                    cfg |= nested_cfg;
+                } else {
+                    cfg = true;
+                }
+            }
+            "allow" | "deny" | "expect" | "forbid" | "warn" | "doc" | "deprecated" |
+            "inline" | "cold" | "must_use" | "track_caller" | ")" => {}
+            _ => cfg = true,
+        }
+        if tokens.by_ref().find(|token| token.kind() == ",").is_none() {
+            break;
+        }
+    }
+    (path, cfg)
+}
+
+fn module_path_literal(value: Node<'_>, source: &str) -> Option<String> {
+    let written = value.utf8_text(source.as_bytes()).ok()?;
+    let contents = match value.kind() {
+        "raw_string_literal" => {
+            let (hashes, contents) = written.strip_prefix('r')?.split_once('"')?;
+            return Some(contents.strip_suffix(hashes)?.strip_suffix('"')?.replace("\r\n", "\n"));
+        }
+        "string_literal" => written.strip_prefix('"')?.strip_suffix('"')?.replace("\r\n", "\n"),
+        _ => return None,
+    };
+    if !contents.contains('\\') {
+        return Some(contents);
+    }
+    let mut path = String::with_capacity(contents.len());
+    let mut chars = contents.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            path.push(c);
+            continue;
+        }
+        path.push(match chars.next()? {
+            c @ ('\\' | '"' | '\'') => c,
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            '0' => '\0',
+            'x' => {
+                let value = 16 * chars.next()?.to_digit(16)? + chars.next()?.to_digit(16)?;
+                char::from_u32(value).filter(char::is_ascii)?
+            }
+            'u' if chars.next()? == '{' => {
+                let mut digits = String::new();
+                loop {
+                    match chars.next()? {
+                        '}' => break,
+                        '_' if !digits.is_empty() => {}
+                        hex if hex.is_ascii_hexdigit() && digits.len() < 6 => digits.push(hex),
+                        _ => return None,
+                    }
+                }
+                char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?
+            }
+            '\n' => {
+                while chars.next_if(|c| matches!(c, ' ' | '\t' | '\r' | '\n')).is_some() {}
+                continue;
+            }
+            _ => return None,
+        });
+    }
+    Some(path)
+}
+
 /// The `#[…]` attributes directly before a Rust item, field or variant;
 /// comments between them are skipped.
 pub(crate) fn rust_outer_attributes(
@@ -151,20 +346,55 @@ pub(crate) fn rust_outer_attributes(
     attributes: &mut Vec<SyntacticAttribute>,
 ) {
     let start = attributes.len();
-    let mut prev = item.prev_sibling();
-    while let Some(sibling) = prev {
-        match sibling.kind() {
-            "attribute_item" => {
-                if let Some(attribute) = find_child_by_kind(sibling, "attribute") {
-                    attributes.push(rust_attribute(attribute, source));
+    attributes.extend(rust_outer_attribute_nodes(item).map(|attribute| rust_attribute(attribute, source)));
+    attributes[start..].reverse();
+}
+
+pub(crate) fn rust_outer_attribute_nodes(item: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    std::iter::successors(item.prev_sibling(), Node::prev_sibling)
+        .take_while(|sibling| matches!(sibling.kind(), "attribute_item" | "line_comment" | "block_comment"))
+        .filter(|sibling| sibling.kind() == "attribute_item")
+        .filter_map(rust_attribute_node)
+}
+
+pub(crate) fn rust_attribute_node(wrapper: Node<'_>) -> Option<Node<'_>> {
+    find_child_by_kind(wrapper, "attribute")
+}
+
+/// Written derive paths, including those reachable through conditional attributes.
+pub(crate) fn rust_derives(item: Node<'_>, source: &str) -> Vec<String> {
+    let mut derives = Vec::new();
+    for attribute in rust_outer_attribute_nodes(item) {
+        if let Some(name) = first_named_non_comment(attribute)
+            && let Some(arguments) = attribute.child_by_field_name("arguments")
+        {
+            collect_rust_derives(name, arguments, source, &mut derives);
+        }
+    }
+    derives
+}
+
+fn collect_rust_derives(name: Node<'_>, arguments: Node<'_>, source: &str, derives: &mut Vec<String>) {
+    match node_source(name, source) {
+        "derive" => derives.extend(delimited_arguments(arguments, source)),
+        "cfg_attr" => {
+            let mut cursor = arguments.walk();
+            let mut nested = arguments.children(&mut cursor)
+                .skip_while(|token| token.kind() != ",")
+                .skip(1)
+                .filter(|token| !is_comment(*token))
+                .peekable();
+            while let Some(name) = nested.next() {
+                if let Some(arguments) = nested.next_if(|token| token.kind() == "token_tree") {
+                    collect_rust_derives(name, arguments, source, derives);
+                }
+                if nested.by_ref().find(|token| token.kind() == ",").is_none() {
+                    break;
                 }
             }
-            "line_comment" | "block_comment" => {}
-            _ => break,
         }
-        prev = sibling.prev_sibling();
+        _ => {}
     }
-    attributes[start..].reverse();
 }
 
 /// A Rust `attribute` node: its path, then a token tree or `= value`.
@@ -347,7 +577,7 @@ fn is_comment_kind(kind: &str) -> bool {
     matches!(kind, "comment" | "line_comment" | "block_comment" | "multiline_comment")
 }
 
-fn first_named_non_comment(node: Node<'_>) -> Option<Node<'_>> {
+pub(crate) fn first_named_non_comment(node: Node<'_>) -> Option<Node<'_>> {
     let mut cursor = node.walk();
     node.named_children(&mut cursor).find(|child| !is_comment(*child))
 }

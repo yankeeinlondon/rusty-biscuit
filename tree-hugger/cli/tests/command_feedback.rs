@@ -26,6 +26,7 @@ fn hug(dir: &Path, args: &[&str]) -> Output {
         .env("HOME", &home)
         .env("USERPROFILE", &home)
         .env("XDG_CONFIG_HOME", &home)
+        .env("TREE_HUGGER_DB", home.join("tree-hugger.db"))
         .env("NO_COLOR", "1")
         .env_remove("CLICOLOR_FORCE")
         .env("RAYON_NUM_THREADS", "2")

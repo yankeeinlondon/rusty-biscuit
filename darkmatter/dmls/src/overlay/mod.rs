@@ -22,6 +22,7 @@ pub mod event_views;
 pub mod expressions;
 pub mod frontmatter;
 pub mod hosts;
+pub(crate) mod properties;
 pub mod named_types;
 pub mod references;
 pub mod registry;
@@ -150,6 +151,11 @@ fn file_failures(error: &SchemaError) -> FileFailures {
                 walk(source, out);
                 path
             }
+            // The operand's target file failed: its cause names the file.
+            SchemaError::CompositionReference { source, .. } | SchemaError::ComposedMember { source, .. } => {
+                walk(source, out);
+                return;
+            }
             SchemaError::SchemaDocument { path, .. } => path,
             _ => return,
         };
@@ -168,8 +174,8 @@ fn file_failures(error: &SchemaError) -> FileFailures {
     Arc::new(out)
 }
 
-/// A whole YAML document claiming `kind: schema` or `kind: yaml-schema`,
-/// read as a standalone schema document from the copy the selected
+/// A whole YAML document claiming `kind: schema`, `kind: yaml-schema`, or a
+/// callable catalog kind, read as a standalone schema document from the copy the selected
 /// definition accepted (the loaded document while none has judged it), never
 /// admitted against the compiled envelope again: that definition, which a
 /// checkout may have edited, alone decides its shape. `Ok(None)` for any other
@@ -238,6 +244,10 @@ pub struct DocumentOverlay {
     /// [`DocumentContext::host_view`](crate::providers::DocumentContext::host_view)
     /// serves without selection.
     pub host: Option<Arc<hosts::HostView>>,
+    /// The slot worker's current observation of the document's eligible
+    /// whole-value properties ([`properties`]); `None` while none is
+    /// installed for this text, or the installed one is stale.
+    pub properties: Option<Arc<crate::slot_jobs::PropertyView>>,
 }
 
 /// How a template schema is being served to a request.
@@ -316,6 +326,7 @@ impl DocumentOverlay {
             yaml_document: None,
             slots: None,
             host: None,
+            properties: None,
         }
         .with_yaml(yaml)
     }
@@ -399,12 +410,9 @@ struct OverlayCache {
 }
 
 /// A cached [`OverlayState::unframed_host`] view, valid while its key (the
-/// context and the installed registrations) and the legacy catalogs it read
-/// are unchanged.
+/// context and the installed registrations) is unchanged.
 struct CachedUnframedHost {
     key: u64,
-    deps: Vec<(PathBuf, u64)>,
-    probes: Vec<(PathBuf, bool)>,
     view: Arc<hosts::HostView>,
 }
 
@@ -441,12 +449,14 @@ pub struct TriggerDiagnosticTransition {
 
 struct CachedSchema {
     key: u64,
-    /// Each dependency file with the xxHash of its bytes at assembly time. The
+    /// Each dependency file with the xxHash of its text at assembly time, its
+    /// open buffer's when one is open. The
     /// set covers the effective schema's dependencies (imports, examples, and the
     /// referenced `$schema` file itself), the extension-baseline files (each
     /// matched extension's own path and the types it imports), the files the
-    /// named-type catalog read, and — for a failed assembly — the schema files
-    /// its error names. A cache hit
+    /// named-type catalog read, every schema source the resolver read (named-type
+    /// and composition targets, transitively), and — for a failed assembly — the
+    /// schema files its error names. A cache hit
     /// additionally requires every entry to re-hash to the same value, so editing
     /// a referenced schema file, an imported types file, a referenced example, or
     /// a configured extension baseline invalidates the bundle even when the
@@ -458,6 +468,9 @@ struct CachedSchema {
     /// existed there at assembly. A hit also requires each to be unchanged, so
     /// creating a nearer candidate or deleting the selected one reselects.
     probes: Vec<(PathBuf, bool)>,
+    /// Every location the resolver probed during assembly, with whether a
+    /// file or open buffer was there, so creating a missing import refreshes.
+    searched: Vec<(PathBuf, bool)>,
     outcome: SchemaOutcome,
     named_types: Arc<NamedTypeCatalog>,
     schema_references: Arc<SchemaReferenceFacts>,
@@ -483,6 +496,9 @@ struct FrontmatterSchema {
     /// The document's selected host, chosen with the outcome; `None` with
     /// no context.
     host: Option<Arc<hosts::HostView>>,
+    /// The slot worker's current observation of this text's eligible
+    /// properties.
+    properties: Option<Arc<crate::slot_jobs::PropertyView>>,
 }
 
 impl FrontmatterSchema {
@@ -496,6 +512,7 @@ impl FrontmatterSchema {
             key: None,
             slots: None,
             host: None,
+            properties: None,
         }
     }
 }
@@ -632,6 +649,7 @@ impl OverlayState {
                 key: schema_key,
                 slots: slot_status,
                 host,
+                properties: observed_properties,
             } =
                 timings.time(Stage::SchemaAssembly, || {
                     cache.schema_for(
@@ -699,6 +717,7 @@ impl OverlayState {
                 yaml_document: None,
                 slots: slot_status,
                 host,
+                properties: observed_properties.filter(|_| !stale),
             });
         }
 
@@ -716,7 +735,8 @@ impl OverlayState {
     ///
     /// `yaml` is the judgment of a whole YAML document. Such a document is
     /// a schema document only by its claimed `kind` (`schema`, `yaml-schema`,
-    /// or a `schema-trigger` in a `schemas/` folder), and the definition
+    /// a callable catalog's `expression-schema` / `mutation-schema`, or a
+    /// `schema-trigger` in a `schemas/` folder), and the definition
     /// that kind selected is the only judge of its shape: the document is
     /// read without the compiled envelope's admission
     /// ([`selected_standalone_document`]), and a trigger envelope's strict
@@ -764,6 +784,7 @@ impl OverlayState {
                         yaml_document: None,
                         slots: None,
                         host: None,
+                        properties: None,
                     });
                 }
                 // The selected definition's report owns the shape of a
@@ -796,6 +817,7 @@ impl OverlayState {
                             yaml_document: None,
                             slots: None,
                             host: None,
+                            properties: None,
                         });
                     }
                 }
@@ -807,6 +829,14 @@ impl OverlayState {
         // claim keeps the last-good semantic model alive through malformed
         // edits; the current parse result always owns diagnostics.
         let claim = schema::standalone_envelope_claim(text);
+        // A callable catalog's loader or catalog judgment already owns the
+        // located error, including the earlier declaration of a conflict.
+        let reports_own_error = !(claim.is_some_and(StandaloneSchemaEnvelope::is_callable_catalog)
+            && yaml.is_some_and(|yaml| match &yaml.overlay.outcome {
+                YamlDocumentOutcome::LoadFailed(_) => true,
+                YamlDocumentOutcome::Failed(error) => matches!(&**error, SchemaError::CallableCatalog { .. }),
+                _ => false,
+            }));
         let parsed = match yaml {
             Some(yaml) => {
                 if !claim.is_some_and(|envelope| envelope != StandaloneSchemaEnvelope::Pure) {
@@ -859,6 +889,7 @@ impl OverlayState {
                     yaml_document: None,
                     slots: None,
                     host: None,
+                    properties: None,
                 });
             }
             Ok(None) if claim.is_none() => {}
@@ -899,7 +930,7 @@ impl OverlayState {
                     suggestions: SuggestionState::Standalone {
                         envelope,
                         problems: Vec::new(),
-                        error: Some(Arc::clone(&error)),
+                        error: reports_own_error.then(|| Arc::clone(&error)),
                     },
                     schema_authoring: SchemaAuthoringState::Standalone {
                         envelope,
@@ -915,6 +946,7 @@ impl OverlayState {
                     yaml_document: None,
                     slots: None,
                     host: None,
+                    properties: None,
                 });
             }
         }
@@ -977,9 +1009,10 @@ impl OverlayState {
     /// re-read and compared with its recorded xxHash first, so an unchanged
     /// file invalidates nothing.
     pub fn invalidate_trigger_inputs(&self, paths: &[PathBuf]) {
+        let now = self.slots.clock().now();
         let mut cache = self.inner.lock().expect("overlay lock poisoned");
         cache.triggers.invalidate_paths(paths);
-        cache.hosts.invalidate_paths(paths);
+        cache.hosts.invalidate_paths(paths, now);
         let OverlayCache { triggers, contracts, .. } = &mut *cache;
         contracts.invalidate_paths(paths, triggers.source_buffers());
     }
@@ -1002,14 +1035,52 @@ impl OverlayState {
         folders
     }
 
-    /// Marks stale every host registration a change at one of `paths` can
-    /// affect: a configuration file, a manifest, or a file a manifest names
-    /// or imports. Each recorded file is re-read and compared with its
-    /// recorded BLAKE3 hash, so an unchanged file keeps the installed
-    /// registrations (and every document's selected host). Also done by
+    /// Schedules a reload, after the settle window
+    /// ([`set_registration_settle`](Self::set_registration_settle)), of every
+    /// host registration a change at one of `paths` can affect: a
+    /// configuration file, a manifest, a file a manifest names or imports,
+    /// or a folder above one. Judged by path; the reload re-reads, and an
+    /// unchanged result keeps the installed registrations (and every
+    /// document's selected host). Also done by
     /// [`invalidate_trigger_inputs`](Self::invalidate_trigger_inputs).
     pub fn invalidate_host_inputs(&self, paths: &[PathBuf]) {
-        self.inner.lock().expect("overlay lock poisoned").hosts.invalidate_paths(paths);
+        let now = self.slots.clock().now();
+        self.inner.lock().expect("overlay lock poisoned").hosts.invalidate_paths(paths, now);
+    }
+
+    /// Marks every trigger registry and YAML contract stale and schedules
+    /// every host registration's reload after the settle window: a save on
+    /// a client whose watches cannot report schema or registration inputs.
+    pub fn invalidate_unwatched_inputs(&self) {
+        let now = self.slots.clock().now();
+        let mut cache = self.inner.lock().expect("overlay lock poisoned");
+        cache.triggers.invalidate_all();
+        cache.hosts.schedule_all(now);
+        cache.contracts.invalidate_all();
+    }
+
+    /// How long changed registration inputs must be quiet before they
+    /// reload; zero (reload on the next preparation) unless the server sets
+    /// [`hosts::REGISTRATION_SETTLE`].
+    pub fn set_registration_settle(&self, settle: std::time::Duration) {
+        self.inner.lock().expect("overlay lock poisoned").hosts.set_settle(settle);
+    }
+
+    /// The earliest instant a changed host registration's settle window
+    /// ends, on the server's clock.
+    pub fn next_host_reload(&self) -> Option<std::time::Instant> {
+        self.inner.lock().expect("overlay lock poisoned").hosts.next_deadline()
+    }
+
+    /// Marks due every host registration whose settle window has ended.
+    ///
+    /// ## Returns
+    ///
+    /// Whether any became due since the last call (here or in a
+    /// preparation), so the server queues the reloads.
+    pub fn take_due_host_reloads(&self) -> bool {
+        let now = self.slots.clock().now();
+        self.inner.lock().expect("overlay lock poisoned").hosts.take_expired(now)
     }
 
     /// Marks every host registration stale. Also done by
@@ -1057,13 +1128,11 @@ impl OverlayState {
 
     /// The host a document whose overlay carries none is analyzed as: the
     /// same selection a document with frontmatter gets, over an empty
-    /// frontmatter, under its configuration's installed registrations (so a
-    /// registered host's catalog is never its legacy catalog). Until those
-    /// registrations are installed it is `md`, never an unfiltered legacy
-    /// view; the install refreshes it. A whole YAML document has no body
-    /// for a host to apply to, and gets `md`. A lookup that never waits:
-    /// cached per path until the context, the registrations, or a legacy
-    /// catalog it read changes.
+    /// frontmatter, under its configuration's installed registrations. Until
+    /// those registrations are installed it is `md`; the install refreshes
+    /// it. A whole YAML document has no body for a host to apply to, and
+    /// gets `md`. A lookup that never waits: cached per path until the
+    /// context or the registrations change.
     ///
     /// ## Returns
     ///
@@ -1083,40 +1152,39 @@ impl OverlayState {
             ^ installed.as_ref().map_or(0, |installed| hosts_key_part(installed.version));
         if let Some(cached) = cache.unframed_hosts.get(path)
             && cached.key == key
-            && deps_unchanged(&cached.deps)
-            && probes_unchanged(&cached.probes)
         {
             return Some(Arc::clone(&cached.view));
         }
         let empty = serde_json::Value::Object(serde_json::Map::new());
         let view = Arc::new(hosts::HostView::select(installed.as_ref(), &empty, path, context));
-        let (files, probes) = view.legacy_inputs();
-        let entry = CachedUnframedHost {
-            key,
-            deps: hash_files(files.iter()),
-            probes: probes.iter().map(|probe| (probe.clone(), probe.is_file())).collect(),
-            view: Arc::clone(&view),
-        };
+        let entry = CachedUnframedHost { key, view: Arc::clone(&view) };
         cache.unframed_hosts.insert(path.to_path_buf(), entry);
         Some(view)
     }
 
-    /// Loads the registered hosts of `context`'s configuration unless they
-    /// are fresh. Passive: never migrates, writes, prompts, or fetches. The
+    /// Loads the registered hosts of `context`'s configuration when they
+    /// need a load: never loaded, or due (a settle window that has ended
+    /// first becomes due). One still waiting for quiet keeps its installed
+    /// view. Passive: never migrates, writes, prompts, or fetches. The
     /// overlay lock is held only to begin and to install, never across the
     /// load.
     ///
     /// ## Returns
     ///
     /// Whether the registrations are fresh afterwards; `false` when a change
-    /// arrived during the load and touched what it read.
+    /// arrived during the load, or one is still waiting for quiet.
     pub fn prepare_hosts(&self, context: &FileResolutionContext) -> bool {
-        let preparation = self.inner.lock().expect("overlay lock poisoned").hosts.begin(context);
+        let clock = self.slots.clock();
+        let preparation = {
+            let mut cache = self.inner.lock().expect("overlay lock poisoned");
+            cache.hosts.expire(clock.now());
+            cache.hosts.begin(context)
+        };
         let Some(preparation) = preparation else {
             return true;
         };
         let prepared = preparation.run();
-        self.inner.lock().expect("overlay lock poisoned").hosts.install(prepared)
+        self.inner.lock().expect("overlay lock poisoned").hosts.install(prepared, clock.now())
     }
 
     /// The probe documents of the workspace scopes (see [`workspace_probes`]),
@@ -1221,10 +1289,11 @@ impl OverlayState {
     /// A document needs a registry when [`for_document_timed`](Self::for_document_timed)
     /// would look one up: it has a frontmatter block or is a YAML document,
     /// and it lies in a workspace folder and has a context. A Markdown
-    /// document with frontmatter and a context needs its configuration's
-    /// host registrations, inside a workspace folder or not. A YAML document
-    /// with a context needs its contract prepared for its current
-    /// declaration ([`yaml_contract`]), inside a workspace folder or not.
+    /// document with frontmatter, or a YAML document, with a context needs
+    /// its configuration's host registrations, inside a workspace folder or
+    /// not. A YAML document with a context needs its contract prepared for
+    /// its current declaration and installed registrations
+    /// ([`yaml_contract`]), inside a workspace folder or not.
     ///
     /// A document without frontmatter never waits: it is analyzed under
     /// the registrations installed for its configuration
@@ -1245,10 +1314,14 @@ impl OverlayState {
         }
         let context = resolution.context().ok()?;
         let bounded = schema::trigger_boundary(path, workspace_roots).is_some();
+        let now = self.slots.clock().now();
         let mut cache = self.inner.lock().expect("overlay lock poisoned");
         // Every Markdown document with frontmatter and a context selects its
-        // host, inside a workspace folder or not.
-        let hosts_stale = !yaml && !cache.hosts.is_fresh(context);
+        // host, inside a workspace folder or not; a YAML document's kind may
+        // be a registered host's. A configuration waiting for quiet serves
+        // its installed view and queues nothing.
+        cache.hosts.expire(now);
+        let hosts_stale = cache.hosts.needs_load(context);
         if !bounded && !yaml && !hosts_stale {
             return None;
         }
@@ -1256,9 +1329,10 @@ impl OverlayState {
         // A stale registry is prepared first, and the contract after it.
         let contract_stale = yaml && !registry_stale && {
             let kinds = if bounded { cache.triggers.lookup_kinds(path) } else { None };
+            let hosts = cache.hosts.lookup(context);
             cache
                 .contracts
-                .key(text, path, context, resolution.generation(), kinds.as_ref())
+                .key(text, path, context, resolution.generation(), kinds.as_ref(), hosts.as_ref())
                 .is_some_and(|key| !cache.contracts.is_fresh(path, key))
         };
         (registry_stale || contract_stale || hosts_stale).then(|| RegistryNeed {
@@ -1268,15 +1342,13 @@ impl OverlayState {
         })
     }
 
-    /// Prepares what `need` names: a Markdown document's host registrations
-    /// and the document's trigger registry unless they are fresh, then a
+    /// Prepares what `need` names: the document's configuration's host
+    /// registrations and its trigger registry unless they are fresh, then a
     /// YAML document's contract unless it is fresh. Does
     /// I/O, without holding the overlay lock across it: the server calls it
     /// only off its dispatch thread.
     pub fn prepare_need(&self, need: &RegistryNeed, workspace_roots: &[PathBuf]) {
-        if need.yaml.is_none() {
-            self.prepare_hosts(&need.context);
-        }
+        self.prepare_hosts(&need.context);
         self.prepare_registry(&need.path, workspace_roots, &need.context);
         if let Some(yaml) = &need.yaml {
             self.prepare_yaml_contract(&need.path, yaml, workspace_roots, &need.context);
@@ -1303,11 +1375,17 @@ impl OverlayState {
         let job = {
             let mut cache = self.inner.lock().expect("overlay lock poisoned");
             let kinds = if bounded { cache.triggers.lookup_kinds(path) } else { None };
-            let Some(key) = cache.contracts.key(&yaml.text, path, context, yaml.generation, kinds.as_ref()) else {
+            // The installed registrations, loaded or not: a YAML document
+            // uses whatever view is installed, without waiting on Markdown
+            // trigger work.
+            let hosts = cache.hosts.lookup(context);
+            let Some(key) = cache.contracts.key(&yaml.text, path, context, yaml.generation, kinds.as_ref(), hosts.as_ref())
+            else {
                 return true;
             };
             let OverlayCache { triggers, contracts, .. } = &mut *cache;
-            contracts.begin(path, Arc::clone(&yaml.text), key, context, kinds, workspace_roots, triggers.source_buffers())
+            let hosts = hosts.map(|installed| installed.hosts);
+            contracts.begin(path, Arc::clone(&yaml.text), key, context, kinds, hosts, workspace_roots, triggers.source_buffers())
         };
         let Some(job) = job else {
             return true;
@@ -1457,10 +1535,12 @@ impl OverlayCache {
         // the key also carries the snapshot's state.
         let view = slots.view(path);
         let key = base_key ^ slot_key_part(view.generation);
+        let sources = self.triggers.source_buffers().clone();
         if let Some(cached) = self.schema.get(uri_key)
             && cached.key == key
-            && deps_unchanged(&cached.deps)
+            && yaml_document::deps_unchanged(&cached.deps, &sources)
             && probes_unchanged(&cached.probes)
+            && yaml_document::probes_unchanged(&cached.searched, &sources)
         {
             if matches!(cached.outcome, SchemaOutcome::Ready(Some(_))) {
                 validation_timing::note_assembly(true);
@@ -1474,6 +1554,7 @@ impl OverlayCache {
                 key: Some(key),
                 slots: cached.slots.clone(),
                 host: cached.host.clone(),
+                properties: current_properties(&view, base_key),
             };
         }
         let schema_roots: Vec<PathBuf> = registry
@@ -1493,8 +1574,14 @@ impl OverlayCache {
             .as_ref()
             .map(|installed| &installed.hosts)
             .filter(|hosts| !hosts.is_empty());
-        let assembled = validation_timing::part(|| {
-            schema::assemble(path, text, config, workspace_roots, registry, registered, context, slot_use)
+        // Open buffers stand in for their files, as they do for a schema
+        // document's own resolution (`standalone_named_types`).
+        let (assembled, observed) = buffers::with(&sources, || {
+            observed::collect(|| {
+                validation_timing::part(|| {
+                    schema::assemble(path, text, config, workspace_roots, registry, registered, context, slot_use)
+                })
+            })
         });
         let (outcome, pins_missed, template_shape, template) = match assembled {
             Ok(bundle) => (SchemaOutcome::Ready(bundle.map(Arc::new)), false, None, None),
@@ -1535,8 +1622,12 @@ impl OverlayCache {
                 SchemaOutcome::Ready(None) => false,
             };
         let mut key = key;
-        let slot_status = templated.then(|| {
-            let demanded = slots.demand(path, base_key, pins_missed, || crate::slot_jobs::JobInputs {
+        // Eligible whole-value properties are observed by the slot worker
+        // too, so a document whose schema is no template still gets a job.
+        let property_sites = properties::sites_to_observe(text);
+        let observes = !property_sites.is_empty();
+        let demanded = (templated || observes)
+            && slots.demand_with(path, base_key, pins_missed, observes, || crate::slot_jobs::JobInputs {
                 uri: uri.clone(),
                 text: text.to_string(),
                 config: config.clone(),
@@ -1544,18 +1635,34 @@ impl OverlayCache {
                 registry: job_registry,
                 context: context.clone(),
                 buffers: self.triggers.source_buffers().clone(),
+                templated,
+                property_sites,
+                registered_hosts: registered.cloned(),
             });
-            if demanded {
-                key = base_key ^ slot_key_part(slots.view(path).generation);
-            }
-            SlotStatus {
-                refreshing: view.refreshing || demanded,
-                unresolved: !matches!(outcome, SchemaOutcome::Ready(_)),
-                template_shape,
-                template,
-            }
+        let view = if demanded {
+            let view = slots.view(path);
+            key = base_key ^ slot_key_part(view.generation);
+            view
+        } else {
+            view
+        };
+        let properties = current_properties(&view, base_key);
+        let slot_status = templated.then(|| SlotStatus {
+            refreshing: view.refreshing || demanded,
+            unresolved: !matches!(outcome, SchemaOutcome::Ready(_)),
+            template_shape,
+            template,
         });
-        let named_types = Arc::new(frontmatter_named_types(text, path, &schema_roots, context));
+        let named_types =
+            Arc::new(buffers::with(&sources, || frontmatter_named_types(text, path, &schema_roots, context)));
+        let searched = observed
+            .searched
+            .into_iter()
+            .map(|probe| {
+                let present = yaml_document::present(&probe, &sources);
+                (probe, present)
+            })
+            .collect();
         let schema_references =
             Arc::new(SchemaReferenceFacts::select(
                 text,
@@ -1565,9 +1672,7 @@ impl OverlayCache {
                 matches!(outcome, SchemaOutcome::Ready(_)),
             ));
         let host = select_host(text, path, context, installed_hosts.as_ref());
-        let (host_files, host_probes) = host.legacy_inputs();
-        let mut probes = schema_references.probes();
-        probes.extend(host_probes.iter().map(|probe| (probe.clone(), probe.is_file())));
+        let probes = schema_references.probes();
         let reference_suggestions = Arc::new(
             FrontmatterAst::parse(text)
                 .and_then(|parse| parse.ast)
@@ -1582,14 +1687,8 @@ impl OverlayCache {
         // them.
         let registry_files: std::collections::HashSet<&Path> =
             registry_files.iter().map(PathBuf::as_path).collect();
-        let mut deps = collect_dep_hashes(&outcome, &named_types, &schema_references, &registry_files);
-        // A YAML file directly in a schema root is the trigger registry's to
-        // track; its change installs a new registry version.
-        let host_files: Vec<PathBuf> = host_files
-            .into_iter()
-            .filter(|file| !(is_yaml_path(file) && file.parent().is_some_and(|folder| schema_roots.iter().any(|root| root == folder))))
-            .collect();
-        deps.extend(hash_files(host_files.iter().chain(&host_probes)));
+        let deps =
+            collect_dep_hashes(&outcome, &named_types, &schema_references, &observed.read, &registry_files, &sources);
         let file_failures = match &outcome {
             SchemaOutcome::Failed(error) => file_failures(error),
             SchemaOutcome::Ready(_) => FileFailures::default(),
@@ -1603,6 +1702,7 @@ impl OverlayCache {
             key: Some(key),
             slots: slot_status,
             host: Some(host),
+            properties,
         };
         self.schema.insert(
             uri_key.to_string(),
@@ -1610,6 +1710,7 @@ impl OverlayCache {
                 key,
                 deps,
                 probes,
+                searched,
                 outcome: schema.outcome.clone(),
                 named_types: Arc::clone(&schema.named_types),
                 schema_references: Arc::clone(&schema.schema_references),
@@ -1875,8 +1976,9 @@ fn schema_cache_key(text: &str, config: &DmlsConfig) -> u64 {
 /// (imports, examples, referenced `$schema` file), the extension-baseline
 /// files, the files the named-type catalog read, and each file a `$schema`
 /// reference selects (so editing, deleting, or repairing it refreshes a cached
-/// failure too), which may name the same file — dedup by path so each file is
-/// hashed once. The trigger envelopes and
+/// failure too), and each schema source the resolver `read`, which may name
+/// the same file — dedup by path so each file is hashed once, from its open
+/// buffer in `sources` when it has one. The trigger envelopes and
 /// payload files in `registry_files` are left out: the registry cache tracks
 /// them. A failed assembly has no
 /// bundle, so its edges come from the files its error names: without them a
@@ -1888,7 +1990,9 @@ fn collect_dep_hashes(
     outcome: &SchemaOutcome,
     named_types: &NamedTypeCatalog,
     schema_references: &SchemaReferenceFacts,
+    read: &std::collections::BTreeSet<PathBuf>,
     registry_files: &std::collections::HashSet<&Path>,
+    sources: &buffers::SourceBuffers,
 ) -> Vec<(PathBuf, u64)> {
     let mut paths: Vec<PathBuf> = match outcome {
         SchemaOutcome::Ready(Some(bundle)) => bundle
@@ -1903,27 +2007,16 @@ fn collect_dep_hashes(
     };
     paths.extend(named_types.dependencies().cloned());
     paths.extend(schema_references.selected().cloned());
+    paths.extend(read.iter().cloned());
     paths.retain(|path| !registry_files.contains(path.as_path()));
-    hash_files(paths.iter())
-}
-
-/// Hashes each distinct readable file once.
-fn hash_files<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> Vec<(PathBuf, u64)> {
-    let mut seen = std::collections::HashSet::new();
-    paths
-        .filter(|path| seen.insert((*path).clone()))
-        .filter_map(|path| {
-            work_counters::read(path)
-                .ok()
-                .map(|bytes| (path.clone(), work_counters::hash_bytes(&bytes)))
-        })
-        .collect()
+    yaml_document::hash_files(paths.iter(), sources)
 }
 
 /// The schema files a resolution error names: the referenced schema that
 /// failed, an imported file that is malformed or unreadable, the namespace
 /// searched for an unknown name, the file defining a
-/// union a reference misuses, every file that authored a reference or a
+/// union a reference misuses or a type a composition cannot copy, every file
+/// that authored a reference, a composition operand, a copied member, or a
 /// conflicting constraint, and every file holding a reference of a cycle
 /// that never descends or the type it names.
 fn error_dependencies(error: &SchemaError) -> Vec<PathBuf> {
@@ -1952,9 +2045,14 @@ fn error_dependencies(error: &SchemaError) -> Vec<PathBuf> {
                 file(&site.source, out);
                 constraints.iter().for_each(|participant| file(&participant.origin.source, out));
             }
-            SchemaError::UnionReference { site, definition, .. } => {
+            SchemaError::UnionReference { site, definition, .. }
+            | SchemaError::InvalidCompositionTarget { site, definition, .. } => {
                 file(&site.source, out);
                 file(&definition.source, out);
+            }
+            SchemaError::CompositionReference { site, source, .. } | SchemaError::ComposedMember { site, source } => {
+                file(&site.source, out);
+                walk(source, out);
             }
             SchemaError::NonDescendingCycle { cycles } => {
                 for reference in cycles.iter().flatten() {
@@ -1992,18 +2090,6 @@ fn frontmatter_named_types(
     NamedTypeCatalog::build_tolerant(&value, base_dir, schema_roots, context)
 }
 
-/// Whether every recorded dependency file still hashes to its recorded value. An
-/// empty set (the no-dependency fast path) is trivially unchanged and reads
-/// nothing; a missing or unreadable dependency counts as changed, forcing
-/// reassembly.
-fn deps_unchanged(deps: &[(PathBuf, u64)]) -> bool {
-    deps.iter().all(|(path, hash)| {
-        work_counters::read(path)
-            .map(|bytes| work_counters::hash_bytes(&bytes) == *hash)
-            .unwrap_or(false)
-    })
-}
-
 /// Whether a file exists at every probed location exactly where it did.
 fn probes_unchanged(probes: &[(PathBuf, bool)]) -> bool {
     probes.iter().all(|(path, existed)| path.is_file() == *existed)
@@ -2030,28 +2116,34 @@ fn select_host(
     Arc::new(hosts::HostView::select(installed, &frontmatter, path, context))
 }
 
+/// The slot view's property observation when it describes the text keyed
+/// `base_key` and is current.
+fn current_properties(view: &crate::slot_jobs::SlotView, base_key: u64) -> Option<Arc<crate::slot_jobs::PropertyView>> {
+    view.properties.clone().filter(|_| view.installed_key == Some(base_key))
+}
+
 /// The part of a schema cache key a slot snapshot's state contributes.
 fn slot_key_part(generation: u64) -> u64 {
     generation.wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
-/// The slot worker's resolution of a document's templates: the schema
-/// assembled with `session` resolving every template layer, in the job's
-/// captured inputs. The worker installs `session`, whose pinned snapshots
-/// requests then serve.
+/// The slot worker's assembly of a document's schema in the job's captured
+/// inputs: with `slots` resolving every template layer (a fresh session the
+/// worker then installs, whose pinned snapshots requests serve), serving an
+/// installed session's pins, or with no template. `registered_hosts` is the
+/// value request-side assembly selects the document's host with.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_slot_templates(
     path: &Path,
     text: &str,
     config: &DmlsConfig,
     workspace_roots: &[PathBuf],
     registry: Option<simplified_schema::triggers::TriggerRegistry>,
+    registered_hosts: Option<&Arc<darkmatter::config::registration::RegisteredHosts>>,
     context: &FileResolutionContext,
-    session: &Arc<darkmatter::markdown::schemas::slots::SlotSession>,
-) -> Result<(), SchemaError> {
-    // The slot worker's job carries no registrations: a registered host's
-    // trigger layer is pinned through the request path's own assembly.
-    schema::assemble(path, text, config, workspace_roots, registry, None, context, schema::SlotUse::Resolve(session))
-        .map(|_| ())
+    slots: schema::SlotUse<'_>,
+) -> Result<Option<SchemaBundle>, SchemaError> {
+    schema::assemble(path, text, config, workspace_roots, registry, registered_hosts, context, slots)
         .map_err(|failure| failure.error)
 }
 
@@ -3536,5 +3628,122 @@ mod tests {
             deleted.schema_references.entries[0].selection.as_ref().unwrap().outcome,
             simplified_schema::resolve::SelectionOutcome::Missing { .. }
         ));
+    }
+
+    fn composition_overlay(state: &OverlayState, root: &Path, text: &str) -> DocumentOverlay {
+        let doc_path = root.join("doc.md");
+        state
+            .for_document(
+                &uri("file:///w/doc.md"),
+                text,
+                &doc_path,
+                &DmlsConfig::default(),
+                &[root.to_path_buf()],
+                &crate::context::test_support::resolution_for(&doc_path),
+            )
+            .unwrap()
+    }
+
+    /// `check` applied to the first composition failure of a failed outcome.
+    fn composition_failure<R>(overlay: &DocumentOverlay, check: impl FnOnce(&SchemaError) -> R) -> R {
+        fn find(error: &SchemaError) -> Option<&SchemaError> {
+            match error {
+                SchemaError::Aggregate { errors } => errors.iter().find_map(find),
+                SchemaError::ReferencedSchema { source, .. } => find(source),
+                SchemaError::CompositionReference { .. } | SchemaError::InvalidCompositionTarget { .. } => Some(error),
+                _ => None,
+            }
+        }
+        match &overlay.schema {
+            SchemaOutcome::Failed(error) => check(find(error).unwrap_or_else(|| panic!("no composition failure in {error}"))),
+            _ => panic!("expected a failed schema"),
+        }
+    }
+
+    /// A Markdown importer composing a file that does not exist yet reports
+    /// the lookup with its typed cause, and creating the file (on disk, or
+    /// as an unsaved buffer) reassembles the importer's schema.
+    #[test]
+    fn a_missing_composition_target_keeps_its_cause_and_its_appearance_refreshes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        let text = "---\n$schema:\n  order: '{ ...base@./types.yaml, price: number }'\n---\n";
+        let state = OverlayState::default();
+
+        let missing = composition_overlay(&state, &root, text);
+        composition_failure(&missing, |error| {
+            let SchemaError::CompositionReference { operand, source, .. } = error else {
+                panic!("expected a composition lookup failure: {error:?}");
+            };
+            assert_eq!(operand, "base@./types.yaml");
+            assert!(
+                matches!(**source, SchemaError::NoMatch { .. } | SchemaError::Unresolved { .. }),
+                "the typed cause is kept: {source:?}"
+            );
+        });
+
+        // An unsaved buffer at the probed location counts as the file.
+        let types = root.join("types.yaml");
+        state.set_schema_buffer(&types, Some("$schema:\n  base: '{ id: string }'\n"));
+        let buffered = composition_overlay(&state, &root, text);
+        assert!(buffered.bundle().is_some(), "an unsaved target resolves");
+        assert!(buffered.named_types.get("./types.yaml").is_some(), "and is in the catalog");
+
+        // An unsaved edit to an ineligible definition fails again.
+        state.set_schema_buffer(&types, Some("$schema:\n  base: 'string[]'\n"));
+        let ineligible = composition_overlay(&state, &root, text);
+        composition_failure(&ineligible, |error| {
+            assert!(matches!(error, SchemaError::InvalidCompositionTarget { .. }), "{error:?}");
+        });
+
+        state.set_schema_buffer(&types, None);
+        assert!(matches!(composition_overlay(&state, &root, text).schema, SchemaOutcome::Failed(_)));
+        std::fs::write(&types, "$schema:\n  base: '{ id: string }'\n").unwrap();
+        assert!(composition_overlay(&state, &root, text).bundle().is_some(), "creating the file on disk refreshes");
+    }
+
+    /// An unsaved edit of an imported file that exists on disk is that
+    /// file's change for a Markdown importer, and closing the buffer goes
+    /// back to the file.
+    #[test]
+    fn an_unsaved_edit_of_a_composed_file_refreshes_the_importer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        let types = root.join("types.yaml");
+        std::fs::write(&types, "$schema:\n  base: '{ id: string }'\n").unwrap();
+        let text = "---\n$schema:\n  order:\n    $extends: [base@./types.yaml]\n---\n";
+        let state = OverlayState::default();
+        let saved = composition_overlay(&state, &root, text);
+        assert!(saved.bundle().is_some());
+        assert!(Arc::ptr_eq(&ready_bundle(&saved), &ready_bundle(&composition_overlay(&state, &root, text))), "unchanged stays cached");
+
+        state.set_schema_buffer(&types, Some("$schema:\n  base: number\n"));
+        composition_failure(&composition_overlay(&state, &root, text), |error| {
+            assert!(matches!(error, SchemaError::InvalidCompositionTarget { .. }), "{error:?}");
+        });
+        state.set_schema_buffer(&types, None);
+        assert!(composition_overlay(&state, &root, text).bundle().is_some(), "the file on disk again");
+    }
+
+    /// A target that fails inside its file keeps that file's located
+    /// failure through the composition error that wraps it.
+    #[test]
+    fn a_composition_target_file_failure_is_located_in_that_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        std::fs::write(root.join("types.yaml"), "kind: schema\n$schema:\n  base: '{ id: string( }'\n").unwrap();
+        let text = "---\n$schema:\n  order:\n    $extends: base@./types.yaml\n    price: number\n---\n";
+        let overlay = composition_overlay(&OverlayState::default(), &root, text);
+        composition_failure(&overlay, |error| {
+            assert!(matches!(error, SchemaError::CompositionReference { .. }), "{error:?}");
+        });
+        let SchemaOutcome::Failed(error) = &overlay.schema else {
+            panic!("expected a failed schema");
+        };
+        assert!(
+            overlay.file_failures.contains_key(&root.join("types.yaml")),
+            "the target file's failure is located: {error:?} / {:?}",
+            overlay.file_failures.keys().collect::<Vec<_>>()
+        );
     }
 }

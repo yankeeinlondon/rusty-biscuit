@@ -176,8 +176,18 @@ pub struct StartupHooks {
     /// this receives a message or disconnects, so a test can hold a
     /// schema-slot resolution while requests and edits proceed.
     pub slot_gate: Option<Receiver<()>>,
+    /// When set, the slot worker answers property observations' remote
+    /// reads from the transport cache under this cache root (as
+    /// `md compose --cache-root` would) instead of each document's base
+    /// folder, so a test can seed a temporary cache.
+    pub slot_cache_root: Option<PathBuf>,
     /// Receives a [`StartupEvent`] as each background step completes.
     pub observer: Option<Sender<StartupEvent>>,
+    /// Replaces [`REGISTRATION_SETTLE`](crate::overlay::hosts::REGISTRATION_SETTLE),
+    /// how long changed host-registration inputs must be quiet before they
+    /// reload, so a test can reload at once (`Duration::ZERO`) or drive the
+    /// window with a [`ManualClock`](crate::clock::ManualClock).
+    pub registration_settle: Option<Duration>,
 }
 
 /// A background step that completed.
@@ -341,6 +351,14 @@ pub fn run_server(connection: Connection, options: RunOptions) -> Result<(), Ser
         workspace: workspace.clone(),
         dispatch: dispatch.clone(),
     });
+    // The slot store's expiry deadlines and observation times read the
+    // server's clock (wall and monotonic, paired).
+    overlay.slots().set_clock(Arc::clone(&options.clock));
+    overlay.slots().set_cache_root(options.startup.slot_cache_root.clone());
+    // Host-registration settle deadlines are on the same clock.
+    overlay.set_registration_settle(
+        options.startup.registration_settle.unwrap_or(crate::overlay::hosts::REGISTRATION_SETTLE),
+    );
     let slot_jobs = {
         let internal = internal_tx.clone();
         let observer = options.startup.observer.clone();
@@ -1257,7 +1275,7 @@ impl ServerState {
             current
                 .entry(crate::overlay::registry::normalized(&found.file))
                 .or_default()
-                .push(crate::diagnostics::frontmatter::registration_diagnostic(&found));
+                .push(crate::diagnostics::frontmatter::registration_diagnostic(&found, self.profile.position_encoding));
         }
         let changed: std::collections::BTreeSet<PathBuf> = {
             let mut published = self.registration_files.borrow_mut();
@@ -1807,6 +1825,23 @@ impl Router {
     /// Runs until `shutdown`/`exit` (Ok) or a protocol-fatal error.
     pub fn run(mut self) -> Result<(), ServerError> {
         loop {
+            // An installed property observation whose cached remote response
+            // expires is refreshed at that instant, by its document's own
+            // refresh path.
+            // The deadline is on the store's clock, which a test advances by
+            // hand, so the wait is measured from that clock's now.
+            let slots = self.state.overlay.slots();
+            let now = slots.clock().now();
+            let expiry = match slots.next_deadline() {
+                Some(deadline) => crossbeam_channel::after(deadline.saturating_duration_since(now)),
+                None => crossbeam_channel::never(),
+            };
+            // A changed host registration reloads once its inputs have been
+            // quiet for the settle window, on the same clock.
+            let host_reload = match self.state.overlay.next_host_reload() {
+                Some(deadline) => crossbeam_channel::after(deadline.saturating_duration_since(now)),
+                None => crossbeam_channel::never(),
+            };
             let message = crossbeam_channel::select! {
                 recv(self.connection.receiver) -> message => {
                     message.map_err(|_| ServerError::ChannelClosed)?
@@ -1819,7 +1854,19 @@ impl Router {
                     }
                     continue;
                 }
+                recv(expiry) -> _ => {
+                    self.expire_observations();
+                    continue;
+                }
+                recv(host_reload) -> _ => {
+                    self.start_due_host_reloads();
+                    self.after_message();
+                    continue;
+                }
             };
+            // Before the message, so a reload whose window ended (on a
+            // clock a test advances) is queued ahead of the message's reply.
+            self.start_due_host_reloads();
             match message {
                 Message::Request(request) => {
                     if request.method == lsp_types::request::Shutdown::METHOD {
@@ -1936,6 +1983,29 @@ impl Router {
             let typ = if missing { MessageType::WARNING } else { MessageType::INFO };
             show_message(&self.connection.sender, typ, format!("dmls: {}: {}", notice.code, notice.message));
         }
+    }
+
+    /// Queues the reload of every host registration whose settle window has
+    /// ended: the workspace scopes' pass and each open document's own
+    /// preparation. Until a reload installs, documents keep the view they
+    /// have; its completion republishes them.
+    fn start_due_host_reloads(&mut self) {
+        if self.state.overlay.take_due_host_reloads() {
+            self.state.prepare_workspace_registries();
+            self.state.refresh_all_diagnostics();
+        }
+    }
+
+    /// Withdraws every installed property observation whose cached remote
+    /// response has expired and refreshes its open document, which demands
+    /// a new observation.
+    fn expire_observations(&mut self) {
+        for uri in self.state.overlay.slots().expire_due() {
+            if self.state.documents.is_open(&uri) {
+                self.state.refresh_diagnostics(&uri);
+            }
+        }
+        self.dispatch_slot_jobs();
     }
 
     /// Sends every schema-slot job demanded since the last message to the
@@ -2068,11 +2138,20 @@ impl Router {
             Internal::IndexRound { build, facts } => self.finish_index_round(build, facts),
             Internal::SlotPrepared(result) => {
                 let uri = result.uri.clone();
-                let installed = self.state.overlay.slots().install(*result);
-                if installed && self.state.documents.is_open(&uri) {
+                let outcome = self.state.overlay.slots().install_checked(*result);
+                let installed = outcome == crate::slot_jobs::InstallOutcome::Installed;
+                // An outdated result left its entry stale: refreshing the
+                // document demands the job again.
+                let refresh = installed || outcome == crate::slot_jobs::InstallOutcome::Outdated;
+                if refresh && self.state.documents.is_open(&uri) {
                     self.state.refresh_diagnostics(&uri);
                 }
                 self.notify_observer(StartupEvent::SlotPrepared { installed });
+                // The refresh may have demanded a job (an outdated result, or
+                // an input that changed before the install's re-`stat`).
+                if refresh {
+                    self.dispatch_slot_jobs();
+                }
             }
         }
     }
@@ -2923,8 +3002,10 @@ impl Router {
                 }
                 if self.state.watch_mode == WatchMode::ClientWatched && self.state.schema_watch_fallback {
                     // No watcher covers schema inputs or Markdown
-                    // dependencies outside the workspace.
-                    self.state.overlay.invalidate_all_trigger_registries();
+                    // dependencies outside the workspace. Host
+                    // registrations reload after the settle window, as a
+                    // watched change would.
+                    self.state.overlay.invalidate_unwatched_inputs();
                     self.state.prepare_workspace_registries();
                     self.state.recheck_dependencies();
                     self.state.refresh_all_diagnostics();

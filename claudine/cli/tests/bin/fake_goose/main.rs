@@ -12,7 +12,7 @@
 //! - `sleep:<ms>` sleeps, then exits 0;
 //! - `hang` sleeps for ten minutes.
 //! - `complete`, `blocked`, `missing`, `stale`, and `malformed` write that
-//!   kind of `phase_result` for the plan's current phase into
+//!   kind of `phase-result` for the plan's current phase into
 //!   `FAKE_PHASE_LOG`, then exit 0.
 //!
 //! Marker mode can append a body update to `FAKE_INLINE_DOCUMENT` for inline
@@ -22,6 +22,12 @@
 //!
 //! Each launch writes `launch-<n>.txt` (its prompt) and `pid-<n>.txt` into
 //! `FAKE_DIR`, and `done-<n>.txt` only when it exits on its own.
+//!
+//! With both `FAKE_FIRST_REWRITE_PATH` and `FAKE_FIRST_REWRITE_FROM` set,
+//! launch 1 copies the `FROM` file's bytes over the `PATH` file after
+//! recording its prompt, so a test can rewrite a document while its first
+//! provider session runs. `FAKE_SECOND_REWRITE_PATH` and
+//! `FAKE_SECOND_REWRITE_FROM` do the same on launch 2.
 
 use std::{env, fs, thread, time::Duration};
 
@@ -73,6 +79,16 @@ fn main() {
         previous = Some(argument);
     }
     fs::write(dir.join(format!("launch-{n}.txt")), &prompt).unwrap();
+    let rewrite = match n {
+        1 => Some(("FAKE_FIRST_REWRITE_PATH", "FAKE_FIRST_REWRITE_FROM")),
+        2 => Some(("FAKE_SECOND_REWRITE_PATH", "FAKE_SECOND_REWRITE_FROM")),
+        _ => None,
+    };
+    if let Some((path, from)) = rewrite
+        && let (Some(target), Some(source)) = (env::var_os(path), env::var_os(from))
+    {
+        fs::copy(source, target).expect("rewrite the file during this launch");
+    }
     let plan = env::var("FAKE_PLAN").unwrap_or_default();
     let step = plan.split(',').nth(n - 1).unwrap_or("ok").trim().to_string();
     let code = if matches!(step.as_str(), "complete" | "blocked" | "missing" | "stale" | "malformed") {
@@ -104,7 +120,7 @@ fn record_phase_result(dir: &std::path::Path, launch: usize, step: &str) {
     let log_doc = Markdown::try_from_content(&log_source).unwrap();
     let plan_doc = Markdown::try_from_content(&fs::read_to_string(plan).unwrap()).unwrap();
     let phase = plan_doc.frontmatter().as_map()["phase"].clone();
-    let stale_result = log_doc.frontmatter().as_map().get("phase_result").cloned();
+    let stale_result = log_doc.frontmatter().as_map().get("phase-result").cloned();
     fs::write(
         dir.join(format!("phase-{launch}.json")),
         json!({ "plan_phase": phase, "result_at_launch": stale_result }).to_string(),
@@ -125,7 +141,7 @@ fn record_phase_result(dir: &std::path::Path, launch: usize, step: &str) {
         "malformed" => json!({ "phase": Value::String(phase.to_string()), "status": "complete", "checks": checks }),
         _ => unreachable!(),
     };
-    let entry = format!("phase_result: {result}\n");
+    let entry = format!("phase-result: {result}\n");
     let updated = match log_source.strip_prefix("---\n") {
         Some(rest) => format!("---\n{entry}{rest}"),
         None => format!("---\n{entry}---\n{log_source}"),

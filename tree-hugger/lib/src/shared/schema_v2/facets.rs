@@ -345,8 +345,11 @@ pub struct SymbolRef {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub qualified_name: Option<String>,
-    /// Written relation location, when needed to distinguish a declaration's
-    /// header from conformance added by a Swift extension in the same file.
+    /// Where a written base is: the token of its path's terminal name
+    /// (`Shape` in `geo.Shape<T>`), or a Swift base's whole expression when
+    /// it is no path. It distinguishes a declaration's header from
+    /// conformance added by a Swift extension in the same file and anchors
+    /// the relation's reference evidence. `None` on other references.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_span: Option<TextSpan>,
 }

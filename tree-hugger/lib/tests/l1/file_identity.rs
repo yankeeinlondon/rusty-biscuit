@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use biscuit_file::PathIdentity;
 use tempfile::TempDir;
-use tree_hugger::cache::{CacheLookup, CacheMiss, PersistentCache, SymbolCache, SymbolSnapshot};
+use tree_hugger::cache::{CacheLookup, CacheMiss, SymbolCache, SymbolSnapshot, testing};
 use tree_hugger::god_files::GodFiles;
 use tree_hugger::scanner::collect_files;
 use tree_hugger::{ProgrammingLanguage, SourceFile, SymbolQuery, TreeHuggerError, file_identity};
@@ -65,7 +65,7 @@ fn every_spelling_reads_under_one_identity() {
     assert!(identity.is_absolute(), "{identity:?}");
     assert_eq!(file_identity(&identity), identity, "an identity is its own identity");
 
-    let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+    let cache = SymbolCache::open(dir.path().join("cache.db"));
     let control = SourceFile::read(&identity).expect("read control");
     let control_key = cache.key(&control).expect("key");
     let control_index = control.query(&SymbolQuery::new()).expect("query").index;
@@ -95,8 +95,8 @@ fn every_spelling_reads_under_one_identity() {
 #[test]
 fn every_spelling_shares_one_persistent_cache_entry() {
     let (dir, file) = tree();
-    let cache_dir = dir.path().join("cache");
-    let cache = SymbolCache::new(PersistentCache::open(cache_dir.clone(), true));
+    let db = dir.path().join("cache.db");
+    let cache = SymbolCache::open(db.clone());
     let query = SymbolQuery::new();
 
     for (run, (label, spelling)) in spellings(&dir, &file).into_iter().enumerate() {
@@ -110,21 +110,7 @@ fn every_spelling_shares_one_persistent_cache_entry() {
             assert!(matches!(outcome.lookup, CacheLookup::Hit), "{label}: {:?}", outcome.lookup);
         }
     }
-    let entries = walk(&cache_dir).into_iter().filter(|path| path.extension().is_some_and(|ext| ext == "json")).count();
-    assert_eq!(entries, 1, "one entry for the one file");
-}
-
-fn walk(dir: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            found.extend(walk(&path));
-        } else {
-            found.push(path);
-        }
-    }
-    found
+    assert_eq!(testing::analysis_keys(&db).len(), 1, "one analysis for the one file");
 }
 
 /// A file that cannot be read keeps its I/O error, naming the path as given.
@@ -183,7 +169,7 @@ fn the_scanner_lists_each_file_once_under_its_identity() {
 #[test]
 fn scanner_output_reads_identified_as_read_does() {
     let (dir, file) = tree();
-    let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+    let cache = SymbolCache::open(dir.path().join("cache.db"));
     let identity = file_identity(&file);
     let roots = [dir.path().to_path_buf(), file_identity(dir.path())];
     for root in &roots {

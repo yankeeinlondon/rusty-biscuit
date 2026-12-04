@@ -34,6 +34,15 @@ Detail behind the "Remote and cache safety" section of [SKILL.md](SKILL.md).
   `FileStore` is allowlisted (exact counts) to the remote transport cache, and
   the deleted symbols may not reappear. Update its allowlist deliberately when
   a transport-cache file legitimately changes its `FileStore` uses.
+- `md compose` attaches its shared remote runtime before the reference
+  check with `with_shared_remote_fetch_under(&remote_config)` (built under
+  the `--allow host=HOST` config and cache root, while the reference check
+  keeps the default `remote_read_config`, so it takes no ICMP grant); the
+  reference check, a combined report's passive composition (through
+  `without_store`), pre-flight, and composition fetch each URL once
+  (`cli/tests/l1/compose_shared_observations.rs`). A dry run's passes share
+  runtimes through `PassiveObservations` (see requests.md, "Data runtime and
+  read set").
 - Configuring a cache root mutates nothing. `FileStore::at` only records the
   path and creates directories inside the write that needs them. A missing root
   stays missing and an existing one stays byte-identical unless an artifact is
@@ -71,6 +80,14 @@ Detail behind the "Remote and cache safety" section of [SKILL.md](SKILL.md).
   root never authorizes a host. `denied_host_never_reads_a_fresh_cached_entry`
   and the CLI `test_compose_denied_host_never_reads_a_seeded_cache_entry` pin
   this ordering.
+- The cache-only path (`RemoteFetchRuntime::cache_only`, `cached_text(url,
+  now)`, over `cache::remote_cache::lookup_fresh`) is for editor reads: it
+  checks scheme, the `network` configuration error, and host policy before the
+  store, serves only a current-version, non-`no-store`, non-`no-cache` entry
+  whose `expires_at` is after the injected `now` (body plus expiry), and never
+  fetches, registers a slot, revalidates, purges, or writes. Both paths share
+  `decode_cached`; only the fetching path purges `no-store`. Every miss is a
+  typed `CacheOnlyPending`, never a read failure.
 - A failed fetch is typed where it happens: `compose/remote_fetch/error.rs::RemoteFetchFailure`
   (`kind: expression::RemoteReadKind`, `message`). `Transport` covers the
   request, HTTP status, body read, header, and response UTF-8 failures;

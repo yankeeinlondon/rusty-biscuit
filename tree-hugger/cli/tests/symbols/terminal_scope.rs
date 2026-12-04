@@ -13,10 +13,11 @@ const DIM: &str = "\x1b[2m";
 const RESET: &str = "\x1b[0m";
 
 /// The pane text a shell shows for one wrapped command and its output: the
-/// colored prompt with the typed line, the markers, then the next prompt.
+/// colored prompt with the typed line, the empty row before the begin
+/// marker, the markers, then the next prompt.
 fn shown(markers: &ReportMarkers, rows: &[String]) -> String {
     let typed = markers.wrap("hug symbols --group-by-file");
-    let mut pane = format!("\x1b[32mbash-5.3$\x1b[0m {typed}{}\n", markers.begin());
+    let mut pane = format!("\x1b[32mbash-5.3$\x1b[0m {typed}\n{}\n", markers.begin());
     for row in rows {
         pane.push_str(row);
         pane.push('\n');

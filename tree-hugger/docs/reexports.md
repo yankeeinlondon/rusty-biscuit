@@ -34,13 +34,13 @@ import of `a` has `"reexported": true`.
 
 ```mermaid
 flowchart LR
-    Request["request: Reexports capability"] --> Cache{"cache entry has it?"}
+    Request["request: Reexports capability"] --> Cache{"stored analysis has it?"}
     Cache -- "yes, valid" --> Serve["serve the stored report"]
     Cache -- "no, or damaged" --> Parse["parse the file"]
     Parse --> Bind["definition and import captures,<br/>same-file module-scope bindings"]
     Bind --> Cover["entries plus coverage state and limits"]
     Cover --> Mark["mark forwarded imports"]
-    Mark --> Store["write the entry"]
+    Mark --> Store["store the analysis"]
     Store --> Out["JSON / library result"]
     Serve --> Out
 ```

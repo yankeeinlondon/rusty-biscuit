@@ -14,12 +14,12 @@ description: |-
     3. An explicit `plan` goes directly to the phase driver so it can reconcile and resume the plan on disk.
 
 log: null
-commit_phase: false
-commit_message: ""
-pending_review: |-
+commit-phase: false
+commit-message: ""
+pending-review: |-
     {{ 
         spec && file_exists(spec)
-            ? replace(spec, basename(spec), 'review-' + (frontmatter(spec, 'review_iterations') || 1) + '.md') 
+            ? replace(spec, basename(spec), 'review-' + (frontmatter(spec, 'review-iterations') || 1) + '.md') 
             : null 
     }}
 
@@ -32,18 +32,18 @@ initialize:
                   plan: "{{ plan }}"
                   spec: "{{ spec || (file_exists(dirname(absolute(plan)) + '/spec.md') ? dirname(absolute(plan)) + '/spec.md' : null) }}"
                   log: "{{ log || dirname(absolute(spec || plan)) + '/implementation-log.md' }}"
-                  commit_phase: "{{ commit_phase || false }}"
-                  commit_message: "{{ commit_message || '' }}"
-    - when: "spec && pending_review && file_exists(pending_review) && !frontmatter(pending_review, 'implemented')"
+                  commit-phase: "{{ commit-phase || false }}"
+                  commit-message: "{{ commit-message || '' }}"
+    - when: "spec && pending-review && file_exists(pending-review) && !frontmatter(pending-review, 'implemented')"
       then:
         - info: |-
-            found the specification review that needs implementation: {{link(pending_review)}}. Will route to the **implement-suggestions** prompt for completion
+            found the specification review that needs implementation: {{link(pending-review)}}. Will route to the **implement-suggestions** prompt for completion
         - ensure_file: "{{ dirname(spec) + '/implementation-log.md' }}"
         - proxy:
               target: ./_implement/implement-suggestions.md
               with:
-                  review: "{{ pending_review }}"
-                  iteration: "{{ file_index(pending_review) }}"
+                  review: "{{ pending-review }}"
+                  iteration: "{{ file_index(pending-review) }}"
                   log: "{{ dirname(spec) + '/implementation-log.md' }}"
     - when: "spec && !frontmatter(spec, 'implemented')"
       then:
@@ -55,8 +55,8 @@ initialize:
                     plan: "{{ dirname(absolute(spec)) + '/plan.md' }}"
                     spec: "{{ spec }}"
                     log: "{{ log || dirname(absolute(spec)) + '/implementation-log.md' }}"
-                    commit_phase: "{{ commit_phase || false }}"
-                    commit_message: "{{ commit_message || '' }}"
+                    commit-phase: "{{ commit-phase || false }}"
+                    commit-message: "{{ commit-message || '' }}"
     - when: "review"
       then:
           - info: "a _review_ was passed into the implementation router and will be routed to **implement-review**"

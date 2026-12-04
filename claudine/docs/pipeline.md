@@ -83,7 +83,7 @@ output is emitted before B-end.
 | B2.3.a | **Shared `sniff::detect_with_plan` scan** [M] | `compose_prep.shared_sniff`. Single rooted scan at launch CWD covering git summary + repo structure (no os/hw/net). Replaces what used to be two redundant scans (`LaunchContext::from_cwd` and `detect_environment_fast`). Yields a cached `LaunchContext` and a cached `EnvironmentContext`. |
 | B2.3.b | **Resolve source repo root** [M] | `compose_prep.source_repo_root`. Fast path when source's parent dir is inside the launch repo (reuse launch root). Slow path: `detect_git` probe on the source's parent dir. |
 | B2.3.c | **Load selection config** [M] | `compose_prep.selection_config`. Reads `~/.claudine/config.yaml` and (when present) `<repo>/.claudine/config.yaml` for `preferred_agent` (alias `favorite_agent`) and the `models` overrides (`model_overrides`). |
-| B2.3.d | **Build installed-provider snapshot** [M] | `compose_prep.installed_clients`. PATH scan via `sniff::programs::InstalledAiClients` for the supported provider CLIs, filtered by `--exclude`. Supports automatic selection and the dry-run resolution breakdown; a dry-run never treats the selected executable's absence as an error. Also populates `binary_paths` used by live execution at C1.4 (W2). |
+| B2.3.d | **Build installed-provider snapshot** [M] | `compose_prep.installed_clients`. PATH scan via `sniff::programs::InstalledAiClients` for the supported provider CLIs, filtered by `--exclude`. Supports automatic selection. (A `--dry-run` never reaches this step; its passive check reports a provider that is not on `PATH` as an error.) Also populates `binary_paths` used by live execution at C1.4 (W2). |
 
 ### B3. Eager target resolution
 
@@ -131,11 +131,60 @@ preflight reaches `start`. Non-shell initialization effects remain available.
 The B4–B6 tables describe the eager path; staged documents defer the body audit
 and full preparation until step 4 above. Loop seed preparation uses the
 bootstrap surface; iteration 1 composes the stabilized reread. Retry/resume
-reread and audit without another initialization. Later loop iterations reuse
-the audited structural plan.
+reread and audit without another initialization.
 
-`--dry-run` retains the eager discovery path without initialization effects or
-dynamic proxy traversal, so generated includes can still be missing. Sequences
+**Which read a loop keeps.** A document loop keeps exactly one read of its
+root, together with the shell approvals that read earned: the read whose
+launch verdict iteration 1 reached.
+
+- No `initialize` (eager): the source the caller or handoff resolved.
+- `initialize`, staged by the command: the reread from step 4.
+- A proxy target without its own `initialize`: the provider harness's
+  stabilized read, returned with iteration 1's result. The command never reads
+  the file again after the provider returns, because the provider may have
+  edited it.
+
+Each later ordinary iteration composes the kept read again (B6) with a fresh
+document epoch, its own loop values and runtime `set` writes, and the caller
+and proxy inputs reapplied. It reaches no launch verdict and leaves none
+pending; its template and lifecycle commands are audited deny-only against the
+kept approvals. It reads nothing from the root file, so a deleted or edited
+root affects only the next run. Retry and resume read the root from disk for
+their attempt, audit its lifecycle commands under the frozen shell policy, and
+install its actions and context before the attempt's harness plan is checked;
+the next ordinary iteration returns to the kept read. A later `inline-compose`
+iteration also reads the live file once, before composition, as the baseline
+for change detection and rollback (F3); its prompt still comes from the kept
+read.
+
+Every preparation installs its lifecycle actions together with the
+`ctx.*`/`env.*` context and document epoch it composed against, so no event
+renders new actions with an older snapshot. A reread after `initialize`
+extends the same epoch: groups already observed keep their values. When a
+reread fails to load or compose, the previous actions and their context handle
+the failure. The loop gate (F5) evaluates against the preparation the
+iteration ran with, including a retry's or resume's.
+
+```mermaid
+flowchart TD
+    B[bootstrap read] --> I[initialize, once]
+    I --> R[reread after initialize]
+    R --> V[audit + launch verdict]
+    V --> K[(kept read + approvals)]
+    V --> P1[iteration 1]
+    P1 --> G{loop gate}
+    G -->|continue| N[compose the kept read:<br/>new loop values, fresh epoch,<br/>deny-only audit, no verdict]
+    K -.-> N
+    N --> PN[iteration N]
+    PN --> G
+    PN -. retry / resume .-> D[read the root from disk for this attempt]
+    D --> PN
+    G -->|done| E[loop ends]
+```
+
+`--dry-run` is the passive check, which never enters this pipeline: it fires
+no `initialize` and follows no dynamic proxy, so an include only
+initialization would create is reported missing. Sequences
 retain static preflight over the complete graph: create includes before
 starting the sequence, not in an earlier sequence task. See
 [composition](topics/composition.md#documents-that-declare-initialize) and
@@ -159,7 +208,7 @@ the template body so Darkmatter can run them non-interactively.
 |---|------|-------|
 | B5.1 | **Resolve `LoopExecutionOptions`** [M] | `--max-iterations` flag > `CLAUDINE_MAX_ITERATIONS` env > `loop.max` frontmatter > built-in default. |
 | B5.2 | **`resolve_loop_config(source)`** [M] | Returns `Some` when `loop:` frontmatter is present. |
-| B5.3 | **Branch: loop vs single-shot** [M] | When looping, every iteration re-runs B6 → F. When single-shot, B6 → F runs once. |
+| B5.3 | **Branch: loop vs single-shot** [M] | When looping, every iteration re-runs B6 → F, composing the read the loop kept at startup (see B4). When single-shot, B6 → F runs once. |
 
 ### B6. Per-iteration template composition
 
@@ -182,7 +231,7 @@ the `composition_prepare` span.
 
 | # | Step | Notes |
 |---|------|-------|
-| C0.1 | **`--dry-run`** [O-flag] | Emit the composed body/frontmatter and return before every launch-wiring step below. Provider/model identity was resolved in B3; selected-executable availability/path resolution, MCP, argv, system-prompt delivery, lifecycle runtime, and spawn do not run. The selected provider need not be installed. |
+| C0.1 | **`--dry-run`** [O-flag] | Never reaches this step: `main.rs` dispatches a composition `--dry-run` to the passive check (`commands/document_check/`) before configuration setup, so no step of this pipeline runs. See [Composition — Dry Run](topics/composition.md#dry-run). |
 
 ### C1. Provider/target re-use or re-resolve
 
@@ -457,7 +506,7 @@ all.
 For quick scanning, the steps that are **never run** under common flag
 combos:
 
-- `--dry-run`: returns at C0 and skips C1 onward, including selected-executable validation/path resolution, MCP/argv/CWD setup, lifecycle, spawn, and closure.
+- `--dry-run`: runs none of this pipeline; it is the passive check (see C0).
 - `--silent`: skips B2.2, all status banners (C2.2, D1, D7, D9-D11), warnings.
 - `--quiet`: skips C2.2's verbose details, D9, optional warnings.
 - No `loop:` frontmatter: skips F5 entirely; B6 runs once.

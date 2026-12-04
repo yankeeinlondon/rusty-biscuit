@@ -6,10 +6,10 @@ Every symbol record, every file index and every `hug` JSON envelope carries a
 `schema_version`:
 
 ```json
-"schema_version": { "major": 5, "minor": 2 }
+"schema_version": { "major": 5, "minor": 3 }
 ```
 
-The current version is **5.2**. A consumer can check it before reading
+The current version is **5.3**. A consumer can check it before reading
 anything else and refuse a major version it does not know.
 
 ## How the version moves
@@ -25,9 +25,10 @@ It moves the extractor revision instead, which appears in each record's
 `provenance.extractor_version` (`0.1.0+rev.50`) and is part of the cache key,
 so the symbol cache never serves records made under older rules.
 
-The symbol cache applies a stricter rule of its own: it serves an entry only
-when the entry and every record in it are exactly the current version, minor
-included, and recomputes anything else. Cache entries are never migrated (see
+The schema version is part of the cache key too, minor included, so the
+symbol cache only ever reads analyses stored by the current version; an
+analysis stored under another version is never read and the file is analyzed
+again. Stored analyses are never migrated (see
 [Cache Design](../cache-design.md)).
 
 Neither the schema version nor the extractor revision is part of a record's
@@ -45,9 +46,10 @@ Neither the schema version nor the extractor revision is part of a record's
 | 4.3 | the required `metrics.cyclomatic` key inside a present `metrics` facet |
 | 5.0 | `relations.references`, `dependencies`, `referenced_by` and `semantics.is_recursive` are derived from scope-aware reference occurrences instead of the first same-named declaration (a change of meaning, so a major bump); a file index may carry `occurrences` and `reference_coverage` |
 | 5.1 | the optional `import_span` on an occurrence, naming the particular import binding a reference uses |
-| 5.2 (current) | the required `imports[].reexported` marker and the optional file-index `reexports` report |
+| 5.2 | the required `imports[].reexported` marker and the optional file-index `reexports` report |
+| 5.3 (current) | the optional `field_use` on an occurrence: a field read, write, struct-literal field or (Rust) struct-pattern field in Rust, Go, C or C++, with its receiver as written |
 
-Only 5.2 is emitted today.
+Only 5.3 is emitted today.
 
 ### Fields added without a bump
 

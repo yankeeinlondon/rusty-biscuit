@@ -113,6 +113,30 @@ transaction.add(TargetChange::edit(&claudine_config, SourceExpectation::Bytes(re
 transaction.add(TargetChange::edit(&darkmatter_config, SourceExpectation::Bytes(read_too), refer).published_last())?;
 ```
 
+### Checking an edit before committing
+
+A program that wants to know ahead of time whether an edit can be made in
+place, for example to tell a person what to change before it offers a
+repair, asks the change itself. `TargetChange::edit_refusal()` applies the
+change's edits to the bytes it expects (`SourceExpectation::Bytes`, or the
+initial text of `TargetChange::create`) with the same editor a commit uses,
+and returns the editor's refusal, if any. Nothing is read, locked, or
+written. It returns `None` when it cannot know the text without reading the
+file (`SourceExpectation::Current` or a hash), so it never replaces the
+commit's own check.
+
+```rust
+// ~/.darkmatter.yaml holds `register: [~/.other/manifest.yaml]`
+let change = TargetChange::edit(&config, SourceExpectation::Bytes(read), vec![append]);
+// Some(YamlEditError { kind: FlowCollection, path: Some(register.1), .. })
+let refusal = change.edit_refusal();
+```
+
+`darkmatter::config::init::replace_manifest_refusal` does the same for the
+edit `replace_manifest_registration_existing` would make, before the host's
+new manifest is even published; see
+[host registration](./host-registration.md).
+
 Tests built with the `effects-instrumentation` feature can fail a replacement
 on purpose: `write::test_hooks::fail_next_replacement()` fails the next one,
 and `fail_replacement_after(n)` lets `n` through first (an interruption
@@ -182,6 +206,41 @@ owns it (as Claudine owns `~/.claudine/`).
 A newly created file gets the temporary file's permissions, which on Unix are
 owner read and write only (`0600`).
 
+When you have a value rather than authored text, use
+`TargetChange::create_yaml(path, value, edits)`. It serializes the
+`serde_json::Value` under the lock, laid out with the target's indentation
+preference, then applies `edits` with the same preference:
+
+```rust
+transaction.add(TargetChange::create_yaml(
+    "/home/me/project/.tool.yaml",
+    serde_json::json!({"permissions": {"file-read": ["./*.md"]}}),
+    Vec::new(),
+))?;
+// With `.editorconfig` setting `indent_size = 2` for `*.yaml`, the file is:
+// permissions:
+//   file-read:
+//     - ./*.md
+```
+
+`create` is different: its `initial_text` is authored, so its own blocks are
+the examples its edits copy (see
+[Indentation of new values](./yaml-editing.md#indentation-of-new-values)).
+
+### Where the indentation preference comes from
+
+A transaction asks Sniff for each target's preference (the same answer
+`sniff repo indent` gives for that file) lazily: at most once per target, and
+only when something is written that has no authored example to copy. A save
+whose edits all find one, or that changes nothing, never asks. If Sniff cannot
+resolve the preference, the target is written with four spaces and its
+`CommittedTarget::indentation_warning` says why. A caller that already knows
+the preference, or a test, can supply it with
+`ConfigTransaction::with_indentation_resolver`.
+
+A generated document that cannot be laid out fails with `Layout` and nothing
+is written.
+
 ## Symlinks and aliases
 
 The writer follows symlinks to the real file and edits that file in place; a
@@ -208,6 +267,7 @@ The two changes must agree on what the file should hold, or `add` returns
 | `ValidationFailed { path, refusal }` | your callback refused the edited text | none |
 | `ReplacementFailed { path, published }` | renaming the temporary file failed; `path` is untouched | only the files listed in `published` |
 | `ConflictingChanges { path }` | one file added twice with different expectations | none |
+| `Layout { path, source }` | a `create_yaml` value could not be laid out as YAML | none |
 
 ## Migration receipts
 

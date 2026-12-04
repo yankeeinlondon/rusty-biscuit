@@ -66,10 +66,11 @@ use crate::coercion::{ContentFormat, content_error};
 use crate::file_context::resolve_document_file_ref;
 use crate::simplified::{
     Constraint, DynamicElement, DynamicKind, DynamicList, PropertyAtom, PropertyDef, SchemaArm, SchemaDeclaration, SchemaRoot, SchemaShape, SimplifiedType,
-    TypeExpr, declaration_options_payload, parse_schema_declaration, parse_type_definition_value,
-    serialize_property_atom, serialize_property_def,
+    TypeExpr, declaration_options_payload, parse_type_definition_value, serialize_property_atom,
+    serialize_property_def,
 };
 use crate::simplified::narrowing::{ContainerAdmission, container_admission};
+use crate::simplified::{MappingMode, parse_schema_declaration_located_as};
 
 /// Format name registered for eager `file(eager)` SimplifiedSchema atoms and
 /// for raw JSON Schema authors who want existence-checking.
@@ -99,6 +100,10 @@ pub const DARKMATTER_TYPE_DEFINITION_KEYWORD: &str = "x-darkmatter-type-definiti
 /// fragment whose JSON shape does not identify it (`alphanumeric`). Coercion
 /// reads it to keep native numbers and booleans from becoming text.
 pub const DARKMATTER_TYPE_ANNOTATION: &str = "x-darkmatter-type";
+
+/// Non-validating annotation for `string(no-coerce)`. Coercion reads it to
+/// keep native numbers and booleans from becoming text.
+pub const DARKMATTER_NO_COERCE_ANNOTATION: &str = "x-darkmatter-no-coerce";
 
 /// Keyword emitted for the `schema` semantic meta-type.
 pub const DARKMATTER_SCHEMA_KEYWORD: &str = "x-darkmatter-schema";
@@ -249,6 +254,8 @@ pub(crate) fn register_darkmatter_formats_with(
 ) -> ValidationOptions {
     options
         .with_format(DARKMATTER_FILE_FORMAT, move |value: &str| match &file_values {
+            // No probe: the value is judged by its syntax, as the lazy format is.
+            _ if super::validate::file_checks_unverified() => FileReference::new(value).is_ok(),
             super::validate::FileValues::Syntax => match FileReference::new(value) {
                 Ok(_) => context_free_path(value).is_none_or(|path| path.exists()),
                 Err(_) => false,
@@ -813,6 +820,11 @@ impl SchemaOptions {
     /// Judges a declaration carrier. Parse-only: a reference carrier, or a
     /// reference arm of a root union, is never followed, so `property(...)`
     /// skips it (`crate::claims` checks the resolved declaration).
+    ///
+    /// A `mapping` carrier is read as a table of named declarations, the way
+    /// the standalone parser reads a `types` table: its own `$extends` key
+    /// names a declaration rather than composing, while every entry's value
+    /// is still a schema object.
     fn judge(&self, instance: &Value) -> Result<(), String> {
         if self.mapping && !instance.is_object() {
             let carrier = match instance {
@@ -825,7 +837,8 @@ impl SchemaOptions {
             };
             return Err(format!("the declaration must be a mapping, not {carrier}"));
         }
-        let declaration = parse_schema_instance(instance)?;
+        let mode = if self.mapping { MappingMode::Table } else { MappingMode::Object };
+        let declaration = parse_schema_instance(instance, mode)?;
         if self.properties.is_empty() {
             return Ok(());
         }
@@ -857,9 +870,9 @@ fn parse_type_definition_instance(instance: &Value) -> Result<PropertyDef, Strin
     parse_type_definition_value("<instance>", &yaml).map_err(|error| error.to_string())
 }
 
-fn parse_schema_instance(instance: &Value) -> Result<SchemaDeclaration, String> {
+fn parse_schema_instance(instance: &Value, mode: MappingMode) -> Result<SchemaDeclaration, String> {
     let yaml = serde_yaml_ng::to_value(instance).map_err(|error| error.to_string())?;
-    parse_schema_declaration(&yaml).map_err(|error| error.to_string())
+    parse_schema_declaration_located_as(&yaml, mode).map_err(|failure| crate::errors::SchemaError::from(failure).to_string())
 }
 
 struct DarkmatterTypeDefinitionKeyword {
@@ -1179,7 +1192,7 @@ mod tests {
     fn resolve_file_reference_no_match_for_missing_absolute_path() {
         let dir = temp_dir();
         // An absolute path on this host: `/tmp/...` is foreign on Windows.
-        let raw = biscuit_file::to_portable_string(&dir.path().join("darkmatter-test-missing-absolute-xyz.md"));
+        let raw = biscuit_file::to_forward_slash_string(&dir.path().join("darkmatter-test-missing-absolute-xyz.md"));
         let raw = raw.as_str();
         let err = resolve_file_reference_in_context(raw, None, None, &context_at(dir.path())).expect_err("should fail with NoMatch");
         let rendered = err.to_string();

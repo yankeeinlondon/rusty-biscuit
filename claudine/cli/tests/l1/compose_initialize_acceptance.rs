@@ -605,7 +605,7 @@ fn stage_shipped_route(accept: &Acceptance, plan_phase: u32, target_suffix: &str
     );
     write(
         &accept.path("fixes/2026-09-14-cicd-improvements/plan.md"),
-        &format!("---\ntotal_phases: {plan_phase}\nstart_phase: {plan_phase}\n---\n# Plan\n"),
+        &format!("---\ntotal-phases: {plan_phase}\nstart-phase: {plan_phase}\n---\n# Plan\n"),
     );
     accept.install_provider("goose", &[]);
 }

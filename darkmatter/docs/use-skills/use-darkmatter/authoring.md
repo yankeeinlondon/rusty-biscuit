@@ -35,10 +35,10 @@ To check a construct before relying on it, write a small document and run
 ---
 $schema:                       # optional SimplifiedSchema (or a file: $schema: ./schemas/post.yaml)
   title: string(required)
-  audience: enum(internal, public)
+  audience: enum(internal, general public)
   people: "{ name: string, active: boolean }[]"
 title: Guide
-audience: public
+audience: general public
 people:
   - { name: ann, active: true }
   - { name: bob, active: false }
@@ -60,6 +60,8 @@ version: "$(git describe --tags)"   # top-level $(…) shell expansion (needs ap
   `T[]`, tuples, unions `a | b`, `unknown`/`any`, `null`, `alphanumeric`,
   `yaml`/`json`/`expression`/`shell`, modifiers like `required`, `min(0)`, and
   `suggest(…)`, and descriptions written as `-> text`.
+- Bare `enum(…)` members and `suggest(…)` candidates keep interior spaces.
+  Quote a value to keep leading or trailing spaces or include a comma.
 
 ### Required, `null`, and defaults
 
@@ -141,7 +143,7 @@ unknown `ctx.*` key gives a warning with a "did you mean" suggestion.
   `max`, `abs`, `round`), dates (`date(iso, fmt)`, `is_today`, `older_than`,
   `date_delta`, …), list formatting (`as_csv`, `as_unordered_list`,
   `as_json`, …), files (`file_exists`, `find_files(glob)`, `frontmatter(file)`,
-  `load_data(file, type)`, `relative`, `absolute`, `link`, …), git
+  `load_data(file, type?)`, `relative`, `absolute`, `link`, …), git
   (`recent_commits`, …), repository (`package`, `package_area`), shell probes
   (`has_command`, `can_execute`), network (`ping`, which needs an
   `--allow host=IP`), and `as_markdown(text)`. `as_markdown` composes the
@@ -152,16 +154,47 @@ unknown `ctx.*` key gives a warning with a "did you mean" suggestion.
   `docs/topics/darkmatter-expressions.md#functions`.
 - A guard narrows a value's type for the code inside it. For example, inside
   `::block when="is_number(count)"`, `count` is known to be a number.
+- A registered host (configured via `register:` in `.darkmatter.yaml`) can
+  provide additional expression functions declared in a `kind: expression-schema`
+  catalog with a derived `.facts.json` companion. Those functions are available
+  for passive call checking and completion only on documents matched by that
+  host's triggers; evaluating one in `md compose` fails with
+  `host function <name>() requires the host runtime` because only the host
+  process runs its handlers. Callable catalogs (`expression-schema` and
+  `mutation-schema`) disallow `when`, are never `$schema` targets or import
+  sources, and hosts cannot register `mutation-schema` actions.
 
 ### Loading data
 
 ```md
 {{ load_data("hosts.csv", "{ name: string, port: number }[]") }}
+{{ load_data("export.csv", null, {header: ['label', 'years']}) }}
 ```
 
-`load_data` reads YAML, JSON, JSON Lines, CSV, TSV, TOML, or JSON5. The
-second argument is a SimplifiedSchema type that the data must satisfy. A
-failure points at the line and column inside the data file.
+```yaml
+$schema:
+    hosts: "{ name: string, port: number }[]"
+hosts: "{{ load_data('hosts.csv') }}"   # no contract: the property's schema judges it
+```
+
+`load_data` reads YAML, JSON, JSON Lines, CSV, TSV, TOML, or JSON5.
+
+- The second argument, `as`, is an optional SimplifiedSchema container type.
+  With it, the call converts the data and fails if it does not fit. Without
+  it (or `null`), the data comes back unconverted (CSV cells stay text), and
+  a whole-value frontmatter `{{{ … }}}` is judged and converted by the
+  property's declared type at frontmatter validation. Give `as` when a
+  callback needs converted values.
+- The result is always a container: a scalar root becomes a one-element
+  array, and `null` or an empty YAML file becomes `[]`.
+- CSV/TSV `header` is `true` (default: the first record names the columns,
+  converted to camelCase, so `First Name` is `firstName`), `false` (rows of
+  cells), or a list of names used verbatim, with every record as data.
+- A failure points at the line and column inside the data file; a
+  destination schema failure points at the `{{{ … }}}` expression and, for a
+  direct load, at the data too.
+
+The full rules are in `docs/topics/loading-data.md`.
 
 ## Directives
 

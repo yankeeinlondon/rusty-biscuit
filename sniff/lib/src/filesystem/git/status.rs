@@ -71,25 +71,33 @@ pub(crate) use walk_probe::count_under as status_walk_count;
 /// rename surfaces as a delete+add pair), and rewrite tracking is off. The
 /// walk probe and status-walk counter are recorded here, exactly once per
 /// observation.
+///
+/// `head_tree` pins the tree the staged comparison reads; `None` lets gix
+/// resolve `HEAD` itself (its tree, or the empty tree when unborn).
 fn status_platform(
     repo: &gix::Repository,
+    head_tree: Option<gix::ObjectId>,
 ) -> Result<gix::status::Platform<'_, gix::progress::Discard>> {
     #[cfg(test)]
     walk_probe::record(repo);
     performance::increment_counter(counters::GIT_STATUS_WALKS, 1);
-    Ok(repo
+    let platform = repo
         .status(gix::progress::Discard)
         .map_err(|e| crate::SniffError::git("status", e))?
         .untracked_files(gix::status::UntrackedFiles::Files)
         .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
-        .index_worktree_rewrites(None))
+        .index_worktree_rewrites(None);
+    Ok(match head_tree {
+        Some(tree) => platform.head_tree(tree),
+        None => platform,
+    })
 }
 
 /// Index decoding occurs during iterator initialization, before worker startup.
 /// Contain that decoder without adding another status walk or index preflight.
-fn status_iter(repo: &gix::Repository) -> Result<gix::status::Iter> {
+fn status_iter(repo: &gix::Repository, head_tree: Option<gix::ObjectId>) -> Result<gix::status::Iter> {
     super::open::guard_index_read(|| {
-        status_platform(repo)?
+        status_platform(repo, head_tree)?
             .into_iter(Vec::<gix::bstr::BString>::new())
             .map_err(|error| crate::SniffError::git("status index", error))
     })
@@ -129,16 +137,17 @@ fn classify_worktree_status<T, U>(
 /// This is the single classification point for what "staged", "unstaged",
 /// "untracked", and "conflicted" mean; both the rich file-change report
 /// ([`get_repo_status_with_changes`]) and the path-only changed-path collector
-/// ([`collect_path_status`]) observe through it, so the two can never disagree
+/// ([`collect_path_status_at`]) observe through it, so the two can never disagree
 /// about a category. Paths are delivered byte-native; lossy conversion stays
 /// a public-output concern of each consumer.
 fn classify_status_paths(
     repo: &gix::Repository,
+    head_tree: Option<gix::ObjectId>,
     mut on_path: impl FnMut(&gix::bstr::BStr, StatusPathKind),
 ) -> Result<()> {
     use gix::bstr::ByteSlice;
 
-    let iter = status_iter(repo)?;
+    let iter = status_iter(repo, head_tree)?;
 
     for item in iter {
         let item = item.map_err(|e| crate::SniffError::git("status", e))?;
@@ -200,19 +209,30 @@ pub(crate) struct PathStatus {
     pub(crate) conflicted: HashSet<gix::bstr::BString>,
 }
 
+/// [`collect_path_status_at`] with gix resolving `HEAD` itself.
+#[cfg(test)]
+pub(crate) fn collect_path_status(repo: &gix::Repository) -> Result<PathStatus> {
+    collect_path_status_at(repo, None)
+}
+
 /// Observe the working tree once, classifying paths only.
 ///
-/// No blob is loaded and no diff runs on this path; per-file line statistics
-/// and patch text are the rich report's concern. Submodule entries are not
-/// descended into: the walk treats a nested repository as a boundary.
-pub(crate) fn collect_path_status(repo: &gix::Repository) -> Result<PathStatus> {
+/// `head_tree` pins the tree the staged comparison reads, so a caller that
+/// already resolved `HEAD` observes the same commit here. No blob is loaded
+/// and no diff runs on this path; per-file line statistics and patch text are
+/// the rich report's concern. Submodule entries are not descended into: the
+/// walk treats a nested repository as a boundary.
+pub(crate) fn collect_path_status_at(
+    repo: &gix::Repository,
+    head_tree: Option<gix::ObjectId>,
+) -> Result<PathStatus> {
     let mut status = PathStatus {
         staged: HashSet::new(),
         unstaged: HashSet::new(),
         untracked: HashSet::new(),
         conflicted: HashSet::new(),
     };
-    classify_status_paths(repo, |path, kind| match kind {
+    classify_status_paths(repo, head_tree, |path, kind| match kind {
         StatusPathKind::Staged(_) => {
             status.staged.insert(path.to_owned());
         }
@@ -348,7 +368,7 @@ pub(crate) fn get_repo_status_with_changes(
     let mut untracked_paths: Vec<BString> = Vec::new();
     let mut conflicted_paths: Vec<BString> = Vec::new();
 
-    classify_status_paths(repo, |path, kind| match kind {
+    classify_status_paths(repo, None, |path, kind| match kind {
         StatusPathKind::Staged(kind) => {
             staged.insert(path.to_owned(), kind);
         }
@@ -1053,7 +1073,7 @@ pub(crate) fn get_repo_status_counts(repo: &gix::Repository) -> crate::Result<(b
 /// untracked-inclusive dirty definition, unlike gix's tracked-only
 /// [`gix::Repository::is_dirty`] (which disables the directory walk).
 pub(crate) fn is_repo_dirty(repo: &gix::Repository) -> Result<bool> {
-    let iter = status_iter(repo)?;
+    let iter = status_iter(repo, None)?;
 
     for item in iter {
         match item.map_err(|e| crate::SniffError::git("status", e))? {
@@ -1084,7 +1104,7 @@ pub(crate) fn get_repo_status_counts_detailed(
     let mut unstaged = 0usize;
     let mut untracked = 0usize;
 
-    let iter = status_iter(repo)?;
+    let iter = status_iter(repo, None)?;
 
     for item in iter {
         let item = item.map_err(|e| crate::SniffError::git("status", e))?;

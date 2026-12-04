@@ -6,11 +6,11 @@ post-lookup predicates.
 
 ## Schema
 
-- **Schema v2 module, schema version 5.2**: `shared/schema_v2` with facet-based
+- **Schema v2 module, schema version 5.3**: `shared/schema_v2` with facet-based
   `SymbolRecord` and staged `FileSymbolIndex`; records, file indexes, CLI
   envelopes and analyzer fingerprints emit `SchemaVersion::CURRENT` (the module
   keeps its historical `v2` name). Records carry no timestamps, so output and
-  cache entries are byte-identical across runs; the container is
+  stored sections are byte-identical across runs; the container is
   `identity.container_name`
 
 ## Pipeline
@@ -65,10 +65,27 @@ post-lookup predicates.
   occurrence's `import_span` selecting exactly its bound import (never
   owner/file-wide name membership), so a cache widening from stored occurrences
   equals a fresh run (`direct_recursion`, `may_call_itself`).
+  Field uses (`analysis/field_uses.rs::field_site`: Rust, Go, C, C++,
+  collected by `Walk::run` for every language; outside Rust a token
+  `is_call_target` names is a call, not a field use) become `field_use`
+  occurrences in `Resolver::field_occurrence` after the captures (`NameOnly`
+  over in-file member `Field` records, never an edge). A Go selector on an
+  import name (`geo.Max`) becomes a plain occurrence instead. A site with
+  `FieldSite::value` (a Rust shorthand, a Go named-type literal key) keeps its
+  value capture too, one occurrence each at one span ordered by
+  `occurrence_order`'s last key; every other field token's capture is dropped
+  (`Walk::field_only`).
   `Capability::Occurrences` (between References and Semantics; Semantics
   requires it) keeps the evidence; References alone resolves it and drops it in
   `run_query`; `coverage::record_passes_suffice` widens Semantics without a
-  parse only from stored Occurrences. `work_counters()` (atomics, incl.
+  parse only from stored Occurrences. A file-local Rust `Self::f` proof
+  inside a different impl defers applicability when the candidate's receiver
+  omits a declared generic default. The package resolver completes omitted
+  arguments for impl placement, written types, and explicit argument lists
+  in the type declaration's module and crate mount. Inference in bare
+  expressions and unsupported defaults stay uncertain. These package facts
+  are reconstructed separately for current and pinned trees.
+  `work_counters()` (atomics, incl.
   `reference_captures`, `occurrence_resolutions`) proves skipped work in tests;
   `symbols_query` is the L1 file to extend, `symbols_reference_summaries` for
   edges, recursion (`RECURSION_MATRIX`) and whole-file evidence.
@@ -86,6 +103,70 @@ post-lookup predicates.
   directories are never opened, so they no longer fail the scan. Tests compare
   each literal with the same pattern bracketed (`src/lib.r[s]`, forces the
   walk): `filters::literal_positional_paths_select_what_the_walker_selects`.
+- **Comparison facts** (`change/facts.rs`, re-exported from `change`):
+  `Capability::Comparison` (prerequisite `Declarations`) sets
+  `FileSymbolIndex::comparison` (`#[serde(skip)]`; `None` = not computed;
+  `coverage::project` clears it; `record_passes_suffice` never widens it
+  without a parse). `run_indexed` builds it before `records_from` consumes the
+  definitions: `facts::from_definitions` reuses the run when the query
+  selects every kind (`MetadataSelection::ALL`, so every doc comment is
+  read), else `facts::extract` runs its own definitions pass. One
+  `DeclarationFacts` per extracted symbol in record order, with the record's
+  ordinal rule. The owned node is the larger of anchor/declaration, climbed
+  through Python `decorated_definition`, ECMAScript `export_statement` and
+  C++ `template_declaration`, plus a Rust item's outer attribute run. The
+  walk frames node kinds and length-prefixed leaf kind+text; it skips
+  comments (`kind` contains `comment`), zero-width leaves and ECMAScript `;`,
+  leaves the name out of the header, switches to the body stream inside the
+  body range (`callable_body`, an initializer's `value`/`right`, else
+  `body_node_for_declaration`; none for enum variants), and drops every
+  nested item/member range with its doc ranges; a node that lost a child
+  drops its anonymous `,`/`;` children and, if nothing else remains, its own
+  frame. Doc ranges come from `extract::doc_comment_nodes` (the comments
+  `extract_doc_comment` reads, or the Python docstring statement) and Rust
+  `#[doc]` attributes. Rust impl members fold `impl_trait` (trait tokens) and
+  `context` (impl header minus trait and body) into the header. Any
+  `ERROR`/`MISSING` node gives `Unanalyzable` with its byte.
+  `comparison_facts` (L1) pins the fingerprint invariants.
+- **Symbol comparison** (`change/matching.rs`, `change/compare.rs`):
+  `compare_changes` preflights with `StatusPolicy::Symbols`, captures both
+  sides, and pairs exact moves (a unique delete/add pair with the same language
+  and BLAKE3 of the bytes, the added side hashed in its `EolReader::to_git`
+  form) before analysis. A paired move still runs one comparison-facts query
+  (`reliable_move`, on the Git form, which equals the base blob): an
+  `Unanalyzable` result is a base and a current `ChangeFileError`, never a
+  move. Base blobs and current bytes both
+  become `SourceFile::from_historical_bytes`, each with its own tree's
+  `Cargo.toml` probe (base: `BaseTree::holds_cargo_manifest` through
+  `capture::historical_source`, which turns a probe's tree-read error into a
+  request failure; current: `live_cargo_manifest`), so the file-wide test
+  rule never reads today's disk for a base blob. Base-tree probes
+  (`holds_cargo_manifest`, `is_boundary`, used by `compare.rs::base_admits`)
+  read tree entries through Sniff's `entry_kind`, never a manifest blob, and
+  return `Result`: a failed tree read is never "no marker". Every marker
+  check (`find_package_root`/`has_package_manifest`,
+  `classify_package_root`, both `is_boundary`s, `capture_base`) reads the
+  one `tree_package::MANIFESTS` list, so a resolver's package root
+  (`Package.swift` for Swift) must be listed there or scope and resolver
+  disagree; whether the manifest supplies proof stays the resolver's
+  check. Current bytes first pass
+  through Sniff's `EolReader::to_git`. When it converts them, the facts come
+  from a separate Git-form `SourceFile`, which has its own cache key, and
+  `CrMap` maps offsets back to raw: a start lands after a removed CR, an end
+  before it. Records always come from the raw bytes. Matching runs per tier
+  (`Primary` items and members; `Local` only when `may_select_scope` admits
+  locals). Within each (kind, qualified_name, impl_trait) group it pairs in
+  this order:
+  1. equal header+body, ties broken by docs+text, then docs, then text, then
+     source order;
+  2. equal header;
+  3. the rest in source order.
+
+  Classes are ordered signature, body, docs, and `formatting` appears alone.
+  A rename hint needs a unique removed/added pair with the same kind,
+  matched parent, impl trait, context and a significant body fingerprint.
+  File-level hunks are the Histogram diff of `file_atoms`. An `Unanalyzable`
+  side is a `ChangeFileError` with no symbol changes for that file.
 - **Re-exports** (`analysis/reexports/`, types in
   `shared/schema_v2/reexports.rs`): `Capability::Reexports` (prerequisite
   `Declarations`; `Diagnostics` requires it) makes `run_indexed` call
@@ -173,9 +254,9 @@ post-lookup predicates.
   undefined for repeats), makes `constructor_fields` return `Err(field)`, reported as `rebound_binding` only when that table
   is returned. Tests: `tests/l1/symbols_reexports_<lang>.rs` plus the
   16-language guard in `symbols_reexports.rs`. `work_counters().reexport_extractions` proves
-  one extraction per analysis and none without the capability. The cache entry
-  writes a required, nullable `reexports` key and `imports[].reexported`;
-  `StoredEntry::validate` refuses a report without the capability (or the
+  one extraction per analysis and none without the capability. The cache's
+  Imports section stores the optional report and `imports[].reexported`;
+  `symbol_cache::assemble` refuses a report without the capability (or the
   reverse) and a marker without it, and `cache/stored_reexports.rs`
   (`validate_reexports`) refuses state/limits/language disagreement, spans
   outside the file, out-of-order entries or limits, form-vs-name
@@ -212,8 +293,8 @@ post-lookup predicates.
   shared with diagnostics through `references_from_captures`), builds
   `OccurrenceSyntax` from the definitions' nodes **before** `records_from`
   consumes them (records align 1:1 with definitions, so index = record), then
-  `resolve(&index.symbols)` before unselected records are dropped. The cache
-  entry stores both lists (required keys; non-empty only under `occurrences`).
+  `resolve(&index.symbols)` before unselected records are dropped. The cache's
+  Occurrences section stores both lists, and exists only under `occurrences`.
   `LanguageRules::for_language` resolves only Rust and TS/JS (`Ecma { typed }`);
   other languages get `NameOnly`/`Unresolved` over every same-named record and
   every region `Limited(unsupported_language)`; their declaration tokens are
@@ -447,15 +528,18 @@ post-lookup predicates.
   `file/filter.rs`, `file/pattern.rs`, `file/naming.rs`): analysis and the cache
   produce *unfinished* results (in-file `qualified_name`, every record of the
   effective kinds); `SymbolQueryResult::finish` first applies the file-wide test
-  rules (`is_test_file`: file names and the Rust package-`tests/` rule, which
-  reads the nearest `Cargo.toml` and so can change while the file and its entry
-  do not; records and entries keep only attribute/`cfg(test)` flags; a result
+  rule captured with the source (`SourceFile::is_test_file`, decided by
+  `is_test_file` when the source is built: file names and the Rust
+  package-`tests/` rule, whose `Cargo.toml` probe is a constructor input so a
+  historical blob uses its own tree; the outcome is passed to `finish` by
+  `TreeFile::query` and every `SymbolCache` path, never keyed or stored;
+  records and entries keep only attribute/`cfg(test)` flags; a result
   remembers which records only that rule marked (`file_wide_tests`) and every
-  `finish` undoes them before deciding again, so `narrowed` reuse follows a
-  changed layout; `narrowed` returns `None` for a test-selector-filtered result
-  whose file-wide decision changed; `cache_package_boundaries`,
-  `symbols_flags::cached_test_flags_follow_the_package_layout` and
-  `symbols_flags::narrowed_*_follow_the_package_layout` pin it), then prefixes
+  `finish` undoes them first, and `narrowed` reapplies the same captured value;
+  `cache_package_boundaries`,
+  `symbols_flags::cached_test_flags_follow_the_package_layout`,
+  `symbols_flags::narrowed_*_keep_the_captured_classification` and
+  `historical_test_files` pin it), then prefixes
   every name not `is_namespace_rooted` (scan-root-relative `file#`, default the
   file's own directory, or a `NamingContext` module path), then applies
   `RecordFilter`. Never store or key on a finished result. A predicate pushes

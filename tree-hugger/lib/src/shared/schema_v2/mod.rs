@@ -111,6 +111,19 @@ pub struct FileSymbolIndex {
     /// report with no entries.
     #[serde(default, deserialize_with = "facets::present", skip_serializing_if = "Option::is_none")]
     pub reexports: Option<ReexportReport>,
+    /// The file's comparison facts, over the whole file whatever kinds are
+    /// selected; present exactly when `Capability::Comparison` was computed.
+    /// Never serialized, so the index JSON is the same with or without it.
+    #[serde(skip)]
+    pub comparison: Option<crate::change::ComparisonFacts>,
+    /// Whether the file's syntax tree holds an error or missing node
+    /// anywhere: the parser recovered, so declarations, imports and
+    /// forwarding read from it may be incomplete. Recorded by every
+    /// analysis whatever its capabilities, and stored with the
+    /// declarations, so a package search can judge a source without
+    /// computing its occurrences. Never serialized, like `comparison`.
+    #[serde(skip)]
+    pub parsed_with_recovery: bool,
 }
 
 /// Deterministic stable symbol key used to derive `SymbolId`.
@@ -422,6 +435,15 @@ pub(crate) fn record_qualified_name(value: &SymbolInfo) -> &str {
 }
 
 impl SymbolRecord {
+    /// Empties what [`Capability::Documentation`](crate::Capability::Documentation)
+    /// computes: the `docs` facet and the doc comments in `kind_data`.
+    pub(crate) fn clear_documentation(&mut self) {
+        self.docs = DocsFacet::default();
+        for slot in self.kind_data.doc_slots_mut() {
+            *slot = None;
+        }
+    }
+
     /// The record of `value` whose identity is `stable_key` (and the ID it
     /// hashes to): [`From<SymbolInfo>`] with the sibling ordinal the caller
     /// already knows, so no other key is built.

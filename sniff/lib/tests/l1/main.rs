@@ -11,6 +11,7 @@
 #[path = "../../benches/support/builder.rs"]
 mod builder;
 
+mod aggregate_changes;
 mod bench_fixtures;
 mod bench_ids_sync;
 mod bench_plans;
@@ -23,6 +24,7 @@ mod comparison;
 mod focused_provider;
 mod git_parity;
 mod host_capability_cache;
+mod indentation;
 mod integration;
 mod lockfile_fixtures;
 mod lockfile_isolation;
@@ -50,3 +52,4 @@ mod uv_with_install_plan;
 mod windows_app_paths_orphan;
 #[cfg(target_os = "windows")]
 mod windows_find_program_priority;
+mod yaml_serializer_guard;

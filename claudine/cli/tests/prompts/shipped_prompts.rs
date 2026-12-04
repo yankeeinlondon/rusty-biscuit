@@ -46,7 +46,7 @@ fn shipped_prompt_corpus_parses_frontmatter() {
     let implement_plan = std::fs::read_to_string(prompts.join("_implement/implement-plan.md"))
         .expect("shipped implementation prompt");
     assert!(
-        implement_plan.contains("frontmatter(log, 'message_to_agent')"),
+        implement_plan.contains("frontmatter(log, 'message-to-agent')"),
         "the passive corpus must include the shipped handoff reader"
     );
     assert!(

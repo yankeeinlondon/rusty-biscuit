@@ -247,7 +247,7 @@ fn shipped_implement_plan_launches_without_a_sibling_spec() {
     copy_shipped_prompts(&prompts);
     let implement_plan = fs::read_to_string(prompts.join("_implement/implement-plan.md")).unwrap();
     assert!(
-        implement_plan.contains("frontmatter(log, 'message_to_agent')"),
+        implement_plan.contains("frontmatter(log, 'message-to-agent')"),
         "the normal invocation must exercise the shipped persisted handoff reader"
     );
     let feature_dir = fixture.home().join("features/no-spec-here");
@@ -255,7 +255,7 @@ fn shipped_implement_plan_launches_without_a_sibling_spec() {
     write_executable(&fixture.bin_dir().join("codex"), "#!/bin/sh\nexit 0\n");
 
     let plan = feature_dir.join("plan.md");
-    fs::write(&plan, "---\ntotal_phases: 3\nphase: 1\n---\n# Plan\n").unwrap();
+    fs::write(&plan, "---\ntotal-phases: 3\nphase: 1\n---\n# Plan\n").unwrap();
     assert!(
         !feature_dir.join("spec.md").exists(),
         "the regression needs a plan with no sibling spec"
@@ -719,7 +719,7 @@ fn deliver_implement_plan_prompt(
     write(&case.join("spec.md"), "---\nstatus: draft\n---\n# Spec\n");
     write(
         &case.join("plan.md"),
-        &format!("---\ntotal_phases: {phase}\nphase: {phase}\n---\n# Plan\n"),
+        &format!("---\ntotal-phases: {phase}\nphase: {phase}\n---\n# Plan\n"),
     );
     let delivered = fixture.cwd().join("delivered.txt");
     let _ = std::fs::remove_file(&delivered);
@@ -754,7 +754,7 @@ const IMPLEMENT_LOG_CASES: &[(Option<&str>, u32)] = &[
     (None, 1),
     (Some(""), 1),
     (Some("\n  \n"), 1),
-    (Some("---\nmessage_to_agent: Phase 2 is complete; begin Phase 3.\n---\n# Implementation Log\n"), 3),
+    (Some("---\nmessage-to-agent: Phase 2 is complete; begin Phase 3.\n---\n# Implementation Log\n"), 3),
     (Some("---\nspec: fixes/case/spec.md\n---\n"), 2),
     (Some("# Implementation Log\n\n## Phase 1\n\n- did things\n"), 2),
     (Some("---\nstarted_phase: 1\n---\n# Implementation Log\n\n## Phase 1\n"), 1),

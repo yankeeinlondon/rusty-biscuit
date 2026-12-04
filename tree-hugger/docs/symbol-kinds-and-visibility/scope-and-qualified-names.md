@@ -157,7 +157,7 @@ is written.
 **What you see is the in-file name behind a prefix.** The cache stores only
 the in-file name. A query result puts a prefix in front of every name that is
 not namespace-rooted, after the cache lookup, from query inputs that are not
-part of the cache key. The stored name, the record ID and the cache entry
+part of the cache key. The stored name, the record ID and the stored analysis
 therefore never depend on where `hug` runs:
 
 | Query input | Prefix | Example |
@@ -169,7 +169,7 @@ therefore never depend on where `hug` runs:
 ```text
 scan root tree-hugger/      ->  lib/src/symbol.rs#Symbol::new
 scan root tree-hugger/lib/  ->  src/symbol.rs#Symbol::new
-both: one cache entry, one symbol ID, in-file name Symbol::new
+both: one stored analysis, one symbol ID, in-file name Symbol::new
 ```
 
 A naming context drops the file extension and adds no segment for a Rust

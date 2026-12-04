@@ -1467,7 +1467,7 @@ fn lua_field_written_twice_in_one_statement_is_withheld() {
 /// cold, hit, and narrowed from a complete-index entry.
 #[test]
 fn lua_parenthesized_spellings_survive_the_cache() {
-    use tree_hugger::cache::{CacheLookup, PersistentCache, SymbolCache};
+    use tree_hugger::cache::{CacheLookup, SymbolCache};
     use tree_hugger::{Capability, SourceFile, SymbolQuery};
 
     let reexports = SymbolQuery::new().capabilities([Capability::Reexports]);
@@ -1482,7 +1482,7 @@ fn lua_parenthesized_spellings_survive_the_cache() {
         let uncached = SourceFile::read(&path).unwrap().query(&reexports).unwrap().index.reexports;
         assert_eq!(uncached.as_ref().map(exported_names), Some(vec!["bar"]), "{name}");
 
-        let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+        let cache = SymbolCache::open(dir.path().join("cache.db"));
         let cold = cache.query(SourceFile::read(&path).unwrap(), &reexports).unwrap();
         let hit = cache.query(SourceFile::read(&path).unwrap(), &reexports).unwrap();
         assert!(matches!(hit.lookup, CacheLookup::Hit), "{name}: {:?}", hit.lookup);

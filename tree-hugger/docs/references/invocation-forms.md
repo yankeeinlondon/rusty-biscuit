@@ -123,6 +123,12 @@ use(x.f); delete x.f; ++x.y; x.y += 1;  // only x is an occurrence
 x.m();                                  // m is a Call, path x.m
 ```
 
+TypeScript and JavaScript also report the member of a qualified base
+class, which names a class as a constructor does: in
+`class Kid extends Geo.Shape {}`, `Shape` is a `Usage` with path
+`Geo.Shape`. A TypeScript `implements Geo.Shape` is a type and its `Shape`
+was already one.
+
 Perl hash keys (`$x->{f}`) are not member names. A Lua assignment
 `x.y = 1` declares the table member `y`, so `y` there is a record, not an
 occurrence.

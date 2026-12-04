@@ -81,7 +81,7 @@ In the rusty-monorepo (where you are currently working), you will find:
         - `_speak` provides TTS services to allow the host to speak a message
         - `_play` and `_play_background` provides a set of sound effects which the user can choose from to indicate some sort of event
         - etc.
-    - `review.just` provides `just fix <spec>`. Select the agents and models for review and implementation, or pass `--use-defaults` to use the pairs in the [review workflow guide](../../../claudine/docs/moving-away-from-just-fix-recipe.md#what-a-run-looks-like). The recipe uses Claudine to implement findings and re-review the spec for up to five cycles. A review with `human_in_the_loop` items needs a rulings session. If an unattended run stops for a ruling, rerun `just fix <spec>` in a terminal. A review with `blocked: true` and no ruling requested ends the loop.
+    - `review.just` provides `just fix <spec>`. Select the agents and models for review and implementation, or pass `--use-defaults` to use the pairs in the [review workflow guide](../../../claudine/docs/moving-away-from-just-fix-recipe.md#what-a-run-looks-like). The recipe uses Claudine to implement findings and re-review the spec for up to five cycles. A review with `human-in-the-loop` items needs a rulings session. If an unattended run stops for a ruling, rerun `just fix <spec>` in a terminal. A review with `blocked: true` and no ruling requested ends the loop.
     - `spec.just` provides a way for a users to:
         - create a new feature specification file (`just feature`)
         - clarify the requirements in a specification (`just clarify`)

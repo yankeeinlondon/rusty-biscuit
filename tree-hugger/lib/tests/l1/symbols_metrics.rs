@@ -236,10 +236,12 @@ pub fn metrics_matrix_languages() -> Vec<ProgrammingLanguage> {
     METRICS_MATRIX.iter().map(|row| row.language).collect()
 }
 
+/// The records with their metrics, and the documentation the doc-comment
+/// cases compare `has_docs` with.
 fn metrics_records(path: &Path) -> Vec<SymbolRecord> {
     SourceFile::read(path)
         .expect("read source")
-        .query(&SymbolQuery::new().capabilities([Capability::Metrics]))
+        .query(&SymbolQuery::new().capabilities([Capability::Metrics, Capability::Documentation]))
         .expect("query")
         .index
         .symbols

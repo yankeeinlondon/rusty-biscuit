@@ -4928,7 +4928,7 @@ fn stage_shipped_implement_route(entry: &str, total_phases: usize) -> Staged {
     fs::create_dir_all(root.join("_implement")).unwrap();
     fs::create_dir_all(root.join("feature")).unwrap();
     seed_minimal_config(&root);
-    // `implement-plan.md` derives `total_phases` from the plan's frontmatter, so
+    // `implement-plan.md` derives `total-phases` from the plan's frontmatter, so
     // it is schema-`required` but never caller-supplied. On a TTY that is the
     // one input `resolve_interactive_options` would open a biscuit-tui prompt
     // for, and nothing in a tmux pane types an answer. Declining the prompt is
@@ -4969,7 +4969,7 @@ fn stage_shipped_implement_route(entry: &str, total_phases: usize) -> Staged {
     .unwrap();
     fs::write(
         root.join("feature/plan.md"),
-        format!("---\ntotal_phases: {total_phases}\nstart_phase: 1\n---\n\n# Plan\n"),
+        format!("---\ntotal-phases: {total_phases}\nstart-phase: 1\n---\n\n# Plan\n"),
     )
     .unwrap();
 
@@ -7664,7 +7664,7 @@ const DIAG_PREPARATION_FAILURE: DiagnosticFixture = DiagnosticFixture {
     target_doc: "---\ntitle: preparation failure target\n---\n::file _no_such_partial.md\n",
     direct_setters: "",
     overlay: "{}",
-    identity: "TransclusionError: I/O failure",
+    identity: "TransclusionError: file not found in ::file",
     attribution: "no_such_partial.md",
 };
 

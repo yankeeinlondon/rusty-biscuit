@@ -220,18 +220,40 @@ assert!(is_builtin(ProgrammingLanguage::Go, "make"));
 ## Dead code
 
 The `dead-code` rule and `TreeFile::dead_code()` report statements that
-follow an unconditional exit in the same block. Besides each language's
-`return`, `break`, `continue` and `throw` or `raise`, these calls end a
-block:
+follow an unconditional exit in the same block. Where a language has
+`return`, `break`, `continue` and `throw` or `raise`, they end a block, and
+so do these:
 
-| Language | Calls that never return |
-|----------|-------------------------|
+| Language | What else ends a block |
+|----------|------------------------|
 | Rust | `panic!`, `unreachable!`, `todo!`, `unimplemented!`, `process::exit`, `process::abort` (also with `std::`) |
 | Go | `panic`, `os.Exit` |
 | C, C++ | `exit`, `abort`, `_exit`, `_Exit`, `quick_exit` |
 | Swift | `fatalError`, `preconditionFailure`, `assertionFailure` |
-| Perl | `die`, `exit` |
+| Perl | `last`, `next`, `redo`, `die`, `exit` |
 | Lua | `error`, `os.exit` |
+| PHP | `exit`, `die` (in any letter case) |
+| Bash, Zsh | `exit`, `return` |
+
+An exit has to be certain to run before anything after it counts as dead:
+
+- **A conditional exit ends nothing.** `cmd || exit 1` and `(exit 1)` in a
+  shell script, and `open … or die …`, `last if …` and `return unless …` in
+  Perl, run only sometimes or in another shell. The statements after them
+  are reachable and are not reported.
+- **A call counts only by its written name.** `process.exit()`,
+  `sys.exit()` and `System.exit()` are not in the table and end nothing for
+  this rule.
+- **A case is a block of its own.** A `return` inside a `switch` case or a
+  `match` arm makes the rest of that case unreachable, not the cases after
+  it or the code after the whole `switch`.
+- **The file is a block too.** Nothing follows a `throw` at the top of a
+  JavaScript or TypeScript file, `exit` at the top of a PHP file, or `exit`
+  or a top-level `return` in a shell script.
+
+Two shapes are not followed into: an exit inside an unbraced shell `if`
+(`if …; then exit 1; fi`) and Lua's `do return end` group do not make the
+statements after them dead for this rule.
 
 For your own syntax-tree walks, `is_terminal_statement(node, language,
 source)` tells whether one Tree-sitter node is such an exit, and

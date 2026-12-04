@@ -22,7 +22,7 @@ fn shipped_implement_router_prefers_an_unimplemented_review_over_the_completed_p
     );
     write(
         &case.join("plan.md"),
-        "---\ntotal_phases: 5\nphase: 5\n---\n# Plan\n",
+        "---\ntotal-phases: 5\nphase: 5\n---\n# Plan\n",
     );
     write(
         &case.join("review-1.md"),

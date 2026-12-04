@@ -27,7 +27,7 @@ hug functions --format table  # one table row per declaration
 hug symbols --format ctags > tags # numeric-line navigation tags
 hug functions --count         # just the number
 hug symbols --stats           # counts by kind, visibility and language, plus doc coverage
-hug functions --changed       # only files with uncommitted Git changes
+hug functions --changed-files       # only files with uncommitted Git changes
 hug --verbose functions       # same listing, plus cache and work stats on stderr
 ```
 
@@ -135,7 +135,7 @@ hug functions --async                         # async functions and methods
 hug functions --returns 'Result<*'            # declared return type starts with Result<
 hug functions --param-type 'Point'            # takes a Point (a receiver does not count)
 hug functions --min-params 2                  # at least two declared parameters
-hug symbols --changed                         # only files with Git changes
+hug symbols --changed-files                         # only files with Git changes
 ```
 
 | Selector | Keeps | Notes |
@@ -160,7 +160,8 @@ hug symbols --changed                         # only files with Git changes
 | `--returns GLOB` | functions whose **declared** return type matches | whole-string, case-sensitive, `*` wildcard; no declared type never matches |
 | `--param-type GLOB` | functions with a non-receiver parameter whose declared type matches | Rust `self` is skipped |
 | `--min-params N` | functions with at least N declared parameters | an unsupported count never matches |
-| `--changed[=REF]` | files Git reports as changed | see [Changed Files](./symbol-reports/changed-files.md) |
+| `--changed-files[=BASE]` | files Git reports as changed against BASE | see [Changed Files](./symbol-reports/changed-files.md) |
+| `--changed[=BASE]` | declarations added or modified against BASE | see [Changed Declarations](./symbol-reports/changed-files.md#changed-declarations) |
 
 The four signature selectors (`--async` to `--min-params`) keep only
 functions, methods and constructors, whatever `--kind` says.
@@ -179,8 +180,9 @@ scope, so a nested function stays discoverable.
 
 [Selector Details](./symbol-reports/selectors.md) has the full name-pattern
 rules, how a positional filter is told apart from a name, the `imports`
-selectors, `--prelude`, and why selectors never cost a cache entry.
-[Changed Files](./symbol-reports/changed-files.md) covers `--changed`.
+selectors, `--prelude`, and why selectors never cost a cache miss.
+[Changed Files and Changed Declarations](./symbol-reports/changed-files.md)
+covers `--changed-files` and `--changed`.
 
 ## The flow of one run
 
@@ -188,10 +190,10 @@ selectors, `--prelude`, and why selectors never cost a cache entry.
 flowchart LR
     cmd["command + selectors<br/>(functions, types,<br/>symbols, classes)"] --> query["SymbolQuery<br/>kind set + capabilities<br/>+ predicates"]
     query --> scan["parallel scan<br/>one task per file"]
-    scan --> cache{"persistent<br/>cache entry?"}
+    scan --> cache{"stored analysis<br/>in the cache?"}
     cache -- "complete hit" --> result["per-file result<br/>(prefix + predicates<br/>applied)"]
     cache -- "miss or partial" --> passes["only the passes<br/>the query needs:<br/>parse → bind → semantic<br/>parse → docs<br/>parse → diagnostics"]
-    passes --> write["write entry back"] --> result
+    passes --> write["store the analysis"] --> result
     result --> order["--prelude, then order<br/>(--sort)"]
     order --> out{"one output mode"}
     out --> term["terminal listing,<br/>--tree or --format table"]
@@ -200,8 +202,9 @@ flowchart LR
     out --> tally["--count / --stats<br/>(counters only)"]
 ```
 
-- A **complete cache hit** parses nothing. A **partial hit** (the entry holds
-  some of the needed work) runs only what is missing and widens the entry.
+- A **complete cache hit** parses nothing. A **partial hit** (the stored
+  analysis holds some of the needed work) runs only what is missing and
+  widens it.
   `--no-cache` neither reads nor writes the cache; the output is identical.
   The cache is described in [Cache Design](./cache-design.md).
 - `--json-full` replaces the command's query with the complete index: every
@@ -293,17 +296,16 @@ declaration commands accept it, and only once.
 
 **Tie-breakers.** Every order ends with the same chain: file path, start of
 the declaration, end of the declaration, kind (in the `--sort kind` order),
-then record ID. Two declarations therefore never compare equal, and two runs
-over the same tree print the same order. For example, with `--sort name` a
+start of the name, then record ID. Two declarations therefore never compare
+equal, and two runs over the same tree print the same order. For example, with `--sort name` a
 `Widget` declared in both `rust.rs` and `nested/go.go` lists `nested/go.go`
 first, because the file path breaks the tie.
 
-Declarations that share one declaration span reach the record ID:
-`X` and `Y` of the Go field declaration `X, Y int`, the aliases of C
-`typedef int A, B;` and the names of Go `var a, b int`. Their order is the
-same on every run in one checkout, but it is not their written order, and it
-can differ in a checkout at another path, since the ID includes the file's
-absolute path.
+Declarations that share one declaration span are ordered by where their
+names start, which is their written order: `a` before `b` for the fields of
+Java `private int a, b;` or C `int a, b;`, `X` before `Y` for the Go field
+declaration `X, Y int`, and likewise the aliases of C `typedef int A, B;` and
+the names of Go `var a, b int`.
 
 **File paths** are compared directory by directory on their `/`-separated
 form, so a directory's files stay together: `a/b.rs` sorts before `a-c.rs`.
@@ -346,7 +348,7 @@ always present and always last.
 {"report_schema_version":1,"schema_version":{"major":5,"minor":1},
  "root_dir":"/work/repo",
  "files":[{"file":"src/shapes.rs","language":"Rust",
-           "completed_passes":["Parse"],"completed_capabilities":["declarations","flags"],
+           "completed_passes":["Parse"],"completed_capabilities":["declarations","flags","documentation"],
            "symbols":[{"kind":"Method","identity":{"name":"norm","container_name":"Point",…},…}]}],
  "errors":[]}
 ```
@@ -387,15 +389,18 @@ problems are recoverable (the file is analyzed anyway), so they are silent.
 `--verbose` reports them, and ends with one stats line:
 
 ```text
-cache: src/old.rs: entry for a different source hash
+cache: src/old.rs: malformed stored analysis: section checksum mismatch
 cache: 0 hits, 0 partial hits, 1 misses; parsed 1 files, 1 definition captures, 0 diagnostics runs
 ```
 
-- One `cache: <path>: <reason>` line per file whose entry could not be used
-  (unreadable, malformed, written for a different input); a file with no
-  entry yet is counted, not listed.
-- One `cache: <path>: write failed: <error>` line per entry that could not be
-  saved.
+- One `cache: <path>: <reason>` line per file whose stored analysis could not
+  be used (damaged, of another section format, or inconsistent); a file with
+  nothing stored yet is counted, not listed.
+- One `cache: uncached fallback: <reason>` line, once per run, when the
+  database cannot be used at all (a foreign or corrupt file, a lock held too
+  long, no usable path); every file is then analyzed in memory.
+- One `cache: <path>: write failed: <error>` line per analysis that could not
+  be stored.
 - The stats line: complete hits, partial hits and misses, then the work
   done: files parsed, definition-query runs and diagnostics runs. Under
   `--no-cache` it starts `cache: disabled;`. With `--prelude` it adds

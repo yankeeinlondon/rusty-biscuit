@@ -385,7 +385,7 @@ impl BindingViewBuilder {
     }
 }
 
-fn check_root(root: &str) -> Result<(), BindingError> {
+pub(crate) fn check_root(root: &str) -> Result<(), BindingError> {
     if !is_root_identifier(root) {
         return Err(BindingError::InvalidRoot {
             root: root.to_string(),
@@ -1368,6 +1368,14 @@ impl EvaluationLookup for ScopedLookup<'_> {
 
     fn begin_expression_scope(&self) {
         self.inner.begin_expression_scope();
+    }
+
+    /// A local shadowing `root` is indexed as an ordinary value.
+    fn resolve_index(&self, root: &str, key: &str) -> Option<Result<Value, ExpressionError>> {
+        if self.local(root).is_some() {
+            return None;
+        }
+        self.inner.resolve_index(root, key)
     }
 
     fn lexical_scope(&self) -> Option<&Arc<LexicalScope>> {

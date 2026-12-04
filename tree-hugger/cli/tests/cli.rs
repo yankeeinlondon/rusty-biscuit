@@ -8,6 +8,11 @@ use std::os::unix::fs::PermissionsExt;
 #[allow(deprecated)] // We need Command struct to set current_dir
 fn hug_cmd() -> Command {
     let mut cmd = Command::cargo_bin("hug").unwrap();
+    // Beside the binary rather than per test: these runs scan this checkout,
+    // so sharing one database keeps them warm, and it never reaches the
+    // caller's `~/.tree-hugger.db`.
+    let db = assert_cmd::cargo::cargo_bin("hug").with_file_name("hug-cli-tests.db");
+    cmd.env("TREE_HUGGER_DB", db);
     // Set working directory to repo root (2 levels up from cli/tests/)
     let repo_root = manifest_dir!()
         .parent()

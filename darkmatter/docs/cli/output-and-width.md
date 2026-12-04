@@ -361,7 +361,10 @@ that would need interactive approval fails the run instead of prompting.
 **Formatted outputs** write the deliverable to stdout, in the requested format.
 Everything else (warnings, a composition's problem report, `-v` summaries, `--perf`
 timings, lifecycle output) goes to stderr, styled according to what stderr itself
-supports.
+supports. A run-level warning or notice that has a source position (a host
+registration refused at a member's field, for example) starts with it, as
+`path:line:column:`, with the path written with forward slashes; one without a
+position is its message alone.
 
 **A report that is the deliverable** goes to stdout in the requested format. This
 is the case for commands run to produce a report: `md validate refs`,
@@ -382,8 +385,8 @@ flowchart TD
 | `md compose broken.md --output json` | the value, with `outcome: "failure"` | nothing |
 | `md render doc.md --output html` | the HTML | style warnings |
 | `md validate refs doc.md --output markdown` | the report, as Markdown | nothing |
-| `md hash doc.md` with no `~/.darkmatter.yaml` | the hash | one `dm.config.missing` warning |
-| `md hash doc.md --output json` with no `~/.darkmatter.yaml` | the value, with the `dm.config.missing` diagnostic | nothing |
+| `md hash doc.md` with no `~/.darkmatter.yaml` | the hash | one `dm.config.created` notice (the file is created at its defaults) |
+| `md hash doc.md --output json` with no `~/.darkmatter.yaml` | the value, with the `dm.config.created` diagnostic | nothing |
 
 ## Exit status
 

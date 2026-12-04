@@ -7,6 +7,15 @@
 use super::*;
 use crate::file::parents::IndexedParent as _;
 
+/// The argument a type declaration writes as the default for this parameter.
+pub(crate) fn generic_parameter_default(parameter: Node<'_>) -> Option<Node<'_>> {
+    match parameter.kind() {
+        "type_parameter" => parameter.child_by_field_name("default_type"),
+        "const_parameter" => parameter.child_by_field_name("value"),
+        _ => None,
+    }
+}
+
 /// The `impl_item` whose body directly declares `declaration`, if any.
 pub(crate) fn impl_of_member(declaration: Node<'_>) -> Option<Node<'_>> {
     declaration

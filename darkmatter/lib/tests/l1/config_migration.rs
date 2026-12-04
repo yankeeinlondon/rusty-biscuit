@@ -137,7 +137,7 @@ fn a_missing_user_file_is_created_with_only_the_migrated_keys() {
 
     let snapshot = fixture.migrate();
 
-    assert_eq!(fixture.user_text().unwrap(), "permissions:\n  shell-commands:\n  - prefix git status\n");
+    assert_eq!(fixture.user_text().unwrap(), "permissions:\n    shell-commands:\n        - prefix git status\n");
     assert!(snapshot.user_config_missing().is_none());
     assert!(snapshot.diagnostics().iter().all(|notice| notice.code != CONFIG_MISSING_CODE));
     assert_eq!(shell_entries(&user_block(&snapshot)), ["prefix git status"]);
@@ -344,7 +344,8 @@ fn a_document_directory_policy_file_is_never_migrated() {
     let snapshot = ConfigSnapshot::load(&context, None, ConfigLoadMode::MigrateLegacy).unwrap();
 
     assert!(local.exists());
-    assert!(fixture.user_text().is_none());
+    let user = fixture.user_text().expect("the missing user file is created at its defaults");
+    assert!(!user.contains("prefix ls"), "the document directory's rule leaked into it: {user}");
     assert!(migration_notices(&snapshot).is_empty());
 }
 
@@ -396,7 +397,7 @@ fn a_repository_whitelist_migrates_into_the_working_copy_file() {
     assert!(!whitelist.exists());
     assert_eq!(
         std::fs::read_to_string(root.join(CONFIG_FILE_NAME)).unwrap(),
-        "permissions:\n  shell-commands:\n  - exact make test\n"
+        "permissions:\n    shell-commands:\n        - exact make test\n"
     );
     assert_eq!(fixture.user_text().unwrap(), "{}\n", "the user file is untouched");
     let repository = snapshot.permissions().unwrap().repository.as_ref().expect("a repository");

@@ -8,6 +8,7 @@ subprocesses, host capabilities, or request cost.
 - [Request planning](#request-planning)
 - [Filesystem observation](#filesystem-observation)
 - [Change classification and committed diffs](#change-classification-and-committed-diffs)
+- [Changed paths and base resolution](#changed-paths-and-base-resolution)
 - [Package topology](#package-topology)
 - [Lockfile observation pipeline](#lockfile-observation-pipeline)
 - [Programs and subprocesses](#programs-and-subprocesses)
@@ -96,6 +97,52 @@ Committed-tree diffs have two paths:
   list. `restore_copy_source_modifications` re-adds it from the parent tree.
   Keep that step if you touch copy detection.
 
+## Changed paths and base resolution
+
+`git/changed_paths.rs` owns `observe_changed_paths` and its file-only
+projection `changed_paths`; both run the private `GitRepo::observe(base,
+StatusFilters)`. Order matters: resolve `HEAD` once (`head_id_opt`), resolve the
+base, then run one status walk with `Platform::head_tree` set to that HEAD's
+tree (or the empty-tree id), then `tip_diff_paths(base, head)` against the same
+HEAD. Base resolution runs before the walk, so a merge-base failure costs no
+status walk.
+
+- `Upstream` reads `branch.<name>.remote`: `.` goes through
+  `branch_remote_ref_name` (a local branch), anything else through
+  `branch_remote_tracking_ref_name` in the fetch direction. Detached and unborn
+  `HEAD` fail before any config read.
+- `DefaultBranch` reads the symbolic `refs/remotes/origin/HEAD` and requires its
+  target to exist; a direct (non-symbolic) `origin/HEAD` is `BaseRefNotSymbolic`.
+- `merge_base` requires exactly one result from `merge_bases_many`. When
+  `is_shallow()`, a walk error or any count other than one is
+  `IncompleteHistory` (gix walks fail on a parent missing beyond the
+  boundary); otherwise zero is `NoMergeBase` and several are
+  `MultipleMergeBases` (sorted ids).
+- Explicit tokens keep `resolve_commit_base`; `selected_ref` comes from
+  `try_find_reference` only for tokens that are valid partial ref names, so
+  expressions such as `main~2` and raw ids report none.
+- `StatusFilters::Disabled` clones the repo and removes every `filter` section
+  from `config_snapshot_mut` before the walk. Never route `working_state` or
+  `changed_paths` through it: they promise `git status` semantics.
+
+`git/eol_reader.rs` (`GitRepo::eol_reader`) is the comparison-side EOL rule for
+changed-symbol work. It deliberately does not use `gix::filter::Pipeline`: it
+reads `text`/`eol`/`crlf` through an `attributes_only(WorktreeThenIdMapping)`
+stack, computes the digest itself (a copy of gix-filter's private
+`Configuration::at_path` precedence, pinned to gix 0.90), and calls
+`gix::filter::plumbing::eol::convert_to_git` with `round_trip_check: None` and
+`tracked_state::load_index_blob` as the lazy index-blob callback. Config is
+parsed strictly at capture (`core.autocrlf` via gix's `try_into_autocrlf`,
+implicit value = true; `core.eol` case-insensitive like Git but bad values are
+refused, unlike Git). Unset `core.autocrlf` is tested only as a pure function:
+fixture repos inherit Git for Windows' system `core.autocrlf=true`.
+
+`GitPath` (`git/git_path.rs`) is the byte-native path type for these results and
+for `CommittedTreeSnapshot::{read_git_path, entries_under}`. Its Windows rules
+live in `windows_component_problem`, compiled under `cfg(any(not(unix), test))`
+so Linux tests exercise them; `to_native_path` also compares the result's
+`biscuit_file::PathIdentity` components with the Git components.
+
 ## Recent commits and commit links
 
 `RecentCommits::collect(&GitRepo, &RecentCommitsOptions)`
@@ -127,12 +174,47 @@ rules:
 
 - Linking walks remote-tracking tips in `preferred_remote_order`. Within a
   remote, it walks the `refs/remotes/<r>/HEAD` default branch first.
-- All walks share `COMMIT_VISIT_BUDGET` (5,000,000) through
-  `remote_refresh::walk_ancestry`, the same walker the deep tier uses.
+- All walks share `COMMIT_VISIT_BUDGET` (5,000,000) and their visits: each
+  completed walk's commits go into a set that
+  `remote_refresh::walk_ancestry_with_filter` prunes before queueing, and a
+  covered tip is skipped, so a pass visits each reachable commit once. A
+  partial walk never publishes its visits. After a `Failed` walk the set is
+  dropped and the remaining tips walk independently. The deep tier's
+  `populate_recent_commit_remotes_from_snapshot` keeps the unfiltered
+  `walk_ancestry`, since it records every containing remote.
 - `remote` is `false` only when every walk completed. An exhausted budget or an
-  unreadable ancestor gives `null`.
+  unreadable ancestor gives `null`. A `RefSnapshot` that did not observe
+  remote branches (`has_remote_branch_tips()` false, such as a default or
+  decoration-only snapshot) links every target `null`; an observed empty set
+  proves absence.
+- `link_commits_from_snapshot_with_walk` is the private seam: tests switch
+  sharing off for an independent control or inject a failing walk.
 - `commit_browser_url` and CLI `repo git-status` link a commit only when a
   remote-tracking ref contains it.
+- Focused status is a library operation: `filesystem::detect_repo_git_status`
+  (`git/status_report.rs`) runs `detect_filesystem_with_request_inner` in
+  `FilesystemGitMode::Status`. The Git worker calls
+  `GitRepo::detect_with_ref_snapshot(request, include_link_tips)`, which
+  folds remote-tip demand into the one `RefSnapshot` (needed on detached
+  `HEAD`, where tracking does not ask for tips) and returns it.
+  `finish_status` then applies package/area path history, `--branch`
+  (`discovery::get_commits_for_branch_from_snapshot`, captured tips and
+  decorations), and `--worktree`, in that order, and links only the first
+  `history_count` entries of the final list into a map keyed by full SHA.
+  The renderer only looks links up. Package/area resolution lives in
+  `repo/scope.rs::resolve_package_and_area` (`SniffError::RepositorySelection`);
+  a nested package or area yields a `/`-terminated prefix and a root package
+  (`relative` empty) the empty prefix, which every path matches. Never build
+  a prefix with a bare `format!("{}/", relative)`: for the root it is `"/"`.
+- A selected linked worktree reuses the initial snapshot (with `is_head`
+  re-marked by `RefSnapshot::with_head_branch`) only when both handles have
+  equal canonical common dirs, namespaces, and effective object
+  replacements, neither has a private admin `refs/` directory, and the
+  snapshot is `is_worktree_independent()` (its only symbolic refs are
+  `<remote>/HEAD` aliases of directly observed branches). Otherwise it takes
+  one snapshot on the selected handle; a failure there gives undecorated
+  history and no links. URLs always come from the selected handle's config,
+  so `config.worktree` remotes are honored.
 - Older single-purpose parsers remain outside linking and were deliberately
   not consolidated: `GitInfo.org`/`repo` (`types.rs::parse_org_repo`),
   provider host classification (`extract_remote_host`), and the identity
@@ -273,9 +355,16 @@ lookup. `_only` builders exclude platform fallback layers, which changes
 Windows App Paths behavior.
 
 All subprocesses go through `process::run_with_timeout` or
-`process::run_command_with_timeout`. These helpers own deadlines, concurrent
+`process::run_command_with_timeout` (whose core, `run_command_in_tree`, takes
+a `TreeConfig` for a probe that needs Windows creation flags, as the
+windowless shell lookups do). These helpers own deadlines, concurrent
 pipe draining, process-tree termination, and reaping on macOS, Linux, and
-Windows. Preserve caller cwd and environment when using the builder form.
+Windows. Preserve caller cwd and environment when using the builder form;
+the one exception is the `EXEPATH` that
+`programs::git_program::name_installation_for_gix` set for `gix` (CLI
+`main`, before the Tokio runtime is built), which `run_command_with_timeout` strips with
+`forget_installation_hint`. A new spawn that bypasses the helpers must call
+that hook itself. `wt` re-exports these and `git_program::command`.
 
 `process` is public for three things. The process-tree owner
 (`ProcessTree`, `TreeConfig`, `TreeIsolation`, `CleanupScan`,

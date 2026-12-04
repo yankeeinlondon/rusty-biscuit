@@ -28,7 +28,7 @@ assert!(Toml::is_valid("[package]\nname = \"demo\""));
 ```rust
 let json: String = toml.as_json()?;              // pretty JSON
 let json_value: serde_json::Value = toml.as_json_value()?;  // owned Value
-let yaml: String = toml.as_yaml()?;             // requires `yaml` feature
+let yaml: String = toml.as_yaml()?;             // requires `yaml`; four-space layout
 let yaml_value: serde_yaml_ng::Value = toml.as_yaml_value()?; // requires `yaml`
 let raw: &str = toml.raw();                     // original TOML text
 let value: &toml::Value = toml.value();           // parsed value tree
@@ -72,6 +72,15 @@ let output: ConversionOutput<serde_json::Value> = yaml.as_json_with(options)?;
 let toml: toml::Value = yaml.as_toml()?;
 ```
 
+### Writing (laid out with an `Indentation`)
+```rust
+use biscuit_file::{Indentation, IndentStyle, to_yaml_string};
+
+let text = to_yaml_string(&value, Indentation::default())?; // any `Serialize`; four spaces
+let text = yaml.to_yaml_string(indentation)?;              // the wrapper's value, never its source text
+```
+`Indentation`/`IndentStyle` are unfeatured (`IndentStyle` serializes `space`/`tab`); `Tabs` writes `width` spaces in YAML. Errors: `YamlError::Serialize` (backend refused the value) or `YamlError::Layout` (output failed its reparse-and-compare check, order included). See [Writing YAML](../../../../biscuit-file/docs/topics/yaml-writing.md).
+
 ### Edge Case Policies (via `as_json_with` / `as_toml_with`)
 ```rust
 use biscuit_file::yaml::{JsonConversionOptions, NonStringKeyPolicy, NonFiniteFloatPolicy};
@@ -101,7 +110,7 @@ let json_compact: String = j.as_json_compact()?;   // single-line JSON
 let json_value: &serde_json::Value = j.as_json_value(); // reference
 let json5: String = j.as_json5();            // pretty idiomatic JSON5
 let json5_compact: String = j.as_json5_compact(); // single-line JSON5
-let yaml: String = j.as_yaml()?;             // requires `yaml` feature
+let yaml: String = j.as_yaml()?;             // requires `yaml`; four-space layout
 let toml: String = j.as_toml()?;             // requires `toml` feature
 ```
 
@@ -198,22 +207,22 @@ Source: `biscuit-file/lib/src/path_text.rs` (unfeatured — available with `--no
 
 ```rust
 use std::path::Path;
-use biscuit_file::{to_portable_string, try_portable_string};
+use biscuit_file::{to_forward_slash_string, try_forward_slash_string};
 
 // Portable text when a faithful slash-separated spelling exists;
 // otherwise the NATIVE spelling, unchanged.
-let s: String = to_portable_string(Path::new(r"docs\file.md")); // "docs/file.md"
+let s: String = to_forward_slash_string(Path::new(r"docs\file.md")); // "docs/file.md"
 
 // Same policy, with the fallback exposed so a caller can branch on it.
-let maybe: Option<String> = try_portable_string(Path::new(r"\\server\share\f.md")); // None
+let maybe: Option<String> = try_forward_slash_string(Path::new(r"\\server\share\f.md")); // None
 ```
 
 Which to use:
 
 | Consumer | Function | Why |
 |----------|----------|-----|
-| Markdown link destination, generated URL-adjacent text | `try_portable_string` | CommonMark eats backslash escapes; a native spelling does not survive a parse. Error or preserve on `None`. |
-| Diagnostics, completion candidates, YAML scalars | `to_portable_string` | Native text is still correct output for these. |
+| Markdown link destination, generated URL-adjacent text | `try_forward_slash_string` | CommonMark eats backslash escapes; a native spelling does not survive a parse. Error or preserve on `None`. |
+| Diagnostics, completion candidates, YAML scalars | `to_forward_slash_string` | Native text is still correct output for these. |
 
 Declined (`None` / native fallback) on Windows: UNC, device-namespace, and any
 verbatim path `dunce::simplified` will not reduce — reserved DOS names,
@@ -287,7 +296,7 @@ and then reduces a dot-free verbatim path with `dunce`. Never hand-roll another
 `diff_paths` routes through `PathIdentity` after that normalization.
 
 Crate-internal: `portable::text::{render_reference, render_absolute}` is the
-generated-reference text seam. It renders through `try_portable_string`, then
+generated-reference text seam. It renders through `try_forward_slash_string`, then
 re-parses and rejects `Unrenderable` (non-Unicode), `ChangesComponents` (Unix
 `\`, literal verbatim dots, Windows names that change without `\\?\`),
 `GrammarMismatch` (`{{…}}` in a name, a leading sigil in a bare name), and

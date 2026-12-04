@@ -44,7 +44,7 @@ fn check_file_type_replacement(initially_symlink: bool, command: &str) {
                 ("count", vec!["--count"]), ("stats", vec!["--stats"]),
                 ("stats-json", vec!["--json", "--stats"]),
             ] {
-                let mut args = vec![command, "--changed", "--file", "leaf.rs"];
+                let mut args = vec![command, "--changed-files", "--file", "leaf.rs"];
                 args.extend(extra);
                 let stdout = repo.stdout(&args);
                 match mode {
@@ -81,28 +81,28 @@ fn check_file_type_replacement(initially_symlink: bool, command: &str) {
                     }
                 }
             }
-            let uncached = repo.json(&[command, "--changed", "--file", "leaf.rs", "--json", "--no-cache"]);
+            let uncached = repo.json(&[command, "--changed-files", "--file", "leaf.rs", "--json", "--no-cache"]);
             assert_eq!(files_and_names(&uncached)[0].1, names);
-            let warm = repo.hug(&["--verbose", command, "--changed", "--file", "leaf.rs", "--json"]);
+            let warm = repo.hug(&["--verbose", command, "--changed-files", "--file", "leaf.rs", "--json"]);
             assert!(crate::cache_stats(&warm).starts_with("cache: 1 hits, 0 partial hits, 0 misses; parsed 0 files"));
             let warm = json_of(&crate::stdout_of(warm, &[command]));
             assert_eq!(files_and_names(&warm).len(), 1);
             assert_eq!(files_and_names(&warm)[0].1, names);
             if command != "classes" {
-                let stdout = repo.stdout(&[command, "--changed", "--file", "leaf.rs", "--tree"]);
+                let stdout = repo.stdout(&[command, "--changed-files", "--file", "leaf.rs", "--tree"]);
                 for name in &names { assert!(stdout.contains(name), "{command} / tree: {stdout}"); }
             }
         }
         repo.stage("leaf.rs");
         let count = if command == "symbols" { 2 } else { 1 };
         {
-            assert_eq!(repo.stdout(&[command, "--changed", "--file", "leaf.rs", "--count"]), format!("{count}\n"));
+            assert_eq!(repo.stdout(&[command, "--changed-files", "--file", "leaf.rs", "--count"]), format!("{count}\n"));
         }
         commit_index(repo.dir.path(), "type replacement", MAIN_BRANCH);
-        let reference = format!("--changed={base}");
+        let reference = format!("--changed-files={base}");
         {
             assert_eq!(repo.stdout(&[command, &reference, "--file", "leaf.rs", "--count"]), format!("{count}\n"));
-            assert_eq!(repo.stdout(&[command, "--changed", "--file", "leaf.rs", "--count"]), "0\n");
+            assert_eq!(repo.stdout(&[command, "--changed-files", "--file", "leaf.rs", "--count"]), "0\n");
         }
     }
 }

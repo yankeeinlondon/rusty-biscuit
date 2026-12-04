@@ -101,6 +101,7 @@ impl PolicyLayer {
                     line: None,
                     column: None,
                     message,
+                    reference_target: None,
                 },
             )
         };
@@ -340,20 +341,48 @@ impl PermissionPolicy {
         )
     }
 
+    /// Whether [`Self::file_read`] could pre-approve `target`, judged from
+    /// its lexical path alone and without touching the filesystem: no layer
+    /// excludes it lexically, and some layer's allow matches it lexically.
+    /// `true` grants nothing (the physical path and the repository
+    /// containment are still to be judged); `false` means no physical answer
+    /// could allow it, so a reader that must not probe a path it may not read
+    /// can refuse before asking anything that stats it.
+    #[must_use]
+    pub fn may_allow_file_read_lexically(&self, target: &Path, reading: &FileResolutionContext) -> bool {
+        let lexical = lexically_normal(&if target.is_absolute() { target.to_path_buf() } else { reading.cwd().join(target) });
+        let repository_context = self
+            .repository
+            .as_ref()
+            .map(|repository| reading.clone().with_repository_root(&repository.root));
+        let context_of = |layer: &PolicyLayer| match (layer.revision, &repository_context) {
+            (ConfigRevision::User, _) | (_, None) => reading,
+            (_, Some(context)) => context,
+        };
+        let excluded = self
+            .layers()
+            .any(|layer| layer.read_exclusions.iter().any(|(_, glob)| glob.matches(&lexical, context_of(layer))));
+        !excluded && self.layers().any(|layer| layer.read_allows.as_ref().is_some_and(|glob| glob.matches(&lexical, context_of(layer))))
+    }
+
     /// The shell-command projection of this policy.
     #[must_use]
     pub const fn shell(&self) -> &ShellPermissions {
         &self.shell
     }
 
-    /// `allow` only when every applicable layer says `allow`. A per-run
-    /// `--allow host=HOST` is added by the caller afterward.
+    /// The most restrictive layer's setting: `deny` when any applicable
+    /// layer says `deny`, else `ask` when any says `ask`, else `allow`. A
+    /// per-run `--allow host=HOST` is added by the caller afterward.
     #[must_use]
     pub fn network(&self) -> NetworkAccess {
-        if self.layers().all(|layer| layer.permissions.network.value == NetworkAccess::Allow) {
-            NetworkAccess::Allow
-        } else {
+        let settings: Vec<NetworkAccess> = self.layers().map(|layer| layer.permissions.network.value).collect();
+        if settings.contains(&NetworkAccess::Deny) {
             NetworkAccess::Deny
+        } else if settings.contains(&NetworkAccess::Ask) {
+            NetworkAccess::Ask
+        } else {
+            NetworkAccess::Allow
         }
     }
 }

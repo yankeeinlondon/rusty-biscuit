@@ -132,7 +132,7 @@ fn markdown_symbols_tree_heads_a_filtered_owner_as_context_only() {
             "  - *package* method **build() -> void** [3:5]",
             "  - *package* method **open() -> void** [4:5]",
             "  - *package* method **open(count: int) -> void** [5:5]",
-            "  - *package* field **field** [6:9]",
+            "  - *package* field **field** [6:5]",
         ]
     );
 }

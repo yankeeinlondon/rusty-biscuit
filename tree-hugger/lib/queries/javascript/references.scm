@@ -40,3 +40,9 @@
       (private_property_identifier)
     ] @reference.member))
 
+
+; A qualified base class (`extends Geo.Shape`) names its member as a
+; constructor does.
+(class_heritage
+  (member_expression
+    property: (property_identifier) @reference.member))

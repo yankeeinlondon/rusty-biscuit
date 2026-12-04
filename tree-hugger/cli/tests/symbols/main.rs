@@ -1,7 +1,8 @@
 //! `hug` checks for `2026-10-03-visibility-and-kind`: representative CLI wiring
 //! of kinds, visibility and static members (test 7), and the warm-cache
 //! upgrade across a schema and an extractor revision change (test 8), the
-//! persistent-cache reader contract for malformed entry and symbol fields,
+//! Tree Hugger database reader contract for damaged analyses and symbol
+//! fields, `hug cache path|clear|dump` (`cache_command`),
 //! concurrent `hug` processes sharing one entry and `--verbose` cache
 //! reporting, plus the declaration reports: the `hug symbols` goldens over
 //! the 16-language `multi/` fixture tree, the JSON envelope and its errors,
@@ -12,6 +13,7 @@
 //! of one file sharing its cache entry and listing; and the marker-scoped
 //! report reader the `level2_*` terminal tests share.
 
+mod cache_command;
 mod cache_lookup;
 mod cache_lexical;
 mod cache_package_boundaries;
@@ -63,8 +65,8 @@ pub const PYTHON_FIXTURE: &str = include_str!("../../../lib/tests/fixtures/symbo
 pub const BASH_FIXTURE: &str = include_str!("../../../lib/tests/fixtures/symbols/bash.sh");
 
 /// A scratch Git repository plus test-owned home, config and temp
-/// directories. The temp directory holds `hug`'s persistent cache, so no run
-/// sees the caller's cache, checkout or configuration.
+/// directories. The temp directory holds `hug`'s database ([`db_in`]), so no
+/// run sees the caller's cache, checkout or configuration.
 pub struct Scratch {
     pub repo: TempDir,
     pub home: TempDir,
@@ -99,12 +101,17 @@ impl Scratch {
         scratch
     }
 
-    /// Runs `hug` in the repository with the cache under `temp`.
+    /// The database every run but [`Self::hug_with_temp`] uses.
+    pub fn db(&self) -> PathBuf {
+        db_in(self.temp.path())
+    }
+
+    /// Runs `hug` in the repository with the database under `temp`.
     pub fn hug(&self, args: &[&str]) -> Output {
         self.run(self.temp.path(), args, &[])
     }
 
-    /// Runs `hug` with the persistent cache under `temp`.
+    /// Runs `hug` with the temp directory, and so the database, under `temp`.
     pub fn hug_with_temp(&self, temp: &Path, args: &[&str]) -> Output {
         self.run(temp, args, &[])
     }
@@ -132,6 +139,7 @@ impl Scratch {
             .env("TMPDIR", temp)
             .env("TMP", temp)
             .env("TEMP", temp)
+            .env("TREE_HUGGER_DB", db_in(temp))
             .env("NO_COLOR", "1")
             .env_remove("CLICOLOR_FORCE")
             .env("RAYON_NUM_THREADS", "2");
@@ -153,6 +161,7 @@ impl Scratch {
             .env("TMPDIR", temp)
             .env("TMP", temp)
             .env("TEMP", temp)
+            .env("TREE_HUGGER_DB", db_in(temp))
             .env("NO_COLOR", "1")
             .env_remove("CLICOLOR_FORCE")
             // Still parallel, without one worker per core in every
@@ -166,6 +175,13 @@ impl Scratch {
     pub fn stdout(&self, args: &[&str]) -> String {
         stdout_of(self.hug(args), args)
     }
+}
+
+/// The Tree Hugger database of a run whose temp directory is `temp`. Set
+/// explicitly: the default under the home directory is not isolated by `HOME`
+/// on every platform.
+pub fn db_in(temp: &Path) -> PathBuf {
+    temp.join("tree-hugger.db")
 }
 
 /// Returns stdout of a successful run, failing with stderr otherwise.
@@ -183,23 +199,15 @@ pub fn json_of(stdout: &str) -> Value {
     serde_json::from_str(stdout).unwrap_or_else(|error| panic!("invalid JSON ({error}):\n{stdout}"))
 }
 
-/// Every `.json` entry file under `root`, sorted.
-pub fn cache_entries(root: &Path) -> Vec<PathBuf> {
-    fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, found);
-            } else if path.extension().is_some_and(|ext| ext == "json") {
-                found.push(path);
-            }
-        }
-    }
-    let mut found = Vec::new();
-    walk(root, &mut found);
-    found.sort();
-    found
+/// Every analysis key stored in the database of a run whose temp directory
+/// is `temp`, sorted; none when no run created the database.
+pub fn stored_analyses(temp: &Path) -> Vec<String> {
+    let db = db_in(temp);
+    if db.exists() { tree_hugger::cache::testing::analysis_keys(&db) } else { Vec::new() }
+}
+
+/// Deletes every stored analysis of `scratch`'s database, so its next run is
+/// cold.
+pub fn clear_cache(scratch: &Scratch) {
+    tree_hugger::cache::database::clear(&scratch.db()).expect("clear the scratch database");
 }

@@ -100,7 +100,7 @@ fn write_moderate_fixture(dir: &Path) {
 /// shell (Git Bash / MSYS) expects on Windows; single quotes then keep spaces
 /// in a temp-dir path from splitting the word.
 fn shell_word(path: &Path) -> String {
-    let portable = biscuit_file::to_portable_string(path);
+    let portable = biscuit_file::to_forward_slash_string(path);
     format!("'{}'", portable.replace('\'', "'\\''"))
 }
 
@@ -112,8 +112,12 @@ fn run_god_files<H: TerminalHarness>(
     dir: &Path,
     capture: fn(&mut H) -> String,
 ) -> Report {
+    // A test-owned database outside the scanned tree: `HOME` is the
+    // caller's in the pane.
+    let db = tempfile::TempDir::new().expect("database directory");
     let command = format!(
-        "CLICOLOR_FORCE=1 {} god-files {}",
+        "TREE_HUGGER_DB={} CLICOLOR_FORCE=1 {} god-files {}",
+        shell_word(&db.path().join("tree-hugger.db")),
         shell_word(Path::new(hug())),
         shell_word(dir)
     );

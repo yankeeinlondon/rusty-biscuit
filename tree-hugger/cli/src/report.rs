@@ -56,6 +56,11 @@ pub(crate) struct FileEntry<'a> {
     /// container in `symbols`, keyed by the container's ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) members: Option<&'a BTreeMap<String, Vec<SymbolRecord>>>,
+    /// `--changed` only: how each selected record in `symbols` and
+    /// `members` changed, keyed by its ID. A record shown only as context
+    /// (an unchanged container of a changed member) has no entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) changes_by_id: Option<&'a BTreeMap<String, &'a crate::change_selection::ChangeMeta>>,
 }
 
 /// One `--jsonl` line: a selected record with its file's context, so a
@@ -73,6 +78,10 @@ pub(crate) struct JsonLine<'a> {
     /// `classes` only: the container's displayed methods and constructors.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) members: Option<&'a [SymbolRecord]>,
+    /// `--changed` only: how `record` changed; absent for a container shown
+    /// only as context.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) change: Option<&'a crate::change_selection::ChangeMeta>,
 }
 
 impl JsonLine<'_> {

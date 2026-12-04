@@ -44,6 +44,8 @@ fn assert_readers_reject(path: &Path) {
     use git::status;
     git_error("changed omitted", || discover(path).changed_paths(ChangedBase::Omitted));
     git_error("changed explicit HEAD", || discover(path).changed_paths(ChangedBase::Reference("HEAD".into())));
+    git_error("observe omitted", || discover(path).observe_changed_paths(ChangedBase::Omitted));
+    git_error("observe head", || discover(path).observe_changed_paths(ChangedBase::Head));
     git_error("file changes", || discover(path).file_changes());
     git_error("repo status", || discover(path).repo_status());
     git_error("public conflicts", || discover(path).merge_conflicts());
@@ -156,6 +158,10 @@ fn truncated_indexes_are_typed_errors_across_readers_and_cache_consumers() {
     assert_eq!(changes[0].status, git::FileStatus::Modified);
     assert_eq!(git::status::get_repo_status_counts_detailed(&gix::open(dir.path()).unwrap()).unwrap(), (true, 0, 1, 0));
     assert_eq!(discover(dir.path()).changed_paths(ChangedBase::Reference("HEAD".into())).unwrap(), vec![PathBuf::from("leaf.rs")]);
+    for base in [ChangedBase::Omitted, ChangedBase::Head] {
+        let observed = discover(dir.path()).observe_changed_paths(base).unwrap();
+        assert_eq!(observed.paths, vec![git::GitPath::new("leaf.rs").unwrap()]);
+    }
     assert!(git::status::is_repo_dirty(&gix::open(dir.path()).unwrap()).unwrap());
     assert_eq!(git::status::get_repo_status_counts(&gix::open(dir.path()).unwrap()).unwrap(), (true, 1));
     let rich = discover(dir.path()).repo_status().unwrap();
@@ -206,12 +212,14 @@ fn linked_indexes_contain_cache_and_status_failures_with_absence_and_empty_contr
         std::fs::write(&index, &original).unwrap();
         std::fs::write(&index, &original[..length]).unwrap();
         git_error("linked changed", || discover(&linked).changed_paths(ChangedBase::Omitted));
+        git_error("linked observe", || discover(&linked).observe_changed_paths(ChangedBase::Head));
         git_error("main reads linked details", || discover(dir.path()).worktrees());
         assert_eq!(discover(dir.path()).changed_paths(ChangedBase::Omitted).unwrap(), Vec::<PathBuf>::new());
     }
     std::fs::write(&index, &original).unwrap();
     std::fs::remove_file(&index).unwrap();
     assert_eq!(discover(&linked).changed_paths(ChangedBase::Omitted).unwrap(), vec![PathBuf::from("leaf.rs")]);
+    assert_eq!(discover(&linked).observe_changed_paths(ChangedBase::Head).unwrap().paths, vec![git::GitPath::new("leaf.rs").unwrap()]);
     assert!(discover(dir.path()).worktrees().unwrap().values().next().unwrap().dirty);
     std::fs::remove_file(dir.path().join(".git/index")).unwrap();
     assert_eq!(discover(dir.path()).changed_paths(ChangedBase::Omitted).unwrap(), vec![PathBuf::from("leaf.rs")]);
@@ -221,4 +229,6 @@ fn linked_indexes_contain_cache_and_status_failures_with_absence_and_empty_contr
     assert_eq!(discover(unborn.path()).changed_paths(ChangedBase::Omitted).unwrap(), vec![PathBuf::from("first.rs")]);
     git2::Repository::open(unborn.path()).unwrap().index().unwrap().write().unwrap();
     assert_eq!(discover(unborn.path()).changed_paths(ChangedBase::Omitted).unwrap(), vec![PathBuf::from("first.rs")]);
+    let observed = discover(unborn.path()).observe_changed_paths(ChangedBase::Head).unwrap();
+    assert_eq!((observed.base.commit_id, observed.paths), (None, vec![git::GitPath::new("first.rs").unwrap()]));
 }

@@ -259,10 +259,10 @@ fn a_looping_target_first_iteration_includes_what_initialize_created() {
     );
 }
 
-/// A sequence task has no command-level coordinator, so its prompt's `initialize`
-/// proxy is adopted inside the provider harness. The adopted target's boot must
-/// read only its lifecycle surface before its own `initialize`, exactly like a
-/// target the command coordinator adopts.
+/// A sequence prompt task carries its own task ledger, so its prompt's
+/// `initialize` proxy surfaces to the command-level coordinator, which adopts
+/// the target as it does for `compose`. The adopted target's boot must read
+/// only its lifecycle surface before its own `initialize`.
 #[test]
 fn a_sequence_task_proxy_target_initialize_creates_a_file_its_body_includes() {
     let staged = Staged::new("staged-boot-sequence-task");
@@ -352,10 +352,11 @@ fn a_document_without_initialize_still_fails_eagerly_on_a_missing_include() {
     assert!(!staged.prompt.exists(), "{output}");
 }
 
-/// Dry run is unchanged: no `initialize` side effect, and the include only
-/// `initialize` would create is still reported missing.
+/// A dry run has no `initialize` side effect, and the include only
+/// `initialize` creates is not checked as known only at launch, never
+/// reported missing.
 #[test]
-fn a_dry_run_never_runs_initialize_and_still_reports_the_missing_include() {
+fn a_dry_run_never_runs_initialize_and_leaves_the_initialized_include_unchecked() {
     let staged = Staged::new("staged-boot-dry-run");
     staged.install_compose_provider();
     let doc = staged.write_doc("doc.md", &creating_doc("phase: 1\n"));
@@ -363,8 +364,9 @@ fn a_dry_run_never_runs_initialize_and_still_reports_the_missing_include() {
     let (success, output) =
         staged.run(&["compose", doc.to_str().unwrap(), "--dry-run", "--claude"]);
 
-    assert!(!success, "{output}");
-    assert!(output.contains("File not found"), "{output}");
+    assert!(success, "{output}");
+    assert!(!output.contains("file not found in `::file`"), "{output}");
+    assert!(output.contains("not checked: transclusion"), "{output}");
     assert!(staged.events().is_empty(), "dry run fires no lifecycle event:\n{output}");
     assert!(!staged.generated_exists(), "dry run must not create the file:\n{output}");
     assert!(!staged.prompt.exists(), "{output}");

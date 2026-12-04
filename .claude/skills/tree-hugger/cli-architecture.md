@@ -1,7 +1,7 @@
 # `hug` CLI Architecture
 
 How the `hug` binary (`tree-hugger/cli/`) is wired: the full command and
-flag table, the declaration-report modules, `--changed` and package
+flag table, the declaration-report modules, `--changed-files`/`--changed` and package
 grouping. User-facing usage lives in
 [Using the `hug` CLI](../../../tree-hugger/docs/cli.md) (canonical; the CLI
 README is only an overview) and the declaration commands' contract in
@@ -17,7 +17,8 @@ command or flag updates `docs/cli.md`, not the README.
 | `symbols` | List all symbols |
 | `imports` | List imported symbols |
 | `classes` | List classes, structs, interfaces and traits with static/instance member partitioning (on `SymbolInfo::is_static`) |
-| `refs <symbol>` / `refs --id <id>` | References to one declaration within its file (`--callers` / `--callees`); text or `--json` |
+| `refs <symbol>` / `refs --id <id>` | References to one declaration in its file and, through the package resolvers, its package (`--callers` / `--callees`); text or `--json` |
+| `blast-radius [FILTER...]` | Changed declarations of the invocation's package against `--base` and their dependents; see [`blast-radius`](#blast-radius) |
 | `lint` | Run lint and syntax diagnostics |
 | `lint --deny <rule>` | Promote rule to error |
 | `lint --warn <rule>` | Promote rule to warning |
@@ -26,10 +27,12 @@ command or flag updates `docs/cli.md`, not the README.
 | `lint --experimental-semantics` | Enable experimental semantic rules |
 | `god-files [DIR]` | Identify oversized source files ripe for refactoring |
 | `god-files --high-risk` | Show only high-risk files |
+| `cache path\|clear\|dump <file> [--language L]` | Database maintenance (`cli/src/cache_command.rs`, routed early in `main::run` before any discovery): print the path without opening, delete every row keeping the file, or print the stored analysis of the file's current bytes as JSON (read-only); failures print one located `error: cache …: <reason>` line (`cache clear: <db>`, `cache dump: <file>`, or `cache` for a path error) and exit 1 |
 | `completions` | Generate shell completions (Bash, Zsh, Fish, PowerShell) |
 | `<declaration cmd> --sort file\|name\|kind` | Order (default `file`: path, then position); only `functions`/`types`/`symbols`/`classes` accept it |
 | `--json-full` | Complete per-file indexes (declaration commands only; symbol selectors rejected) |
-| `<declaration cmd> --changed[=<ref>]` | Narrow the file selection to Git-reported changed files (staged, unstaged, nonignored untracked, plus `<ref>`-tip vs `HEAD` differences; bare `--changed` = uncommitted only; conflicts with `--prelude`; an empty selection reports empty rather than `NoSourceFiles`; the flag and reference never enter the cache key) |
+| `<declaration cmd> --changed-files[=<base>]` | Narrow the file selection to Git-reported changed files (staged, unstaged, nonignored untracked, plus base vs `HEAD` differences; base is `head` (bare flag), `upstream`/`default` (merge base) or a ref compared tip to tip; conflicts with `--changed` and `--prelude`; an empty selection reports empty rather than `NoSourceFiles`; the flag and base never enter the cache key) |
+| `<declaration cmd> --changed[=<base>]` | Select only declarations added or modified against the base (`change::compare_changes`); same bases; conflicts with `--changed-files`, `--prelude` and `--json-full`; context parents are shown, not counted; JSON adds `changes_by_id`, JSONL `change`; a side that cannot be compared is a per-file error |
 | `--verbose` | Cache stats line (hits / partial / misses, parses, captures, diagnostics runs) and cache failures on stderr |
 | `<declaration cmd> --jsonl` | One self-describing JSON envelope per selected record (`classes` lines add a `members` list) |
 | `<declaration cmd> --count` / `--stats` | One integer line / counts by kind, visibility, language + doc coverage (`--stats --json` for the envelope) |
@@ -155,9 +158,9 @@ command or flag updates `docs/cli.md`, not the README.
   (`SymbolCache::query_retaining`/`SourceFile::query_retaining` give the
   `SourceFile` back, its text moved, never copied), so only a matching file
   keeps its bytes (`refs::Phased::Read`); then only the one declaring file gets
-  `Capability::Occurrences`, from those same bytes (resolution is file-local, so
-  only the match's file can hold its evidence; the other files' cache entries
-  stay declarations-only). A one-file scan asks for Occurrences in phase 1 and
+  `Capability::Occurrences`, from those same bytes (occurrence resolution is
+  file-local; another scanned file gains occurrences only if the package
+  search selects it as a candidate). A one-file scan asks for Occurrences in phase 1 and
   reuses that result (`refs::Phased::Analyzed`), so its cost and `--verbose`
   counts match a single analysis. `refs::Selection` holds one `MatchedFile`
   (state + first record) per matching file and a lightweight `Candidate` (file
@@ -172,7 +175,41 @@ command or flag updates `docs/cli.md`, not the README.
   every confidence, with `absent_id` (`import` iff the target name is in the
   record's `relations.dependencies`, which are exactly its bound imports by
   local name). Owner/candidate `qualified_name`s are re-prefixed from the
-  result's records for presentation only. `DiscoveryArgs` (`--exclude-files`,
+  result's records for presentation only. Report version 2
+  (`REFS_REPORT_SCHEMA_VERSION`) adds package scope: for every match,
+  `refs::search_package` discovers
+  `PackageScope` from the declaring file's directory (bounded by the nearest
+  `.git`, else the scan root, never the cwd), captures a
+  `PackageInventory` that reuses the match's bytes, and asks
+  `package_references` (depth 1) for Resolved dependents from other files
+  (incoming; the declaring file's own `Established` sites, whatever their
+  evidence kind — field uses, typed method calls, written paths, relations —
+  go to the match's `resolved` through `attach_own_resolved`, skipping spans
+  already in `occurrences` or `resolved` and dropping their suggestions; a
+  span already in `occurrences` instead gives that row the search's `owner`
+  and `owner_span` when the owner IDs differ (the `search::attribute`
+  owner of a bodiless declaration's or impl header's site), so own-file
+  groups match blast radius while the extracted `Occurrence` keeps its own;
+  the library's `relation_spans` places every relation site at the
+  terminal name the source writes for the base, so refs needs no guard of its own; `--callers`
+  keeps only `Call` sites) or `package_targets` for the callee rows' `resolved_target`.
+  Both fill `PackageEvidence`'s coverage (`limits`, `limited_files`,
+  `inaccessible`, `config_limits`), rendered as JSON `coverage` through
+  `blast_radius`'s `LimitedFileMeta`/`InaccessibleMeta`/`ConfigLimitMeta`
+  and in text by the shared `blast_radius::write_coverage` after the rows
+  of every direction. `blast-radius --jsonl` repeats the envelope's
+  `CoverageMeta` on each line.
+  Name-only package dependents are never shown (`hug refs` lists only proven
+  rows). Every language has a resolver, so every match is searched. A Directory
+  scope is re-rooted at the bound, so a manifest-less package is the whole
+  checkout. The envelope adds `scope` (`blast_radius::ScopeMeta`, shared
+  with `blast-radius`) and `coverage`; other files in `files` carry
+  `resolved` rows and an empty `coverage`. A callee row with
+  `resolved_target` drops its file-local explanation in text. `--verbose`
+  prints the selection's `CacheStats::summary` before the search and a
+  separate `package search:` line (a `work_counters` delta) after it, so
+  the selection's pinned counts are unaffected; the resolvers re-parse each
+  family file per run (facts are never stored). `DiscoveryArgs` (`--exclude-files`,
   `--language`, `--no-cache`) is shared with `ScanOptions`; `refs` takes no
   `SelectionArgs`/`ReportArgs`, so clap rejects `--kind`, `--format`, `--jsonl`,
   …; `--json-full` is rejected in `run_refs`. Text reuses `Renderer::{line,
@@ -249,23 +286,38 @@ command or flag updates `docs/cli.md`, not the README.
 ## Changed-file declaration selection
 
 ```bash
-hug functions --changed
-hug symbols --changed=main
-hug symbols --changed --file 'src/**'
-hug --json-full symbols --changed
+hug functions --changed-files
+hug functions --changed-files=upstream
+hug symbols --changed-files=main
+hug symbols --changed-files --file 'src/**'
+hug --json-full symbols --changed-files
 ```
 
-Bare `--changed` uses HEAD for uncommitted-only selection; `=main` adds
-local main-tip vs HEAD-tip differences, never merge-base or fetch. It
+`ChangedArgs` (main.rs) holds both flags; `ChangedArgs::request` builds one
+`changed::ChangedRequest { flag: ChangedFlag, base: Option<String> }`, and
+every message (parser, ownership, Git failure) is spelled with the flag the
+user gave. `ChangedRequest::base` maps through sniff's
+`ChangedBase::from_token`: bare flag = `Omitted`, lowercase
+`head`/`upstream`/`default` = keywords, anything else (uppercase `HEAD`
+included) = `Reference`. `upstream`/`default` use sniff's merge-base
+resolution; `failure()` appends `{flag}=default` for `NoUpstream` and
+`{flag}=<ref>` for the other merge-base errors. Bare/`head` select
+uncommitted changes only; `=main` adds local main-tip vs HEAD-tip
+differences directly. Nothing is fetched. It
 reports whole files' current on-disk content, even when staging and working
 edits cancel. Git-reported regular-file/symlink replacements also select the
 current file; default walks still exclude symlinks, while explicit selectors
-retain their normal symlink resolution. Keep `ChangedRequest::Omitted` distinct
-from explicit HEAD:
-only omission tolerates unborn HEAD without resolving a base.
+retain their normal symlink resolution. Keep the bare flag (`base: None` →
+`ChangedBase::Omitted`) and `head` distinct from explicit `HEAD`: only they
+tolerate unborn HEAD (empty base) without resolving a ref.
 
-`cli/src/changed.rs` discovers from the invocation directory through sniff,
-uses the active worktree root, drops absent candidates, and matches native
+`cli/src/changed.rs` delegates to the library:
+`tree_hugger::package::checkout::ChangedCheckout::preflight(cwd, base,
+StatusPolicy::FileOnly)` discovers through Sniff from the invocation directory
+and uses the active worktree root, and `present_owned_files()` drops absent
+candidates and runs the ownership walk below (moved intact into
+`lib/src/package/checkout.rs`). The CLI only rebuilds its flag-spelled messages
+from the typed `ChangeRequestError` (`failure`), and matches native
 `file_identity` values (`ChangedFiles::contains_identity`: scanner output
 is already an identity, so membership resolves no path). `main.rs` validates Git
 before ordinary file
@@ -290,8 +342,9 @@ empty
 stdout before source/cache analysis; absent and valid empty indexes remain
 allowed.
 `changed::index_corruption` checks every prefix on main and linked
-administrative
-indexes across commands, base variants, and report modes. Syntax errors and
+administrative indexes through the library preflight for both base variants
+and one `hug` run, and every command, base variant, and report mode at one
+prefix. Syntax errors and
 `--prelude` conflicts exit 2.
 Changed flags/references never enter cache keys. The L1 tests in the
 `changed` target (`tests/changed/main.rs` declares each module) cover CLI
@@ -299,6 +352,178 @@ selection, errors, empty output, public help and repeated warm cache hits;
 use `just test --test changed`. User-facing details and the flow diagram
 live in [Symbol
 Reports](../../../tree-hugger/docs/symbol-reports/changed-files.md).
+
+### `--changed` (declaration selection)
+
+`ChangedRequest::selects_declarations()` routes the request. `main.rs` builds
+`changed_set` only in file mode. Under `--changed`, the declarations branch
+calls `changed::compare(request, cwd, selection, cache, include_locals)`
+(→ `tree_hugger::change::compare_changes`, errors through `failure()`,
+exit 1). It then keeps only `files` that `ChangeSelection::contains_file`
+names. `change_selection.rs` indexes the `ChangeReport` by scan-root-relative
+current path. It keeps Added and Modified changes as `ChangeMeta`
+(`kind`, `classes`, base/current `SideMeta`). It turns `ChangeFileError`s
+into `base_unanalyzable`/`current_unanalyzable` report errors, which go to
+stderr first. It also retains each compared current `SourceFile`, so the
+worker analyzes exactly the bytes that were compared
+(`Analyzer::analyze_source`) and does not read the file again.
+`DeclarationScan::prepare` filters records to changed IDs.
+`classes::retain_changed` keeps containers of changed members as
+`context_only` (field lists dropped). Tallies count changed declarations and
+non-context containers. JSON adds `FileEntry.changes_by_id`; JSONL adds
+`JsonLine.change`. `--json-full` rejects `--changed` through
+`record_selector_flags`. Tests: `cli/tests/changed/declarations.rs`.
+
+## `blast-radius`
+
+`main::run` routes `Command::BlastRadius` to `run_blast_radius` before the
+declaration paths. It rejects every argument error with exit 2 before any
+repository is read (`--json-full`, two of `--json`/`--jsonl`/`--count`,
+`--class formatting` without `--include formatting-changes`,
+`--include name-only` with `--count`/`--no-dependents`; the empty
+`--base=` in the `blast_base` value parser), then builds one
+`tree_hugger::BlastRadiusRequest` and calls the library. The base goes
+through `changed::ChangedRequest::new(ChangedFlag::BlastBase, base)`, so
+Git failures are spelled `--base=<token>` (bare: `blast-radius`) by
+`changed::failure`, exit 1 with empty stdout. Positional filters go through
+`classify_filters` as for `symbols`; the record predicates become the
+request's `SymbolQuery` (`Declarations::Symbols.query`), and
+`has_declaration_selectors` is any record flag, positional name,
+`--exported` or `--exclude-symbols`. `--count` and `--no-dependents` both
+map to `DependentSearch::Skip`; `--depth N` (`NonZeroUsize`, default 1)
+is rejected with either of them (exit 2).
+
+The library owns every decision: `lib/src/blast_radius/mod.rs`
+(`blast_radius`: scope, `compare_changes`, filtering, seeds) and
+`lib/src/package/references/` (`inventory.rs`: `PackageScope::discover`,
+nested-package/checkout boundaries, `PackageInventory::capture`;
+`config.rs`: `PackageConfig`, the scope root's raw `Cargo.toml`,
+`package.json`, `tsconfig.json`/`jsconfig.json`, `pyproject.toml`, `go.mod`,
+`go.work` (also the nearest one above the root, up to the checkout root, on
+both sides: `read_live`, `inventory.rs::capture_base_go_work`) and
+`Package.swift`. An inherited Cargo edition adds its workspace manifest
+from the same captured checkout. `rust/crates.rs` selects roots separately
+for each side. Within a target kind, declared names and paths claim roots
+before source availability is checked. Conventional candidate paths can
+participate in selection without entering the source inventory. Competing
+inferred paths limit the route. An unmounted source stays eligible for
+file-local analysis and can still gain a position through an authored `mod`. The build
+setting selects a separate crate root. Each `CrateRoot` takes its target
+edition or the effective package edition for import and leading-root
+anchors and implicit preludes. A captured source may have multiple graph
+positions within or across crates. The graph tracks child file directories
+separately from logical module positions. Top-level literal attributes
+start from the file directory, and nested literal attributes start from
+the enclosing inline directory. An unknown directory limits file loads
+that depend on it while preserving authored inline declarations. Captured
+files reached through literal conditional alternatives remain possible
+placements for source-site coverage and member fallback. Traversal limits
+external ancestry cycles, repeated placements, and directory alternatives per crate. Name lookup
+compares logical module identities within a placement. Package reports
+compare authored declaration identities across placements and verify
+the agreeing routes before choosing one to display. Exhaustive sets of
+competing targets limit evidence only for relevant current or pinned seeds.
+Impl members retain the placement for each concrete owner. A placement's
+nearest gated module applies before member precedence, including for
+constructor return-type lookup. The impl's nearest lexical gate also
+applies when the caller does not share it. Block-local modules contribute
+possible member alternatives even when their namespace is unmodeled.
+An unexpanded type alias in an impl header leaves the self type unplaced.
+The authored member, package trait default, standard trait, and opaque
+dereference fallbacks share that placement decision. A renamed import can
+still resolve to a nominal self type. The caller and receiver crates supply
+standard impl possibilities for recognized aliases. A mounted impl whose
+self type is entirely unknown can keep dereference possible across crates.
+`MemberLookup` retains candidates from the same trait when an earlier dot
+receiver layer or different trait arguments could select a distinct impl.
+The standard fallback distinguishes the selected authored member's impl
+from other placed impls and derives. A placed iterator trait or
+`Ord` impl can also supply library impls through the written receiver's
+compatible layers. Dot lookup ranks those receiver candidates before
+discarding the selected impl from nominal fallthrough. The first
+underlying receiver position and qualified calls keep their usual
+precedence. An outer reference or identified
+standard pointer proves incompatibility with a nominal qualified owner
+without expanding the inner aliased type.
+The file-local occurrence pass leaves a qualified call outside the
+member's lexical gate open to the package lookup and admits competing in-file
+impl members as candidates. A caller inside the gate can keep its scoped ID.
+The graph tracks
+authored trait impls hidden by cut module edges per crate, so dot and
+qualified member fallback account for omitted defaults;
+`resolver.rs`: the `PackageResolver` contract (`Lookup`, `ResolutionLimit`,
+`RouteStep`; `ResolverFamily::of` is total:
+every language has a family); one resolver module per family, built per
+search and side, nothing persisted: `rust.rs`, `ecma.rs`, `python.rs`,
+`go.rs`, `swift.rs`, `scala.rs`, `c.rs` (the `Native` family, C and C++;
+C++ rules in `cpp.rs`), `java.rs` (its `java/namespaces.rs` is shared by
+`csharp.rs` and `php.rs`), `perl.rs`, `lua.rs` and `shell.rs` (the `Shell`
+family, Bash and Zsh; anchor forms in `bash.rs`/`zsh.rs`), each with a
+`<family>/facts.rs` tree-sitter fact pass; `search.rs`: `Side`, candidate selection (relation targets are identified by `terminal_name`, the source text at their `source_span`, never by the whole written clause, and match the seed name, `exposed_names` and the same local import/`module_locals` aliases as occurrences; an unproven alias relation is dropped like an unproven alias occurrence), each ordinary relation uses its recorded terminal `source_span`. Rust positive impls use `FileFacts::impl_clauses` instead. The facts are read from the concrete header, including block-scoped and empty impls, and are sorted by trait token. `resolve_impl_path` resolves the written trait in current and base scopes. `impl_owner` uses the current self path and requires a type in the same file. On an unavailable module route, the file-local relation resolver can prove a concrete owner from that file's captured syntax. The compiler-facing record summary and member containment take their existing file-local path. Same-file refs merge the clause owner's attribution and whole written target into any existing occurrence at the terminal span. Callers excludes relation rows (tests: `tests/l1/resolution_rust_self_types.rs`). Rust binding facts and lookups use the common name identity key, while evidence takes written spelling from each source site. Rust path heads use the type parameters visible in `SiteScope` from `FileFacts`. Block lookup walks enclosing scopes from the inside out, tracking the namespaces still available and letting each scope's named bindings shadow its globs. A block import's qualifier gets its own `SiteScope`; endpoint lookup memoizes stable answers and tracks active cycles. An expansion-time glob qualifier still competes with distinct outer bindings. A conditional candidate leaves lower ranks available. `RustResolver::binding` selects an unconditional route to a shared identity and reports `ConditionalDeclaration` for distinct alternatives. Qualified steps and glob endpoints pass their condition to the candidates they supply. Written receiver lookup checks a binding’s visibility at the use and compares conditional locals, parameters and field types before proving a member. Rust shares its `let`, loop, conditional-pattern and item boundaries with the file-local scope reader. A bare pattern can refer to a package constant, unit struct or unit variant. A surviving local supplies `Lookup::Local`, which stops `settle_lookup` before its pinned-base `Missing` branch. Rust’s path candidates retain each recognized standard pointer’s identity across imports, re-exports and conditional alternatives. `members::Receiver` retains the outer layers of the written type. An explicit `*` removes one layer. Fields walk the proven automatic dereferences. A possible custom dereference limits conditional direct methods and value fields before a declaration ID or intermediate field type can be used. Qualified calls and literal or pattern fields select their written owner. Impl members retain each module placement and its trait identity. Dot, qualified and constructor lookup check inherent member visibility or scoped trait identity before choosing a candidate. Dot calls check the written receiver and its automatic borrows at each dereference. An immediate eligible inherent match takes precedence. A later candidate or a missing method checks indexed trait impls, built-in derives, and scoped extension imports; the same rule limits current and historical proof. A written package type with no binding remains `Res::Unbound` through member lookup, so `Side::trusted` can apply source completeness before historical settlement. `self` reads the actual receiver parameter, while `Self` names the enclosing impl’s type. The lexical occurrence pass retries its search without a gated binding before granting `Scoped`, so the file-local report cannot bypass a viable fallback. Scala uses the clauses' enclosing scope ranges and applies import precedence and nesting together. Distinct outer named and inner wildcard bindings are ambiguous. Imports, exports, direct clause evidence, and re-export aliases resolve qualifiers at the authored statement using per-query endpoint memoization. An inner block import can shadow a parameter, and an unqualified call in the value namespace can reach a same-named function or tuple constructor. Receiver annotations, field types, constructor qualifiers and results, and the impl-member index all use that lookup. `members::let_type` types `let k = T::f()` only when `f`'s declared return type is `Self` or its own declaration scope resolves it to `T`. For a removed seed, the current use's imports can overlay the base model. The constructor result and chained field types still read their declaration's pinned facts. `qualifies_proven_clause` drops a name-only occurrence that is the qualifier of a clause proven at its terminal name (the first `Shape` of `Shape.Shape`); `resolver::written_path` strips comments and whitespace from a clause for the adapters that parse its text (Ecma, Python).), `attribute` (an occurrence's owner record; an ownerless occurrence in the whole-file region goes to `enclosing_declaration`, the innermost non-`Local`, non-module/namespace record whose `declaration_span` encloses it: field and variant types, property annotations, alias right-hand sides, bodiless signatures. Variable/constant records span their name only, so their initializers stay file-level; closures and ownership-unknown initializer regions keep their region; occurrence owners themselves are unchanged), `relation_lookup` (a `resolve_relation` answer of `Limited(UnsupportedForm)`, the trait default Go, Scala and Swift keep, defers to `resolve` of the `written_occurrence` at the relation span, so the site keeps its relation kind and owner and the same-span occurrence dedups into it; Ecma's `resolve_relation` proves a two-segment `ns.A` as `member(Receiver::Identifier(ns))`, and its references queries capture the member of `extends ns.A` as `@reference.member`), `settle_lookup`
+(Unique-to-seed → Proven, other Unique or Missing → excluded, Limited →
+name-only with `limit`; a removed seed's Missing retries the base side →
+`dangling`; Rust retains outside endpoints and namespace-specific prelude
+bindings through ordinary paths, macro arguments, relations, and written
+receivers. A definite outside path is excluded for a live seed. For a
+removed seed the pinned route can exclude an unrelated site and an outside
+current lookup can only produce limited evidence. Dot and qualified member
+lookups share an outside trait check. Both use the same export table for
+the crate's implicit standard prelude and the edition named by an
+authored prelude glob. A blanket conversion competes only where its
+trait is visible. These decisions are rebuilt per side from Cargo
+configuration, independent of stored occurrences.
+Every lookup runs through `Side::judged`, which wraps a
+resolver whose `records_consulted()` is true (Ecma, Python) in
+`resolver::consulting` (a thread-local set that `resolver::consult(path)`
+fills from `EcmaResolver::export_step`/`member_of` and Python's
+`Walk::facts`/`kinds`) and passes the set to `Side::trusted`. `trusted`
+turns Missing into `incomplete_sources` when the family's `ModelCoverage`
+is `Unavailable`, or `Recovered` and either the resolver recorded nothing
+or the using file or a consulted file is in `Side::recovered`; a cross-file
+Unique when the coverage is `Unavailable`, or `Recovered` and
+`route_isolates` rejects it (glob step, empty route, Rust associated item,
+or any family other than Ecma/Python/Rust); and any Unique whose using
+file, target file, `RouteStep` path or consulted file is in
+`Side::recovered`. `Side::recovered` (and `Side::damaged`, reported as
+`limited_files` on the current side and by `package_targets`; base files
+only limit the evidence) is filled while `Side::build` reads the model:
+every source whose `FileSymbolIndex::parsed_with_recovery` (the root's
+`has_error`, stored in the Items section) holds or whose re-export report
+has a `ParseError`/`GrammarGap` limit, plus search candidates of another
+family whose occurrence analysis has the fact. `Side::parsed_with_recovery`
+is a set lookup and never analyzes a file, so judging a target, hop or
+consulted file loads no occurrences (`WorkCounters::package_occurrence_loads`
+counts the package search's occurrence analyses); `file_targets` refuses a
+recovered selected file before loading it, tiers, exclusions, the `NAME_ONLY_LIST_LIMIT` threshold;
+`mod.rs`: `package_references`, the breadth-first `deepen` walk,
+`package_targets`). The base side is
+`PackageInventory::capture_base` over `ChangeReport::base_tree`, built only
+when a searched change is a removal (`base_inventory_walks`,
+`base_source_reads`). Both inventories take `ChangeReport::captured`
+(every side the comparison read, kept or not), so no changed source is
+read twice (`inventory_source_reads`); `capture` hands a listed root
+configuration file's outcome (bytes or read failure) to
+`PackageConfig::read_live_with`, so `Package.swift` is one snapshot for
+source and resolver (`live_config_reads` counts only unlisted configuration),
+and `classify_package_root` reads only `Cargo.toml`/`package.json`
+(`manifest_reads`). Candidate files come from
+`SymbolCache::indexed_name_matches` (the store's use-name and import
+indexes), plus `loader_mentions`: a JS/TS file using `require` (or whose text
+writes `import(`, which no index records; `ecma::writes_dynamic_import`)
+whose text spells a seed name, since a local destructured from a loaded
+module has no import record (the resolver's `PackageResolver::module_locals` then names those
+locals and their members, `None` for a computed key, which aliases every seed, so `collect_sites` and `file_targets` look up
+uses the file's scoping binds locally); with the cache disabled every
+related file is analyzed, and the report must stay byte-identical. `cli/src/blast_radius.rs` only
+writes the report (listing, `--json` envelope with
+`BLAST_REPORT_SCHEMA_VERSION`, `--jsonl`, `--count`) and returns the exit
+status (1 when `report.errors` is nonempty).
+
+Tests: `cli/tests/changed/blast_radius.rs` (exact listing, JSON, exit
+codes, worker/cache equivalence), `lib/tests/l1/blast_radius.rs` (scope,
+tiers, exclusions, threshold, freshness) and the L2 `check_blast_radius`
+in `cli/tests/level2_declarations.rs`. User contract:
+[Blast Radius](../../../tree-hugger/docs/blast-radius.md).
 
 ## Package identity for reports
 

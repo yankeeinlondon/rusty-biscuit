@@ -1,4 +1,4 @@
-//! The acceptance-table selection rows: which files `--changed` selects,
+//! The acceptance-table selection rows: which files `--changed-files` selects,
 //! what content it reports, and how the changed set intersects the
 //! ordinary file selection.
 
@@ -25,7 +25,7 @@ fn staged_unstaged_both_and_untracked_report_current_declarations_once() {
     // Untracked: never added.
     repo.write("untracked.rs", "fn untracked() {}\n");
 
-    let report = repo.json(&["--json", "symbols", "--changed"]);
+    let report = repo.json(&["--json", "symbols", "--changed-files"]);
     assert_eq!(
         files_and_names(&report),
         vec![
@@ -48,7 +48,7 @@ fn a_staged_edit_undone_on_disk_selects_the_restored_content() {
     // the restored content is what gets reported.
     repo.write("doc.rs", "fn original() {}\n");
 
-    let report = repo.json(&["--json", "symbols", "--changed"]);
+    let report = repo.json(&["--json", "symbols", "--changed-files"]);
     assert_eq!(
         files_and_names(&report),
         vec![("doc.rs".to_string(), vec!["original".to_string()])],
@@ -67,7 +67,7 @@ fn a_committed_change_restored_on_disk_is_selected_with_a_base() {
     // The committed feature edit is undone locally.
     dir.write("file.rs", "fn base_content() {}\n");
 
-    let report = dir.json(&["--json", "symbols", "--changed=main"]);
+    let report = dir.json(&["--json", "symbols", "--changed-files=main"]);
     assert_eq!(
         files_and_names(&report),
         vec![("file.rs".to_string(), vec!["base_content".to_string()])],
@@ -84,7 +84,7 @@ fn ignored_untracked_files_are_excluded_even_when_explicitly_named() {
     repo.write("gen/x.rs", "fn generated() {}\n");
     repo.write("ignored.rs", "fn ignored_one() {}\n");
 
-    let report = repo.json(&["--json", "symbols", "--changed"]);
+    let report = repo.json(&["--json", "symbols", "--changed-files"]);
     assert_eq!(report["files"].as_array().map(Vec::len), Some(0));
     assert_eq!(report["errors"].as_array().map(Vec::len), Some(0));
 
@@ -95,9 +95,9 @@ fn ignored_untracked_files_are_excluded_even_when_explicitly_named() {
         vec![("gen/x.rs".to_string(), vec!["generated".to_string()])],
     );
     // …but Git never adds ignored untracked paths to the changed set, so
-    // the same explicit selector under `--changed` selects nothing.
+    // the same explicit selector under `--changed-files` selects nothing.
     for selector in ["gen/x.rs", "ignored.rs"] {
-        let excluded = repo.json(&["--json", "symbols", "--changed", "--file", selector]);
+        let excluded = repo.json(&["--json", "symbols", "--changed-files", "--file", selector]);
         assert_eq!(excluded["files"].as_array().map(Vec::len), Some(0), "{selector}");
         assert_eq!(excluded["errors"].as_array().map(Vec::len), Some(0), "{selector}");
     }
@@ -109,18 +109,18 @@ fn fixture_directories_stay_excluded_and_a_targeted_override_wins() {
     repo.write("fixtures/data.rs", "fn fixture_data() {}\n");
 
     // The default fixture exclusion keeps the walk from selecting it.
-    let report = repo.json(&["--json", "symbols", "--changed"]);
+    let report = repo.json(&["--json", "symbols", "--changed-files"]);
     assert_eq!(report["files"].as_array().map(Vec::len), Some(0));
     assert_eq!(report["errors"].as_array().map(Vec::len), Some(0));
 
     // The normal user overrides re-include the targeted fixture file, and
     // it is changed, so it is reported.
-    let positional = repo.json(&["--json", "symbols", "--changed", "fixtures/data.rs"]);
+    let positional = repo.json(&["--json", "symbols", "--changed-files", "fixtures/data.rs"]);
     assert_eq!(
         files_and_names(&positional),
         vec![("fixtures/data.rs".to_string(), vec!["fixture_data".to_string()])],
     );
-    let explicit = repo.json(&["--json", "symbols", "--changed", "--file", "fixtures/data.rs"]);
+    let explicit = repo.json(&["--json", "symbols", "--changed-files", "--file", "fixtures/data.rs"]);
     assert_eq!(files_and_names(&explicit), files_and_names(&positional));
 }
 
@@ -143,7 +143,7 @@ fn renames_and_deletions_keep_present_destinations_and_drop_absent_paths() {
     // An ordinary unstaged sibling edit keeps being reported.
     repo.write("sibling.rs", "fn sibling() {}\nfn sibling_edit() {}\n");
 
-    let report = repo.json(&["--json", "symbols", "--changed"]);
+    let report = repo.json(&["--json", "symbols", "--changed-files"]);
     assert_eq!(
         files_and_names(&report),
         vec![
@@ -161,7 +161,7 @@ fn a_staged_deletion_recreated_on_disk_reports_the_current_content() {
     stage_deletion(repo.dir.path(), "rec.rs");
     repo.write("rec.rs", "fn rec_v2() {}\n");
 
-    let report = repo.json(&["--json", "symbols", "--changed"]);
+    let report = repo.json(&["--json", "symbols", "--changed-files"]);
     assert_eq!(
         files_and_names(&report),
         vec![("rec.rs".to_string(), vec!["rec_v2".to_string()])],
@@ -175,7 +175,7 @@ fn a_copied_file_selects_the_copy_and_an_edited_original_selects_both() {
     std::fs::copy(repo.dir.path().join("orig.rs"), repo.dir.path().join("copy.rs")).unwrap();
     repo.write("orig.rs", "fn orig_fn() {}\nfn orig_edit() {}\n");
 
-    let report = repo.json(&["--json", "symbols", "--changed"]);
+    let report = repo.json(&["--json", "symbols", "--changed-files"]);
     assert_eq!(
         files_and_names(&report),
         vec![
@@ -198,9 +198,9 @@ fn a_supplied_branch_tip_compares_tips_not_the_merge_base() {
     // Restore feature's exact tree so status contributes no paths. Only a
     // direct tip comparison can select main's independently edited file.
     repo.write("mainside.rs", "fn main_base() {}\n");
-    let own = repo.json(&["--json", "symbols", "--changed=feature"]);
+    let own = repo.json(&["--json", "symbols", "--changed-files=feature"]);
     assert_eq!(own["files"], serde_json::json!([]));
-    let report = repo.json(&["--json", "symbols", "--changed=main"]);
+    let report = repo.json(&["--json", "symbols", "--changed-files=main"]);
     assert_eq!(files_and_names(&report), vec![
         ("feature.rs".into(), vec!["feature_side".into()]),
         ("mainside.rs".into(), vec!["main_base".into()]),
@@ -222,36 +222,36 @@ fn selectors_intersect_the_changed_set() {
     repo.write("script", "print(\"hi\")\n\n\ndef edited():\n    pass\n");
 
     // A positional file-like token intersects…
-    let positional = repo.json(&["--json", "symbols", "--changed", "keep.rs"]);
+    let positional = repo.json(&["--json", "symbols", "--changed-files", "keep.rs"]);
     assert_eq!(
         files_and_names(&positional).iter().map(|(file, _)| file.as_str()).collect::<Vec<_>>(),
         vec!["keep.rs"],
     );
     // …and so does `--file`.
-    let filed = repo.json(&["--json", "symbols", "--changed", "--file", "keep.rs"]);
+    let filed = repo.json(&["--json", "symbols", "--changed-files", "--file", "keep.rs"]);
     assert_eq!(files_and_names(&filed), files_and_names(&positional));
     // `--exclude-files` wins over inclusion: drop.rs is changed but
     // excluded from the ordinary selection.
-    let excluded = repo.json(&["--json", "symbols", "--changed", "--exclude-files", "drop.rs"]);
+    let excluded = repo.json(&["--json", "symbols", "--changed-files", "--exclude-files", "drop.rs"]);
     assert_eq!(
         files_and_names(&excluded).iter().map(|(file, _)| file.as_str()).collect::<Vec<_>>(),
         vec!["keep.rs"],
     );
     // A forced language narrows the intersection to that language's files.
-    let rust_only = repo.json(&["--json", "symbols", "--changed", "--language", "rust"]);
+    let rust_only = repo.json(&["--json", "symbols", "--changed-files", "--language", "rust"]);
     assert_eq!(
         files_and_names(&rust_only).iter().map(|(file, _)| file.as_str()).collect::<Vec<_>>(),
         vec!["drop.rs", "keep.rs"],
     );
     // A forced language also keeps an explicitly named extensionless file
     // eligible.
-    let forced = repo.json(&["--json", "symbols", "--changed", "--language", "python", "script"]);
+    let forced = repo.json(&["--json", "symbols", "--changed-files", "--language", "python", "script"]);
     assert_eq!(
         files_and_names(&forced),
         vec![("script".to_string(), vec!["edited".to_string()])],
     );
     // A wrong forced language drops it again.
-    let wrong = repo.json(&["--json", "symbols", "--changed", "--language", "go", "script"]);
+    let wrong = repo.json(&["--json", "symbols", "--changed-files", "--language", "go", "script"]);
     assert_eq!(wrong["files"].as_array().map(Vec::len), Some(0));
 }
 
@@ -270,14 +270,14 @@ fn a_package_invocation_keeps_the_scan_scope() {
 
     // From the package, the scan root stays the package: the changed file
     // at the repository root does not expand the default scan.
-    let from_pkg = repo.json_in(&pkg, &["--json", "symbols", "--changed"]);
+    let from_pkg = repo.json_in(&pkg, &["--json", "symbols", "--changed-files"]);
     assert_eq!(
         files_and_names(&from_pkg),
         vec![("lib.rs".to_string(), vec!["in_package".to_string(), "pkg_edit".to_string()])],
     );
 
     // From the repository root, both changed files are eligible.
-    let from_root = repo.json(&["--json", "symbols", "--changed"]);
+    let from_root = repo.json(&["--json", "symbols", "--changed-files"]);
     assert_eq!(
         files_and_names(&from_root)
             .iter()
@@ -301,7 +301,7 @@ fn an_explicit_file_outside_the_package_root_stays_eligible() {
 
     // Outside the package scan root but inside the discovered repository
     // and changed: eligible.
-    let changed = repo.json_in(&pkg, &["--json", "symbols", "--changed", "--file", "../root.rs"]);
+    let changed = repo.json_in(&pkg, &["--json", "symbols", "--changed-files", "--file", "../root.rs"]);
     assert_eq!(
         files_and_names(&changed)
             .iter()
@@ -312,7 +312,7 @@ fn an_explicit_file_outside_the_package_root_stays_eligible() {
 
     // The same explicit selector on an unchanged file selects nothing.
     let unchanged =
-        repo.json_in(&pkg, &["--json", "symbols", "--changed", "--file", "../unchanged_root.rs"]);
+        repo.json_in(&pkg, &["--json", "symbols", "--changed-files", "--file", "../unchanged_root.rs"]);
     assert_eq!(unchanged["files"].as_array().map(Vec::len), Some(0));
     assert_eq!(unchanged["errors"].as_array().map(Vec::len), Some(0));
 }
@@ -332,13 +332,13 @@ fn a_linked_worktree_selects_its_own_checkout() {
     // reported, the main checkout's is not, and files that exist only in
     // the main worktree (say, an untracked one) never appear.
     repo.write("main_only.rs", "fn main_only() {}\n");
-    let from_wt = repo.json_in(&wt, &["--json", "symbols", "--changed"]);
+    let from_wt = repo.json_in(&wt, &["--json", "symbols", "--changed-files"]);
     assert_eq!(
         files_and_names(&from_wt),
         vec![("lib.rs".to_string(), vec!["one".to_string(), "worktree_edit".to_string()])],
     );
 
-    let from_main = repo.json(&["--json", "symbols", "--changed", "--file", "lib.rs"]);
+    let from_main = repo.json(&["--json", "symbols", "--changed-files", "--file", "lib.rs"]);
     assert_eq!(
         files_and_names(&from_main),
         vec![("lib.rs".to_string(), vec!["one".to_string(), "main_edit".to_string()])],
@@ -365,7 +365,7 @@ fn a_nested_repository_is_not_descended_into() {
         vec!["inner/leaf.rs", "outer.rs"],
     );
     // …but no recursive changed-file discovery selects inside it.
-    let changed = repo.json(&["--json", "symbols", "--changed"]);
+    let changed = repo.json(&["--json", "symbols", "--changed-files"]);
     assert_eq!(
         files_and_names(&changed),
         vec![("outer.rs".to_string(), vec!["outer_fn".to_string(), "outer_edit".to_string()])],
@@ -379,7 +379,7 @@ fn on_an_unborn_head_only_the_omitted_request_succeeds() {
 
     // The bare flag uses an empty base: staged and nonignored untracked
     // paths still select.
-    let report = repo.json(&["--json", "symbols", "--changed"]);
+    let report = repo.json(&["--json", "symbols", "--changed-files"]);
     assert_eq!(
         files_and_names(&report),
         vec![("new.rs".to_string(), vec!["first".to_string()])],
@@ -387,10 +387,10 @@ fn on_an_unborn_head_only_the_omitted_request_succeeds() {
 
     // An explicit reference — `HEAD` included — must resolve to a commit,
     // and an unborn HEAD resolves to none.
-    let output = repo.hug(&["symbols", "--changed=HEAD"]);
+    let output = repo.hug(&["symbols", "--changed-files=HEAD"]);
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("--changed=HEAD"), "{stderr}");
+    assert!(stderr.contains("--changed-files=HEAD"), "{stderr}");
     assert!(stderr.contains("'HEAD' does not resolve to any object"), "{stderr}");
     assert!(output.stdout.is_empty());
 }
@@ -403,9 +403,9 @@ fn a_detached_head_uses_its_own_commit() {
     crate::detach_head(repo.dir.path(), first);
     crate::reset_index_to_head(repo.dir.path());
     repo.write("a.rs", "fn first() {}\n");
-    let ordinary_changed = repo.json(&["--json", "symbols", "--changed"]);
+    let ordinary_changed = repo.json(&["--json", "symbols", "--changed-files"]);
     assert_eq!(ordinary_changed["files"], serde_json::json!([]));
-    let report = repo.json(&["--json", "symbols", "--changed=main"]);
+    let report = repo.json(&["--json", "symbols", "--changed-files=main"]);
     assert_eq!(files_and_names(&report), vec![("a.rs".into(), vec!["first".into()])]);
     assert_eq!(report["errors"], serde_json::json!([]));
 }
@@ -421,17 +421,17 @@ fn commit_ids_and_tags_select_the_same_current_records() {
     drop(base);
     drop(handle);
     commit_files(repo.dir.path(), "second", crate::MAIN_BRANCH, &[("lib.rs", "fn committed() {}\n")]);
-    let clean = repo.json(&["--json", "symbols", "--changed"]);
+    let clean = repo.json(&["--json", "symbols", "--changed-files"]);
     assert_eq!(clean["files"], serde_json::json!([]));
     for reference in [id.as_str(), "light", "annotated"] {
-        let flag = format!("--changed={reference}");
+        let flag = format!("--changed-files={reference}");
         let report = repo.json(&["--json", "symbols", &flag]);
         assert_eq!(files_and_names(&report), vec![("lib.rs".into(), vec!["committed".into()])]);
         assert_eq!(report["errors"], serde_json::json!([]));
     }
     repo.write("lib.rs", "fn current() {}\n");
     for reference in [id.as_str(), "light", "annotated"] {
-        let flag = format!("--changed={reference}");
+        let flag = format!("--changed-files={reference}");
         let report = repo.json(&["--json", "symbols", &flag]);
         assert_eq!(files_and_names(&report), vec![("lib.rs".into(), vec!["current".into()])]);
         assert_eq!(report["errors"], serde_json::json!([]));
@@ -453,12 +453,12 @@ fn an_explicit_base_on_unborn_head_compares_with_the_empty_tree() {
     // Exclude the old base from untracked status: only the committed
     // comparison can bring it back through the explicit file override.
     repo.write(".gitignore", "base.rs\n");
-    let omitted = repo.json(&["--json", "symbols", "--changed", "--file", "base.rs"]);
+    let omitted = repo.json(&["--json", "symbols", "--changed-files", "--file", "base.rs"]);
     assert_eq!(omitted["files"], serde_json::json!([]));
-    let base = repo.json(&["--json", "symbols", "--changed=main", "--file", "base.rs"]);
+    let base = repo.json(&["--json", "symbols", "--changed-files=main", "--file", "base.rs"]);
     assert_eq!(files_and_names(&base), vec![("base.rs".into(), vec!["base".into()])]);
     // The default walk still honors .gitignore, even for a base-tip path.
-    let report = repo.json(&["--json", "symbols", "--changed=main"]);
+    let report = repo.json(&["--json", "symbols", "--changed-files=main"]);
     assert_eq!(files_and_names(&report), vec![("staged.rs".into(), vec!["staged".into()])]);
     assert_eq!(report["errors"], serde_json::json!([]));
 }
@@ -483,7 +483,7 @@ fn submodule_contents_are_never_selected() {
     crate::write_file(&inner, "inner.rs", "fn changed_inner() {}\n");
     repo.write("outer.rs", "fn changed_outer() {}\n");
     for extra in [vec![], vec!["--file", "module/inner.rs"]] {
-        let mut args = vec!["--json", "symbols", "--changed"];
+        let mut args = vec!["--json", "symbols", "--changed-files"];
         args.extend(extra.iter().copied());
         let report = repo.json(&args);
         let expected = if extra.is_empty() { vec![("outer.rs".into(), vec!["changed_outer".into()])] } else { vec![] };
@@ -501,7 +501,7 @@ fn an_explicit_file_in_another_repository_is_not_selected() {
     let selector = path.to_str().unwrap();
     let ordinary = repo.json(&["--json", "symbols", "--file", selector]);
     assert_eq!(files_and_names(&ordinary)[0].1, vec!["foreign_edit"]);
-    let changed = repo.json(&["--json", "symbols", "--changed", "--file", selector]);
+    let changed = repo.json(&["--json", "symbols", "--changed-files", "--file", selector]);
     assert_eq!(changed["files"], serde_json::json!([]));
     assert_eq!(changed["errors"], serde_json::json!([]));
 }
@@ -512,7 +512,7 @@ fn tracked_ignored_files_and_combined_selectors_keep_existing_precedence() {
     repo.write(".gitignore", "ignored.rs\n");
     repo.write("ignored.rs", "fn ignored_edit() {}\n");
     repo.write("other.rs", "fn other_edit() {}\nfn unrelated() {}\n");
-    let args = ["--json", "symbols", "--changed", "ignored.rs", "--file", "other.rs", "--name", "edit"];
+    let args = ["--json", "symbols", "--changed-files", "ignored.rs", "--file", "other.rs", "--name", "edit"];
     let report = repo.json(&args);
     assert_eq!(files_and_names(&report), vec![
         ("ignored.rs".into(), vec!["ignored_edit".into()]),

@@ -69,6 +69,13 @@ In every list:
 
 - **Text as written.** Outer whitespace is trimmed. Generic arguments and
   call arguments stay (`pkg.Base<T>`, `mix(Base)`, `ns::TB<int>`, `G[int]`).
+- **Located by its last name.** When the base is a name path, its
+  `source_span` is the token of the path's last name: `Base` in
+  `pkg.Base<T>`, in `pkg /* c */ . Base` and in `Base.Base`. That token,
+  not another same-spelled one in the header (a generic constraint such as
+  `T extends Base`, a qualifier), is where [Blast Radius](./blast-radius.md#evidence)
+  places the relation. A base without a path (`mix(Base)`) has no
+  `source_span`, except in Swift, where it spans the whole expression.
 - **Source order, no repeats.** An expression written twice appears once.
   Different instantiations of the same base stay separate: `Mixin<string>`
   and `Mixin<number>` are two entries with the same `id`.

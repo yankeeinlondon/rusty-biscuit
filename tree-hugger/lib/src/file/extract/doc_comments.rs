@@ -110,16 +110,50 @@ enum Attachment {
 /// Collects the doc comments in the run of comments (and, in Rust,
 /// attributes) directly before `node`, keeping whether any were attached
 /// apart from whether their text is blank ([`Attachment`]).
-///
-/// In Go, JavaScript and TypeScript a comment that starts on the line where
-/// the preceding code ends trails that code and documents nothing after it
-/// (see [`trailing_comment_count`]); it and the comments chained to it on
-/// the same line are dropped before the doc-form filter.
 fn collect_doc_comments(
     node: Node<'_>,
     language: ProgrammingLanguage,
     source: &str,
 ) -> Attachment {
+    let comments: Vec<(&str, usize)> = doc_comment_run(node, language, source)
+        .into_iter()
+        .filter_map(|comment| {
+            let text = comment.utf8_text(source.as_bytes()).ok()?;
+            Some((text, comment.start_position().column))
+        })
+        .collect();
+    if comments.is_empty() {
+        return Attachment::Absent;
+    }
+    let joined = if language == ProgrammingLanguage::Go {
+        let texts: Vec<&str> = comments.iter().map(|(text, _)| *text).collect();
+        go_comment_group_text(&texts)
+    } else {
+        comments
+            .iter()
+            .map(|(comment, column)| clean_doc_comment(comment, language, *column))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    if joined.trim().is_empty() {
+        Attachment::Empty
+    } else {
+        Attachment::Text(joined)
+    }
+}
+
+/// The doc-form comment nodes attached directly before `node`, in source
+/// order: the comments [`collect_doc_comments`] reads.
+///
+/// In Go, JavaScript and TypeScript a comment that starts on the line where
+/// the preceding code ends trails that code and documents nothing after it
+/// (see [`trailing_comment_count`]); it and the comments chained to it on
+/// the same line are dropped before the doc-form filter.
+fn doc_comment_run<'tree>(
+    node: Node<'tree>,
+    language: ProgrammingLanguage,
+    source: &str,
+) -> Vec<Node<'tree>> {
     let mut comments = Vec::new();
     let mut preceding_code = None;
     let mut prev = node.prev_sibling();
@@ -155,32 +189,60 @@ fn collect_doc_comments(
         }
         _ => 0,
     };
-    let comments: Vec<(&str, usize)> = comments[trailing..]
-        .iter()
-        .filter_map(|comment| {
-            let text = comment.utf8_text(source.as_bytes()).ok()?;
-            Some((text, comment.start_position().column))
-        })
-        .filter(|(text, _)| is_doc_comment_text(text, language))
-        .collect();
-    if comments.is_empty() {
-        return Attachment::Absent;
+    comments.drain(..trailing);
+    comments.retain(|comment| {
+        comment
+            .utf8_text(source.as_bytes())
+            .is_ok_and(|text| is_doc_comment_text(text, language))
+    });
+    comments
+}
+
+/// The syntax nodes holding the documentation [`extract_doc_comment`] reads
+/// for `node`, in source order: the attached doc comments (of `node`, else
+/// of the nearest documenting wrapper that has some), or a Python
+/// docstring's statement. Empty when it reads none.
+pub(crate) fn doc_comment_nodes<'tree>(
+    node: Node<'tree>,
+    language: ProgrammingLanguage,
+    source: &str,
+) -> Vec<Node<'tree>> {
+    match language {
+        ProgrammingLanguage::Python => python_docstring(node, source)
+            .and_then(|_| python_docstring_statement(node))
+            .into_iter()
+            .collect(),
+        ProgrammingLanguage::Lua
+        | ProgrammingLanguage::Perl
+        | ProgrammingLanguage::Bash
+        | ProgrammingLanguage::Zsh => Vec::new(),
+        _ => {
+            let mut current = node;
+            loop {
+                let run = doc_comment_run(current, language, source);
+                match collect_doc_comments(current, language, source) {
+                    Attachment::Text(_) => return run,
+                    Attachment::Empty if language == ProgrammingLanguage::Go => return run,
+                    Attachment::Empty | Attachment::Absent => {}
+                }
+                match current.indexed_parent() {
+                    Some(parent) if documents_through(parent, language) => current = parent,
+                    _ => return Vec::new(),
+                }
+            }
+        }
     }
-    let joined = if language == ProgrammingLanguage::Go {
-        let texts: Vec<&str> = comments.iter().map(|(text, _)| *text).collect();
-        go_comment_group_text(&texts)
+}
+
+/// The statement of a Python `def` or `class` that holds its docstring
+/// candidate: the first statement of its body.
+fn python_docstring_statement(node: Node<'_>) -> Option<Node<'_>> {
+    let definition = if node.kind() == "decorated_definition" {
+        node.child_by_field_name("definition")?
     } else {
-        comments
-            .iter()
-            .map(|(comment, column)| clean_doc_comment(comment, language, *column))
-            .collect::<Vec<_>>()
-            .join("\n")
+        node
     };
-    if joined.trim().is_empty() {
-        Attachment::Empty
-    } else {
-        Attachment::Text(joined)
-    }
+    definition.child_by_field_name("body")?.named_child(0)
 }
 
 /// Whether `language`'s doc reader gives a comment on the same line as the

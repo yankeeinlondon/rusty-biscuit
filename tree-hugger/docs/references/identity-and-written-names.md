@@ -117,8 +117,8 @@ calls an import named `q`.
 [Direct recursion](../references.md#direct-recursion) and `hug refs
 --callees` read this field rather than matching a call's name against the
 record's `dependencies`, which cannot tell two imports of one local name
-apart. Schema 5.1 added the field; cache entries written in schema 5.0 are
-recomputed (see [Cache Design](../cache-design/robustness.md#selected-import-provenance)).
+apart. Schema 5.1 added the field; analyses stored in schema 5.0 are never
+read and are recomputed (see [Cache Design](../cache-design/robustness.md#selected-import-provenance)).
 
 ## Related pages
 

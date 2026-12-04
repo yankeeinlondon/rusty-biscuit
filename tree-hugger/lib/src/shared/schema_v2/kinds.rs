@@ -232,3 +232,39 @@ pub enum SymbolKindData {
     Parameter(ParameterSymbolData),
     Unknown,
 }
+
+impl SymbolKindData {
+    /// The doc comments this payload holds, in one fixed order (parameters;
+    /// fields; each enum variant, then its struct fields; a field's own).
+    /// The cache stores them by this position, apart from the payload.
+    pub(crate) fn doc_slots(&self) -> Vec<&Option<String>> {
+        match self {
+            Self::Function(data) => data.parameters.iter().map(|parameter| &parameter.docs).collect(),
+            Self::Type(data) => data.fields.iter().map(|field| &field.docs).collect(),
+            Self::Enum(data) => data
+                .variants
+                .iter()
+                .flat_map(|variant| std::iter::once(&variant.docs).chain(variant.struct_fields.iter().map(|field| &field.docs)))
+                .collect(),
+            Self::Field(field) => vec![&field.docs],
+            Self::TypeAlias(_) | Self::Module(_) | Self::Variable(_) | Self::Parameter(_) | Self::Unknown => Vec::new(),
+        }
+    }
+
+    /// [`doc_slots`](Self::doc_slots), mutably, in the same order.
+    pub(crate) fn doc_slots_mut(&mut self) -> Vec<&mut Option<String>> {
+        match self {
+            Self::Function(data) => data.parameters.iter_mut().map(|parameter| &mut parameter.docs).collect(),
+            Self::Type(data) => data.fields.iter_mut().map(|field| &mut field.docs).collect(),
+            Self::Enum(data) => data
+                .variants
+                .iter_mut()
+                .flat_map(|variant| {
+                    std::iter::once(&mut variant.docs).chain(variant.struct_fields.iter_mut().map(|field| &mut field.docs))
+                })
+                .collect(),
+            Self::Field(field) => vec![&mut field.docs],
+            Self::TypeAlias(_) | Self::Module(_) | Self::Variable(_) | Self::Parameter(_) | Self::Unknown => Vec::new(),
+        }
+    }
+}

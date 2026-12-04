@@ -10,7 +10,7 @@ the path APIs themselves in the `biscuit-file` skill.
 
 Contract to test against: `ctx.repo_root`, `package_root`,
 `package_area_root`, and `area_root` are portable `/`-separated strings with no
-verbatim prefix on every OS (`biscuit_file::to_portable_string`). Compare
+verbatim prefix on every OS (`biscuit_file::to_forward_slash_string`). Compare
 against that, never against `to_string_lossy()`.
 
 ## Path spelling
@@ -53,7 +53,7 @@ against that, never against `to_string_lossy()`.
      or `:` (`link_normalization::split_suffix`).
    - `{{VAR}}` interpolation concatenates text, so `{{ROOT}}/x.md` with a
      verbatim `ROOT` is one bogus component. A test that sets a variable from
-     `canonicalize` stores `to_portable_string(&path)`.
+     `canonicalize` stores `to_forward_slash_string(&path)`.
    - A `\\?\` path built from `root.join("a/b")` fails every probe with OS
      error 123, and `cmd /C mklink /J` refuses it. Join name by name
      (`rel.split('/').fold(root, |p, n| p.join(n))`).
@@ -115,7 +115,7 @@ against that, never against `to_string_lossy()`.
    `package_root()` arrive this way (`C:\…\cwd\area/pkg`).
 9. **A user-typed fragment never matches walker output by raw text.**
    `ignore::Walk` yields `\`; the user typed `/`. Compare both sides through
-   `to_portable_string` (`path_matches_query` in
+   `to_forward_slash_string` (`path_matches_query` in
    `claudine/cli/src/completion/scopes.rs`). Non-interactive tests can miss
    it when "zero candidates" and "interaction denied" print the same
    diagnostic.
@@ -144,7 +144,7 @@ against that, never against `to_string_lossy()`.
     (`context::test_support::abs` in `darkmatter/dmls/src/context.rs` maps
     `/w/x` to `C:/w/x`) or use a real temp dir. When a test passes only on
     Unix, assert the exact path, not a loose `ends_with`.
-14. **On Unix `\` is a filename character, and `to_portable_string` turns it
+14. **On Unix `\` is a filename character, and `to_forward_slash_string` turns it
     into `/`** (`back\slash.rs` becomes a different file). Expected paths for
     such files keep native spelling on Unix; a `PathIdentity` route
     (`portable_relative` in `tree-hugger/lib/src/file/naming.rs`) keeps the
@@ -166,30 +166,38 @@ against that, never against `to_string_lossy()`.
     (`No such file or directory: 'C:\\repo\\x'`). The expected text in a
     test must apply the same escaping; formatting the native path straight
     into the expectation passes on Unix only.
+18. **A projected Git path keeps `/` on Windows.** Sniff's
+    `GitPath::to_native_path` (and so `GitRepo::changed_paths`) returns Git's
+    spelling, `dir/file.rs`, not `dir\file.rs`: Windows opens either, and
+    `working_state` hashes the projected path so its id matches across OSes.
+    Building the `PathBuf` with `push` per component switched the separator and
+    failed only on Windows (`changed_paths_tests::non_ascii_and_spaced_paths_survive`).
+    `Path` equality is per component, so assert the string (`to_str()`) when
+    the spelling matters.
 
 ### Invalid names and error kinds
 
-18. **`metadata` on a name holding `*` or `?` fails with
+19. **`metadata` on a name holding `*` or `?` fails with
     `ErrorKind::InvalidFilename` (OS error 123), not `NotFound`.** Code that
     treats only `NotFound` as absent turns a miss into an I/O failure on
     Windows alone; biscuit-file's probes (`deepest_existing_ancestor`) treat
     both as absent.
-19. **Windows rejects C0 controls (TAB, ESC) in filenames** before a writer
+20. **Windows rejects C0 controls (TAB, ESC) in filenames** before a writer
     sees them (error 123). For a cross-platform fixture exercising control
     neutralization, use a C1 control such as U+009B; test TAB/ESC at the
     writer boundary without creating files.
-20. **Windows filenames need not be valid Unicode.** `OsStringExt::from_wide`
+21. **Windows filenames need not be valid Unicode.** `OsStringExt::from_wide`
     can create an unpaired surrogate (U+D800) name or directory, including a
     child's `current_dir`. `to_string_lossy()` substitutes U+FFFD and names a
     different file: treat it as display only, and validate a native relative
     route before a UTF-8 export (invalid units confined to the scan root do
     not invalidate the relative route). Test with native Windows `cfg` tests,
     not only on Linux.
-21. **`reflink-copy` reports an unsupported NTFS block clone as an
+22. **`reflink-copy` reports an unsupported NTFS block clone as an
     HRESULT-shaped `io::Error` (`0x80070001`, "Incorrect function"), not raw
     error 1.** Match that form to fall back to a byte copy
     (`unsupported_clone` in `worktree/lib/src/include/copy.rs`).
-22. **A long Windows temp path wraps a diagnostic box where macOS does not.**
+23. **A long Windows temp path wraps a diagnostic box where macOS does not.**
     `md`'s error box wraps near 80 columns whatever `COLUMNS` says, and a
     `C:\Users\…\AppData\Local\Temp\md-fixture-…` path is long enough to push a
     needle such as `trigger-schema` onto the next row. The box keeps its SGR

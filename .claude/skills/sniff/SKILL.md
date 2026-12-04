@@ -85,20 +85,30 @@ Use module-level APIs when a caller needs one bounded fact, such as
 `GitRepo::discover`, `current_user_id`, or a focused provider query. Do not use
 full host detection as a convenience wrapper around one fact.
 
-`GitRepo::changed_paths(ChangedBase)` is the focused path-only changed-file
-API: one status observation plus (when the base differs from `HEAD`) one
-direct tip-vs-tip tree comparison, returning deduplicated, byte-sorted native
-repository-relative paths. Local only — no fetch, line stats, patches, rename
-similarity, history, or inventory. It rejects bare repositories
-(`SniffError::BareRepository`), unresolved/non-commit references
-(`UnresolvedReference`/`NonCommitReference`), and any unmerged index entry
-(`MergeConflicts`, naming every conflicted path). `ChangedBase::Omitted` makes
-an unborn `HEAD` valid (pure working-tree status); `Reference(token)` peels
-annotated tags and, against an unborn `HEAD`, compares the base with the empty
-tree — `Reference("HEAD")` on unborn is an error, keeping explicit `HEAD`
-distinct from omission. See "Changed Paths" in
-[architecture.md](architecture.md) and
+`GitRepo::observe_changed_paths(ChangedBase)` is the focused changed-file
+observation (`filesystem/git/changed_paths.rs`): one `head_id_opt`, one base
+resolution, one status walk pinned to that HEAD's tree (`collect_path_status_at`)
+plus (when the base differs from `HEAD`) one direct tree diff against the same
+HEAD. It returns `ChangedPaths { base: ResolvedChangedBase, paths: Vec<GitPath> }`
+— byte-sorted, byte-native. `changed_paths` is its file-only projection to native
+`PathBuf`s via `GitPath::to_native_path` (Windows rejects unrepresentable or
+aliasing names as `InvalidRepositoryPath`; never lossy). The two differ only in
+status policy: `observe_changed_paths` clones the repo and drops every `filter`
+config section in memory (`without_filter_drivers`) so no clean/process driver
+runs; `changed_paths`/`working_state` keep the configured pipeline. Local only —
+no fetch, line stats, patches, rename similarity, history, inventory, or blob read.
+`ChangedBase::{Omitted, Head}` make an unborn `HEAD` the empty tree;
+`Upstream`/`DefaultBranch` use gix `merge_bases_many` and require exactly one
+base (`NoUpstream`, `BaseNeedsBranch`, `MissingBaseRef`, `BaseRefNotSymbolic`
+for a direct `origin/HEAD`, `NoMergeBase`,
+`IncompleteHistory` when shallow, `MultipleMergeBases`); `Reference(token)`
+compares tips directly, peels annotated tags, and `Reference("HEAD")` on unborn is
+an error. `ChangedBase::from_token` maps only lowercase `head`/`upstream`/`default`.
+Bare repos, unresolved/non-commit refs and any unmerged entry (`MergeConflicts`)
+fail. See [architecture.md](architecture.md#changed-paths-and-base-resolution) and
 [sniff-library-architecture.md](../../../sniff/docs/sniff-library-architecture.md).
+Tests: `changed_paths_tests.rs` (projection), `observe_changed_paths_tests.rs`
+(base forms, merge-base outcomes, counters, filter sentinel), `git_path.rs`.
 
 The returned paths include deletions; callers map them onto `repo_root()`,
 check current existence, and match native filesystem identities before
@@ -117,7 +127,8 @@ read the live index for attributes: use guarded `open::tree_diff_cache` for
 commit files, history, structured commits, and tip comparisons. Keep absent/valid empty
 indexes valid and metadata-only consumers independent of readable index state.
 `changed_paths_tests::index_reads` covers every shared consumer; CLI
-`changed::index_corruption` partitions the full prefix/report matrix by shape.
+`changed::index_corruption` checks every prefix by shape (main or linked) and
+the full command/report matrix at one prefix.
 
 `GitRepo::working_state()` (CLI `sniff repo state`) builds on that: `HEAD`
 plus a `PathContent` per changed path, hashed into a 16-hex `id` that is equal
@@ -131,8 +142,19 @@ Tests: `filesystem/git/working_state_tests.rs`.
 "is this one file clean and committed?" without a status walk; see
 "Per-path tracked state" in [remote-and-repository.md](remote-and-repository.md).
 
+`GitRepo::eol_reader()` captures config, attributes and the guarded index once;
+`EolReader::to_git(&GitPath, bytes)` returns `EolConversion::{Unchanged, Converted}`
+with only Git's end-of-line rule applied (`text` > legacy `crlf`, `eol`, then
+`core.autocrlf`; `text=auto` keeps CRLF already in the index blob). It never builds
+a filter pipeline, so no driver, `ident` or encoding runs. Bad `core.autocrlf` or
+`core.eol` is `SniffError::InvalidGitConfig`. `Send + Sync` behind a `Mutex`. Tree
+Hugger's changed-symbol comparison is the consumer. Code `filesystem/git/eol_reader.rs`;
+tests `eol_reader_tests.rs` (`-E 'test(eol)'`).
+
 `GitRepo::committed_tree()` pins `HEAD`'s tree in a `Send + Sync` snapshot
-for reading committed bytes (`read_file`, `paths`) after refs move; errors are
+for reading committed bytes (`read_file`, `paths`; byte-native
+`read_git_path(&GitPath)`, metadata-only `entries_under(prefix)` and single-path
+`entry_kind(&GitPath)`, which opens no entry object) after refs move; errors are
 never absence. `committed_tree_at(full_hex_id)` pins a named commit instead
 (no ref names, abbreviations, or revision expressions). Darkmatter captures one
 `committed_tree()` per request (`config::load::CommittedTreeCapture`) to read the
@@ -148,6 +170,13 @@ name usability, duplicate aliases use catalog order, and paths outside the root
 return `None`. Root packages have an empty `relative` string. Use the structure
 API with root-package fallback for standalone projects; do not add another
 manifest reader. JSON duplicate names preserve existing last-wins behavior.
+`filesystem::repo::go::parse_go_mod(bytes)` is the fallible, located
+`go.mod` reader (module path, located `replace` coverage, `GoModError`
+line/column/directive; every directive's entry shape is checked, inline and
+in blocks, plus single-use `go`/`toolchain` and each version token's form
+against `modfile`'s main-module rules, never resolved); `parse_go_work` is
+its `go.work` twin (`use`, `replace`);
+`go_module_name_from_content` wraps `parse_go_mod` and stays infallible.
 
 `sniff::filesystem::query::query_path_usage` is the focused "which processes
 use this path" query: one shared budget that stops scheduling work (never a
@@ -221,6 +250,32 @@ section of `query/tests.rs`.
 (device inventory that spawns `diskutil`). Its `SpaceSource` trait is the
 test seam. Contract: `sniff/docs/topics/available-space.md`.
 
+`filesystem::indentation` answers which indentation a worktree wants for a
+path or extension (`resolve_for_path`, `resolve_for_extension`,
+`resolve_summary`, `RepoIndentation` for many lookups). It is focused: no
+request plan or walk, only `filesystem::git::repo_root` and the root's config
+files. Internals: `catalog.rs` is the formatter and convention table (row
+order is rank order; a shared path must have one `Dialect`), `inputs.rs` loads
+each distinct path once in parallel (`INDENT_CONFIG_PARSES` counter) into a
+type-preserving `Node`, `editorconfig.rs` holds a hand-written EditorConfig
+glob matcher (backtracking, signed numeric ranges as predicates; globset
+cannot nest braces) plus the property fold over `formatting::scan_editorconfig`,
+the one ordered scan both the formatting report and this module project from,
+and `formatters.rs` holds the per-row readers on shared `Reader` validators.
+Every entry point ends in `mod.rs::resolve`. Configuration problems are
+`skipped` diagnostics, never errors. Tests: work counts in
+`filesystem/indentation/tests.rs`, behavior through the public API in
+`tests/l1/indentation.rs` (one control and one defaults fixture per row, a
+`wiring!` row per key read). Contract:
+[indentation resolution](../../../sniff/docs/topics/indentation.md).
+The CLI is `sniff repo indent [<ext>]` (`commands/mod.rs` early arm, renderer
+`cli/src/output/filesystem/indentation.rs`); clap validates the extension with
+`normalize_extension`, `--json` serializes the library value unchanged, and
+bare `sniff repo --json` inserts `resolve_summary` under `indent` beside, not
+inside, the pure `build_aggregate_value` projection. CLI tests:
+`cli/tests/l1/repo_indent.rs` (wiring only; one control and one malformed file
+per loader). Usage: `sniff/docs/cli/repo_indent.md`.
+
 `SniffConfig` remains a compatibility surface, but new code should use request
 plans.
 
@@ -259,6 +314,14 @@ focused discovery repeatedly.
   aggregate deliberately omits.
 - Repo-level version collapses to a string only when all discovered packages
   expose one distinct version; otherwise it is null.
+- Changed-path decisions (dirty/staged packages, areas, counts) read
+  `GitInfo.file_changes` through `repo::observed_scope_paths` /
+  `area_changed_paths` and attribute with `attribute_paths` (segment-aware;
+  the root package gets only unclaimed paths). `RepoStatus::dirty` /
+  `untracked` are patch-only detail, empty without `include_file_diffs`;
+  never treat them as the changed set. Those helpers return `None`
+  (indeterminate) for identity-only status or a dirty status without file
+  changes.
 
 Worktree projection has two distinct paths:
 

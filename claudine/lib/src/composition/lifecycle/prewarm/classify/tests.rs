@@ -354,3 +354,75 @@ fn a_local_read_is_late_and_never_a_frontmatter_read() {
     let bare = phrase_in(LifecycleSignal::Success, json!("{{ title }}"));
     assert_eq!(classify(scope, &bare, &inputs()), early("Widget"));
 }
+
+#[test]
+fn object_spread_operand_call_is_classified_even_when_overwritten() {
+    // The later `k` replaces every key the operand supplies, but the operand
+    // still runs, so its call disqualifies the phrase exactly as a direct one.
+    assert_rows(
+        LifecycleSignal::Success,
+        &inputs(),
+        &[
+            (json!("{{ { k: upper(title) } }}"), skip(SkipReason::FunctionCall)),
+            (json!("{{ { ...{ k: upper(title) }, k: 1 } }}"), skip(SkipReason::FunctionCall)),
+            (json!("{{ { ...upper(title), k: 1 } }}"), skip(SkipReason::FunctionCall)),
+            (json!("{{ { ...{ k: date() }, k: 1 } }}"), skip(SkipReason::FunctionCall)),
+        ],
+    );
+}
+
+#[test]
+fn object_spread_operand_reads_are_classified_even_when_overwritten() {
+    let mut inputs = inputs();
+    inputs.sequence_injected_keys = BTreeSet::from(["task_input".to_string()]);
+    let injected = || skip(SkipReason::SequenceInjected("task_input".to_string()));
+    assert_rows(
+        LifecycleSignal::Failure,
+        &inputs,
+        &[
+            (json!("{{ { k: task_input } }}"), injected()),
+            (json!("{{ { ...{ k: task_input }, k: 1 } }}"), injected()),
+            (json!("{{ { ...task_input, k: 1 } }}"), injected()),
+            (json!("{{ { ...{ k: fm.task_input }, k: 1 } }}"), injected()),
+            (json!("{{ { ...fm, k: 1 } }}"), skip(SkipReason::TaskDependentRead)),
+            (json!("{{ { ...{ k: err.msg }, k: 1 } }}"), late("err")),
+            (json!("{{ { ...err, k: 1 } }}"), late("err")),
+        ],
+    );
+}
+
+/// An initializer's templated file operand is resolved before its event
+/// only from the document's own data values; anything only the event can
+/// tell is `None`.
+macro_rules! initializer_destinations {
+    ($($name:ident: $template:expr, $frontmatter:expr, $written:expr => $expected:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            let written: std::collections::HashSet<String> = $written.iter().map(|key: &&str| key.to_string()).collect();
+            let resolved = resolve_initializer_template(
+                $template,
+                &$frontmatter,
+                &written,
+                ComposeContext::capture_for_content(Path::new("."), ""),
+            );
+            assert_eq!(resolved.as_deref(), $expected);
+        }
+    )*};
+}
+
+initializer_destinations! {
+    an_initializer_destination_reading_a_value_resolves:
+        "{{ target }}", json!({ "target": "gen/notes.md" }), [] => Some("gen/notes.md");
+    an_initializer_destination_reading_an_fm_member_resolves:
+        "gen/{{ fm.name }}.md", json!({ "name": "notes" }), [] => Some("gen/notes.md");
+    an_initializer_destination_calling_a_function_is_unresolved:
+        "{{ lower(target) }}", json!({ "target": "X" }), [] => None;
+    an_initializer_destination_reading_a_set_key_is_unresolved:
+        "{{ target }}", json!({ "target": "gen/notes.md" }), ["target"] => None;
+    an_initializer_destination_reading_a_template_value_is_unresolved:
+        "{{ target }}", json!({ "target": "{{ other }}" }), [] => None;
+    an_initializer_destination_reading_an_absent_value_is_unresolved:
+        "{{ target }}", json!({}), [] => None;
+    an_initializer_destination_reading_ctx_is_unresolved:
+        "{{ ctx.repo.root }}/x.md", json!({}), [] => None;
+}

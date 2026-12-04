@@ -3,7 +3,7 @@
 ; `extern crate y as z;`), and for `self` in a list (`use a::{self};`) the
 ; list's own path's last segment. A glob (`use a::b::*;`, `use a::{*}`)
 ; binds nothing; it is an on-demand import named by its path's last segment
-; (`b`, `a`).
+; (`b`, `a`, `super` for `use super::super::*;`), path keywords included.
 (extern_crate_declaration
   name: (identifier) @local.definition.import
   !alias)
@@ -41,7 +41,13 @@
   path: [
     (identifier) @local.definition.import
     (scoped_identifier
-      name: (identifier) @local.definition.import)
+      name: [
+        (identifier)
+        (super)
+      ] @local.definition.import)
+    (crate) @local.definition.import
+    (super) @local.definition.import
+    (self) @local.definition.import
   ]
   list: (use_list
     (use_wildcard
@@ -52,7 +58,10 @@
   [
     (identifier) @local.definition.import
     (scoped_identifier
-      name: (identifier) @local.definition.import)
+      name: [
+        (identifier)
+        (super)
+      ] @local.definition.import)
     (crate) @local.definition.import
     (super) @local.definition.import
     (self) @local.definition.import

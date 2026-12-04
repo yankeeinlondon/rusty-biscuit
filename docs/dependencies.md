@@ -96,6 +96,17 @@
   (2026-11-15) to reproduce Python's `str.isprintable` in the frozen
   original-generation problem strings. Both were already in the lockfile.
 
+- `tools/test-toolkit` adds `syn` 2 (`full`, `parsing`, `visit`) and
+  `proc-macro2` 1 with `span-locations` as regular dependencies (2026-11-20)
+  for `serializer_guard`, which parses a package's production source once and
+  resolves its `use` declarations to find direct YAML serializer calls; the
+  line in each failure needs `span-locations`. Both are already in the
+  lockfile, with that feature already enabled by `claudine-cli`,
+  `claudine/lib`, and `unchained-ai/model_id`, so no package is added.
+  `biscuit-file-cli`, `content-policy`, `model-citizen`, `biscuit-tui`,
+  `research`, and `schematic-define` gain `test-toolkit` (and, where missing,
+  `biscuit-test-harness`) as development dependencies for their guard tests;
+  every crate they bring is already in `Cargo.lock`.
 - `repo-deps` (`scripts/`) adds a `ci-push` binary and a library target
   (2026-11-10). Its `local-tools` feature gains optional `gix` (pinned
   `=0.90.0` with sniff's read features, without `merge`), `git2` 0.20 with
@@ -297,6 +308,16 @@
   `renderable`, so this adds no new package. See
   [tree-hugger dependencies](../tree-hugger/docs/dependencies.md).
 
+- `tree-hugger` adds a local `sniff` edge with `default-features = false`
+  (2026-11-26) for the changed-file checkout and changed-source capture, and
+  a direct `jsonc-parser` 0.33 edge for its strict `package.json` loader
+  and its `tsconfig.json`/`jsconfig.json` loader (already in the graph through
+  sniff, so no new package). Library fixtures
+  add the same dev-only `git2`/`libgit2-sys` pins as the CLI.
+  `tree-hugger-cli`'s changed-file selection now goes through the library; its
+  own `sniff` edge remains for stats package discovery. See
+  [tree-hugger dependencies](../tree-hugger/docs/dependencies.md).
+
 - `tree-hugger-cli` adds a local `sniff` edge with `default-features = false`
   for path-only Git changed-file selection. It requests no `network`,
   `remote`, or `metrics` feature and reuses sniff's pinned gix backend without
@@ -304,6 +325,14 @@
   features off), with `libgit2-sys >=0.18.3, <0.18.6` matching sniff's MSVC
   pin. See [tree-hugger dependencies](../tree-hugger/docs/dependencies.md)
   and [sniff dependencies](../sniff/docs/dependencies.md).
+
+- `tree-hugger` adds `rusqlite` 0.31 (`bundled`), `postcard` 1.1
+  (`default-features = false`, `alloc`) and `zstd` 0.13 (2026-11-26) for the
+  persistent symbol cache, now one SQLite database of postcard-encoded,
+  zstd-compressed sections. `rusqlite` and `postcard` were already in the
+  lockfile; `zstd` adds `zstd`, `zstd-safe` and `zstd-sys` (bundled C
+  library). See
+  [tree-hugger dependencies](../tree-hugger/docs/dependencies.md).
 
 - `tree-hugger` adds a direct `unicode-normalization = "0.1"` edge for Rust
   identifier NFC comparison. It was already present in the workspace graph;
@@ -329,6 +358,10 @@
   the lockfile gains one edge and no package. `src/xvfb.rs` uses it to focus a
   window and press keys through XTEST on a private `Xvfb` display, which
   avoids depending on an installed `xdotool`.
+- `sniff` moves `tempfile` 3 from a dev-dependency to a regular one
+  (2026-11-24) for the private profile folder of a Windows PowerShell shell
+  probe. It was already in sniff's graph through `gix-odb`, so no package is
+  added. See `sniff/docs/dependencies.md`.
 - `sniff` adds `jsonc-parser` 0.33.2 (`serde` feature) (2026-09-26,
   `2026-09-26-lockfile-corroboration`) for `bun.lock`, `rush.json`, and Rush
   configuration, all JSON with comments. It is the only new crate in the
@@ -747,7 +780,7 @@ This is a Rust workspace with the following modules:
 - `claudine/lib/Cargo.toml` - Universal hook/event handler for agentic CLIs
 - `claudine/contract/Cargo.toml` - InferenceAdapter over tool-free agentic-CLI sessions (biscuit-contract, claudine, jsonschema, tempfile)
 - `claudine/cli/Cargo.toml` - Hook manager CLI (`claudine`)
-- `darkmatter/lib/Cargo.toml` - Markdown parsing, rendering, syntax highlighting
+- `darkmatter/lib/Cargo.toml` - Markdown parsing, rendering, syntax highlighting (ignore for missing-reference basename suggestions)
 - `darkmatter/cli/Cargo.toml` - Markdown renderer CLI (`md`)
 - `darkmatter/dmls/Cargo.toml` - Darkmatter Language Server (`darkmatter-lsp`) (lsp-server, lsp-types, line-index, rlsp-yaml-parser, ignore, globset, unicode-normalization, biscuit-hash, rusqlite bundled)
 - `darkmatter/dmls/zed-dmls-cli/Cargo.toml` - Stable Zed extension staging and diagnostics (`zed-dmls`) (sniff, dirs, biscuit-terminal, clap, toml)
@@ -1803,7 +1836,7 @@ This is a Rust workspace with the following modules:
 
 - [rusqlite](https://github.com/rusqlite/rusqlite) _v0.31_ [📄](https://docs.rs/rusqlite)
 
-    _Ergonomic SQLite bindings for Rust used by Claudine's local reporting index, biscuit-icon's icon cache, and DMLS's per-file facts store._
+    _Ergonomic SQLite bindings for Rust used by Claudine's local reporting index, biscuit-icon's icon cache, DMLS's per-file facts store, and Tree Hugger's persistent symbol cache._
 
     _Tags: database, sqlite, embedded_
 

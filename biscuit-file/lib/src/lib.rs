@@ -4,7 +4,8 @@
 //! plus a file reference system for lazily resolving file paths:
 //!
 //! - **TOML**: Parse, convert to JSON/YAML, validate against schema
-//! - **YAML**: Parse, convert to JSON/TOML, validate against schema
+//! - **YAML**: Parse, convert to JSON/TOML, validate against schema, and
+//!   write a value laid out with an [`Indentation`] (`to_yaml_string`)
 //! - **JSON5**: Parse, convert to JSON/YAML/TOML
 //! - **JSON Lines**: Read one JSON value per line with each record's line and
 //!   byte offsets (`json_lines`)
@@ -107,6 +108,7 @@
 mod detect;
 mod error;
 mod format;
+mod indentation;
 mod list_format;
 mod path_text;
 mod span;
@@ -156,11 +158,14 @@ pub use detect::{FileType, detect_file_type, detect_file_type_from_bytes, detect
 // Re-export data format enum
 pub use format::DataFormat;
 
+// Re-export the writer indentation preference (no format feature needed)
+pub use indentation::{IndentStyle, Indentation};
+
 // Re-export list-shape classification and conversion
 pub use list_format::{ListFormat, classify_list};
 
 // Re-export the path→text rendering boundary
-pub use path_text::{canonicalize_simplified, to_portable_string, try_portable_string};
+pub use path_text::{canonicalize_simplified, to_forward_slash_string, try_forward_slash_string};
 
 // Re-export format-specific types
 #[cfg(feature = "toml")]
@@ -172,6 +177,7 @@ pub use self::yaml::{
     YamlDiagnostic, YamlDiagnosticCode, YamlError, YamlLocation, YamlParseFailure,
     YamlParseOutcome, YamlPathSegment, YamlRepair, YamlSource, YamlValueLocation,
     YamlValueProperties, analyze_yaml, apply_edit_set, locate_yaml_key, locate_yaml_value,
+    to_yaml_string,
 };
 
 #[cfg(feature = "yaml")]
@@ -207,8 +213,8 @@ pub use self::pdf::{Pdf, PdfConfig, PdfError, PdfMarkdown, PdfToc};
 #[cfg(feature = "file-reference-syntax")]
 pub use self::file_reference::{
     BaseDirOrigin, ContextAnchor, FileReference, FileReferenceClass, FileReferenceError,
-    FileReferenceKind, FileResolutionContext, GlobReference, GlobReferenceError, IntentForms,
-    LaunchMagicScope, MagicPathRegistration, MagicPathTier, PackageAreaFallback, PathIdentity,
+    FileReferenceKind, FileResolutionContext, GlobReference, GlobReferenceError, ImplicitBases, IntentForms,
+    LaunchScope, MagicPathRegistration, MagicPathTier, PackageAreaFallback, PathIdentity,
     PathPosition, PortabilityPreference, RelativeRoute, RepositoryScope, RepositoryScopeCatalog,
     RepositoryScopeCatalogError, ResolutionCandidate, ResolutionFailure, RootProvenance,
     capture_env, home_dir, user_cache_dir, user_cache_dir_from,
@@ -216,16 +222,16 @@ pub use self::file_reference::{
 
 #[cfg(feature = "file-reference")]
 pub use self::file_reference::{
-    CandidatePlanOrder, CompletionEntryForm, DetailedOutcome, DetailedResolution, GlobListing,
-    MagicSearchRoot, PartialCompletion, PreparedGlobReference, ProbeDisposition, ProbedCandidate,
+    CandidatePlanOrder, CompletionEntryForm, DetailedOutcome, DetailedResolution, EntryKind, GlobListing,
+    MagicSearchRoot, PartialCompletion, PlannedTarget, PreparedGlobReference, ProbeDisposition, ProbedCandidate,
     Resolved, SkippedEntry, find_git_root,
 };
 
 #[cfg(feature = "file-reference")]
 pub use self::file_reference::{
-    Attempt, AttemptOutcome, ConfigurationProblem, EnvAnchorProblem, FilterProblem, Finding,
+    Attempt, AttemptOutcome, ConfigurationProblem, EnvAnchorProblem, FilterProblem, Finding, FsShadowProbe,
     InvalidTarget, NotApplicable, PORTABLE_ENV_VARIABLES, PortablePath, PortablePathError,
-    PortableReference, ProbeError, ResolutionProblem, SpellingProblem,
+    PortableReference, ProbeError, ResolutionProblem, ShadowCache, ShadowProbe, SpellingProblem,
 };
 
 #[cfg(feature = "fetch")]

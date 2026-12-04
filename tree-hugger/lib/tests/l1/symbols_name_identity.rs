@@ -1,7 +1,7 @@
 //! Written-name equivalence through every persistent-cache serving stage.
 use tempfile::TempDir;
 use tree_hugger::{Capability, Confidence, FileSymbolIndex, SourceFile, SymbolKindV2, SymbolQuery, TriState, work_counters};
-use tree_hugger::cache::{CacheLookup, CacheMiss, PersistentCache, SymbolCache};
+use tree_hugger::cache::{CacheLookup, CacheMiss, SymbolCache};
 #[derive(Clone, Copy)]
 enum Want {
     Id(&'static str),
@@ -244,7 +244,7 @@ fn run(group: &str) {
         let path = dir.path().join(format!("names.{}", row.ext));
         std::fs::write(&path, &row.source).expect("source");
         let expected = SourceFile::read(&path).unwrap().query(&complete).unwrap().index;
-        let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+        let cache = SymbolCache::open(dir.path().join("cache.db"));
         for (query, wanted_lookup, semantics) in [
             (&narrow, CacheLookup::Miss(CacheMiss::Absent), false),
             (&narrow, CacheLookup::Hit, false),

@@ -21,6 +21,7 @@ fn scan(root: &Path, command: Declarations) -> DeclarationScan {
         listing: ListingOptions { group_by_file: true, group_by_module: false, sort: Default::default() },
         format: ReportFormat::Stats(None),
         verbose: false,
+        changes: None,
     }
 }
 

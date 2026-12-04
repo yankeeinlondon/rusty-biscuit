@@ -1,6 +1,8 @@
-//! The `--changed` file selection: the set of files Git reports as changed
-//! in the repository containing the invocation, keyed so a declaration
-//! command's ordinary selection can be narrowed to it.
+//! The `--changed-files` file selection, the set of files Git reports as
+//! changed in the repository containing the invocation, keyed so a
+//! declaration command's ordinary selection can be narrowed to it; and the
+//! `--changed` comparison request, whose added and modified declarations
+//! narrow it further ([`crate::change_selection`]).
 //!
 //! Git paths are candidates, never explicit selectors: the set only removes
 //! files from what the scanner already selected, so fixtures, ignored files
@@ -10,38 +12,70 @@ use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use sniff::SniffError;
-use sniff::filesystem::git::{ChangedBase, GitRepo};
-use tree_hugger::file_identity;
+use tree_hugger::package::checkout::{
+    BaseSuggestion, ChangeRequestError, ChangedBase, ChangedCheckout, StatusPolicy,
+};
 
-/// One `--changed` request: the flag alone, or with an explicit base
-/// reference.
+/// Which of the two changed flags the user wrote; the spelling is kept so
+/// every message names the flag given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChangedFlag {
+    /// `--changed`.
+    Changed,
+    /// `--changed-files`.
+    ChangedFiles,
+    /// `hug blast-radius --base`.
+    BlastBase,
+}
+
+impl ChangedFlag {
+    fn spelling(self) -> &'static str {
+        match self {
+            Self::Changed => "--changed",
+            Self::ChangedFiles => "--changed-files",
+            Self::BlastBase => "--base",
+        }
+    }
+}
+
+/// One changed-file request: the flag, and the base token when one was
+/// written after `=`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ChangedRequest {
-    /// `--changed` with no value. The committed comparison contributes
-    /// nothing (the effective base is `HEAD`'s own tip), so an unborn
-    /// `HEAD` is valid: staged and nonignored untracked paths still select.
-    Omitted,
-    /// `--changed=<ref>`: the token exactly as written. It must resolve
-    /// locally to a commit; its tip is compared directly with `HEAD`'s.
-    Reference(String),
+pub(crate) struct ChangedRequest {
+    flag: ChangedFlag,
+    /// `None` for the bare flag: the base is omitted (uncommitted changes
+    /// only, and an unborn `HEAD` is valid), which is not the same request
+    /// as an explicit `HEAD`.
+    base: Option<String>,
 }
 
 impl ChangedRequest {
-    /// The sniff base this request resolves against.
-    fn base(&self) -> ChangedBase {
-        match self {
-            Self::Omitted => ChangedBase::Omitted,
-            Self::Reference(token) => ChangedBase::Reference(token.clone()),
-        }
+    pub(crate) fn new(flag: ChangedFlag, base: Option<String>) -> Self {
+        Self { flag, base }
+    }
+
+    /// Whether this is `--changed`: declarations, compared with the base.
+    pub(crate) fn selects_declarations(&self) -> bool {
+        self.flag == ChangedFlag::Changed
+    }
+
+    /// The sniff base this request resolves against: the bare flag is
+    /// omitted, exactly `head`, `upstream` and `default` are keywords, and
+    /// any other token is an explicit Git reference.
+    pub(crate) fn base(&self) -> ChangedBase {
+        self.base
+            .as_deref()
+            .map_or(ChangedBase::Omitted, ChangedBase::from_token)
     }
 }
 
 impl fmt::Display for ChangedRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Omitted => f.write_str("--changed"),
-            Self::Reference(token) => write!(f, "--changed={token}"),
+        let flag = self.flag.spelling();
+        match &self.base {
+            None if self.flag == ChangedFlag::BlastBase => f.write_str("blast-radius"),
+            None => f.write_str(flag),
+            Some(token) => write!(f, "{flag}={token}"),
         }
     }
 }
@@ -74,146 +108,76 @@ impl ChangedFiles {
 /// ## Errors
 ///
 /// A one-line message naming the repository or reference and the cause: no
-/// repository, a bare repository, an unresolved or non-commit reference,
-/// index conflicts anywhere in the repository, a Git failure, or filesystem
-/// errors while verifying checkout ownership.
+/// repository, a bare repository, an unresolved or non-commit reference, an
+/// `upstream` or `default` base that cannot select one merge base, index
+/// conflicts anywhere in the repository, a Git failure, or filesystem errors
+/// while verifying checkout ownership.
 pub(crate) fn resolve(request: &ChangedRequest, cwd: &Path) -> Result<ChangedFiles, String> {
-    let repo = match GitRepo::discover(cwd) {
-        Ok(Some(repo)) => repo,
-        Ok(None) => {
-            return Err(format!(
-                "{request} needs a git repository; {} is not inside one",
-                cwd.display()
-            ));
-        }
-        Err(source) => {
-            return Err(format!(
-                "could not discover a git repository from {}: {source}",
-                cwd.display()
-            ));
-        }
-    };
-    let root = repo.repo_root().to_path_buf();
-    let paths = repo
-        .changed_paths(request.base())
-        .map_err(|error| failure(&error, &root, request))?;
-    let identity_root = file_identity(&root);
-    let mut identities = HashSet::new();
-    for relative in paths {
-        let path = root.join(relative);
-        if !path.try_exists().map_err(|error| ownership_error(&path, error))? {
-            continue;
-        }
-        if checkout_owns_path(&path, &identity_root, 40)? {
-            identities.insert(file_identity(&path));
-        }
-    }
+    let checkout = ChangedCheckout::preflight(cwd, request.base(), StatusPolicy::FileOnly)
+        .map_err(|error| failure(&error, request))?;
+    let identities = checkout
+        .present_owned_files()
+        .map_err(|error| failure(&error, request))?;
     Ok(ChangedFiles { identities })
 }
 
-/// Check each visited directory before `..` can remove it. Alias targets
-/// must obey the same traversal contract before their canonical identity is used.
-fn checkout_owns_path(path: &Path, root: &Path, hops: usize) -> Result<bool, String> {
-    Ok(checkout_path(path, root, hops)?.is_some())
-}
-
-fn checkout_path(path: &Path, root: &Path, hops: usize) -> Result<Option<PathBuf>, String> {
-    if hops == 0 {
-        return Ok(None);
-    }
-    let mut resolved = PathBuf::new();
-    // Windows reads `..` in a link target by name: `bridge\..` is the
-    // directory holding `bridge`, wherever `bridge` points. So there `..`
-    // returns to the walk's state before the last name, which was already
-    // checked; on Unix it climbs out of whatever that name resolved to.
-    #[cfg(windows)]
-    let mut before_name: Vec<PathBuf> = Vec::new();
-    let mut entered = false;
-    for component in path.components() {
-        if matches!(component, std::path::Component::Prefix(_)) {
-            resolved.push(component);
-            continue;
-        }
-        if component == std::path::Component::CurDir {
-            continue;
-        }
-        if component == std::path::Component::ParentDir {
-            if !entered || resolved == root {
-                return Ok(None);
-            }
-            #[cfg(windows)]
-            {
-                let Some(before) = before_name.pop() else {
-                    return Ok(None);
-                };
-                resolved = before;
-            }
-            #[cfg(not(windows))]
-            resolved.pop();
-        } else {
-            #[cfg(windows)]
-            before_name.push(resolved.clone());
-            resolved.push(component);
-            if !entered {
-                resolved = biscuit_file::canonicalize_simplified(&resolved)
-                    .map_err(|error| ownership_error(&resolved, error))?;
-                // Filesystem aliases above the checkout (macOS /var, Windows
-                // short names) are allowed only along the root's own ancestry.
-                if !root.starts_with(&resolved) {
-                    return Ok(None);
-                }
-                entered = resolved == root;
-                continue;
-            }
-            let metadata = std::fs::symlink_metadata(&resolved)
-                .map_err(|error| ownership_error(&resolved, error))?;
-            if metadata.file_type().is_symlink() {
-                let target = std::fs::read_link(&resolved)
-                    .map_err(|error| ownership_error(&resolved, error))?;
-                let target = if target.is_absolute() { target } else { resolved.parent().unwrap().join(target) };
-                let Some(target) = checkout_path(&target, root, hops - 1)? else {
-                    return Ok(None);
-                };
-                resolved = target;
-            } else {
-                resolved = biscuit_file::canonicalize_simplified(&resolved)
-                    .map_err(|error| ownership_error(&resolved, error))?;
-            }
-        }
-        if !resolved.starts_with(root) {
-            return Ok(None);
-        }
-        let metadata = std::fs::metadata(&resolved)
-            .map_err(|error| ownership_error(&resolved, error))?;
-        let directory = if metadata.is_dir() { resolved.as_path() } else { resolved.parent().unwrap() };
-        // Canonicalized reparse points may skip destination ancestors that
-        // were never components of the input spelling.
-        for ancestor in directory.ancestors().take_while(|ancestor| *ancestor != root) {
-            let marker = ancestor.join(".git");
-            match std::fs::symlink_metadata(&marker) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(ownership_error(&marker, error)),
-                Ok(_) => return Ok(None),
-            }
-        }
-    }
-    Ok(entered.then_some(resolved))
-}
-
-fn ownership_error(path: &Path, error: std::io::Error) -> String {
-    format!("--changed could not verify checkout ownership of {}: {error}", path.display())
+/// Compares the changed sources `selection` admits with the request's base
+/// (`--changed`). File errors are part of the report; only a request
+/// failure is an error, in [`resolve`]'s message form.
+pub(crate) fn compare(
+    request: &ChangedRequest,
+    cwd: &Path,
+    selection: tree_hugger::scanner::SourceSelection,
+    cache: Option<&tree_hugger::cache::SymbolCache>,
+    include_locals: bool,
+) -> Result<tree_hugger::change::ChangeReport, String> {
+    let request_base = request.base();
+    tree_hugger::change::compare_changes(tree_hugger::change::ChangeRequest {
+        start: cwd,
+        base: request_base,
+        selection,
+        cache: cache.map_or(tree_hugger::change::CachePolicy::Disabled, tree_hugger::change::CachePolicy::Use),
+        include_formatting: false,
+        include_locals,
+        scope: None,
+    })
+    .map_err(|error| failure(&error, request))
 }
 
 /// The exit-1 message for a failed changed-set resolution.
 ///
-/// The typed sniff variants already name the repository (and, for conflicts,
+/// Sniff's typed failures already name the repository (and, for conflicts,
 /// every conflicted path), so they carry the request's spelling; a raw Git
-/// failure names neither, so both are added here.
-fn failure(error: &SniffError, root: &Path, request: &ChangedRequest) -> String {
+/// failure names neither, so both are added. A base keyword that cannot
+/// pick one commit says how to supply one instead, in the spelling of the
+/// flag the user gave.
+pub(crate) fn failure(error: &ChangeRequestError, request: &ChangedRequest) -> String {
+    let flag = request.flag.spelling();
     match error {
-        SniffError::Git { operation, source } => format!(
+        ChangeRequestError::NotARepository { start } => format!(
+            "{request} needs a git repository; {} is not inside one",
+            start.display()
+        ),
+        ChangeRequestError::Discovery { start, source } => format!(
+            "could not discover a git repository from {}: {source}",
+            start.display()
+        ),
+        ChangeRequestError::Git { operation, source, root } => format!(
             "{request} could not read the repository at {}: git {operation} failed: {source}",
             root.display()
+        ),
+        ChangeRequestError::Base {
+            source,
+            suggestion: BaseSuggestion::DefaultBranch,
+        } => format!(
+            "{request} failed: {source}; use {flag}=default for the remote's default branch, or {flag}=<ref>"
+        ),
+        ChangeRequestError::Base { source, .. } => format!(
+            "{request} failed: {source}; give an explicit local base with {flag}=<ref>"
+        ),
+        ChangeRequestError::Ownership { path, source } => format!(
+            "{flag} could not verify checkout ownership of {}: {source}",
+            path.display()
         ),
         _ => format!("{request} failed: {error}"),
     }
@@ -222,35 +186,50 @@ fn failure(error: &SniffError, root: &Path, request: &ChangedRequest) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tree_hugger::package::checkout::{GitRepo, SniffError};
+
+    fn request(flag: ChangedFlag, base: Option<&str>) -> ChangedRequest {
+        ChangedRequest::new(flag, base.map(str::to_string))
+    }
 
     #[test]
     fn a_request_displays_the_form_the_user_wrote() {
-        assert_eq!(ChangedRequest::Omitted.to_string(), "--changed");
+        assert_eq!(request(ChangedFlag::Changed, None).to_string(), "--changed");
+        assert_eq!(request(ChangedFlag::Changed, Some("main")).to_string(), "--changed=main");
+        assert_eq!(request(ChangedFlag::ChangedFiles, None).to_string(), "--changed-files");
         assert_eq!(
-            ChangedRequest::Reference("main".to_string()).to_string(),
-            "--changed=main"
+            request(ChangedFlag::ChangedFiles, Some("upstream")).to_string(),
+            "--changed-files=upstream"
         );
     }
 
     #[test]
-    fn an_omitted_request_stays_omitted_down_to_sniff() {
-        // The unborn-HEAD exception is decided by the Omitted/Reference
-        // split, so the mapping must not collapse the flag alone into an
-        // explicit "HEAD".
-        assert_eq!(ChangedRequest::Omitted.base(), ChangedBase::Omitted);
-        assert_eq!(
-            ChangedRequest::Reference("HEAD".to_string()).base(),
-            ChangedBase::Reference("HEAD".to_string())
-        );
+    fn both_flags_map_bases_to_sniff_the_same_way() {
+        // The unborn-HEAD exception is decided by the omitted/explicit
+        // split, so the bare flag must not collapse into an explicit "HEAD",
+        // and only the lowercase keywords are keywords.
+        for flag in [ChangedFlag::Changed, ChangedFlag::ChangedFiles] {
+            assert_eq!(request(flag, None).base(), ChangedBase::Omitted);
+            assert_eq!(request(flag, Some("head")).base(), ChangedBase::Head);
+            assert_eq!(request(flag, Some("upstream")).base(), ChangedBase::Upstream);
+            assert_eq!(request(flag, Some("default")).base(), ChangedBase::DefaultBranch);
+            assert_eq!(request(flag, Some("HEAD")).base(), ChangedBase::Reference("HEAD".to_string()));
+            assert_eq!(request(flag, Some("main")).base(), ChangedBase::Reference("main".to_string()));
+        }
     }
 
+    /// An ownership failure names the flag the user wrote and the path.
     #[test]
-    fn ownership_inspection_failure_is_an_error_naming_the_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("unavailable.rs");
-        let error = checkout_owns_path(&missing, &file_identity(dir.path()), 40).unwrap_err();
-        assert!(error.contains("--changed could not verify checkout ownership"), "{error}");
-        assert!(error.contains("unavailable.rs"), "{error}");
+    fn ownership_inspection_failure_is_an_error_naming_the_flag_and_path() {
+        for (flag, spelling) in [(ChangedFlag::Changed, "--changed "), (ChangedFlag::ChangedFiles, "--changed-files ")] {
+            let error = ChangeRequestError::Ownership {
+                path: PathBuf::from("/repos/app/unavailable.rs"),
+                source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+            };
+            let error = failure(&error, &request(flag, None));
+            assert!(error.starts_with(&format!("{spelling}could not verify checkout ownership")), "{error}");
+            assert!(error.contains("unavailable.rs"), "{error}");
+        }
     }
 
     #[test]
@@ -265,7 +244,7 @@ mod tests {
     /// message, and a raw Git failure names the repository.
     #[test]
     fn failure_messages_name_the_request_and_the_repository() {
-        let request = ChangedRequest::Reference("nope".to_string());
+        let request = request(ChangedFlag::Changed, Some("nope"));
         let bare = SniffError::BareRepository {
             path: PathBuf::from("/repos/bare.git"),
         };
@@ -273,12 +252,42 @@ mod tests {
             operation: "status",
             source: "corrupt index".into(),
         };
-        let message = failure(&bare, Path::new("/repos/bare.git"), &request);
+        let message = failure(&ChangeRequestError::observation(bare, Path::new("/repos/bare.git")), &request);
         assert!(message.contains("--changed=nope"), "{message}");
-        let message = failure(&git, Path::new("/repos/app"), &request);
+        let message = failure(&ChangeRequestError::observation(git, Path::new("/repos/app")), &request);
         assert!(message.contains("--changed=nope"), "{message}");
         assert!(message.contains("/repos/app"), "{message}");
         assert!(message.contains("git status failed"), "{message}");
+    }
+
+    /// A keyword base that cannot pick one commit names the way forward in
+    /// the flag the user wrote: `default` when there is no upstream, an
+    /// explicit ref otherwise.
+    #[test]
+    fn keyword_failures_suggest_a_base_in_the_given_flag() {
+        let path = PathBuf::from("/repos/app");
+        let ancestry = || {
+            [
+                SniffError::BaseNeedsBranch { base: "upstream", needs: "a checked-out branch", state: "detached", path: path.clone() },
+                SniffError::MissingBaseRef { base: "default", reference: "refs/remotes/origin/HEAD".into(), path: path.clone() },
+                SniffError::BaseRefNotSymbolic { base: "default", reference: "refs/remotes/origin/HEAD".into(), path: path.clone() },
+                SniffError::NoMergeBase { base: "upstream", tip: "refs/heads/x".into(), path: path.clone() },
+                SniffError::IncompleteHistory { base: "default", tip: "refs/remotes/origin/main".into(), path: path.clone() },
+                SniffError::MultipleMergeBases { base: "upstream", tip: "refs/heads/x".into(), bases: vec!["a".into(), "b".into()], path: path.clone() },
+            ]
+        };
+        for flag in [ChangedFlag::Changed, ChangedFlag::ChangedFiles] {
+            let spelling = flag.spelling();
+            let upstream = request(flag, Some("upstream"));
+            let no_upstream = SniffError::NoUpstream { branch: "feature".into(), path: path.clone() };
+            let message = failure(&ChangeRequestError::observation(no_upstream, &path), &upstream);
+            assert!(message.starts_with(&format!("{spelling}=upstream failed: branch 'feature'")), "{message}");
+            assert!(message.contains(&format!("use {spelling}=default")), "{message}");
+            for error in ancestry() {
+                let message = failure(&ChangeRequestError::observation(error, &path), &upstream);
+                assert!(message.contains(&format!("{spelling}=<ref>")), "{message}");
+            }
+        }
     }
 
     /// Discovery outside any repository is the one failure sniff reports as
@@ -292,8 +301,8 @@ mod tests {
         if let Ok(dir) = tempfile::tempdir()
             && GitRepo::discover(dir.path()).ok().flatten().is_none()
         {
-            let error = resolve(&ChangedRequest::Omitted, dir.path()).unwrap_err();
-            assert!(error.contains("--changed"), "{error}");
+            let error = resolve(&request(ChangedFlag::ChangedFiles, None), dir.path()).unwrap_err();
+            assert!(error.contains("--changed-files"), "{error}");
             assert!(error.contains(&dir.path().display().to_string()), "{error}");
         }
     }

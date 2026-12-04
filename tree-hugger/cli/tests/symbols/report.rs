@@ -48,7 +48,7 @@ fn the_json_envelope_holds_only_selected_records_and_ends_with_errors() {
     let scratch = Scratch::new(MULTI_FIXTURES);
     let stdout = scratch.stdout(&["--json", "functions"]);
     assert!(
-        stdout.starts_with(r#"{"report_schema_version":1,"schema_version":{"major":5,"minor":2},"root_dir":"#),
+        stdout.starts_with(r#"{"report_schema_version":1,"schema_version":{"major":5,"minor":3},"root_dir":"#),
         "envelope head: {}",
         &stdout[..120.min(stdout.len())]
     );
@@ -64,8 +64,8 @@ fn the_json_envelope_holds_only_selected_records_and_ends_with_errors() {
         assert_eq!(file["completed_passes"], serde_json::json!(["Parse"]), "{name}");
         assert_eq!(
             file["completed_capabilities"],
-            serde_json::json!(["declarations", "flags"]),
-            "{name}: `--json` always computes the flags"
+            serde_json::json!(["declarations", "flags", "documentation"]),
+            "{name}: `--json` always computes the flags and the documentation it prints"
         );
         assert!(file.get("members").is_none(), "{name}: only `classes` reports members");
         for record in file["symbols"].as_array().expect("symbols") {
@@ -908,7 +908,7 @@ fn json_records_carry_computed_test_and_deprecation_flags() {
     ]);
     let json = json_of(&scratch.stdout(&["--json", "functions"]));
     for file in json["files"].as_array().expect("files") {
-        assert_eq!(file["completed_capabilities"], serde_json::json!(["declarations", "flags"]));
+        assert_eq!(file["completed_capabilities"], serde_json::json!(["declarations", "flags", "documentation"]));
     }
     let flags: Vec<(String, bool, bool)> = records(&json)
         .into_iter()

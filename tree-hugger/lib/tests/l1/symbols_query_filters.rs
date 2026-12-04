@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use tempfile::TempDir;
-use tree_hugger::cache::{CacheLookup, PersistentCache, SymbolCache};
+use tree_hugger::cache::{CacheLookup, SymbolCache, testing};
 use tree_hugger::{
     Capability, NamePattern, NamingContext, SourceFile, SymbolKindV2, SymbolQuery,
     SymbolQueryResult, SymbolScope, VisibilityLevel, work_counters,
@@ -121,8 +121,8 @@ fn a_filtered_query_runs_no_diagnostics() {
     assert_eq!(work.definition_captures, files.len() as u64);
 }
 
-/// The entry a filtered, prefixed query writes holds every record of the
-/// covered kinds under its in-file name; an unfiltered query from another
+/// The analysis a filtered, prefixed query stores holds every record of the
+/// covered kinds under its in-file name and never the path or prefix; an unfiltered query from another
 /// scan root is then a complete hit with the same IDs and its own prefix.
 #[test]
 fn predicates_and_prefixes_never_reach_the_cache_entry() {
@@ -132,7 +132,7 @@ fn predicates_and_prefixes_never_reach_the_cache_entry() {
         "repo/src/shapes.rs",
         "pub struct Square;\nimpl Square {\n    pub fn area(&self) -> u32 { 4 }\n}\nfn helper() {}\n",
     );
-    let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+    let cache = SymbolCache::open(dir.path().join("cache.db"));
     let filtered = SymbolQuery::new()
         .name(NamePattern::new("area"))
         .scan_root(dir.path().join("repo"));
@@ -146,9 +146,7 @@ fn predicates_and_prefixes_never_reach_the_cache_entry() {
         serde_json::to_value(&uncached_filtered.index).expect("serialize")
     );
 
-    let entries: Vec<PathBuf> = walk_json(&dir.path().join("cache"));
-    assert_eq!(entries.len(), 1, "{entries:#?}");
-    let entry: Value = serde_json::from_slice(&std::fs::read(&entries[0]).expect("read entry")).expect("entry");
+    let entry = testing::read_entry(&dir.path().join("cache.db"));
     let stored: BTreeSet<String> = entry["records"]
         .as_array()
         .expect("records")
@@ -156,6 +154,8 @@ fn predicates_and_prefixes_never_reach_the_cache_entry() {
         .map(|record| record["identity"]["qualified_name"].as_str().expect("name").to_string())
         .collect();
     assert_eq!(stored, set(&["Square", "Square::area", "Square::area::self", "helper"]), "unfiltered in-file names");
+    let text = entry.to_string();
+    assert!(!text.contains("shapes.rs"), "the stored analysis names neither the path nor a prefix: {text}");
 
     let other_root = SymbolQuery::new().scan_root(dir.path().join("repo/src"));
     let second = cache.query(SourceFile::read(&path).expect("read"), &other_root).expect("cached query");
@@ -168,22 +168,6 @@ fn predicates_and_prefixes_never_reach_the_cache_entry() {
         result.index.symbols.iter().find(|record| record.identity.name == "area").expect("area").id.clone()
     };
     assert_eq!(area(&first.result), area(&second.result), "the ID ignores the scan root");
-}
-
-fn walk_json(dir: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut pending = vec![dir.to_path_buf()];
-    while let Some(next) = pending.pop() {
-        for entry in std::fs::read_dir(&next).expect("read dir").flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                pending.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "json") {
-                found.push(path);
-            }
-        }
-    }
-    found
 }
 
 /// Kinds are settled before kind selection: a narrow query sees the same

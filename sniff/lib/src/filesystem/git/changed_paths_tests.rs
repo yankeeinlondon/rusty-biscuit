@@ -858,3 +858,6 @@ fn file_type_replacements_agree_across_status_readers_and_commit_phases() {
 
 #[path = "index_reads_tests.rs"]
 mod index_reads;
+
+#[path = "observe_changed_paths_tests.rs"]
+mod observe;

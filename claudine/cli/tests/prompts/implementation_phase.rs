@@ -1,6 +1,6 @@
 //! The shipped phase driver and its routers, through approval and provider
 //! launch in a disposable Git repository. The driver advances a phase only
-//! when the log holds a `complete` `phase_result` for that phase.
+//! when the log holds a `complete` `phase-result` for that phase.
 
 use std::{fs, path::{Path, PathBuf}};
 
@@ -36,7 +36,7 @@ impl PhaseFixture {
         #[cfg(windows)]
         fs::hard_link(&goose, &dest).or_else(|_| fs::copy(goose, dest).map(|_| ())).unwrap();
         stage_shipped_prompts(&workspace_root(), &cli.cwd().join("prompts"), &[DRIVER, ROUTER, FEATURE]);
-        write(&cli.cwd().join(PLAN), &format!("---\nkind: plan\nphase: 1\ntotal_phases: {total}\n---\n# Plan\n"));
+        write(&cli.cwd().join(PLAN), &format!("---\nkind: plan\nphase: 1\ntotal-phases: {total}\n---\n# Plan\n"));
         write(&cli.cwd().join(SPEC), "---\nimplemented: false\n---\n# Spec\n");
         write_shell_permissions(cli.home(), RULES);
         let launches = cli.workspace_path().join("launches");
@@ -133,7 +133,7 @@ fn implementation_phase_advances_only_after_each_provider_records_its_result() {
     let fixture = PhaseFixture::new("phase-two-passes", 2);
     let head = fixture.head();
     // A result an earlier run left behind must not reach the next provider.
-    write(&fixture.cli.cwd().join(LOG), "---\nphase_result: { phase: 1, status: complete, checks: [x] }\n---\n");
+    write(&fixture.cli.cwd().join(LOG), "---\nphase-result: { phase: 1, status: complete, checks: [x] }\n---\n");
     let (ok, text) = fixture.run(DRIVER, "complete,complete", &[&format!("plan={PLAN}")]);
     assert!(ok, "{text}");
     fixture.assert_launch_count(2);
@@ -143,12 +143,12 @@ fn implementation_phase_advances_only_after_each_provider_records_its_result() {
     assert_eq!(fixture.launch(2), serde_json::json!({ "plan_phase": 2, "result_at_launch": null }));
     assert_eq!(fixture.plan()["phase"], 3);
     assert_eq!(fixture.plan()["implemented"], true);
-    assert_eq!(fixture.plan()["completed_phase"], 2);
-    assert_eq!(fixture.log()["completed_phase"], 2);
+    assert_eq!(fixture.plan()["completed-phase"], 2);
+    assert_eq!(fixture.log()["completed-phase"], 2);
     assert_eq!(fixture.log()["implemented"], true);
-    assert_eq!(fixture.log()["phase_result"]["phase"], 2);
+    assert_eq!(fixture.log()["phase-result"]["phase"], 2);
     assert_eq!(fields(&fixture.cli.cwd().join(SPEC))["implemented"], true);
-    assert_eq!(fields(&fixture.cli.cwd().join(SPEC))["implemented_by"], "goose/phase-fixture-model");
+    assert_eq!(fields(&fixture.cli.cwd().join(SPEC))["implemented-by"], "goose/phase-fixture-model");
     // Worktree mode never touches Git.
     assert_eq!(fixture.head(), head);
 }
@@ -156,9 +156,9 @@ fn implementation_phase_advances_only_after_each_provider_records_its_result() {
 #[test]
 fn implementation_phase_explicit_plan_reaches_the_completed_driver_before_review() {
     let fixture = PhaseFixture::new("phase-terminal-router", 2);
-    write(&fixture.cli.cwd().join(PLAN), "---\nphase: 3\ntotal_phases: 2\nimplemented: true\n---\n");
+    write(&fixture.cli.cwd().join(PLAN), "---\nphase: 3\ntotal-phases: 2\nimplemented: true\n---\n");
     write(&fixture.cli.cwd().join(SPEC), "---\nimplemented: true\n---\n");
-    let original_log = "---\nimplemented: true\ncompleted_phase: 2\n---\n";
+    let original_log = "---\nimplemented: true\ncompleted-phase: 2\n---\n";
     write(&fixture.cli.cwd().join(LOG), original_log);
     write(&fixture.cli.cwd().join("feature with spaces/review-1.md"), "---\nimplemented: false\n---\n");
     let (ok, text) = fixture.run(ROUTER, "fail", &[&format!("plan={PLAN}"), &format!("spec={SPEC}")]);
@@ -176,12 +176,12 @@ fn assert_refuses_result(step: &str, diagnostic: &str) {
     assert!(!text.contains("Completed the implementation") && !text.contains("successfully completed"), "{text}");
     fixture.assert_launch_count(1);
     assert_eq!(fixture.plan()["phase"], 1);
-    assert!(fixture.log().get("completed_phase").is_none());
+    assert!(fixture.log().get("completed-phase").is_none());
 }
 
 #[test]
 fn implementation_phase_rejects_missing_result_after_zero_exit() {
-    assert_refuses_result("missing", "phase 1 ended without recording its `phase_result`");
+    assert_refuses_result("missing", "phase 1 ended without recording its `phase-result`");
 }
 
 #[test]
@@ -191,20 +191,20 @@ fn implementation_phase_reports_the_blockers_prerequisite() {
 
 #[test]
 fn implementation_phase_rejects_a_result_for_another_phase() {
-    assert_refuses_result("stale", "phase 1 ended without recording its `phase_result`");
+    assert_refuses_result("stale", "phase 1 ended without recording its `phase-result`");
 }
 
 #[test]
 fn implementation_phase_rejects_a_quoted_phase_in_the_result() {
-    assert_refuses_result("malformed", "phase 1 ended without recording its `phase_result`");
+    assert_refuses_result("malformed", "phase 1 ended without recording its `phase-result`");
 }
 
 #[test]
 fn implementation_phase_feature_proxy_uses_the_driver_for_legacy_orchestrator() {
     let fixture = PhaseFixture::new("phase-feature-proxy", 1);
     let custom_log = "feature with spaces/custom log.md";
-    write(&fixture.cli.cwd().join(LOG), "---\nmessage_to_agent: unrelated log\n---\n");
-    write(&fixture.cli.cwd().join(custom_log), "---\nmessage_to_agent: PRIOR-HANDOFF\n---\n");
+    write(&fixture.cli.cwd().join(LOG), "---\nmessage-to-agent: unrelated log\n---\n");
+    write(&fixture.cli.cwd().join(custom_log), "---\nmessage-to-agent: PRIOR-HANDOFF\n---\n");
     let (ok, text) = fixture.run_with_log(FEATURE, "complete", custom_log, &[
         &format!("spec={SPEC}"), "orchestrator=true", &format!("log={custom_log}"),
     ]);
@@ -214,8 +214,8 @@ fn implementation_phase_feature_proxy_uses_the_driver_for_legacy_orchestrator() 
     assert!(delivered.contains("Implement Phase 1 of 1"), "{delivered}");
     assert!(delivered.contains("PRIOR-HANDOFF"), "{delivered}");
     assert!(delivered.contains("Final Phase Metadata") && delivered.contains("Record the Phase Result"), "{delivered}");
-    assert!(fixture.log().get("phase_result").is_none());
-    assert_eq!(fields(&fixture.cli.cwd().join(custom_log))["phase_result"]["status"], "complete");
+    assert!(fixture.log().get("phase-result").is_none());
+    assert_eq!(fields(&fixture.cli.cwd().join(custom_log))["phase-result"]["status"], "complete");
     assert_eq!(fixture.plan()["phase"], 2);
 }
 
@@ -226,18 +226,18 @@ fn implementation_phase_spec_router_opens_the_default_log() {
     assert!(ok, "{text}");
     fixture.assert_launch_count(1);
     assert_eq!(fixture.plan()["phase"], 2);
-    assert_eq!(fixture.log()["completed_phase"], 1);
+    assert_eq!(fixture.log()["completed-phase"], 1);
 }
 
 #[test]
 fn implementation_phase_explicit_plan_supports_no_spec() {
     let fixture = PhaseFixture::new("phase-plan-router", 1);
     fs::remove_file(fixture.cli.cwd().join(SPEC)).unwrap();
-    let (ok, text) = fixture.run(ROUTER, "complete", &[&format!("plan={PLAN}"), "commit_message=null"]);
+    let (ok, text) = fixture.run(ROUTER, "complete", &[&format!("plan={PLAN}"), "commit-message=null"]);
     assert!(ok, "{text}");
     fixture.assert_launch_count(1);
     assert_eq!(fixture.plan()["phase"], 2);
-    assert_eq!(fixture.log()["phase_result"]["status"], "complete");
+    assert_eq!(fixture.log()["phase-result"]["status"], "complete");
     assert!(!fixture.cli.cwd().join(SPEC).exists());
 }
 
@@ -248,7 +248,7 @@ fn implementation_phase_signed_commit_records_the_work_and_the_next_phase() {
     fixture.use_ssh_signing();
     let base = fixture.head();
     let (ok, text) = fixture.run(DRIVER, "complete,complete", &[
-        &format!("plan={PLAN}"), "commit_phase=true", &format!("commit_message={MESSAGE}"),
+        &format!("plan={PLAN}"), "commit-phase=true", &format!("commit-message={MESSAGE}"),
     ]);
     assert!(ok, "{text}");
     fixture.assert_launch_count(2);
@@ -269,11 +269,11 @@ fn implementation_phase_refused_commit_keeps_the_work_and_the_phase() {
     fixture.git(&["config", "gpg.program",
         biscuit_test_harness::bin_exe!("claudine-argv-recorder").to_str().unwrap()]);
     let head = fixture.head();
-    let (ok, text) = fixture.run(DRIVER, "complete", &[&format!("plan={PLAN}"), "commit_phase=true"]);
+    let (ok, text) = fixture.run(DRIVER, "complete", &[&format!("plan={PLAN}"), "commit-phase=true"]);
     assert!(!ok && text.contains("signed commit for phase 1 failed"), "{text}");
     assert!(!text.contains("Completed the implementation"), "{text}");
     fixture.assert_launch_count(1);
     assert_eq!(fixture.plan()["phase"], 1);
-    assert_eq!(fixture.log()["phase_result"]["status"], "complete");
+    assert_eq!(fixture.log()["phase-result"]["status"], "complete");
     assert_eq!(fixture.head(), head);
 }

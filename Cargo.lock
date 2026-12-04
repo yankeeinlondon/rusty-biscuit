@@ -1269,8 +1269,8 @@ dependencies = [
  "color-eyre",
  "predicates",
  "serde_json",
- "serde_yaml_ng",
  "tempfile",
+ "test-toolkit",
  "toml 1.1.2+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
@@ -1526,6 +1526,7 @@ version = "0.1.0"
 dependencies = [
  "ansi-to-tui",
  "biscuit-terminal",
+ "biscuit-test-harness",
  "crossterm 0.29.0",
  "libc",
  "nucleo-matcher",
@@ -1533,6 +1534,7 @@ dependencies = [
  "ratatui",
  "ratatui-textarea",
  "serde_yaml_ng",
+ "test-toolkit",
  "thiserror 2.0.21",
  "tui-input",
  "unicode-segmentation",
@@ -2402,6 +2404,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "serial_test",
  "shell-words",
  "simplified-schema",
@@ -2787,11 +2790,13 @@ version = "0.1.0"
 dependencies = [
  "biscuit-file",
  "biscuit-hash",
+ "biscuit-test-harness",
  "chrono",
  "gix",
  "serde",
  "serde_json",
  "tempfile",
+ "test-toolkit",
 ]
 
 [[package]]
@@ -3305,6 +3310,7 @@ dependencies = [
  "gix",
  "globset",
  "html-escape",
+ "ignore",
  "image",
  "indexmap 2.14.2",
  "insta",
@@ -8871,6 +8877,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "biscuit-file",
+ "biscuit-test-harness",
  "dirs",
  "futures",
  "gguf-rs-lib",
@@ -8881,6 +8888,7 @@ dependencies = [
  "serial_test",
  "sniff",
  "tempfile",
+ "test-toolkit",
  "thiserror 2.0.21",
  "tokio",
  "urlencoding",
@@ -11991,6 +11999,7 @@ dependencies = [
  "sqlx",
  "tempfile",
  "termbg",
+ "test-toolkit",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -12693,6 +12702,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "biscuit-file",
+ "biscuit-test-harness",
  "indexmap 2.14.2",
  "openapiv3",
  "regex",
@@ -12703,6 +12713,7 @@ dependencies = [
  "serde_json",
  "serial_test",
  "strum 0.28.0",
+ "test-toolkit",
  "thiserror 2.0.21",
  "tokio",
  "url",
@@ -12731,6 +12742,7 @@ dependencies = [
  "biscuit-test-harness",
  "clap 4.6.1",
  "colored",
+ "git2",
  "indexmap 2.14.2",
  "jsonschema",
  "openapiv3",
@@ -12741,6 +12753,7 @@ dependencies = [
  "schematic-definitions",
  "serde",
  "serde_json",
+ "sniff",
  "syn 2.0.117",
  "tempfile",
  "test-toolkit",
@@ -14904,8 +14917,10 @@ dependencies = [
  "expectrl",
  "fs4",
  "libc",
+ "proc-macro2",
  "serde_json",
  "serial_test",
+ "syn 2.0.117",
  "sysinfo",
  "tempfile",
  "toml 1.1.2+spec-1.1.0",
@@ -15599,12 +15614,19 @@ dependencies = [
  "biscuit-hash",
  "biscuit-test-harness",
  "criterion",
+ "git2",
+ "gix-imara-diff",
  "ignore",
+ "jsonc-parser",
+ "libgit2-sys",
  "memchr",
+ "postcard",
  "rayon",
+ "rusqlite",
  "serde",
  "serde_json",
  "serde_yaml 0.9.34+deprecated",
+ "sniff",
  "tempfile",
  "test-toolkit",
  "thiserror 2.0.21",
@@ -15626,6 +15648,7 @@ dependencies = [
  "tree-sitter-typescript",
  "tree-sitter-zsh",
  "unicode-normalization",
+ "zstd",
 ]
 
 [[package]]
@@ -18412,6 +18435,34 @@ dependencies = [
  "crc32fast",
  "log",
  "simd-adler32",
+]
+
+[[package]]
+name = "zstd"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "7.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.0+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
+dependencies = [
+ "cc",
+ "pkg-config",
 ]
 
 [[package]]

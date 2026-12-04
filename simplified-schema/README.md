@@ -2,7 +2,7 @@
 
 The simplified schema was initially designed to provide a compact and ergonomic way for authors to create a JSON schema using YAML syntax. Today it not only provides _ergonomic_ modeling but now also has a much improved feature set including many features that plain old JSON Schema does not support. Simplified Schema retains the ability to be converted to JSON schema on demand (even if it might be lossy when the advanced features of simplified schema are employed).
 
-The simplified schema library is used by [Darkmatter](darkmatter/README.md), [Claudine](claudine/README.md), and the [DMLS](darkmatter/dmls/README.md) LSP to provide rich schema support to Frontmatter in Markdown documents as well as YAML files.
+The simplified schema library is used by [Darkmatter](../darkmatter/README.md), [Claudine](../claudine/README.md), and the [DMLS](../darkmatter/dmls/README.md) LSP to provide rich schema support to Frontmatter in Markdown documents as well as YAML files.
 
 In addition, the simplified schema _package area_ also include a simple CLI that allows for schema validation:
 
@@ -45,8 +45,12 @@ $schema:
     name: string(required) -> the employee's name
     age: number(required) -> the employee's age
     employed-since: date -> the date the employee's employment started
-    favorite-color: enum(red,blue,green;required;eager) -> the employee's favorite color
+    favorite-color: enum(red, blue gray, green; required; eager) -> the employee's favorite color
 ```
+
+Multiword values like `blue gray` can be written bare in
+[`enum(...)`](./docs/topics/language/types.md#enumerations) and
+[`suggest(...)`](./docs/topics/language/types.md#advisory-suggestions-suggest).
 
 > In this example we see: 
 > 
@@ -80,7 +84,7 @@ Most callers need one type, `SimplifiedSchema`: build it from text or a file, va
 
 Darkmatter keeps its own policy (its baseline, how matched triggers layer into a document's schema, and which values are still pending) and calls in here, handing the library its reserved `darkmatter:` namespace.
 
-The crate also owns the schema kinds built on the language: the definitions of `kind: schema`, `kind: yaml-schema`, and `kind: schema-trigger` documents (`schemas/`), schema-trigger discovery and matching, the schema roots they are found in, and the selection of a whole YAML document's schema by its `kind`; see [Schema documents](./docs/topics/language/schema-documents.md) and [Language core](./docs/topics/language-core.md).
+The crate also owns the schema kinds built on the language: the definitions of `kind: schema`, `kind: yaml-schema`, `kind: schema-trigger`, `kind: namespace-schema`, `kind: expression-schema`, and `kind: mutation-schema` documents (`schemas/`), schema-trigger discovery and matching, the schema roots they are found in, and the selection of a whole YAML document's schema by its `kind`. A namespace schema declares one global a host's expressions read (such as `loop`), with types private to its file. The two callable catalogs (`expression-schema` for expression functions, `mutation-schema` for signature-backed lifecycle actions) are admitted strictly for document structure and type syntax here — with private `types` that are never a `$schema` target or `Name@file` import — while Darkmatter runs the callable semantic checks (category presence, overload agreement, name collisions, and eager binding). Overload sequences support YAML anchors and aliases. A host that ships its schemas as a checked bundle (a host registration, for example) resolves them against that bundle alone, where files import each other only by `./` or `../` path. See [Schema documents](./docs/topics/language/schema-documents.md), [Callable catalogs](./docs/topics/language/schema-documents.md#callable-catalogs-kind-expression-schema-and-kind-mutation-schema), [Selecting a schema file](./docs/topics/selecting-schema-files.md#resolving-inside-a-bundle), and [Language core](./docs/topics/language-core.md).
 
 ## Install
 
@@ -136,6 +140,7 @@ assert_eq!(decode_leaf(&token), Some(Ok("{{ kept as data }}".to_string())));
 ## Documentation
 
 - [Authoring a schema](./docs/topics/language/index.md): what a schema looks like, its main forms, the language reference, and its limitations.
+- [Objects and named types](./docs/topics/language/objects-and-named-types.md): nested objects, reusable and imported named types, and object composition, which copies one object's properties into another with `...name` or `$extends`.
 - [Conversion](./docs/topics/conversion.md): which almost-right values soft validation converts.
 - [Diagnostics](./docs/topics/diagnostics.md): typed errors, where each points, and where a schema came from.
 - [Selecting a schema file](./docs/topics/selecting-schema-files.md): which file a schema reference names, what was probed, where a missing file would be created, and whether the file is a valid `$schema` target.

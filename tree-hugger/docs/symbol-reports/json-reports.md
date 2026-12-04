@@ -29,7 +29,7 @@ fields themselves are defined in
       "file": "src/shapes.rs",
       "language": "Rust",
       "completed_passes": ["Parse"],
-      "completed_capabilities": ["declarations", "flags"],
+      "completed_capabilities": ["declarations", "flags", "documentation"],
       "symbols": [
         {
           "schema_version": { "major": 5, "minor": 1 },
@@ -68,7 +68,7 @@ visibility facet, type information, kind-specific data and provenance.
 A `qualified_name` that does not start at a declared namespace or package
 carries the file's path from the scan root plus `#`, so running from
 another directory changes only that prefix and `file_path`; the `id` and the
-cache entry stay the same.)
+stored analysis stay the same.)
 
 | Field | Meaning |
 |---|---|
@@ -79,6 +79,7 @@ cache entry stay the same.)
 | `files[].completed_passes`, `completed_capabilities` | the analysis that was actually done for this file |
 | `files[].symbols` | the command's records only, ordered by `--sort` |
 | `files[].members` | `classes` only: each container's displayed methods and constructors in source order, keyed by the container's `id` |
+| `files[].changes_by_id` | `--changed` only: how each listed record changed (`kind`, `classes`, `base` and `current` sides with `path`, `id` and `span`), keyed by its `id`; a container shown only as context has no entry. See [Changed declarations](./changed-files.md#changed-declarations) |
 | `errors` | files that could not be analyzed; always present, always last |
 
 ## What a record carries
@@ -161,7 +162,7 @@ One line per selected declaration, each a complete envelope, so a saved or
 piped line is usable without the rest of the output:
 
 ```json
-{"report_schema_version":1,"schema_version":{"major":5,"minor":1},"file":"src/shapes.rs","language":"Rust","completed_passes":["Parse"],"completed_capabilities":["declarations","flags"],"record":{…}}
+{"report_schema_version":1,"schema_version":{"major":5,"minor":1},"file":"src/shapes.rs","language":"Rust","completed_passes":["Parse"],"completed_capabilities":["declarations","flags","documentation"],"record":{…}}
 ```
 
 - `report_schema_version` and `schema_version` mean what they mean in the
@@ -173,6 +174,8 @@ piped line is usable without the rest of the output:
   a **list** of that container's displayed members. The `--json` class
   report keeps a `members` **map** keyed by container ID instead, because it
   holds many containers.
+- Under `--changed`, a line adds `change`: the same object `changes_by_id`
+  holds for its record, absent for a container shown only as context.
 - Lines follow the JSON ordering rule (files in path order, `--sort` within
   each file), never the order workers finish in, and stream file by file.
 - An empty selection writes nothing. A failed file is reported on stderr and

@@ -394,13 +394,19 @@ impl Renderer {
             let class = &summary.container;
             let start = &class.source.declaration_span.start;
             let location = format!("[{}:{}]", start.line, start.column);
-            let markup = format!(
-                "<magenta>{}</magenta> <b>{}</b> <dim>{}</dim>{}",
-                SymbolKind::from(class.kind),
-                literal(&class.identity.name),
-                self.link(&class.source.file_path, start.line, &location),
-                self.doc_lines(class.docs.raw_doc.as_deref()),
-            );
+            // A container listed only for its selected members is marked as
+            // context, the way `--tree` heads an unselected container.
+            let markup = if summary.context_only {
+                format!("<dim>[in {} {}]</dim>", SymbolKind::from(class.kind), literal(&class.identity.name))
+            } else {
+                format!(
+                    "<magenta>{}</magenta> <b>{}</b> <dim>{}</dim>{}",
+                    SymbolKind::from(class.kind),
+                    literal(&class.identity.name),
+                    self.link(&class.source.file_path, start.line, &location),
+                    self.doc_lines(class.docs.raw_doc.as_deref()),
+                )
+            };
             out.row(Row {
                 depth: 0,
                 indent: 2,

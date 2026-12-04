@@ -733,19 +733,19 @@ fn research_rows_with_provenance(research: &ResearchVocabulary) -> Vec<Provenanc
 
 /// Path to one provider's research document.
 fn research_doc_path(area: &Path, slug: &str) -> PathBuf {
-    area.join(format!("docs/research/{TOPIC}/{slug}.md"))
+    area.join(format!("docs/research/providers/{TOPIC}/{slug}.md"))
 }
 
 /// The default transient outcome-report path (never committed). Callers may
 /// override it via `--findings`.
 pub fn default_findings_path(area: &Path, slug: &str) -> PathBuf {
-    area.join(format!("docs/research/{TOPIC}/.findings/{slug}.md"))
+    area.join(format!("docs/research/providers/{TOPIC}/.findings/{slug}.md"))
 }
 
 /// Reads a provider's immutable Phase-A seed baseline, or `None` when the
 /// provider never had runtime vocabulary (currently Goose).
 pub fn read_seed(area: &Path, slug: &str) -> Result<Option<ErrorVocabulary>, GenError> {
-    let path = area.join(format!("docs/research/{TOPIC}/_seeds/{slug}.yaml"));
+    let path = area.join(format!("docs/research/providers/{TOPIC}/_seeds/{slug}.yaml"));
     if !path.is_file() {
         return Ok(None);
     }
@@ -796,7 +796,7 @@ pub fn check_provider(
     findings_path: &Path,
     context: &FileResolutionContext,
 ) -> Result<FindingsReport, GenError> {
-    let fixture_base = FixtureBase::new(context, &area.join(format!("docs/research/{TOPIC}")));
+    let fixture_base = FixtureBase::new(context, &area.join(format!("docs/research/providers/{TOPIC}")));
     let report = match read_seed(area, slug) {
         Err(error) => {
             FindingsReport::gate_error(slug, GateErrorScope::GateInput, error.to_string())
@@ -816,7 +816,8 @@ pub fn check_provider(
     Ok(report)
 }
 
-/// Atomically replaces the prior outcome without deleting it first.
+/// Atomically replaces the prior outcome without deleting it first. The
+/// frontmatter takes the indentation preference of `path`.
 fn write_outcome_report(path: &Path, report: &FindingsReport) -> Result<(), GenError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|source| GenError::Io {
@@ -824,7 +825,8 @@ fn write_outcome_report(path: &Path, report: &FindingsReport) -> Result<(), GenE
             source,
         })?;
     }
-    let yaml = serde_yaml_ng::to_string(report).map_err(|err| GenError::Json {
+    let indentation = darkmatter::config::write::destination_indentation(path);
+    let yaml = biscuit_file::to_yaml_string(report, indentation).map_err(|err| GenError::Json {
         message: err.to_string(),
     })?;
     let contents = format!("---\n{yaml}---\n\n# Agent Errors Gate Outcome\n");

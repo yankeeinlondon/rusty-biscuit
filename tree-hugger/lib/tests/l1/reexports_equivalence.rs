@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
-use tree_hugger::cache::{CacheLookup, PersistentCache, SymbolCache};
+use tree_hugger::cache::{CacheLookup, SymbolCache};
 use tree_hugger::{
     Capability, ProgrammingLanguage, SourceFile, SymbolKindV2, SymbolQuery, TreeFile, work_counters,
 };
@@ -26,7 +26,7 @@ fn markers(index: &tree_hugger::FileSymbolIndex) -> Vec<bool> {
 }
 
 fn cache_in(dir: &Path) -> SymbolCache {
-    SymbolCache::new(PersistentCache::open(dir.join("cache"), true))
+    SymbolCache::open(dir.join("cache.db"))
 }
 
 crate::language_cases::language_tests!(every_surface_agrees_for_every_language => check_every_surface_agrees_for_every_language);

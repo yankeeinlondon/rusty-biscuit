@@ -7,19 +7,19 @@ $schema:
       orchestrator: boolean
       spec: file
       log: file
-      commit_phase: boolean
-      commit_message: string
+      commit-phase: boolean
+      commit-message: string
     - spec: file(required;eager;match(**/*spec*.md))
       orchestrator: boolean
       plan: file
       log: file
-      commit_phase: boolean
-      commit_message: string
+      commit-phase: boolean
+      commit-message: string
 spec: "{{ plan && file_exists(dirname(absolute(plan)) + '/spec.md') ? dirname(absolute(plan)) + '/spec.md' : null }}"
 plan: "{{ spec && file_exists(dirname(absolute(spec)) + '/plan.md') ? dirname(absolute(spec)) + '/plan.md' : null }}"
 log: "{{ dirname(absolute(spec || plan)) + '/implementation-log.md' }}"
-commit_phase: false
-commit_message: ""
+commit-phase: false
+commit-message: ""
 initialize:
     - proxy:
         target: ./implement-plan.md
@@ -27,7 +27,7 @@ initialize:
             plan: "{{ plan }}"
             spec: "{{ spec }}"
             log: "{{ log }}"
-            commit_phase: "{{ commit_phase }}"
-            commit_message: "{{ commit_message }}"
+            commit-phase: "{{ commit-phase }}"
+            commit-message: "{{ commit-message }}"
 ---
 The phase driver implements this plan.

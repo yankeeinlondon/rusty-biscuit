@@ -381,16 +381,8 @@ impl<'repo> Probe<'repo> {
             gix::path::from_bstr(relative).map_err(|error| SniffError::git("path", error))?;
         // Auto-CRLF consults the index blob: Git leaves CRs alone in a file
         // whose committed form already contains them.
-        let mut index_object = |buffer: &mut Vec<u8>| {
-            let Some(entry) = index.entry_by_path(relative) else {
-                return Ok(None);
-            };
-            performance::increment_counter(counters::GIT_BLOB_LOADS, 1);
-            let object = repo.objects.try_find(&entry.id, buffer)?;
-            Ok(object
-                .filter(|object| object.kind == gix::object::Kind::Blob)
-                .map(|_| ()))
-        };
+        let mut index_object =
+            |buffer: &mut Vec<u8>| load_index_blob(repo, index, relative, buffer);
         let outcome = self
             .filter
             .convert_to_git(
@@ -418,6 +410,25 @@ impl<'repo> Probe<'repo> {
         gix::objs::compute_hash(repo.object_hash(), gix::object::Kind::Blob, &converted)
             .map_err(|error| SniffError::git("hash", error))
     }
+}
+
+/// Loads the index blob at `relative` into `buffer` for auto-CRLF's
+/// index check: `Ok(None)` when the path has no index entry or the entry is
+/// not a blob. Counted as [`counters::GIT_BLOB_LOADS`].
+pub(super) fn load_index_blob(
+    repo: &gix::Repository,
+    index: &gix::index::State,
+    relative: &BStr,
+    buffer: &mut Vec<u8>,
+) -> gix::Result<Option<()>> {
+    let Some(entry) = index.entry_by_path(relative) else {
+        return Ok(None);
+    };
+    performance::increment_counter(counters::GIT_BLOB_LOADS, 1);
+    let object = repo.objects.try_find(&entry.id, buffer)?;
+    Ok(object
+        .filter(|object| object.kind == gix::object::Kind::Blob)
+        .map(|_| ()))
 }
 
 #[cfg(unix)]

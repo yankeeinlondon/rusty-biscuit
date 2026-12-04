@@ -110,6 +110,6 @@ deprecation or metric facts asks for them (`--undocumented` and
 `--min-params` compute the `metrics` facet, `--exclude-tests`,
 `--tests-only` and `--deprecated` the flags), but every other predicate, and
 the qualified-name prefix, is applied to each file's result **after** the
-cache lookup. A filtered run therefore reuses the entry an unfiltered run
-wrote, and two runs from different scan roots share one entry and the same
-IDs; only the displayed prefix differs.
+cache lookup. A filtered run therefore reuses the analysis an unfiltered run
+stored, and two runs from different scan roots share one stored analysis and
+the same IDs; only the displayed prefix differs.

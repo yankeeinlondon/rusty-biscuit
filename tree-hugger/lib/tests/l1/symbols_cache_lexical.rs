@@ -1,7 +1,7 @@
 //! Grammar-derived imports honor opaque literals and comment boundaries.
-use serde_json::{Value, json};
+use serde_json::json;
 use tempfile::TempDir;
-use tree_hugger::cache::{CacheLookup, CacheMiss, PersistentCache, SymbolCache};
+use tree_hugger::cache::{CacheLookup, CacheMiss, SymbolCache, testing};
 use tree_hugger::{Capability, SourceFile, SymbolQuery, SymbolQueryResult, SymbolKindV2, TreeFile, TriState, work_counters};
 #[path = "../fixtures/scoped_import_lexical.rs"]
 mod corpus;
@@ -57,20 +57,19 @@ fn facts(result: &SymbolQueryResult, case: &corpus::Case) {
         }
     }
 }
-fn entry(path: &std::path::Path) -> std::path::PathBuf {
-    for item in std::fs::read_dir(path).expect("dir") { let p = item.expect("entry").path();
-        if p.is_dir() { return entry(&p); }
-        if p.extension().is_some_and(|e| e == "json") { return p; }
-    } panic!("missing entry")
-}
-fn run(extension: &'static str) {
-    for case in corpus::cases(extension) {
+/// The most corpus cases one test runs. Every case repeats a cold, widened,
+/// repaired and warm cache cycle, so a language's corpus is split into groups
+/// of this size, one test each; `lexical_inventory_groups_cover_every_case`
+/// fails when a group is missing.
+const GROUP_SIZE: usize = 10;
+fn run(extension: &'static str, group: usize) {
+    for case in corpus::cases(extension).into_iter().skip(group * GROUP_SIZE).take(GROUP_SIZE) {
         let dir = TempDir::new().expect("temp"); let path = dir.path().join(format!("source.{extension}"));
         std::fs::write(&path, &case.source).expect("source");
         let parsed = TreeFile::new(&path).expect("parse");
         assert!(parsed.syntax_diagnostics().is_empty(), "{} {}: {:?}", extension, case.label, parsed.syntax_diagnostics());
         assert_eq!(parsed.imported_symbols().expect("public imports").len(), usize::from(case.import.is_some()), "{extension} {}", case.label);
-        let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+        let cache = SymbolCache::open(dir.path().join("cache.db"));
         let narrow = SymbolQuery::new().kinds([SymbolKindV2::Function]).capabilities([Capability::Occurrences]);
         let semantic = SymbolQuery::new().kinds([SymbolKindV2::Function]).capabilities([Capability::Semantics]);
         let complete = SymbolQuery::complete_index();
@@ -85,17 +84,17 @@ fn run(extension: &'static str) {
             }
             facts(&out.result, &case);
         }
-        let entry = entry(&dir.path().join("cache")); let saved: Value = serde_json::from_slice(&std::fs::read(&entry).expect("entry")).expect("JSON");
+        let db = dir.path().join("cache.db"); let saved = testing::read_entry(&db);
         let mut changed = saved.clone();
         if case.import.is_some() { changed["imports"] = json!([]); }
         else {
             let start = case.source.rfind("f").expect("source-aligned invented token");
             let point = |byte: usize| { let before = &case.source[..byte]; json!({"line":before.matches('\n').count()+1,"column":byte-before.rfind('\n').map_or(0, |at| at+1)+1}) };
             let span = json!({"start_byte":start,"end_byte":start+1,"start":point(start),"end":point(start+1)});
-            changed["imports"] = json!([{"name":"f","alias":null,"source":null,"span":span,"statement_span":span,"symbol":{"name":"f","qualified_name":null,"id":null,"source_span":null}}]);
+            changed["imports"] = json!([{"name":"f","alias":null,"source":null,"span":span,"statement_span":span,"symbol":{"name":"f","qualified_name":null,"id":null,"source_span":null},"reexported":false}]);
         }
         for request in [&narrow, &semantic, &complete, &projected] {
-            std::fs::write(&entry, serde_json::to_vec(&changed).expect("JSON")).expect("edit");
+            testing::write_entry(&db, &changed);
             let out = cache.query(SourceFile::read(&path).expect("source"), request).expect("repair");
             assert!(matches!(out.lookup, CacheLookup::Miss(_)), "{extension} {}", case.label); facts(&out.result, &case);
             let before = work_counters(); let out = cache.query(SourceFile::read(&path).expect("source"), request).expect("warm");
@@ -103,18 +102,42 @@ fn run(extension: &'static str) {
         }
     }
 }
-macro_rules! lexical_tests { ($($name:ident => $ext:literal),+ $(,)?) => { $(#[test] fn $name(){run($ext);})+ }; }
-lexical_tests! { lexical_inventory_ts => "ts", lexical_inventory_js => "js", lexical_inventory_swift => "swift",
-    lexical_inventory_cs => "cs", lexical_inventory_rs => "rs", lexical_inventory_java => "java",
-    lexical_inventory_go => "go", lexical_inventory_scala => "scala", lexical_inventory_py => "py",
-    lexical_inventory_php => "php", lexical_inventory_c => "c", lexical_inventory_cpp => "cpp",
-    lexical_inventory_lua => "lua", lexical_inventory_pl => "pl", lexical_inventory_sh => "sh", lexical_inventory_zsh => "zsh" }
+macro_rules! lexical_tests {
+    ($($name:ident => $ext:literal $group:literal),+ $(,)?) => {
+        const STAMPED: &[(&str, usize)] = &[$(($ext, $group)),+];
+        $(#[test] fn $name() { run($ext, $group); })+
+    };
+}
+lexical_tests! { lexical_inventory_ts_0 => "ts" 0, lexical_inventory_ts_1 => "ts" 1, lexical_inventory_ts_2 => "ts" 2,
+    lexical_inventory_ts_3 => "ts" 3, lexical_inventory_ts_4 => "ts" 4,
+    lexical_inventory_js_0 => "js" 0, lexical_inventory_js_1 => "js" 1, lexical_inventory_js_2 => "js" 2,
+    lexical_inventory_js_3 => "js" 3, lexical_inventory_js_4 => "js" 4, lexical_inventory_swift => "swift" 0,
+    lexical_inventory_cs => "cs" 0, lexical_inventory_rs => "rs" 0, lexical_inventory_java => "java" 0,
+    lexical_inventory_go => "go" 0, lexical_inventory_scala => "scala" 0, lexical_inventory_py => "py" 0,
+    lexical_inventory_php => "php" 0, lexical_inventory_c => "c" 0, lexical_inventory_cpp => "cpp" 0,
+    lexical_inventory_lua => "lua" 0, lexical_inventory_pl => "pl" 0, lexical_inventory_sh => "sh" 0, lexical_inventory_zsh => "zsh" 0 }
+
+/// The language list of `lexical_inventory_corpus_includes_all_languages_and_every_regex_context`.
+const LANGUAGES: &[&str] = &["ts", "js", "swift", "cs", "rs", "java", "go", "scala", "py", "php", "c", "cpp", "lua", "pl", "sh", "zsh"];
+
+#[test]
+fn lexical_inventory_groups_cover_every_case() {
+    let mut stamped: Vec<_> = STAMPED.to_vec();
+    stamped.sort_unstable();
+    let mut expected: Vec<_> = LANGUAGES.iter()
+        .flat_map(|&extension| (0..corpus::cases(extension).len().div_ceil(GROUP_SIZE)).map(move |group| (extension, group)))
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(stamped, expected, "stamp one lexical_inventory test per group of {GROUP_SIZE} cases");
+}
 
 #[test]
 fn lexical_inventory_corpus_includes_all_languages_and_every_regex_context() {
-    for (extension, count) in [("ts", 50), ("js", 50), ("swift", 6), ("cs", 5), ("rs", 7), ("java", 2), ("go", 2), ("scala", 2), ("py", 4), ("php", 4), ("c", 1), ("cpp", 1), ("lua", 1), ("pl", 1), ("sh", 1), ("zsh", 1)] {
+    let counts = [("ts", 50), ("js", 50), ("swift", 6), ("cs", 5), ("rs", 7), ("java", 2), ("go", 2), ("scala", 2), ("py", 4), ("php", 4), ("c", 1), ("cpp", 1), ("lua", 1), ("pl", 1), ("sh", 1), ("zsh", 1)];
+    for (extension, count) in counts {
         let cases = corpus::cases(extension);
         assert_eq!(cases.len(), count, "{extension}");
         assert_eq!(cases.iter().map(|case| &case.label).collect::<std::collections::BTreeSet<_>>().len(), count);
     }
+    assert_eq!(counts.iter().map(|(extension, _)| *extension).collect::<Vec<_>>(), LANGUAGES);
 }

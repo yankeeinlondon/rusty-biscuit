@@ -17,7 +17,7 @@ cyan := '\033[36m'
 # Stand-in for the coming sequence support: alternate implement → review on an
 # implemented spec until a review marks it production ready (at most 5 cycles).
 # A review is ready only when it has no findings, so nothing follows it.
-# A review that sets `human_in_the_loop` pauses the cycle for an interactive
+# A review that sets `human-in-the-loop` pauses the cycle for an interactive
 # rulings session, then the cycle continues; a review that marks every finding
 # blocked without asking for a ruling ends it, because another cycle would
 # change nothing.
@@ -106,11 +106,11 @@ fix +args:
 
     dir="$(dirname "${spec}")"
 
-    # The spec has no `ready` property of its own: readiness is the latest
-    # review's `ready`, and a ready review also sets the spec's `completed`.
+    # Readiness is the latest review's `ready`, which the review prompt copies
+    # to the spec's own `ready`.
     latest_review() {
         local iterations
-        iterations="$(md get --output plain "${spec}" review_iterations)" || return 1
+        iterations="$(md get --output plain "${spec}" review-iterations)" || return 1
         [[ "${iterations}" =~ ^[0-9]+$ ]] && (( iterations > 0 )) && echo "${dir}/review-${iterations}.md"
         return 0
     }
@@ -120,8 +120,8 @@ fix +args:
     if [[ -n "${review}" && -f "${review}" ]]; then
         review_ready="$(md get --output plain "${review}" ready)"
     fi
-    completed="$(md get --output plain "${spec}" completed)"
-    if [[ "${review_ready}" == "true" || "${completed}" == "true" ]]; then
+    spec_ready="$(md get --output plain "${spec}" ready)"
+    if [[ "${review_ready}" == "true" || "${spec_ready}" == "true" ]]; then
         echo -e "$(just _link "${spec}") is already {{ green }}production ready{{ reset }}; nothing to do."
         exit 0
     fi
@@ -158,7 +158,7 @@ fix +args:
         local config_dir repo
         case "$1" in
             claude) printf '%s\n' fable opus sonnet haiku ;;
-            codex) printf '%s\n' gpt-6.2-sol gpt-6.2-astra gpt-6.1-terra gpt-6-luna ;;
+            codex) printf '%s\n' gpt-6.2-sol gpt-6.1-sol gpt-6.2-astra gpt-6.1-terra gpt-6-luna ;;
             antigravity) printf '%s\n' gemini-4-argon gemini-4-carbon gemini-4-hydrogen gemini-4-neon ;;
             opencode)
                 printf '%s\n' zai-coding-plan/glm-5.4 kimi-for-coding/k3 minimax/MiniMax-M3
@@ -213,13 +213,13 @@ fix +args:
         claudine compose "${prompt}" -y --provider "${agent}" "$@"
     }
 
-    # A review waits on a human while it has `human_in_the_loop` items and the
-    # author has not set `human_resolved: true`.
+    # A review waits on a human while it has `human-in-the-loop` items and the
+    # author has not set `human-resolved: true`.
     waiting_on_human() {
         local items
-        items="$(md get --output plain "$1" human_in_the_loop)"
+        items="$(md get --output plain "$1" human-in-the-loop)"
         [[ -n "${items}" && "${items}" != "null" && "${items}" != "[]" ]] \
-            && [[ "$(md get --output plain "$1" human_resolved)" != "true" ]]
+            && [[ "$(md get --output plain "$1" human-resolved)" != "true" ]]
     }
     collect_rulings() {
         local review="$1"
@@ -293,7 +293,7 @@ fix +args:
             continue
         fi
         if [[ "$(md get --output plain "${review}" blocked)" == "true" ]]; then
-            echo -e "{{ red }}ERROR:{{ reset }} $(just _link "${review}") marks every finding blocked but asks for no ruling ({{ italic }}human_in_the_loop{{ reset }} is empty), so another cycle would change nothing." >&2
+            echo -e "{{ red }}ERROR:{{ reset }} $(just _link "${review}") marks every finding blocked but asks for no ruling ({{ italic }}human-in-the-loop{{ reset }} is empty), so another cycle would change nothing." >&2
             exit 1
         fi
     done

@@ -17,7 +17,7 @@ fn json_groups_preserve_overall_counts_and_order() {
     let raw = scratch.stdout(&["--json", "functions", "--stats"]);
     let report = json_of(&raw);
     assert_eq!(report["report_schema_version"], 1);
-    assert_eq!(report["package_root_dir"], biscuit_file::to_portable_string(&biscuit_file::canonicalize_simplified(scratch.repo.path()).unwrap()));
+    assert_eq!(report["package_root_dir"], biscuit_file::to_forward_slash_string(&biscuit_file::canonicalize_simplified(scratch.repo.path()).unwrap()));
     for (before, after) in [("root_dir", "package_root_dir"), ("package_root_dir", "stats"), ("stats", "groups"), ("groups", "errors")] {
         assert!(raw.find(&format!("\"{before}\"")).unwrap() < raw.find(&format!("\"{after}\"")).unwrap());
     }
@@ -63,7 +63,7 @@ fn root_unassigned_zero_and_empty_reports() {
             if !extra.is_empty() { assert!(report["groups"][0]["stats"]["doc_coverage"]["ratio"].is_null()); }
         }
         std::fs::remove_file(scratch.repo.path().join("lib.rs")).unwrap();
-        let report = json_of(&scratch.stdout(&["--json", "functions", "--stats", "--changed"]));
+        let report = json_of(&scratch.stdout(&["--json", "functions", "--stats", "--changed-files"]));
         assert!(report["package_root_dir"].is_string());
         assert_eq!(report["groups"], serde_json::json!([]));
         assert_eq!(report["stats"]["by_kind"], serde_json::json!({}));
@@ -90,23 +90,39 @@ fn terminal_sections_are_ordered_and_literal() {
     }
 }
 
+macro_rules! stats_conflict_tests {
+    ($($name:ident => $command:literal),+ $(,)?) => {
+        const STATS_CONFLICT_COMMANDS: &[&str] = &[$($command),+];
+        $(#[test] fn $name() { check_stats_option_conflicts_remain_argument_errors($command); })+
+    };
+}
+
+stats_conflict_tests! {
+    stats_option_conflicts_remain_argument_errors_functions => "functions",
+    stats_option_conflicts_remain_argument_errors_types => "types",
+    stats_option_conflicts_remain_argument_errors_symbols => "symbols",
+    stats_option_conflicts_remain_argument_errors_classes => "classes",
+}
+
 #[test]
-fn stats_option_conflicts_remain_argument_errors() {
+fn stats_option_conflict_tests_cover_every_declaration_command() {
+    assert_eq!(STATS_CONFLICT_COMMANDS, ["functions", "types", "symbols", "classes"]);
+}
+
+fn check_stats_option_conflicts_remain_argument_errors(command: &str) {
     let scratch = workspace();
-    for command in ["functions", "types", "symbols", "classes"] {
-        for flags in [vec!["--count"], vec!["--jsonl"], vec!["--json-full"], vec!["--sort", "file"], vec!["--signatures", "full"], vec!["--signatures", "short"], vec!["--signatures", "none"], vec!["--tree"]] {
-            let mut args = vec![command, "--stats"];
-            args.extend(flags);
-            let output = scratch.hug(&args);
-            assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
-            assert!(output.stdout.is_empty(), "{args:?}");
-            assert!(!output.stderr.is_empty(), "{args:?}");
-        }
-        for flags in [vec![], vec!["--json"], vec!["--format", "plain"], vec!["--format", "table"]] {
-            let mut args = vec![command, "--stats"];
-            args.extend(flags);
-            assert!(scratch.hug(&args).status.success(), "{args:?}");
-        }
+    for flags in [vec!["--count"], vec!["--jsonl"], vec!["--json-full"], vec!["--sort", "file"], vec!["--signatures", "full"], vec!["--signatures", "short"], vec!["--signatures", "none"], vec!["--tree"]] {
+        let mut args = vec![command, "--stats"];
+        args.extend(flags);
+        let output = scratch.hug(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(!output.stderr.is_empty(), "{args:?}");
+    }
+    for flags in [vec![], vec!["--json"], vec!["--format", "plain"], vec!["--format", "table"]] {
+        let mut args = vec![command, "--stats"];
+        args.extend(flags);
+        assert!(scratch.hug(&args).status.success(), "{args:?}");
     }
 }
 
@@ -117,8 +133,8 @@ fn subpackage_scan_keeps_separate_root_frames() {
     let output = scratch.process(&args).current_dir(scratch.repo.path().join("a")).output().unwrap();
     let report = json_of(&crate::stdout_of(output, &args));
     let root = biscuit_file::canonicalize_simplified(scratch.repo.path()).unwrap();
-    assert_eq!(report["root_dir"], biscuit_file::to_portable_string(&root.join("a")));
-    assert_eq!(report["package_root_dir"], biscuit_file::to_portable_string(&root));
+    assert_eq!(report["root_dir"], biscuit_file::to_forward_slash_string(&root.join("a")));
+    assert_eq!(report["package_root_dir"], biscuit_file::to_forward_slash_string(&root));
     assert_eq!(report["groups"].as_array().unwrap().len(), 1);
     assert_eq!(report["groups"][0]["package"]["path"], "a");
     assert_eq!(report["groups"][0]["stats"], report["stats"]);
