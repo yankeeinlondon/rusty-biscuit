@@ -645,6 +645,7 @@ impl<'a> WrapperPromptRunner<'a> {
     /// document failure's entries.
     fn launch_failure(&self, request: &PromptTaskRequest, error: &color_eyre::Report) -> CompositionError {
         let failure = CompositionError::SequenceTaskPromptLaunch {
+            event: claudine::diagnostics::user_events::selected(error.as_ref()).map(Into::into).unwrap_or_default(),
             task: request.reference.clone(),
             path: request.path.clone(),
             message: error.to_string(),

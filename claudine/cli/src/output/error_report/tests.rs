@@ -281,6 +281,9 @@ fn classify_provider_model_not_found_error() {
     let source = ModelSource::CliSwitch("xyz".to_string());
     let report = opencode_report(stderr, Some(&source));
     assert_eq!(report.category, AgentErrorCategory::AgentNative);
+    let event = serde_json::to_value(report.user_event().unwrap()).unwrap();
+    assert_eq!(event["code"], "parameters/invalid-value");
+    assert_ne!(event["message"], "The message for this event could not be prepared.");
     assert!(report.summary.contains("Invalid model specified in the --model CLI switch"));
     assert_eq!(report.suggestions, Some(vec!["abc/one".to_string(), "abc/two".to_string()]));
     assert_eq!(report.location.as_deref(), Some("the --model CLI switch"));
@@ -331,6 +334,7 @@ fn suggestions_parse_from_the_payload() {
 #[test]
 fn no_model_provided_report_has_expected_content() {
     let report = AgentErrorReport::no_model_provided(Provider::OpenCode);
+    assert_eq!(serde_json::to_value(report.user_event().unwrap()).unwrap()["code"], "agent/missing");
     assert_eq!(report.exit_code, 1);
     assert_eq!(report.category, AgentErrorCategory::Configuration);
     assert!(report.summary.contains("No model specified"));
@@ -350,6 +354,9 @@ fn invalid_model_report_has_suggestions_and_location() {
         "the --model CLI switch".to_string(),
         vec!["suggestion/a".to_string(), "suggestion/b".to_string()],
     );
+    let event = serde_json::to_value(report.user_event().unwrap()).unwrap();
+    assert_eq!(event["code"], "parameters/invalid-value");
+    assert_ne!(event["message"], "The message for this event could not be prepared.");
     assert!(report.summary.contains("Invalid model specified in the --model CLI switch"));
     assert_eq!(report.suggestions.as_ref().unwrap().len(), 2);
     assert_eq!(report.location.as_deref(), Some("the --model CLI switch"));
@@ -385,6 +392,7 @@ fn report_rows(report: &AgentErrorReport) -> Vec<String> {
 #[test]
 fn every_report_part_starts_on_a_row_of_its_own() {
     let report = AgentErrorReport {
+        event: Default::default(),
         provider: Provider::OpenCode,
         exit_code: 1,
         category: AgentErrorCategory::AgentNative,
@@ -431,4 +439,50 @@ fn the_no_model_report_keeps_its_authored_rows() {
             "authored row `{plain}` missing: {rows:#?}"
         );
     }
+}
+
+
+#[test]
+fn native_exit_event_keeps_typed_cause_and_legacy_report() {
+    let exit = NativeExit::new(1, ProcessTermination::Completed)
+        .with_stderr("unauthorized", false);
+    let native = AgentErrorReport::for_native_exit(Provider::OpenCode, &exit, &ProviderTail::default(), None);
+    let event = native.report.user_event().unwrap();
+    let value = serde_json::to_value(&event).unwrap();
+    assert_eq!(value["code"], "agent/not-authorized");
+    assert_ne!(value["message"], "The message for this event could not be prepared.");
+    assert_eq!(value["detail"]["provider"], "opencode");
+    assert!(std::sync::Arc::ptr_eq(&event, &native.report.clone().user_event().unwrap()));
+    assert!(native.report.summary.contains("authentication"));
+    assert_eq!(native.report.category, AgentErrorCategory::Configuration);
+}
+
+#[test]
+fn unclassified_native_nonzero_exit_is_agent_exited() {
+    let exit = NativeExit::new(23, ProcessTermination::Completed);
+    let native = AgentErrorReport::for_native_exit(Provider::Claude, &exit, &ProviderTail::default(), None);
+    let event = serde_json::to_value(native.report.user_event().unwrap()).unwrap();
+    assert_eq!(event["code"], "agent/exited");
+    assert_eq!(event["detail"]["exit_code"], 23);
+    assert!(native.report.summary.contains("23"));
+}
+
+#[test]
+fn native_exit_event_redacts_forwarded_secret_values() {
+    let secret = "opaque-token-12345";
+    let args = tail(&["--api-key", secret]);
+    let exit = stderr_exit(1, &format!("unauthorized: {secret}"));
+    let report = report(Provider::Claude, &exit, &args).report;
+    let event = serde_json::to_value(report.user_event().unwrap()).unwrap();
+    assert_eq!(event["code"], "agent/not-authorized");
+    assert!(!event.to_string().contains(secret));
+    assert!(!report.detail.unwrap_or_default().contains(secret));
+}
+
+#[test]
+fn native_event_keeps_the_line_that_proved_its_cause() {
+    let exit = stderr_exit(1, "startup notice\nunauthorized: sign in again\n");
+    let event = serde_json::to_value(report(Provider::Claude, &exit, &ProviderTail::default()).report.user_event().unwrap()).unwrap();
+    assert_eq!(event["code"], "agent/not-authorized");
+    assert_eq!(event["detail"]["reason"], "unauthorized: sign in again");
 }

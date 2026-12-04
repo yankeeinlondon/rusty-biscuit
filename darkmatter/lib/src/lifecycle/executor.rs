@@ -401,7 +401,9 @@ impl<'a> StackExecutor<'a> {
             && self.catalog.select(error).is_none()
         {
             let unlock_event = self.catalog.event_name(LifecycleSignal::Start);
-            return self.action_failure(verb, ShellRunError::before_preflight_message(unlock_event));
+            let mut info = self.action_failure(verb, ShellRunError::before_preflight_message(unlock_event));
+            info.event = crate::user_events::execution::error_attachment(error);
+            return info;
         }
         LifecycleErrorInfo::from_error_or_action_with(self.catalog, verb, error)
     }
@@ -672,7 +674,8 @@ impl<'a> StackExecutor<'a> {
         match self.execute_action_inner(action, location, property, working) {
             Ok(None) => ActionStep::Continue,
             Ok(Some(control)) => ActionStep::Control(control),
-            Err(ActionFailure::Evaluation(info)) => {
+            Err(ActionFailure::Evaluation(mut info)) => {
+                crate::user_events::execution::place(&mut info, self.inputs.source_path);
                 warn!(
                     kind = info.kind,
                     variant = %info.variant,
@@ -681,7 +684,8 @@ impl<'a> StackExecutor<'a> {
                 );
                 ActionStep::EvaluationErrored(info)
             }
-            Err(ActionFailure::Dispatch(info)) => {
+            Err(ActionFailure::Dispatch(mut info)) => {
+                crate::user_events::execution::place(&mut info, self.inputs.source_path);
                 if action.no_error {
                     warn!(
                         kind = info.kind,
@@ -838,9 +842,9 @@ impl<'a> StackExecutor<'a> {
                         self.effects.warn(&text);
                     }
                 }
-                Err(ActionFailure::Dispatch(
-                    self.action_failure("shell", format!("command `{command}` exited with code {code}")),
-                ))
+                let mut info = self.action_failure("shell", format!("command `{command}` exited with code {code}"));
+                crate::user_events::execution::shell_exit(&command, code, &mut info);
+                Err(ActionFailure::Dispatch(info))
             }
             // `ShellRunError` owns the "command `…` failed to run: …" prose, so
             // the snapshot projects it rather than the executor rebuilding it
@@ -909,9 +913,9 @@ impl<'a> StackExecutor<'a> {
                     }
                 }
                 // The authored text: the filled arguments may hold a secret.
-                Err(ActionFailure::Dispatch(
-                    self.action_failure("shell", format!("command `{authored}` exited with code {code}")),
-                ))
+                let mut info = self.action_failure("shell", format!("command `{authored}` exited with code {code}"));
+                crate::user_events::execution::shell_exit(authored, code, &mut info);
+                Err(ActionFailure::Dispatch(info))
             }
             Err(ShellRunError::BeforePreflight) => Err(ActionFailure::Evaluation(
                 self.error_or_action("shell", &ShellRunError::BeforePreflight),
@@ -1697,13 +1701,14 @@ impl<'a> StackExecutor<'a> {
                     property,
                 },
             ))),
-            Err(PrepError::Failed { message, snapshot }) => Err(ActionFailure::Dispatch(self.inputs.host.failure(
+            Err(PrepError::Failed { message, snapshot, event }) => Err(ActionFailure::Dispatch(self.inputs.host.failure(
                 LifecycleRunFailure::PrepFailed {
                     source_path: self.inputs.source_path.to_path_buf(),
                     property: property.clone(),
                     target: target.clone(),
                     message,
                     snapshot,
+                    event,
                 },
             ))),
         }

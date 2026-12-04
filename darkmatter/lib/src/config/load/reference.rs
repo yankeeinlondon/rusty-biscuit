@@ -83,7 +83,8 @@ impl Observe<'_> {
                     referenced_from: Some(file.path.clone()),
                 });
                 let Some(bytes) = bytes else {
-                    return Err(source.error(&target, &format!("which does not exist; {}", source.remedy("create it"))));
+                    return Err(source.error(&target, &format!("which does not exist; {}", source.remedy("create it")))
+                        .with_event_classification("config/missing-file"));
                 };
                 let block = self.target_block(&source, &target, &bytes, place.scope())?;
                 PolicyLayer::new(file.revision, file.path.clone(), target, block)
@@ -157,13 +158,14 @@ impl Observe<'_> {
         bytes: &[u8],
         scope: ConfigScope,
     ) -> Result<super::ScopePermissions, ConfigError> {
-        let text = std::str::from_utf8(bytes).map_err(|_| source.error(target, "which is not valid UTF-8"))?;
+        let text = std::str::from_utf8(bytes).map_err(|_| source.error(target, "which is not valid UTF-8").with_event_classification("config/malformed"))?;
         let loaded = load_yaml_document(text, target).map_err(|error| {
             let message = match error {
                 SchemaError::SchemaDocument { message, .. } => message,
                 other => other.to_string(),
             };
             source.error(target, &format!("which is not valid YAML ({message}); {}", source.remedy("fix it")))
+                .with_event_classification("config/malformed")
         })?;
         let block = match loaded.json.get("permissions") {
             Some(block @ Value::Object(_)) => block.clone(),
@@ -303,7 +305,7 @@ impl Source<'_> {
         if let Some(reference) = problems.last_mut() {
             reference.reference_target = Some(target.to_path_buf());
         }
-        ConfigError::new(ConfigErrorKind::InvalidReference, problems)
+        ConfigError::new(ConfigErrorKind::InvalidReference, problems).with_event_classification("config/invalid-value")
     }
 }
 
@@ -318,9 +320,9 @@ fn read_disk(path: &Path, source: &Source<'_>) -> Result<Option<Vec<u8>>, Config
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => return Ok(None),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(source.error(path, &format!("which cannot be read: {error}"))),
+        Err(error) => return Err(source.error(path, &format!("which cannot be read: {error}")).with_event_classification("system/file/not-readable")),
     }
-    std::fs::read(path).map(Some).map_err(|error| source.error(path, &format!("which cannot be read: {error}")))
+    std::fs::read(path).map(Some).map_err(|error| source.error(path, &format!("which cannot be read: {error}")).with_event_classification("system/file/not-readable"))
 }
 
 /// The `/`-separated repository-relative spelling of `candidate`, or an

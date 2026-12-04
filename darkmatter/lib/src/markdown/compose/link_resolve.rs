@@ -120,10 +120,7 @@ pub(crate) fn link_resolve_with_edits(
         // 2.5 Resolve to absolute path
         if let Some(abs_path) = resolve_absolute(&raw_target, cwd, options) {
             let Some(abs_path_str) = try_forward_slash_string(&abs_path) else {
-                return Err(MarkdownError::Transform(format!(
-                    "link target '{raw_target}' resolves to '{}', which has no faithful portable Markdown destination. CommonMark consumes backslash escapes inside a link destination, so the native Windows spelling would not survive a parse, and leaving the authored target would retarget it once this document is transcluded.",
-                    abs_path.display()
-                )));
+                return Err(MarkdownError::NonPortableLink { reference: raw_target, resolved: abs_path });
             };
 
             // 2.6 Replace original link text with absolute path
@@ -694,11 +691,11 @@ mod tests {
         assert!(
             matches!(
                 &err,
-                MarkdownError::Transform(message)
-                    if message.contains("./sibling.md")
-                        && message.contains(r"\\?\C:\repo\.\docs")
+                MarkdownError::NonPortableLink { reference, resolved }
+                    if reference == "./sibling.md"
+                        && resolved.to_string_lossy().contains(r"\\?\C:\repo\.\docs")
             ),
-            "expected a Transform error naming the authored target and the declined resolution, got: {err:?}"
+            "expected a nonportable link error naming the authored target and the declined resolution, got: {err:?}"
         );
         assert_eq!(md.content(), content);
         assert_eq!(report.link_resolves_applied, 0);

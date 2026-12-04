@@ -241,6 +241,7 @@ pub(crate) struct NativeExitReport {
 
 #[derive(Debug, Clone)]
 pub(crate) struct AgentErrorReport {
+    pub(crate) event: darkmatter::user_events::catalog::EventAttachment,
     pub(crate) provider: Provider,
     pub(crate) exit_code: i32,
     pub(crate) category: AgentErrorCategory,
@@ -307,6 +308,7 @@ impl AgentErrorReport {
                 ""
             };
             let report = Self {
+                event: native_occurrence(provider, exit, Some(classified), &redactor).into(),
                 provider,
                 exit_code: exit.exit_code,
                 category: AgentErrorCategory::AgentNative,
@@ -331,7 +333,8 @@ impl AgentErrorReport {
             };
         }
 
-        let report = match classification {
+        let event = native_occurrence(provider, exit, classification.as_ref(), &redactor);
+        let mut report = match classification {
             Some(classified) => {
                 let detail = excerpt(&classified);
                 cause_report(provider, exit.exit_code, &classified.cause, detail, &redactor, model_source)
@@ -353,6 +356,7 @@ impl AgentErrorReport {
                 )
             }
         };
+        report.event = event.into();
         NativeExitReport {
             report,
             correlated: false,
@@ -367,6 +371,7 @@ impl AgentErrorReport {
         detail: Option<String>,
     ) -> Self {
         Self {
+            event: Default::default(),
             provider,
             exit_code,
             category,
@@ -384,6 +389,9 @@ impl AgentErrorReport {
     pub(crate) fn no_model_provided(provider: Provider) -> Self {
         let provider_name = crate::output::capitalize_provider(provider);
         Self {
+            event: claudine::diagnostics::user_events::from_runtime_kind("model_missing",
+                serde_json::json!({"provider":provider.as_slug()}), chrono::Utc::now())
+                .expect("registered missing model").into(),
             provider,
             exit_code: 1,
             category: AgentErrorCategory::Configuration,
@@ -425,6 +433,9 @@ impl AgentErrorReport {
         suggestions: Vec<String>,
     ) -> Self {
         Self {
+            event: claudine::diagnostics::user_events::from_runtime_kind("invalid_model",
+                serde_json::json!({"provider":provider.as_slug(), "property":location}), chrono::Utc::now())
+                .expect("registered invalid model").into(),
             provider,
             exit_code,
             category: AgentErrorCategory::AgentNative,
@@ -442,6 +453,12 @@ impl AgentErrorReport {
             suggestion_style: SuggestionStyle::DidYouMean,
             location: Some(location),
         }
+    }
+
+    /// Accessing the final report reuses the original native-exit observation.
+    #[allow(dead_code)]
+    pub(crate) fn user_event(&self) -> Option<std::sync::Arc<darkmatter::user_events::UserEvent>> {
+        self.event.finished()
     }
 
     pub(crate) fn render(&self, term: &Terminal) {
@@ -530,6 +547,32 @@ impl AgentErrorReport {
             .left_margin(TargetValue::universal(Length::ch(2)))
             .right_margin(TargetValue::universal(Length::ch(2)))
     }
+}
+
+
+fn native_occurrence(
+    provider: Provider,
+    exit: &NativeExit,
+    classification: Option<&NativeClassification>,
+    redactor: &Redactor,
+) -> darkmatter::user_events::catalog::EventOccurrence {
+    let kind = match classification.map(|classified| &classified.cause) {
+        Some(NativeCliCause::Interrupted) => "interrupted",
+        Some(NativeCliCause::TimedOut) => "timeout",
+        Some(NativeCliCause::MissingBinary) => "not_installed",
+        Some(NativeCliCause::AuthOrPermission) => "unauthorized",
+        Some(NativeCliCause::ModelNotFound { .. }) => "invalid_model",
+        Some(NativeCliCause::ArgumentRejected { .. }) => "argument_rejected",
+        Some(NativeCliCause::MissingArgument) => "missing_argument",
+        Some(NativeCliCause::ApiFailure) | None => "agent_failure",
+    };
+    let reason = classification.and_then(|classified| classified.line.as_deref())
+        .or_else(|| exit.tails().find_map(|tail| tail.text.lines().find(|line| !line.trim().is_empty())))
+        .map(|line| redactor.redact(line).to_string());
+    let mut detail = serde_json::json!({"provider":provider.as_slug(), "exit_code":exit.exit_code});
+    if let Some(reason) = reason { detail["reason"] = reason.into(); }
+    claudine::diagnostics::user_events::from_runtime_kind(kind, detail, chrono::Utc::now())
+        .expect("native-exit classifier uses registered runtime kinds")
 }
 
 /// Prose whose single newlines are row breaks.

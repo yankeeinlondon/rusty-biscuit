@@ -27,21 +27,32 @@ fn embedded_examples_and_active_classifications_are_verified() {
 }
 
 #[test]
+fn execution_coverage_keeps_future_detectors_inactive() {
+    for code in ["system/cpu/high", "system/cpu/critical", "system/cpu/unstable", "system/storage/low", "system/storage/full", "condition/always-true", "condition/always-false", "loop/never-runs", "shell/allowlist/missing-file", "integration/not-approved", "integration/not-approved/non-interactive", "integration/not-approved/rejected"] {
+        assert!(code.parse::<Classification>().is_ok(), "future code is registered: {code}");
+        assert!(!ACTIVE_CLASSIFICATIONS.contains(&code), "no producer was added for {code}");
+    }
+    assert!(ACTIVE_CLASSIFICATIONS.contains(&"loop/never-ends"));
+    assert!(ACTIVE_CLASSIFICATIONS.contains(&"integration/always-true"));
+}
+
+#[test]
 fn classification_schema_matches_the_committed_artifact() {
     assert_eq!(Classification::as_schema(), include_str!("../../../schemas/partials/classification.yaml"));
 }
 
 #[test]
-fn weekly_gallery_child_uses_the_parent_template() {
-    let parent_source = include_str!("../../../user-events/agent/plan-capped/event.md");
-    let catalog = PreparedCatalog::parse([("agent/plan-capped", parent_source)]).unwrap();
-    let selected = catalog.select("agent/plan-capped/weekly".parse().unwrap()).unwrap();
+fn five_hour_gallery_child_inherits_and_weekly_overrides_the_parent_template() {
+    let catalog = embedded_catalog().unwrap();
+    let selected = catalog.select("agent/plan-capped/5-hour".parse().unwrap()).unwrap();
     assert_eq!(selected.prefix(), "agent/plan-capped");
-    assert_eq!(selected.example()["code"], "agent/plan-capped");
-    let result = selected.render(&facts("agent/plan-capped/weekly", json!({"provider":"example-provider"}))).unwrap();
-    assert_eq!(result.title, "Agent Plan Limit Reached");
-    assert!(result.message.contains("example-provider"));
-    assert!(!embedded_sources().iter().any(|(prefix, _)| *prefix == "agent/plan-capped/weekly"));
+    let inherited = selected.render(&facts("agent/plan-capped/5-hour", json!({"provider":"example-provider"}))).unwrap();
+    assert_eq!(inherited.title, "Agent Plan Limit Reached");
+    assert!(inherited.message.contains("example-provider"));
+    let weekly = catalog.select("agent/plan-capped/weekly".parse().unwrap()).unwrap();
+    assert_eq!(weekly.prefix(), "agent/plan-capped/weekly");
+    assert_eq!(weekly.render(&facts("agent/plan-capped/weekly", json!({"provider":"example-provider"}))).unwrap().title, "Weekly Agent Allowance Reached");
+    assert!(!embedded_sources().iter().any(|(prefix, _)| *prefix == "agent/plan-capped/5-hour"));
 }
 
 #[test]
@@ -76,7 +87,7 @@ fn coverage_check_rejects_an_active_code_without_a_template() {
 fn child_preserves_inherited_detail_types_and_presence() {
     let parent = include_str!("../../../user-events/agent/plan-capped/event.md");
     let child = parent.replace("code: agent/plan-capped\n", "code: agent/plan-capped/weekly\n");
-    for (from, to) in [("plan: string", "plan: number"), ("provider: string(required)", "provider: string")] {
+    for (from, to) in [("plan: string", "plan: number"), ("provider: string", "provider: string(required)")] {
         let changed = child.replace(from, to).replace("        plan: standard\n", "");
         let error = PreparedCatalog::parse([("agent/plan-capped", parent), ("agent/plan-capped/weekly", changed.as_str())]).err().unwrap();
         assert!(!error.problems.is_empty(), "{from} -> {to}");
@@ -117,16 +128,16 @@ fn preparation_failure_preserves_original_facts_and_severity() {
 
 #[test]
 fn untemplated_classification_uses_an_independent_literal_fallback() {
-    let original = facts("body/empty", json!({}));
+    let original = facts("system/cpu/high", json!({}));
     let event = EventOccurrence::new(original.clone()).unwrap().finished();
-    assert_eq!(event.title(), "body/empty");
+    assert_eq!(event.title(), "system/cpu/high");
     assert_eq!(event.message(), "The message for this event could not be prepared.");
     assert_eq!(event.facts(), &original);
 }
 
 #[test]
 fn immediate_cause_uses_its_own_template_and_has_no_nested_cause() {
-    let deepest = EventOccurrence::new(facts("body/empty", json!({}))).unwrap();
+    let deepest = EventOccurrence::new(facts("body/empty", json!({"reason":"The document has no body."}))).unwrap();
     let cause = EventOccurrence::new(facts("condition/undefined-untyped", json!({"name":"enabled"}))).unwrap().with_cause(deepest);
     let parent = EventOccurrence::new(facts("interpolate/undefined-untyped", json!({"name":"title"}))).unwrap().with_cause(cause);
     let serialized = serde_json::to_value(parent.finished().as_ref()).unwrap();
@@ -241,10 +252,10 @@ fn example_must_select_its_own_deepest_template() {
 fn child_can_add_facts_while_preserving_the_parent_contract() {
     let source = include_str!("../../../user-events/agent/plan-capped/event.md");
     let child = source.replace("code: agent/plan-capped\n", "code: agent/plan-capped/weekly\n")
-        .replace("        plan: string\n", "        plan: string\n        window: string\n");
+        .replace("        plan: string\n", "        plan: string\n        request_label: string\n");
     let catalog = PreparedCatalog::parse([("agent/plan-capped", source), ("agent/plan-capped/weekly", child.as_str())]).unwrap();
     let selected = catalog.select("agent/plan-capped/weekly".parse().unwrap()).unwrap();
-    let rendered = selected.render(&facts("agent/plan-capped/weekly", json!({"provider":"example-provider", "window":"weekly"}))).unwrap();
+    let rendered = selected.render(&facts("agent/plan-capped/weekly", json!({"provider":"example-provider", "request_label":"weekly"}))).unwrap();
     assert_eq!(rendered.title, "Agent Plan Limit Reached");
 }
 
@@ -256,6 +267,26 @@ fn producer_override_preserves_warning_text_and_severity() {
     assert_eq!(event.severity(), EventSeverity::Error);
     assert_eq!(event.title(), "Undefined Variable: nmae");
     assert_eq!(event.facts(), &original);
+}
+
+#[test]
+fn recovery_severity_keeps_observation_cause_and_evidence() {
+    let cause = EventOccurrence::new(facts("body/empty", json!({"reason":"No body was supplied."}))).unwrap();
+    let occurrence = EventOccurrence::new(facts("schema/malformed", json!({"reason":"The optional trigger was refused."}))).unwrap()
+        .with_cause(cause).with_evidence(darkmatter::findings::DiagnosticDisplay {
+            notes: vec!["The trigger was skipped.".into()], ..Default::default()
+        });
+    let error = occurrence.finished();
+    let warning = occurrence.with_severity(EventSeverity::Warn);
+    let finished = warning.finished();
+    assert_eq!(finished.severity(), EventSeverity::Warn);
+    assert_eq!(error.severity(), EventSeverity::Error);
+    assert_eq!(finished.facts().at, error.facts().at);
+    let value = serde_json::to_value(finished.as_ref()).unwrap();
+    assert_eq!(value["cause"]["code"], "body/empty");
+    assert_eq!(value["cause"]["at"], value["at"]);
+    assert_eq!(warning.evidence().notes, ["The trigger was skipped."]);
+    assert!(Arc::ptr_eq(&finished, &warning.with_severity(EventSeverity::Warn).finished()));
 }
 
 #[test]

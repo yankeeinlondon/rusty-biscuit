@@ -15,6 +15,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
         CompositionError::SchemaLoad {
             source_path,
             message,
+            ..
         } => {
             let file_link = render_file_link(source_path);
             StatusBlock::new(StatusState::Error)
@@ -60,7 +61,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             // line (see `frontmatter_block_spec` → `SchemaSpan`), not the
             // block body; the body names the property and the typed message
             // and OSC8-links the prompt file via `render_file_link`.
-            span: _,
+            ..
         } => {
             let file_link = render_file_link(source_path);
             // A property-scoped failure is a type-and-constraint syntax error

@@ -1113,6 +1113,7 @@ mod corpus {
             (
                 "CompositionError::SchemaLoad",
                 Box::new(CompositionError::SchemaLoad {
+                    diagnostics: Vec::new(),
                     source_path: PathBuf::from("run.md"),
                     message: "no such schema".to_string(),
                 }),
@@ -1129,6 +1130,7 @@ mod corpus {
             (
                 "CompositionError::SchemaParse",
                 Box::new(CompositionError::SchemaParse {
+                    diagnostics: Vec::new(),
                     source_path: PathBuf::from("schema.yaml"),
                     property: Some("agent".to_string()),
                     message: "unknown type".to_string(),

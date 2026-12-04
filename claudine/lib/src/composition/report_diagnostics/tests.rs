@@ -228,6 +228,8 @@ fn a_dropped_value_is_located_only_when_the_document_wrote_it() {
         source: DroppedOptionalSource::Frontmatter,
         stage: DroppedOptionalStage::PreValidation,
         reason: "\"abc\" is not of type \"number\"".into(),
+        code: simplified_schema::ValidationProblemCode::TypeMismatch,
+        file_reference: None,
     };
     let authored = DiagnosticSource::at(Some(path.clone()), 5, 8);
     let excerpt = DiagnosticExcerpt::of_line(Some(path.clone()), "count: abc", 5, Some(8), Some(7));
@@ -250,6 +252,7 @@ fn a_retained_schema_parse_line_is_shown_without_inventing_a_column() {
     let path = document();
     let source = "---\n$schema:\n    spec: file(required, match(**/*spec*.md))\nspec: x\n---\nPlan.\n";
     let error = CompositionError::SchemaParse {
+        diagnostics: Vec::new(),
         source_path: path.clone(),
         property: Some("spec".into()),
         message: "expected a semicolon".into(),
@@ -269,6 +272,7 @@ fn the_shared_warning_projection_keeps_the_message_hint_and_empty_control() {
     let trigger = crate::composition::TriggerWarning {
         source: TriggerSource::File(trigger_path.clone()),
         message: "trigger schema is malformed".into(),
+        event: Default::default(),
     };
     let finding = trigger_warning_diagnostic(&trigger);
     assert_eq!(finding.code, darkmatter::markdown::schemas::SCHEMA_INVALID_TRIGGER_CODE);
@@ -293,8 +297,11 @@ fn a_provider_advisory_keeps_its_code_and_authored_task_address() {
         assert_eq!(record.severity, Severity::Warning);
         assert_eq!(record.message, advisory.message());
         assert_eq!(record.hint.as_deref(), Some("Supply an agent in the caller or target document."));
-        assert_eq!(record.detail.unwrap()["property"], "sequence[0]");
+        assert_eq!(record.detail.as_ref().unwrap()["property"], "sequence[0]");
         assert!(record.source.is_none(), "the preflight task address does not prove a source position");
+        let event = record.user_event().unwrap();
+        assert_eq!(event.facts().classification.as_str(), "agent/missing");
+        assert_eq!(event.facts().detail()["certain"], false);
     }
 }
 

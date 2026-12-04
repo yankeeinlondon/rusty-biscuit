@@ -31,14 +31,50 @@ pub fn dropped_optional_diagnostic(
         Some(located) if drop.source == DroppedOptionalSource::Frontmatter => located,
         _ => (DiagnosticSource::file_only(Some(document.to_path_buf())), None),
     };
-    Diagnostic::actionable(
+    let mut record = Diagnostic::actionable(
         OPTIONAL_DROPPED,
         Severity::Warning,
         drop.message(),
         format!("give `{}` a value its schema accepts, or remove it", drop.property),
     )
     .with_source(source)
-    .with_excerpt(excerpt)
+    .with_excerpt(excerpt);
+    use simplified_schema::{FileReferenceDiagnostic, ValidationProblemCode};
+    let code = match drop.code {
+        ValidationProblemCode::TypeMismatch => "parameters/invalid-type",
+        ValidationProblemCode::InvalidFileReference => match drop.file_reference.as_ref() {
+            Some(FileReferenceDiagnostic::NoMatch { .. }) => "parameters/missing-file",
+            Some(FileReferenceDiagnostic::ResolutionFailed { failure, .. }) => match failure {
+                biscuit_file::ResolutionFailure::NoMatch => "parameters/missing-file",
+                biscuit_file::ResolutionFailure::Io => "system/file/not-readable",
+                biscuit_file::ResolutionFailure::InvalidReference | biscuit_file::ResolutionFailure::MissingContext
+                | biscuit_file::ResolutionFailure::UnsupportedRemote => "parameters/malformed-path",
+            },
+            Some(FileReferenceDiagnostic::InvalidSyntax { .. }) | None => "parameters/malformed-path",
+        },
+        ValidationProblemCode::MissingRequired => "parameters/missing",
+        ValidationProblemCode::ConstraintViolation | ValidationProblemCode::KindCheck => "parameters/invalid-value",
+        ValidationProblemCode::UnknownKey | ValidationProblemCode::NearMissKey => "parameters/unknown",
+        ValidationProblemCode::RemovedKey => "parameters/removed",
+    };
+    let mut detail = serde_json::json!({
+        "reason": drop.reason, "property": drop.property, "consequence": "dropped",
+        "via": match drop.source {
+            DroppedOptionalSource::Frontmatter => "frontmatter",
+            DroppedOptionalSource::Override => "caller",
+            DroppedOptionalSource::Composed => "composition",
+        },
+    });
+    if let Some(reference) = &drop.file_reference {
+        let raw = match reference {
+            FileReferenceDiagnostic::InvalidSyntax { raw } | FileReferenceDiagnostic::NoMatch { raw, .. }
+            | FileReferenceDiagnostic::ResolutionFailed { raw, .. } => raw,
+        };
+        detail["reference"] = raw.clone().into();
+        detail["failure"] = darkmatter::markdown::errors::resolution_failure_name(reference.resolution_failure()).into();
+    }
+    darkmatter::user_events::document::attach(&mut record, code, detail, true);
+    record
 }
 
 /// Where `document`'s own frontmatter (a YAML document's root) wrote the
@@ -82,12 +118,13 @@ pub fn authored_value_sites<'a>(
 /// trigger's file when it has one.
 #[must_use]
 pub fn trigger_warning_diagnostic(warning: &TriggerWarning) -> Diagnostic {
-    let record = Diagnostic::actionable(
+    let mut record = Diagnostic::actionable(
         SCHEMA_INVALID_TRIGGER_CODE,
         Severity::Warning,
         warning.message.clone(),
         TRIGGER_WARNING_HINT,
     );
+    record.event = warning.event.clone();
     match warning.source.path() {
         Some(path) => record.with_source(DiagnosticSource::file_only(Some(path.to_path_buf()))),
         None => record,
@@ -120,5 +157,9 @@ pub fn agent_advisory_diagnostic(
         "source_path": biscuit_file::to_forward_slash_string(document),
         "property": property,
     }));
+    darkmatter::user_events::document::attach(&mut record, "agent/missing", serde_json::json!({
+        "reason": advisory.message(), "property": property,
+        "file": biscuit_file::to_forward_slash_string(document), "certain": false,
+    }), false);
     record
 }

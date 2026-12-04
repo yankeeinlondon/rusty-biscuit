@@ -83,7 +83,7 @@ fn locate(loaded: &LoadedYaml, text: &str, segments: &[&str]) -> Option<SourcePo
 }
 
 fn refusal(path: &Path, at: Option<SourcePosition>, message: String) -> Refusal {
-    Refusal { code: HOST_REGISTRATION_CODE, file: path.to_path_buf(), at, member: None, message, related: Vec::new()  }
+    Refusal { event: Default::default(), code: HOST_REGISTRATION_CODE, file: path.to_path_buf(), at, member: None, message, related: Vec::new()  }
 }
 
 /// The manifest's text and its one YAML mapping.
@@ -499,6 +499,7 @@ impl ReadManifest {
             return Ok(());
         };
         Err(Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             file: manifest.to_path_buf(),
             at: self.locate(&["digests", stray]),
@@ -532,6 +533,7 @@ impl ReadManifest {
 /// A refusal at a member's manifest entry.
 fn member_refusal<'a>(manifest: &'a Path, field: &'a str, at: Option<&'a SourcePosition>) -> impl Fn(String) -> Refusal + 'a {
     move |message| Refusal {
+        event: Default::default(),
         code: HOST_REGISTRATION_CODE,
         file: manifest.to_path_buf(),
         at: at.cloned(),

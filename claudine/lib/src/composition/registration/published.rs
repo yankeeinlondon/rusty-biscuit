@@ -300,6 +300,7 @@ impl RegistrationInventory {
         if let Some(file) = files.iter().find(|file| file.path().eq_ignore_ascii_case(MANIFEST_FILE)) {
             let path = file.path();
             return Err(vec![SnapshotRefusal {
+                event: Default::default(),
                 code: HOST_REGISTRATION_CODE,
                 message: format!("the embedded source `{path}` uses the reserved name `{MANIFEST_FILE}`"),
                 file: PathBuf::from(format!("<{}>", inventory::BUNDLE_NAME)).join(path),

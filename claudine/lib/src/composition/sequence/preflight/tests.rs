@@ -589,6 +589,7 @@ mod catalogs {
         assert_eq!(name, "gamma");
         assert_eq!(problem, "is not defined");
         assert_eq!(available, &vec!["alpha".to_string(), "beta".to_string()]);
+        assert_eq!(error.user_event_occurrence().unwrap().finished().facts().classification.as_str(), "sequence/missing");
     }
 
     #[test]
@@ -623,6 +624,7 @@ mod catalogs {
             ),
             "a duplicated group name must be ambiguous, not first-wins; got: {error}",
         );
+        assert_eq!(error.user_event_occurrence().unwrap().finished().facts().classification.as_str(), "sequence/conflict");
     }
 }
 

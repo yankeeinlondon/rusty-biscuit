@@ -238,6 +238,10 @@ pub enum HarnessError {
     #[error("shell command denied: {command}")]
     ShellCommandDenied { command: String },
 
+    /// The command required approval and this run had no approver.
+    #[error("shell command denied: {command}")]
+    ShellApprovalUnavailable { command: String },
+
     /// A shell command matched the blacklist.
     #[error("shell command blacklisted: \"{command}\" — {reason}")]
     ShellCommandBlacklisted { command: String, reason: String },
@@ -377,6 +381,7 @@ impl Diagnostic for HarnessError {
             // Shell directives the author wrote in the prompt document.
             HarnessError::ShellCommandExecutionFailed { .. }
             | HarnessError::ShellCommandDenied { .. }
+            | HarnessError::ShellApprovalUnavailable { .. }
             | HarnessError::ShellCommandBlacklisted { .. }
             | HarnessError::ShellAuditParseError { .. } => "composition.shell_expansion",
             // A reference the author wrote could not be resolved. This is an
@@ -427,6 +432,7 @@ impl Diagnostic for HarnessError {
                 json!({ "command": detail })
             }
             HarnessError::ShellCommandDenied { command }
+            | HarnessError::ShellApprovalUnavailable { command }
             | HarnessError::ShellCommandBlacklisted { command, .. } => {
                 json!({ "command": command })
             }

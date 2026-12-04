@@ -868,6 +868,7 @@ impl Diagnostic for CompositionError {
             CompositionError::SchemaLoad {
                 source_path,
                 message,
+                ..
             } => {
                 base["source_path"] = json!(biscuit_file::to_forward_slash_string(source_path));
                 base["message"] = json!(message);

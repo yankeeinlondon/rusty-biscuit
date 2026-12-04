@@ -268,6 +268,7 @@ impl RegisteredHosts {
             let named: Vec<String> = hosts.iter().map(|host| format!("`{host}`")).collect();
             let file = document.map_or_else(|| entry.declared_in.clone(), Path::to_path_buf);
             diagnostics.push(RegistrationDiagnostic {
+                event: Default::default(),
                 code: HOST_AMBIGUOUS_CODE,
                 severity: Severity::Warning,
                 message: format!(
@@ -281,7 +282,7 @@ impl RegisteredHosts {
                 entry,
                 member: None,
                 related: Vec::new(),
-            });
+            }.with_event());
         }
         Selected { selection: HostSelection::Ambiguous(hosts), matched: Vec::new(), diagnostics }
     }

@@ -72,7 +72,7 @@ impl PrepRunner for CliPrepRunner {
         };
         match status {
             Ok(0) => Ok(()),
-            Ok(code) => Err(PrepFailure { message: format!("it exited with status {code}"), snapshot: None }),
+            Ok(code) => Err(PrepFailure { message: format!("it exited with status {code}"), snapshot: None, event: Default::default() }),
             Err(error) => Err(failure(&error)),
         }
     }
@@ -80,6 +80,7 @@ impl PrepRunner for CliPrepRunner {
 
 fn failure(error: &color_eyre::eyre::Report) -> PrepFailure {
     PrepFailure {
+        event: claudine::diagnostics::user_events::selected(error.as_ref()).map(Into::into).unwrap_or_default(),
         message: error.to_string(),
         snapshot: DiagnosticSnapshot::select(error.as_ref()).map(Box::new),
     }

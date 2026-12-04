@@ -43,6 +43,17 @@ pub struct RawSetter {
     pub raw: String,
 }
 
+/// The operation that refused a setter, retained independently of its wording.
+#[derive(Debug)]
+pub enum SetterFailure {
+    #[allow(missing_docs)]
+    Value(simplified_schema::SetterValueError),
+    /// An earlier scalar setter prevents a descendant from being applied.
+    Ancestor,
+    #[allow(missing_docs)]
+    Path(PathEditError),
+}
+
 /// Classifies a positional word of `md compose`.
 ///
 /// This is the one definition of the setter grammar, shared by execution and
@@ -219,12 +230,14 @@ fn settle_overlaps(setters: impl IntoIterator<Item = RawSetter>) -> Vec<RawSette
 
 /// Reads one surviving value, given the shorter setters already planned.
 fn plan_setter(setter: RawSetter, planned: &[PlannedSetter]) -> MarkdownResult<PlannedSetter> {
-    let value = SetterValue::parse(&setter.raw).map_err(|error| setter_error(&setter.argument, &setter.path, error.to_string()))?;
+    let value = SetterValue::parse(&setter.raw).map_err(|error| {
+        setter_error(&setter.argument, &setter.path, error.to_string(), SetterFailure::Value(error))
+    })?;
     if let Some(ancestor) = planned.iter().find(|ancestor| {
         is_proper_prefix(ancestor.path.segments(), setter.path.segments()) && !matches!(ancestor.value, SetterValue::Container(_))
     }) {
         let reason = format!("`{}` replaces `{}` with a value that cannot hold it", ancestor.argument, ancestor.path);
-        return Err(setter_error(&setter.argument, &setter.path, reason));
+        return Err(setter_error(&setter.argument, &setter.path, reason, SetterFailure::Ancestor));
     }
     Ok(PlannedSetter {
         argument: setter.argument,
@@ -242,11 +255,12 @@ fn is_proper_prefix(ancestor: &[String], descendant: &[String]) -> bool {
     ancestor.len() < descendant.len() && descendant.starts_with(ancestor)
 }
 
-fn setter_error(argument: &str, path: &PropertyPath, reason: String) -> MarkdownError {
+fn setter_error(argument: &str, path: &PropertyPath, reason: String, failure: SetterFailure) -> MarkdownError {
     MarkdownError::Setter {
         argument: argument.to_string(),
         path: path.to_string(),
         reason,
+        failure,
     }
 }
 
@@ -307,7 +321,7 @@ pub(crate) fn apply_setter_plan(
             Some(document) => format!("{error} in `{document}`"),
             None => error.to_string(),
         };
-        setter_error(&setter.argument, &setter.path, reason)
+        setter_error(&setter.argument, &setter.path, reason, SetterFailure::Path(error))
     };
 
     let mut overlay = markdown.clone();
@@ -577,7 +591,7 @@ mod tests {
         for (ancestor, descendant) in [("a=1", "a.b=2"), ("a=null", "a.b=2"), ("a=\"t\"", "a.b=2"), ("x.y=text", "x.y.z.w=1")] {
             for tokens in [[ancestor, descendant], [descendant, ancestor]] {
                 let error = plan(&tokens).unwrap_err();
-                let MarkdownError::Setter { argument, path, reason } = &error else {
+                let MarkdownError::Setter { argument, path, reason, .. } = &error else {
                     panic!("{error}");
                 };
                 assert_eq!(argument, descendant);

@@ -143,7 +143,7 @@ pub(crate) fn tokenize_words_strict(raw: &str) -> Result<Vec<String>, ShellExpan
 ///
 /// `ShellCommandBlacklisted` for a built-in refusal, `ShellPermissionsInvalid`
 /// when the captured `permissions` are invalid, and `ShellCommandDenied` when
-/// nothing approves the command.
+/// nothing approves the command; `ShellApprovalUnavailable` when no approver exists.
 pub fn validate_and_approve_command_parts(
     parts: &[String],
     options: &ShellApprovalOptions,
@@ -214,7 +214,7 @@ pub(crate) fn validate_and_approve_command_at(
 
     let Some(handler) = &options.approval_handler else {
         debug!("no approval handler and not pre-approved, denying command");
-        return Err(HarnessError::ShellCommandDenied { command: raw });
+        return Err(HarnessError::ShellApprovalUnavailable { command: raw });
     };
     let request = darkmatter::markdown::compose::shell_expansion::ShellApprovalRequest {
         source: display_source(source_file),
@@ -271,7 +271,7 @@ pub(crate) fn validate_and_approve_command_at(
 ///
 /// ## Errors
 ///
-/// `ShellCommandBlacklisted`, `ShellPermissionsInvalid`, or
+/// `ShellCommandBlacklisted`, `ShellPermissionsInvalid`, `ShellApprovalUnavailable`, or
 /// `ShellCommandDenied` (also when the handler returns a choice the request
 /// did not offer).
 pub fn validate_and_approve_template_site(
@@ -304,7 +304,7 @@ pub fn validate_and_approve_template_site(
     }
 
     let Some(handler) = &options.approval_handler else {
-        return Err(HarnessError::ShellCommandDenied { command });
+        return Err(HarnessError::ShellApprovalUnavailable { command });
     };
     let mut distinct = std::collections::HashSet::new();
     let chain_executables: Vec<String> = programs

@@ -332,6 +332,7 @@ pub(crate) fn execute_harness_attempt(
         };
 
         let mut iteration_summary_signals = IterationSummarySignals::from_summary(&summary);
+        iteration_summary_signals.apply_observed_events(&stream_result.signals);
         iteration_summary_signals.apply_projected_rate_limit(
             claudine::signals::project::rate_limit_info(&stream_result.signals),
         );

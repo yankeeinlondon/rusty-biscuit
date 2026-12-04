@@ -179,7 +179,7 @@ impl StdError for LifecycleCause {
 }
 
 impl LifecycleErrorInfo {
-    /// Classified view shared with the stopping warning, without changing `err.*` yet.
+    /// Classified view shared with the selected failure, without changing `err.*` yet.
     pub fn user_event(&self) -> Option<Arc<crate::user_events::UserEvent>> { self.event.finished() }
 
     /// Build from the diagnostic `catalog` selects for `error`'s chain,
@@ -226,6 +226,7 @@ impl LifecycleErrorInfo {
             Some(snapshot) => Self::from_snapshot("LifecycleAction", variant, snapshot),
             None => Self::from_action_failure_with(catalog, variant, error.to_string()),
         };
+        info.event = crate::user_events::execution::error_attachment(error);
         let mut current = Some(error);
         while let Some(cause) = current {
             if let Some(markdown) = cause.downcast_ref::<MarkdownError>()

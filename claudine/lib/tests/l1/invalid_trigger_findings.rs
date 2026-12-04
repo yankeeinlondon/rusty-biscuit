@@ -205,6 +205,10 @@ fn repeated_checks_record_each_trigger_once_in_discovery_order() {
 #[test]
 fn a_composition_warning_and_a_check_finding_are_one_trigger() {
     let fixture = Fixture::new();
+    std::fs::create_dir_all(fixture.root.join(".git/objects")).unwrap();
+    std::fs::create_dir_all(fixture.root.join(".git/refs/heads")).unwrap();
+    std::fs::write(fixture.root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(fixture.root.join(".git/config"), "[core]\nrepositoryformatversion = 0\nbare = false\n").unwrap();
     let document = fixture.document("composed.md", "title: Composed");
     let findings = TriggerFindings::default();
     fixture.verdict(&document, &findings).expect("the prompt passes its checks");
@@ -221,6 +225,16 @@ fn a_composition_warning_and_a_check_finding_are_one_trigger() {
     findings.record_compose_warnings(&report.warnings);
 
     assert_eq!(sources(&findings), [fixture.trigger("memory.yaml")]);
+    let warning = report.warnings.iter().find(|warning| warning.invalid_trigger_source().is_some()).expect("composition reports the skipped trigger");
+    let event = warning.user_event().expect("the composition warning keeps its typed schema cause");
+    assert_eq!(event.facts().classification.as_str(), "schema/malformed");
+    assert_ne!(event.message(), "The message for this event could not be prepared.");
+    let child_only = TriggerFindings::default();
+    child_only.record_compose_warnings(&report.warnings);
+    let kept = child_only.warnings();
+    let record = claudine::composition::report_diagnostics::trigger_warning_diagnostic(&kept[0]);
+    assert_eq!(record.user_event().unwrap().facts().at, event.facts().at);
+    assert_eq!(record.user_event().unwrap().facts().classification, event.facts().classification);
 }
 
 #[cfg(feature = "work-counters")]

@@ -117,11 +117,44 @@ pub enum ConfigErrorKind {
 pub struct ConfigError {
     kind: ConfigErrorKind,
     problems: Vec<ConfigProblem>,
+    event_classification: Option<&'static str>,
+    problem_classifications: Vec<&'static str>,
 }
 
 impl ConfigError {
     pub(crate) fn new(kind: ConfigErrorKind, problems: Vec<ConfigProblem>) -> Self {
-        Self { kind, problems }
+        Self { kind, problems, event_classification: None, problem_classifications: Vec::new() }
+    }
+
+    /// The operation's precise classification, captured before its cause becomes prose.
+    pub(crate) fn event_classification(&self, problem: usize) -> &'static str {
+        if let Some(code) = self.problem_classifications.get(problem) { return code; }
+        if self.problems.get(problem).is_some_and(|problem| problem.pointer == "/permissions/shell-commands"
+            || problem.pointer.starts_with("/permissions/shell-commands/"))
+            && matches!(self.kind, ConfigErrorKind::InvalidSetting | ConfigErrorKind::UnknownKey | ConfigErrorKind::InvalidReference)
+        { return "shell/allowlist/malformed"; }
+        self.event_classification.unwrap_or(match self.kind {
+            ConfigErrorKind::Syntax | ConfigErrorKind::NotAMapping => "config/malformed",
+            ConfigErrorKind::InvalidReference => "config/malformed-path",
+            ConfigErrorKind::Read => "system/file/not-readable",
+            ConfigErrorKind::UnknownKey | ConfigErrorKind::InvalidSetting | ConfigErrorKind::Migration => "config/invalid-value",
+            ConfigErrorKind::RepositorySnapshotRequired => "internal/bug",
+        })
+    }
+
+    pub(crate) fn combined(errors: &[&Self]) -> Option<Self> {
+        let first = errors.first()?;
+        let problems = errors.iter().flat_map(|error| error.problems().iter().cloned()).collect();
+        let mut combined = Self::new(first.kind(), problems);
+        combined.problem_classifications = errors.iter().flat_map(|error| {
+            (0..error.problems().len()).map(move |index| error.event_classification(index))
+        }).collect();
+        Some(combined)
+    }
+
+    pub(crate) fn with_event_classification(mut self, code: &'static str) -> Self {
+        self.event_classification = Some(code);
+        self
     }
 
     /// This error, its problems naming `target` as the file their

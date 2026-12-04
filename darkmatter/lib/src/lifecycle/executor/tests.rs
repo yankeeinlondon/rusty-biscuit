@@ -1572,3 +1572,28 @@ fn an_event_reads_current_extension_members_through_its_registry_catalog() {
     assert!(error.msg.contains("is not a member of the reserved `current` root"), "{}", error.msg);
     assert!(fixture.effects.lines().is_empty());
 }
+
+#[test]
+fn a_nonzero_shell_exit_retains_one_classified_occurrence() {
+    struct ExitShell;
+    impl ShellRunner for ExitShell {
+        fn run(&self, command: &str) -> Result<i32, ShellRunError> { assert_eq!(command, "tool --check"); Ok(7) }
+        fn run_structured(&self, _: &FilledChain) -> Result<i32, ShellRunError> { panic!("the command is resolved bytes") }
+    }
+    let fixture = Fixture::new();
+    let fm = SharedFrontmatter::default();
+    let config = parse(json!({"success": [{"shell": "tool --check"}, {"info": "never reached"}]}));
+    let inputs = StackInputs { shell_runner: &ExitShell, ..fixture.inputs(LifecycleSignal::Success, &fm) };
+    let outcome = StackExecutor::with_services(inputs, &fixture.effects, &NoCodes).execute_event(&config);
+    assert!(outcome.evaluation_error.is_none());
+    assert!(fixture.effects.lines().is_empty(), "the failed command stops the stack");
+    let failure = outcome.action_error.unwrap();
+    let event = failure.user_event().unwrap();
+    assert_eq!(event.facts().classification.as_str(), "shell/failed");
+    assert_eq!(event.facts().detail()["command"], "tool --check");
+    assert_eq!(event.facts().detail()["exit_code"], 7);
+    assert_eq!(event.facts().location.as_ref().unwrap().file, "doc.md");
+    let records = crate::markdown::compose::report_diagnostics::lifecycle_failure_diagnostics(&failure);
+    assert!(std::sync::Arc::ptr_eq(&event, &records[0].user_event().unwrap()));
+    assert_eq!(records[0].code, "dm.lifecycle.failure");
+}

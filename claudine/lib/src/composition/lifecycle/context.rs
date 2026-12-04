@@ -119,14 +119,22 @@ pub trait LifecycleErrorInfoExt: Sized {
 
 impl LifecycleErrorInfoExt for LifecycleErrorInfo {
     fn from_claudine_error(err: &ClaudineError) -> Self {
-        Self::from_selection_with(&ClaudineDiagnostics, "ClaudineError", variant_name_from_debug(err), err)
+        let mut info = Self::from_selection_with(&ClaudineDiagnostics, "ClaudineError", variant_name_from_debug(err), err);
+        info.event = crate::diagnostics::user_events::from_claudine_error(err).into();
+        info
     }
 
     fn from_harness_error(err: &HarnessError) -> Self {
-        Self::from_selection_with(&ClaudineDiagnostics, "HarnessError", variant_name_from_debug(err), err)
+        let variant = if matches!(err, HarnessError::ShellApprovalUnavailable { .. }) {
+            "ShellCommandDenied".to_string()
+        } else { variant_name_from_debug(err) };
+        let mut info = Self::from_selection_with(&ClaudineDiagnostics, "HarnessError", variant, err);
+        info.event = crate::diagnostics::user_events::from_harness_error(err).into();
+        info
     }
 
     fn from_composition_error(err: &CompositionError) -> Self {
+        let occurrence = err.user_event_occurrence();
         // A check failure is its cause in every `err.*` field, `variant`
         // included.
         let err = err.checked_cause();
@@ -137,6 +145,7 @@ impl LifecycleErrorInfoExt for LifecycleErrorInfo {
             err,
         );
         info.cause = err.lifecycle_cause().cloned();
+        if let Some(occurrence) = occurrence { info.event = occurrence.into(); }
         if let (Some(snapshot), Some(excerpt)) =
             (info.snapshot.as_mut(), err.frontmatter_excerpt())
         {
@@ -156,7 +165,9 @@ impl LifecycleErrorInfoExt for LifecycleErrorInfo {
     }
 
     fn from_error_or_action(verb: impl Into<String>, error: &(dyn StdError + 'static)) -> Self {
-        Self::from_error_or_action_with(&ClaudineDiagnostics, verb, error)
+        let mut info = Self::from_error_or_action_with(&ClaudineDiagnostics, verb, error);
+        if let Some(occurrence) = crate::diagnostics::user_events::selected(error) { info.event = occurrence.into(); }
+        info
     }
 
     fn from_expr_error(verb: impl Into<String>, error: LifecycleExprError) -> Self {
@@ -164,7 +175,12 @@ impl LifecycleErrorInfoExt for LifecycleErrorInfo {
     }
 
     fn from_action_failure(verb: impl Into<String>, msg: impl Into<String>) -> Self {
-        Self::from_action_failure_with(&ClaudineDiagnostics, verb, msg)
+        let verb = verb.into();
+        let mut info = Self::from_action_failure_with(&ClaudineDiagnostics, verb.clone(), msg);
+        if let Some(occurrence) = crate::diagnostics::user_events::from_runtime_kind(&verb, serde_json::json!({"reason": &info.msg}), chrono::Utc::now()) {
+            info.event = occurrence.into();
+        }
+        info
     }
 }
 

@@ -65,9 +65,13 @@ fn unknown_command_denied_without_approval_handler() {
         approval_handler: None,
         ..Default::default()
     };
-    let result = validate_and_approve_command("echo hello", &options);
-    // Without whitelist or approval handler, this should be denied
-    assert!(result.is_err());
+    let error = validate_and_approve_command("echo hello", &options).unwrap_err();
+    assert!(matches!(&error, HarnessError::ShellApprovalUnavailable { .. }));
+    let event = crate::diagnostics::user_events::from_harness_error(&error);
+    assert_eq!(event.facts().classification.as_str(), "shell/not-approved/non-interactive");
+    use crate::diagnostics::Diagnostic;
+    assert_eq!(error.code(), "composition.shell_expansion");
+    assert_eq!(error.to_string(), "shell command denied: echo hello");
 }
 
 #[test]
@@ -96,7 +100,7 @@ fn captured_permissions_preapprove_and_an_exclusion_requires_approval() {
     assert!(allowed.is_ok(), "{allowed:?}");
     assert!(prefixed.is_ok(), "{prefixed:?}");
     // An exclusion removes pre-approval; it never blacklists.
-    assert!(matches!(excluded, Err(HarnessError::ShellCommandDenied { .. })), "{excluded:?}");
+    assert!(matches!(excluded, Err(HarnessError::ShellApprovalUnavailable { .. })), "{excluded:?}");
 }
 
 #[test]
@@ -377,7 +381,7 @@ fn frozen_options_deny_new_commands_after_cache_populated() {
     );
     assert!(matches!(
         new_cmd.unwrap_err(),
-        HarnessError::ShellCommandDenied { .. }
+        HarnessError::ShellApprovalUnavailable { .. }
     ));
 
     // Handler was only called once (for the original "echo hello"), never for "curl".

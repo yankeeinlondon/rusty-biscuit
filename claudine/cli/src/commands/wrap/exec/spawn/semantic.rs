@@ -644,6 +644,10 @@ pub(crate) fn run_child_stream_semantic(
         session.finish();
     }
 
+    if let Some(termination) = early_termination.as_ref() {
+        signal_hub.emit_bespoke(termination.to_signal_event(), SignalSource::Stream);
+    }
+
     // Surface the early-termination message as a styled `Warning` line on
     // stderr so the user sees an immediate reason for the kill (the summary
     // re-derives the same message via `apply_early_termination_to_summary`
@@ -765,13 +769,7 @@ pub(crate) fn run_child_stream_semantic(
     // exit code reflects SIGTERM rather than a meaningful provider status.
     if let Some(termination) = early_termination.as_ref() {
         apply_early_termination_to_summary(&mut summary, termination);
-        // Bespoke signal mirror (E5): every termination synthesized into the
-        // summary is also a taxonomy signal. `Stream` because the temporal
-        // guards judge stream content/liveness; for OpenCode bridge-origin
-        // trips the bridge already emitted the same kind from
-        // `fire_early_termination` and the sink's correlation window folds
-        // this second emission into it.
-        signal_hub.emit_bespoke(termination.to_signal_event(), SignalSource::Stream);
+        // The typed occurrence was captured before the live termination notice.
     }
 
     // Merge stderr-derived diagnostics after both reader threads have

@@ -1026,7 +1026,7 @@ fn an_exact_decision_never_answers_for_a_template_site() {
     }
     let error = crate::harness::shell::validate_and_approve_template_site(&candidates[0], &options)
         .expect_err("no template approval exists");
-    assert!(matches!(error, HarnessError::ShellCommandDenied { .. }), "{error:?}");
+    assert!(matches!(error, HarnessError::ShellApprovalUnavailable { .. }), "{error:?}");
 
     // And an exact choice the request did not offer authorizes nothing.
     let handler = recording(ShellApprovalDecision::AllowExactPersist);
@@ -1465,8 +1465,8 @@ fn a_property_source_projects_its_property_and_a_null_line() {
 }
 
 /// The approval family's mapping, shared by pre-flight's audit and a
-/// `$( … )` sequence source: a decline is `denied` only when a handler
-/// could ask, else `no_handler`; a blacklist hit is `blacklisted`; any other
+/// `$( … )` sequence source: a decline is `denied`, an unavailable approver
+/// is `no_handler`; a blacklist hit is `blacklisted`; any other
 /// gate error is outside the family.
 #[test]
 fn shell_approval_refusal_maps_each_reason_and_nothing_else() {
@@ -1480,7 +1480,7 @@ fn shell_approval_refusal_maps_each_reason_and_nothing_else() {
     let blacklisted = HarnessError::ShellCommandBlacklisted { command: "dd".to_string(), reason: "dangerous".to_string() };
     let cases = [
         (denied(), &with_handler, Some("denied")),
-        (denied(), &headless, Some("no_handler")),
+        (HarnessError::ShellApprovalUnavailable { command: "echo a".to_string() }, &headless, Some("no_handler")),
         (blacklisted, &headless, Some("blacklisted")),
         (HarnessError::RepoRootRequired { path: "/tmp/x".to_string() }, &headless, None),
     ];

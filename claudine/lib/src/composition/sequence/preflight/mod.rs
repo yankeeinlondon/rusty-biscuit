@@ -4724,11 +4724,12 @@ fn select_catalog_group<'a>(
         index
     });
 
-    let lookup_failure = |problem: &str| CompositionError::SequenceGroupCatalogLookup {
+    let lookup_failure = |failure: crate::composition::error::GroupCatalogFailure| CompositionError::SequenceGroupCatalogLookup {
         name: name.to_string(),
         path: path.to_path_buf(),
         site: Box::new(SequenceSite::unlocated()),
-        problem: problem.to_string(),
+        problem: failure.phrase().to_string(),
+        failure,
         available: groups
             .iter()
             .filter_map(|g| g.get("name").and_then(Value::as_str))
@@ -4740,9 +4741,9 @@ fn select_catalog_group<'a>(
         [only] => groups[*only]
             .as_object()
             .map(|group| (*only, group))
-            .ok_or_else(|| lookup_failure("is not an object")),
-        [] => Err(lookup_failure("is not defined")),
-        _ => Err(lookup_failure("is defined more than once")),
+            .ok_or_else(|| lookup_failure(crate::composition::error::GroupCatalogFailure::NotObject)),
+        [] => Err(lookup_failure(crate::composition::error::GroupCatalogFailure::Missing)),
+        _ => Err(lookup_failure(crate::composition::error::GroupCatalogFailure::Duplicate)),
     }
 }
 

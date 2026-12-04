@@ -320,6 +320,12 @@ fn invalid_optional_is_dropped_and_retried() {
         None,
         "invalid optional `count` should be dropped and stay absent: composition never writes a declared but unset key",
     );
+    assert_eq!(prepared.dropped_optionals.len(), 1);
+    assert_eq!(prepared.dropped_optionals[0].code, simplified_schema::ValidationProblemCode::TypeMismatch);
+    let record = crate::composition::report_diagnostics::dropped_optional_diagnostic(&source.resolved_path, &prepared.dropped_optionals[0], None);
+    let event = record.user_event().unwrap();
+    assert_eq!(event.facts().classification.as_str(), "parameters/invalid-type");
+    assert_eq!(event.facts().detail()["consequence"], "dropped");
 }
 
 #[test]
@@ -348,6 +354,12 @@ fn invalid_optional_setter_is_dropped_and_retried() {
         None,
         "invalid optional override `count` should be dropped and stay absent: composition never writes a declared but unset key",
     );
+    assert_eq!(prepared.dropped_optionals.len(), 1);
+    assert_eq!(prepared.dropped_optionals[0].code, simplified_schema::ValidationProblemCode::TypeMismatch);
+    let record = crate::composition::report_diagnostics::dropped_optional_diagnostic(&source.resolved_path, &prepared.dropped_optionals[0], None);
+    let event = record.user_event().unwrap();
+    assert_eq!(event.facts().classification.as_str(), "parameters/invalid-type");
+    assert_eq!(event.facts().detail()["consequence"], "dropped");
 }
 
 /// Phase 7 (acceptance criteria 10 + the reproduction fixture): a prompt
@@ -1947,6 +1959,7 @@ fn post_shell_invalid_optional_is_dropped_with_diagnostic() {
         .collect();
     assert_eq!(drops.len(), 1, "expected one post-shell drop diagnostic");
     assert_eq!(drops[0].stage, DroppedOptionalStage::PostShellExpansion);
+    assert_eq!(drops[0].code, simplified_schema::ValidationProblemCode::ConstraintViolation);
 }
 
 #[test]
@@ -1962,6 +1975,7 @@ fn pre_validation_drop_surfaces_diagnostic() {
     let pre = pre_validate_schema(&source, None, None, &crate::test_support::context(), &crate::composition::TriggerFindings::default()).unwrap();
     assert_eq!(pre.dropped_optionals.len(), 1);
     assert_eq!(pre.dropped_optionals[0].property, "count");
+    assert_eq!(pre.dropped_optionals[0].code, simplified_schema::ValidationProblemCode::TypeMismatch);
     assert_eq!(
         pre.dropped_optionals[0].source,
         DroppedOptionalSource::Frontmatter

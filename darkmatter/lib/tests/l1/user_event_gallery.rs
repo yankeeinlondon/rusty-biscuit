@@ -60,3 +60,23 @@ fn gallery_catalog_examples_preserve_their_facts_with_a_fixed_clock() {
         }
     }
 }
+
+#[test]
+fn execution_gallery_preserves_retry_uncertainty_recovery_and_cause() {
+    let entries = example::entries();
+    let find = |prefix: &str| entries.iter().find(|(label, _)| label.starts_with(prefix)).unwrap().1.finished();
+    let cap = find("Capability child");
+    assert_eq!(cap.facts().classification.as_str(), "agent/plan-capped/5-hour");
+    assert_eq!(serde_json::to_value(cap.as_ref()).unwrap()["retry_at"], "2026-12-01T09:34:00Z");
+    let uncertain = find("Execution group: uncertain");
+    assert_eq!(uncertain.facts().detail()["certain"], false);
+    assert_eq!(uncertain.severity(), darkmatter::user_events::EventSeverity::Warn);
+    let dropped = find("Execution group: dropped");
+    assert_eq!(dropped.facts().detail()["consequence"], "dropped");
+    assert_eq!(dropped.severity(), darkmatter::user_events::EventSeverity::Warn);
+    let failure = serde_json::to_value(find("Execution group: selected").as_ref()).unwrap();
+    assert_eq!(failure["code"], "lifecycle/failed");
+    assert_eq!(failure["cause"]["code"], "shell/failed");
+    assert_eq!(failure["cause"]["detail"]["exit_code"], 2);
+    assert!(failure["cause"].get("cause").is_none());
+}

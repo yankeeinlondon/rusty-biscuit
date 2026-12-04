@@ -13,6 +13,9 @@ pub(in crate::composition) fn schema_error_to_composition_error(
         (!name.starts_with('<')).then(|| name.to_string())
     }
 
+    let diagnostics = schema_error.and_then(|error| {
+        darkmatter::markdown::compose::report_diagnostics::schema_error_diagnostics(error, source_path)
+    }).unwrap_or_default();
     match schema_error {
         Some(SchemaError::Grammar {
             property,
@@ -20,12 +23,14 @@ pub(in crate::composition) fn schema_error_to_composition_error(
             span,
             ..
         }) => CompositionError::SchemaParse {
+            diagnostics: diagnostics.clone(),
             source_path: source_path.to_path_buf(),
             property: real_property(property),
             message: message.clone(),
             span: Some(span.clone()),
         },
         Some(SchemaError::Convert { property, message }) => CompositionError::SchemaParse {
+            diagnostics: diagnostics.clone(),
             source_path: source_path.to_path_buf(),
             property: real_property(property),
             message: message.clone(),
@@ -45,12 +50,14 @@ pub(in crate::composition) fn schema_error_to_composition_error(
             }
         }
         Some(SchemaError::FrontmatterShape { message }) => CompositionError::SchemaParse {
+            diagnostics: diagnostics.clone(),
             source_path: source_path.to_path_buf(),
             property: None,
             message: message.clone(),
             span: None,
         },
         _ => CompositionError::SchemaLoad {
+            diagnostics: diagnostics.clone(),
             source_path: source_path.to_path_buf(),
             message: fallback_message,
         },
@@ -466,6 +473,8 @@ pub(super) fn source_with_dropped_optionals(
                 source: DroppedOptionalSource::Frontmatter,
                 stage: DroppedOptionalStage::Composition,
                 reason: drop_reason(problem),
+                    code: problem.code,
+                    file_reference: problem.file_reference.clone(),
             });
         }
     }
@@ -505,6 +514,8 @@ pub(super) fn options_with_dropped_optionals(
                 source: DroppedOptionalSource::Override,
                 stage: DroppedOptionalStage::Composition,
                 reason: drop_reason(problem),
+                    code: problem.code,
+                    file_reference: problem.file_reference.clone(),
             });
         }
     }

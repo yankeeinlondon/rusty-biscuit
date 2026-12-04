@@ -56,7 +56,7 @@ impl SignalHub {
             inner: Mutex::new(HubInner {
                 engine: Some(SignalEngine::new(table)),
                 chain: BespokeChain::for_slug(table.slug),
-                sink: SignalSink::new(),
+                sink: SignalSink::for_provider(table.slug),
                 slug: Some(table.slug),
                 harvest: None,
             }),
@@ -176,7 +176,9 @@ impl SignalHub {
     /// `&self` (not consuming) because producer threads may still hold
     /// `Arc` clones when the main thread collects.
     pub fn drain(&self) -> Vec<ObservedSignal> {
-        std::mem::take(&mut self.lock().sink).into_signals()
+        let mut inner = self.lock();
+        let replacement = inner.slug.map_or_else(SignalSink::new, SignalSink::for_provider);
+        std::mem::replace(&mut inner.sink, replacement).into_signals()
     }
 
     /// A producer thread that panics while holding the lock must not take

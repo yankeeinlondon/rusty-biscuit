@@ -1834,9 +1834,7 @@ impl<'a> TransclusionEngine<'a> {
             biscuit_terminal::components::filesystem::FileSystem::new(&render.component_root)
                 .map_err(|e| {
                     let at = self.line_phrase(&self.directive_site(&span), directive.line);
-                    crate::markdown::types::MarkdownError::Transform(format!(
-                        "failed to create FileSystem for ::file-links{at}: {e}"
-                    ))
+                    crate::markdown::types::MarkdownError::FileLinksTree { at, source: Box::new(e) }
                 })?;
         fs = fs
             .with_prebuilt_tree(tree)

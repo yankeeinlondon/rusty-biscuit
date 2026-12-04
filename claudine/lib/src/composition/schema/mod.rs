@@ -505,6 +505,8 @@ fn post_shell_validate(
                     source: DroppedOptionalSource::Composed,
                     stage: DroppedOptionalStage::PostShellExpansion,
                     reason: drop_reason(problem),
+                    code: problem.code,
+                    file_reference: problem.file_reference.clone(),
                 });
             }
         }
@@ -1522,9 +1524,8 @@ fn drop_invalid_optionals_with_schemas(
         _ => None,
     };
 
-    // Property name → first reason seen, so we can attribute the warning
-    // when the drop actually happens below.
-    let mut to_drop: Vec<(String, String)> = Vec::new();
+    // Keep the first validator verdict per property through the drop boundary.
+    let mut to_drop: Vec<(String, &ValidationProblem)> = Vec::new();
     for problem in &report.problems {
         match problem.kind {
             ValidationProblemKind::Type | ValidationProblemKind::Invalid => {
@@ -1556,7 +1557,7 @@ fn drop_invalid_optionals_with_schemas(
                     continue;
                 }
                 if !to_drop.iter().any(|(n, _)| n == &name) {
-                    to_drop.push((name, drop_reason(problem)));
+                    to_drop.push((name, problem));
                 }
             }
             // Missing → required gap surfaced later. Invalid optional
@@ -1573,7 +1574,7 @@ fn drop_invalid_optionals_with_schemas(
         set_overrides.as_ref().and_then(serde_json::Value::as_object).is_some_and(|map| map.contains_key(name))
     };
     let fm = source.markdown.frontmatter_mut().as_map_mut();
-    for (name, reason) in &to_drop {
+    for (name, problem) in &to_drop {
         // A supplied value was judged, not the document's value it displaced:
         // that one is removed too, but only the override's drop is reported.
         if fm.shift_remove(name).is_some() && !overridden(name) {
@@ -1585,13 +1586,15 @@ fn drop_invalid_optionals_with_schemas(
                 property: name.clone(),
                 source: DroppedOptionalSource::Frontmatter,
                 stage: DroppedOptionalStage::PreValidation,
-                reason: reason.clone(),
+                reason: drop_reason(problem),
+                code: problem.code,
+                file_reference: problem.file_reference.clone(),
             });
         }
     }
 
     if let Some(serde_json::Value::Object(map)) = &mut set_overrides {
-        for (name, reason) in &to_drop {
+        for (name, problem) in &to_drop {
             if map.remove(name).is_some() {
                 tracing::warn!(
                     property = %name,
@@ -1601,7 +1604,9 @@ fn drop_invalid_optionals_with_schemas(
                     property: name.clone(),
                     source: DroppedOptionalSource::Override,
                     stage: DroppedOptionalStage::PreValidation,
-                    reason: reason.clone(),
+                    reason: drop_reason(problem),
+                code: problem.code,
+                file_reference: problem.file_reference.clone(),
                 });
             }
         }

@@ -66,6 +66,7 @@ pub fn failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportCon
         // An outer preparation layer may retain the parent's text while the
         // typed failure still names its child. Their lines are not interchangeable.
         if excerpt.document().is_some_and(|captured| Some(captured) != document) {
+            attach_events(error, &mut records);
             return records;
         }
         for (index, record) in records.iter_mut().enumerate() {
@@ -86,7 +87,17 @@ pub fn failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportCon
             ));
         }
     }
+    attach_events(error, &mut records);
     records
+}
+
+fn attach_events(error: &(dyn StdError + 'static), records: &mut [Diagnostic]) {
+    for record in records {
+        if let Some(composition) = error.downcast_ref::<CompositionError>() {
+            composition.attach_user_event(record);
+        }
+        darkmatter::user_events::document::refresh(record);
+    }
 }
 
 fn project_failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportContext<'_>) -> Vec<Diagnostic> {
@@ -124,7 +135,7 @@ fn project_failure_diagnostics(error: &(dyn StdError + 'static), context: &Repor
             return violations
                 .iter()
                 .map(|problem| {
-                    let record = Diagnostic::projected(
+                    let mut record = Diagnostic::projected(
                         problem.code.diagnostic_code(),
                         Severity::Error,
                         problem.message.clone(),
@@ -132,6 +143,7 @@ fn project_failure_diagnostics(error: &(dyn StdError + 'static), context: &Repor
                     )
                     .with_source(DiagnosticSource::file_only(Some(source_path.clone())))
                     .with_display_note(format!("property: {}", problem.path));
+                    darkmatter::user_events::document_schema::validation_problem(&mut record, problem, true);
                     with_context(record, context)
                 })
                 .collect();
@@ -441,6 +453,7 @@ pub fn typed_failure_diagnostic(error: &(dyn StdError + 'static), context: &Repo
             ..Default::default()
         });
     }
+    if let Some(composition) = composition { composition.attach_user_event(&mut record); }
     record
 }
 
@@ -477,7 +490,9 @@ pub fn prompt_property_diagnostic(error: &CompositionError, source: DiagnosticSo
         .with_display_note("the upcoming `sections` feature may suit operations that update a particular section; it is not available yet"),
         _ => return None,
     };
-    Some(record.with_source(source))
+    let mut record = record.with_source(source);
+    error.attach_user_event(&mut record);
+    Some(record)
 }
 
 /// The record of `command`, refused by the built-in blacklist for `reason`.
@@ -517,8 +532,12 @@ pub fn missing_property_diagnostic(
         Severity::Warning => format!("`{}`{note} has no value; an interactive run asks for it", property.name),
         _ => format!("`{}`{note} is required and has no value; a non-interactive run fails here", property.name),
     };
-    Diagnostic::actionable(MISSING_INPUT, severity, message, hint)
-        .with_source(DiagnosticSource::file_only(Some(declared_in.to_path_buf())))
+    let mut record = Diagnostic::actionable(MISSING_INPUT, severity, message, hint)
+        .with_source(DiagnosticSource::file_only(Some(declared_in.to_path_buf())));
+    darkmatter::user_events::document::attach(&mut record, "parameters/missing", serde_json::json!({
+        "reason": "required parameter has no value", "property": property.name,
+    }), severity != Severity::Warning);
+    record
 }
 
 /// One error record per missing input of a run that failed for them, in

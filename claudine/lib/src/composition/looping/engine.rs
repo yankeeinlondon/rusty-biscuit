@@ -383,6 +383,7 @@ where
                 last_exit_code,
                 output.error.unwrap_or_else(|| {
                     CompositionError::LoopIterationFailed {
+                        event: Default::default(),
                         iteration,
                         prompt_path: prompt_path.to_path_buf(),
                         exit_code: last_exit_code,

@@ -152,6 +152,7 @@ pub(crate) fn build_loop_iteration_output(
             (None, None) => "provider exited non-zero".to_string(),
         };
         let error = claudine::composition::CompositionError::LoopIterationFailed {
+            event: signals.event.clone(),
             iteration,
             prompt_path: prompt_path.to_path_buf(),
             exit_code: outcome.exit_code,
@@ -185,6 +186,7 @@ pub(crate) fn downgraded_loop_iteration_output(
     downgrade: &crate::commands::wrap::harness_orch::UnrecoveredLifecycleDowngrade,
 ) -> claudine::composition::LoopIterationOutput {
     let error = claudine::composition::CompositionError::LoopIterationFailed {
+        event: Default::default(),
         iteration,
         prompt_path: prompt_path.to_path_buf(),
         exit_code: 1,

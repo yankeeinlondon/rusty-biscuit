@@ -277,6 +277,9 @@ mod tests {
         leaves.extend(list_codes.map(|subtype| format!("list/{subtype}")));
         draft_prefixes.insert("list".to_owned());
         draft_prefixes.extend(list_codes.map(|subtype| format!("list/{subtype}")));
+        let execution_codes = ["command/malformed-url", "system/file/not-allowed", "system/network/failed"];
+        leaves.extend(execution_codes.map(str::to_owned));
+        draft_prefixes.extend(execution_codes.map(str::to_owned));
         assert_eq!(leaves, Classification::all().iter().map(|code| code.as_str().to_owned()).collect());
         assert_eq!(draft_prefixes, ClassificationPrefix::all().iter().map(|prefix| prefix.as_str().to_owned()).collect());
         assert_eq!(Classification::types().len(), 30);
@@ -310,9 +313,9 @@ mod tests {
     fn generated_schema_is_shipped_and_valid() {
         let shipped = include_str!("../../../schemas/partials/classification.yaml");
         assert_eq!(Classification::as_schema(), shipped);
-        assert_eq!(schema_values(shipped, "code").len(), 178);
+        assert_eq!(schema_values(shipped, "code").len(), 181);
         assert_eq!(schema_values(shipped, "type").len(), 30);
-        assert_eq!(schema_values(shipped, "prefix").len(), 216);
+        assert_eq!(schema_values(shipped, "prefix").len(), 219);
         let parsed = simplified_schema::parse_standalone_schema_document(shipped, "classification.yaml").unwrap().unwrap();
         assert!(!parsed.exports_schema);
     }

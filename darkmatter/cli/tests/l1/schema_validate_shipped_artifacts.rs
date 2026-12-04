@@ -330,3 +330,59 @@ fn event_template_authoring_uses_the_shipped_passive_contract() {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }
 }
+
+#[test]
+fn document_event_template_uses_the_shipped_contract_and_reports_invalid_detail() {
+    let source = include_str!("../../../user-events/schema/malformed/event.md");
+    let trigger = include_str!("../../../schemas/user-event-template.trigger.yaml");
+    let process = CliProcessFixture::new();
+    assert!(process.initialize_repository());
+    write(&process.cwd().join("schemas/user-event-template.trigger.yaml"), &trigger.replace("user_event_template@./partials/user-event-template.yaml", "user_event_template@darkmatter:user-event-template"));
+    let path = process.cwd().join("user-events/schema/malformed/event.md");
+    for (text, valid) in [
+        (source.to_string(), true),
+        (source.replace("reason: Schema failed its malformed check.", "reason: 123"), false),
+    ] {
+        write(&path, &text);
+        let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&path).output().unwrap();
+        assert_eq!(output.status.code(), Some(if valid { 0 } else { 1 }), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let records = common::schema_validate_records(&output.stdout);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["valid"], valid);
+        if !valid {
+            assert!(records[0]["problems"].as_array().unwrap().iter().any(|problem| {
+                problem["path"].as_str().is_some_and(|path| path.contains("detail")) && problem["line"].is_number()
+            }), "{records:?}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "validation must remain passive");
+    }
+}
+
+#[test]
+fn execution_template_round_trip_uses_the_shipped_authoring_path() {
+    let source = include_str!("../../../user-events/agent/plan-capped/weekly/event.md");
+    let trigger = include_str!("../../../schemas/user-event-template.trigger.yaml");
+    let process = CliProcessFixture::new();
+    assert!(process.initialize_repository());
+    write(&process.cwd().join("schemas/user-event-template.trigger.yaml"), &trigger.replace("user_event_template@./partials/user-event-template.yaml", "user_event_template@darkmatter:user-event-template"));
+    let path = process.cwd().join("user-events/agent/plan-capped/weekly/event.md");
+    let invalid = source.replace("provider: example-provider", "provider: 123");
+    assert_ne!(invalid, source, "the example's provider must be load-bearing");
+    for (text, valid) in [(source, true), (invalid.as_str(), false), (source, true)] {
+        write(&path, text);
+        let before = std::fs::read_to_string(&path).unwrap();
+        let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&path).output().unwrap();
+        assert_eq!(output.status.code(), Some(if valid { 0 } else { 1 }), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let records = common::schema_validate_records(&output.stdout);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["valid"], valid, "{records:?}");
+        if !valid {
+            assert!(records[0]["problems"].as_array().unwrap().iter().any(|problem| {
+                problem["path"] == "/example/detail/provider" && problem["line"].is_number()
+            }), "{records:?}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+}

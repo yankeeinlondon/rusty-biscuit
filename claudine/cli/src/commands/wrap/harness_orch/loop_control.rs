@@ -2399,10 +2399,15 @@ fn classify_attempt_phase(
         // outcome already carries (e.g. `step_timeout`, `runaway_repetition`)
         // so a `failure.stack` referencing `err.variant` branches correctly;
         // fall back to `agent_failure` when no structured label exists.
-        let err_info = LifecycleErrorInfo::from_action_failure(
+        let mut err_info = LifecycleErrorInfo::from_action_failure(
             outcome.error_kind.as_deref().unwrap_or("agent_failure"),
             message.as_str(),
         );
+        if let Some(signals) = &iteration_signals
+            && signals.event.occurrence().is_some()
+        {
+            err_info.event = signals.event.clone();
+        }
         // A non-zero provider exit is the first rollback case: whatever the
         // agent wrote is unattested, so recovery starts from the baseline.
         rollback_inline_document(inline.as_mut(), term);

@@ -71,6 +71,7 @@ macro_rules! classification_table {
             }
             Command => "command" {
                 leaves {
+                    MalformedUrl => "malformed-url",
                     InvalidType => "invalid-type",
                     InvalidValue => "invalid-value",
                     Malformed => "malformed",
@@ -407,10 +408,12 @@ macro_rules! classification_table {
                         Unstable => "unstable",
                     }
                     File(SystemFile) => "file" {
+                        NotAllowed => "not-allowed",
                         NotReadable => "not-readable",
                         NotWritable => "not-writable",
                     }
                     Network(SystemNetwork) => "network" {
+                        Failed => "failed",
                         ErrorResponse => "error-response",
                         Slow => "slow",
                         Unreachable => "unreachable",

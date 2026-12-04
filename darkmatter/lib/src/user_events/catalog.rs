@@ -9,12 +9,174 @@ use super::{Classification, ClassificationPrefix, EventFacts, EventFactsError, U
 
 /// Producers migrated so far. The complete registry also contains planned codes.
 pub const ACTIVE_CLASSIFICATIONS: &[&str] = &[
+    "agent/exited",
+    "agent/launch-failed",
+    "agent/malformed",
+    "agent/missing",
+    "agent/not-authorized",
+    "agent/not-authorized/forbidden",
+    "agent/not-authorized/invalid-key",
+    "agent/not-authorized/logged-out",
+    "agent/not-authorized/missing-key",
+    "agent/not-installed",
+    "agent/out-of-credit",
     "agent/plan-capped",
+    "agent/plan-capped/5-hour",
     "agent/plan-capped/weekly",
+    "agent/rate-limited",
+    "agent/unknown",
+    "agent/unsupported",
+    "body/empty",
+    "changes/missing",
+    "changes/unexpected",
+    "code-block/unknown",
+    "collection/invalid-type",
+    "collection/not-iterable",
+    "collection/untyped-source",
+    "command/invalid-type",
+    "command/invalid-value",
+    "command/malformed",
+    "command/malformed-url",
     "condition/undefined-untyped",
+    "config/invalid-value",
+    "config/malformed",
+    "config/malformed-path",
+    "config/missing-file",
+    "data/ambiguous",
+    "data/invalid-option",
+    "data/invalid-type",
+    "data/malformed",
+    "data/not-allowed",
+    "data/unsupported",
+    "directive/invalid-option",
+    "directive/malformed",
+    "directive/not-allowed",
+    "directive/unclosed",
+    "directive/unknown",
+    "directive/unopened",
+    "expression/arguments/ambiguous",
+    "expression/arguments/invalid-type",
+    "expression/arguments/invalid-value",
+    "expression/arguments/missing",
+    "expression/arguments/too-many",
+    "expression/invalid-type",
+    "expression/malformed",
+    "expression/not-allowed",
+    "expression/runaway",
+    "expression/unknown",
+    "frontmatter/malformed",
+    "heading/conflict",
+    "heading/invalid-value",
+    "image/empty",
+    "image/malformed-url",
+    "image/missing-file",
+    "image/unsupported",
+    "integration/always-true",
+    "integration/ambiguous",
+    "integration/conflict",
+    "integration/malformed",
+    "integration/missing-file",
     "internal/bug",
     "interpolate/not-allowed",
     "interpolate/undefined-untyped",
+    "lifecycle/conflict",
+    "lifecycle/failed",
+    "lifecycle/invalid-type",
+    "lifecycle/invalid-value",
+    "lifecycle/not-allowed",
+    "lifecycle/removed",
+    "lifecycle/unknown",
+    "link/deprecated",
+    "link/empty",
+    "link/malformed",
+    "link/malformed-url",
+    "link/missing-anchor",
+    "link/missing-file",
+    "list/cycle",
+    "list/empty",
+    "list/invalid-type",
+    "list/invalid-value",
+    "list/malformed",
+    "list/missing",
+    "list/not-allowed",
+    "list/runaway",
+    "list/unknown",
+    "loop/never-ends",
+    "output/empty",
+    "output/invalid-value",
+    "output/missing",
+    "output/unchanged",
+    "parameters/ambiguous",
+    "parameters/invalid-type",
+    "parameters/invalid-value",
+    "parameters/malformed-path",
+    "parameters/missing",
+    "parameters/missing-file",
+    "parameters/removed",
+    "parameters/unknown",
+    "schema/conflict",
+    "schema/cycle",
+    "schema/empty",
+    "schema/invalid-type",
+    "schema/malformed",
+    "schema/malformed-path",
+    "schema/missing-file",
+    "schema/not-allowed",
+    "schema/not-approved",
+    "schema/not-approved/non-interactive",
+    "schema/not-approved/rejected",
+    "schema/not-readable",
+    "schema/unknown",
+    "sequence/conflict",
+    "sequence/invalid-type",
+    "sequence/missing",
+    "sequence/missing-file",
+    "sequence/not-allowed",
+    "session/conflict",
+    "session/context/low",
+    "session/incomplete",
+    "session/interrupted",
+    "session/runaway",
+    "session/runaway/exit-pattern",
+    "session/runaway/repeating",
+    "session/runaway/too-much-output",
+    "session/timed-out",
+    "session/timed-out/silence",
+    "session/timed-out/wall-clock",
+    "shell/allowlist/malformed",
+    "shell/failed",
+    "shell/malformed",
+    "shell/not-approved",
+    "shell/not-approved/non-interactive",
+    "shell/not-approved/rejected",
+    "shell/timed-out",
+    "style/conflict",
+    "style/deprecated",
+    "style/empty",
+    "style/invalid-type",
+    "style/invalid-value",
+    "style/unknown",
+    "system/file/not-allowed",
+    "system/file/not-readable",
+    "system/file/not-writable",
+    "system/network/error-response",
+    "system/network/failed",
+    "system/network/slow",
+    "system/network/unreachable",
+    "system/program/launch-failed",
+    "transclude/conflict",
+    "transclude/cycle",
+    "transclude/invalid-option",
+    "transclude/malformed-path",
+    "transclude/malformed-url",
+    "transclude/missing",
+    "transclude/missing-file",
+    "transclude/not-approved",
+    "transclude/not-approved/non-interactive",
+    "transclude/not-approved/rejected",
+    "transclude/not-readable",
+    "transclude/not-ready",
+
 ];
 
 /// A located refusal produced while preparing or verifying the catalog.
@@ -230,6 +392,7 @@ pub fn embedded_catalog() -> Result<&'static PreparedCatalog, &'static CatalogEr
 }
 
 struct Occurrence {
+    location_pinned: bool,
     evidence: crate::findings::DiagnosticDisplay,
     #[cfg(feature = "effects-instrumentation")]
     catalog: Option<Arc<PreparedCatalog>>,
@@ -253,12 +416,13 @@ impl EventOccurrence {
             facts.clone(), None, facts.classification.as_str(),
             "The message for this event could not be prepared.",
         )?;
-        Ok(Self { inner: Arc::new(Occurrence { facts, fallback, evidence: Default::default(), #[cfg(feature = "effects-instrumentation")] catalog: test_hooks::current(), cause: None, finished: OnceLock::new() }) })
+        Ok(Self { inner: Arc::new(Occurrence { location_pinned: false, facts, fallback, evidence: Default::default(), #[cfg(feature = "effects-instrumentation")] catalog: test_hooks::current(), cause: None, finished: OnceLock::new() }) })
     }
 
     /// Retain the display evidence beside the observation, shared by every reader.
     pub fn with_evidence(self, evidence: crate::findings::DiagnosticDisplay) -> Self {
         Self { inner: Arc::new(Occurrence {
+            location_pinned: self.inner.location_pinned,
             facts: self.inner.facts.clone(), fallback: self.inner.fallback.clone(), evidence,
             #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
             cause: self.inner.cause.clone(), finished: self.inner.finished.clone(),
@@ -268,9 +432,78 @@ impl EventOccurrence {
     #[allow(missing_docs)]
     pub fn evidence(&self) -> &crate::findings::DiagnosticDisplay { &self.inner.evidence }
 
+    /// A recovery boundary can report the typed verdict at warning severity.
+    /// Preserve observation, cause, and placement while preparing the changed view
+    /// once. A stopping policy alone must not change the severity.
+    pub fn with_severity(&self, severity: super::EventSeverity) -> Self {
+        if self.inner.facts.producer_severity == severity && self.inner.facts.severity_override == Some(severity) {
+            return self.clone();
+        }
+        let mut facts = self.inner.facts.clone();
+        facts.producer_severity = severity;
+        facts.severity_override = Some(severity);
+        let fallback = UserEvent::new(facts.clone(), None, self.inner.fallback.title(), self.inner.fallback.message())
+            .expect("severity preserves the admitted event facts");
+        Self { inner: Arc::new(Occurrence {
+            location_pinned: self.inner.location_pinned,
+            facts, fallback, evidence: self.inner.evidence.clone(),
+            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
+            cause: self.inner.cause.clone(), finished: OnceLock::new(),
+        }) }
+    }
+
+    /// A checker can prove an origin more precise than the compatibility record.
+    /// Later display placement must not replace that source with the old locus.
+    pub fn pin_location(&self) -> Self {
+        Self { inner: Arc::new(Occurrence {
+            location_pinned: true,
+            facts: self.inner.facts.clone(), fallback: self.inner.fallback.clone(), evidence: self.inner.evidence.clone(),
+            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
+            cause: self.inner.cause.clone(), finished: self.inner.finished.clone(),
+        }) }
+    }
+
+    pub(crate) fn placement_location(&self, proposed: Option<super::EventLocation>) -> Option<super::EventLocation> {
+        if self.inner.location_pinned || proposed.is_none() { self.inner.facts.location.clone().or(proposed) } else { proposed }
+    }
+
+    /// Placement may improve after a wrapper adds an authored iteration site.
+    /// Preserve the observed verdict, time, and immediate cause; only a changed
+    /// placement invalidates a previously prepared view.
+    pub(crate) fn with_placement(
+        &self,
+        location: Option<super::EventLocation>,
+        trail: Vec<super::EventTrailFrame>,
+        related: Vec<super::EventRelated>,
+        evidence: crate::findings::DiagnosticDisplay,
+    ) -> Self {
+        let proposed = location;
+        let location = self.placement_location(proposed.clone());
+        let mut evidence = evidence;
+        if location != proposed { evidence = self.inner.evidence.clone(); }
+        if self.inner.facts.location == location && self.inner.facts.trail == trail && self.inner.facts.related == related
+            && self.inner.evidence.excerpt == evidence.excerpt && self.inner.evidence.notes == evidence.notes
+        {
+            return self.clone();
+        }
+        let mut facts = self.inner.facts.clone();
+        facts.location = location;
+        facts.trail = trail;
+        facts.related = related;
+        let fallback = UserEvent::new(facts.clone(), None, self.inner.fallback.title(), self.inner.fallback.message())
+            .expect("placement preserves the admitted event facts");
+        Self { inner: Arc::new(Occurrence {
+            location_pinned: self.inner.location_pinned,
+            facts, fallback, evidence,
+            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
+            cause: self.inner.cause.clone(), finished: OnceLock::new(),
+        }) }
+    }
+
     /// Attach a separately classified occurrence before readers finish this event.
     pub fn with_cause(self, cause: EventOccurrence) -> Self {
         Self { inner: Arc::new(Occurrence {
+            location_pinned: self.inner.location_pinned,
             facts: self.inner.facts.clone(), fallback: self.inner.fallback.clone(),
             evidence: self.inner.evidence.clone(),
             #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
@@ -308,23 +541,36 @@ impl fmt::Debug for EventOccurrence {
 /// Transitional preparation metadata: neither equality nor legacy wire identity.
 /// Clones share the observation even if policy checks it before report reconciliation.
 #[derive(Debug, Clone, Default)]
-pub struct EventAttachment(Arc<OnceLock<EventOccurrence>>);
+pub struct EventAttachment {
+    occurrence: Arc<OnceLock<EventOccurrence>>,
+    pending_facts: Arc<OnceLock<EventFacts>>,
+}
 
 impl EventAttachment {
     #[allow(missing_docs)]
-    pub fn occurrence(&self) -> Option<&EventOccurrence> { self.0.get() }
+    pub fn occurrence(&self) -> Option<&EventOccurrence> { self.occurrence.get() }
 
     /// Capture once at the producer boundary, including across candidate clones.
     pub fn get_or_init(&self, capture: impl FnOnce() -> EventOccurrence) -> &EventOccurrence {
-        self.0.get_or_init(capture)
+        self.occurrence.get_or_init(capture)
     }
+
+    /// Keep a producer's typed verdict until its authored location is known.
+    /// Readers cannot finish pending facts; the placement boundary completes them.
+    pub(crate) fn defer(&self, facts: EventFacts) {
+        self.pending_facts.get_or_init(|| facts);
+    }
+
+    pub(crate) fn pending_facts(&self) -> Option<&EventFacts> { self.pending_facts.get() }
 
     #[allow(missing_docs)]
     pub fn finished(&self) -> Option<Arc<UserEvent>> { self.occurrence().map(EventOccurrence::finished) }
 }
 
 impl From<EventOccurrence> for EventAttachment {
-    fn from(occurrence: EventOccurrence) -> Self { Self(Arc::new(OnceLock::from(occurrence))) }
+    fn from(occurrence: EventOccurrence) -> Self {
+        Self { occurrence: Arc::new(OnceLock::from(occurrence)), pending_facts: Default::default() }
+    }
 }
 
 impl PartialEq for EventAttachment {

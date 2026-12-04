@@ -122,3 +122,7 @@ mod zed_extension_contract;
 
 mod user_event_templates;
 mod user_event_occurrences;
+
+mod document_user_events;
+
+mod user_event_migration;

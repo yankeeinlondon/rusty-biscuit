@@ -178,6 +178,8 @@ pub enum PrepError {
         message: String,
         /// The failure's own diagnostic identity, when it carried one.
         snapshot: Option<Box<DiagnosticSnapshot>>,
+        /// The target's already classified occurrence, when it carried one.
+        event: crate::user_events::catalog::EventAttachment,
     },
 }
 
@@ -252,6 +254,8 @@ pub enum LifecycleRunFailure {
         message: String,
         /// The target failure's own diagnostic identity.
         snapshot: Option<Box<DiagnosticSnapshot>>,
+        /// The target's already classified occurrence, when it carried one.
+        event: crate::user_events::catalog::EventAttachment,
     },
     /// A `proxy.with` or `retry.with` value failed to evaluate.
     WithEvaluationFailed {

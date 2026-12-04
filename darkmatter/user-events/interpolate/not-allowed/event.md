@@ -4,6 +4,7 @@ severity: warn
 $schema:
     detail:
         $constraints: {closed: true}
+        context: any
         name: string(required)
         host: string(required)
         reason: string(required)

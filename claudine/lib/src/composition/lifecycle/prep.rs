@@ -61,6 +61,8 @@ pub struct PrepFailure {
     pub message: String,
     /// The failure's own diagnostic identity, when its error chain carried one.
     pub snapshot: Option<Box<DiagnosticSnapshot>>,
+    /// The selected occurrence before the target's concrete error is erased.
+    pub event: darkmatter::user_events::catalog::EventAttachment,
 }
 
 /// Runs a `prep` target as an invocation of its own and reports how it ended.

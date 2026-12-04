@@ -15,6 +15,7 @@ fn source_from(text: &str) -> ResolvedCompositionSource {
 #[test]
 fn visible_error_paths_use_portable_spelling() {
     let err = CompositionError::SchemaLoad {
+        diagnostics: Vec::new(),
         source_path: PathBuf::from(r"C:\repo\prompts\review.md"),
         message: "did not resolve".to_string(),
     };
@@ -297,6 +298,7 @@ fn enrich_schema_parse_highlights_offending_property_line() {
         "---\n$schema:\n    spec: file(required, match(**/*spec*.md))\nspec: \"x\"\n---\nbody\n",
     );
     let err = CompositionError::SchemaParse {
+        diagnostics: Vec::new(),
         source_path: PathBuf::from("review.md"),
         property: Some("spec".to_string()),
         message: "expected `;` between constraints".to_string(),
@@ -323,6 +325,7 @@ fn enrich_schema_parse_shape_falls_back_to_schema_parent_line() {
     // parent line (line 2).
     let source = source_from("---\n$schema: 42\n---\nbody\n");
     let err = CompositionError::SchemaParse {
+        diagnostics: Vec::new(),
         source_path: PathBuf::from("review.md"),
         property: None,
         message: "expected mapping, got integer".to_string(),
@@ -340,6 +343,7 @@ fn schema_parse_block_links_prompt_file_and_strips_when_no_color() {
     // and strips all escapes (no raw OSC8) at `ColorDepth::None`.
     let source_path = std::env::temp_dir().join("review.md");
     let err = CompositionError::SchemaParse {
+        diagnostics: Vec::new(),
         source_path,
         property: Some("spec".to_string()),
         message: "expected `;` between constraints".to_string(),
@@ -371,6 +375,7 @@ fn schema_parse_block_links_prompt_file_and_strips_when_no_color() {
 #[test]
 fn loop_iteration_failed_display_surfaces_reason_and_iteration() {
     let err = CompositionError::LoopIterationFailed {
+        event: Default::default(),
         iteration: 2,
         prompt_path: PathBuf::from("fixes/plan.md"),
         exit_code: 1,
@@ -438,6 +443,7 @@ fn loop_rate_limited_display_omits_optional_fields_when_absent() {
 #[test]
 fn loop_iteration_failed_falls_back_when_no_exit_reason() {
     let err = CompositionError::LoopIterationFailed {
+        event: Default::default(),
         iteration: 4,
         prompt_path: PathBuf::from("plan.md"),
         exit_code: 1,
@@ -474,6 +480,7 @@ fn loop_invalid_names_its_file_and_key() {
 #[test]
 fn schema_load_display_includes_path_and_message() {
     let err = CompositionError::SchemaLoad {
+        diagnostics: Vec::new(),
         source_path: PathBuf::from("prompts/plan.md"),
         message: "unsupported `http://` schema reference".to_string(),
     };
@@ -905,6 +912,7 @@ fn schema_load_hint_appears_inside_block_quote_border() {
     use biscuit_terminal::utils::escape_codes::strip_escape_codes;
 
     let err = CompositionError::SchemaLoad {
+        diagnostics: Vec::new(),
         source_path: PathBuf::from("prompts/deploy.md"),
         message: "unsupported protocol".to_string(),
     };
@@ -1861,6 +1869,7 @@ fn phase_11_family_dispatch_routes_to_family_renderers() {
         (
             // schema / frontmatter family
             CompositionError::SchemaLoad {
+                diagnostics: Vec::new(),
                 source_path: PathBuf::from("prompts/plan.md"),
                 message: "no such file".to_string(),
             },
@@ -2570,6 +2579,7 @@ fn carried_snapshot() -> DiagnosticSnapshot {
 #[test]
 fn loop_iteration_failed_carries_the_wiring_diagnostic_facets() {
     let err = CompositionError::LoopIterationFailed {
+        event: Default::default(),
         iteration: 1,
         prompt_path: PathBuf::from("plan.md"),
         exit_code: 1,
@@ -2590,6 +2600,7 @@ fn loop_iteration_failed_carries_the_wiring_diagnostic_facets() {
 #[test]
 fn sequence_task_prompt_launch_carries_the_wrapper_diagnostic_facets() {
     let err = CompositionError::SequenceTaskPromptLaunch {
+        event: Default::default(),
         task: "review".to_string(),
         path: PathBuf::from("tasks/review.md"),
         message: "could not resolve provider binary".to_string(),
@@ -2611,6 +2622,7 @@ fn carrying_a_snapshot_does_not_change_the_rendered_prose() {
     // and therefore the summary text and status-block body built from it —
     // must read byte-for-byte the same with and without it.
     let without = CompositionError::LoopIterationFailed {
+        event: Default::default(),
         iteration: 2,
         prompt_path: PathBuf::from("fixes/plan.md"),
         exit_code: 1,
@@ -2619,6 +2631,7 @@ fn carrying_a_snapshot_does_not_change_the_rendered_prose() {
         snapshot: None,
     };
     let with = CompositionError::LoopIterationFailed {
+        event: Default::default(),
         iteration: 2,
         prompt_path: PathBuf::from("fixes/plan.md"),
         exit_code: 1,
@@ -2629,6 +2642,7 @@ fn carrying_a_snapshot_does_not_change_the_rendered_prose() {
     assert_eq!(with.to_string(), without.to_string());
 
     let launch_without = CompositionError::SequenceTaskPromptLaunch {
+        event: Default::default(),
         task: "review".to_string(),
         path: PathBuf::from("tasks/review.md"),
         message: "boom".to_string(),
@@ -2636,6 +2650,7 @@ fn carrying_a_snapshot_does_not_change_the_rendered_prose() {
         site: Box::new(crate::composition::SequenceSite::unlocated()),
     };
     let launch_with = CompositionError::SequenceTaskPromptLaunch {
+        event: Default::default(),
         task: "review".to_string(),
         path: PathBuf::from("tasks/review.md"),
         message: "boom".to_string(),
@@ -2653,6 +2668,7 @@ fn carrying_a_snapshot_does_not_change_the_rendered_prose() {
 fn a_loop_iteration_failure_speaks_with_the_carried_identity() {
     let cause = CompositionError::ModelRequired { provider: "OpenCode".to_string(), env_vars: vec!["OPENCODE_MODEL".to_string()], provider_origin: None };
     let pass = |snapshot: Option<DiagnosticSnapshot>| CompositionError::LoopIterationFailed {
+        event: Default::default(),
         iteration: 2,
         prompt_path: PathBuf::from("plan.md"),
         exit_code: 1,
@@ -2706,6 +2722,7 @@ fn every_location_wrapper_speaks_with_its_cause() {
     let cases: Vec<(CompositionError, &str, Value, &str)> = vec![
         (
             CompositionError::LifecyclePrepFailed {
+                event: Default::default(),
                 source_path: PathBuf::from("doc.md"),
                 property: "initialize[0].prep".to_string(),
                 target: "helper.md".to_string(),
@@ -2800,6 +2817,7 @@ fn every_location_wrapper_speaks_with_its_cause() {
 fn a_task_launch_failure_speaks_with_the_carried_identity() {
     let cause = CompositionError::ModelRequired { provider: "OpenCode".to_string(), env_vars: vec!["OPENCODE_MODEL".to_string()], provider_origin: None };
     let launch = |snapshot: Option<DiagnosticSnapshot>| CompositionError::SequenceTaskPromptLaunch {
+        event: Default::default(),
         task: "review".to_string(),
         path: PathBuf::from("tasks/review.md"),
         message: cause.to_string(),
@@ -3463,6 +3481,7 @@ fn selection_query_holding_a_backtick_stays_one_code_span() {
 fn schema_parse_diagnostic_shows_the_property_literally() {
     let property = code_value("property");
     let err = CompositionError::SchemaParse {
+        diagnostics: Vec::new(),
         source_path: PathBuf::from("prompts/review.md"),
         property: Some(property.clone()),
         message: "bad type".into(),
@@ -3796,6 +3815,7 @@ fn agent_resolution_breakdown_keeps_each_bullet_on_its_own_row() {
 #[test]
 fn loop_iteration_failure_keeps_the_watchdog_detail_row() {
     let err = CompositionError::LoopIterationFailed {
+        event: Default::default(),
         iteration: 2,
         prompt_path: PathBuf::from("plan.md"),
         exit_code: 1,
@@ -3836,6 +3856,7 @@ fn a_message_hint_row_stays_its_own_row() {
     assert_rows_follow(&rows, first, &[hint]);
 
     let err = CompositionError::SchemaLoad {
+        diagnostics: Vec::new(),
         source_path: PathBuf::from("prompts/run.md"),
         message: message.clone(),
     };
@@ -4247,6 +4268,7 @@ fn every_wrapper_of_an_unknown_current_member_keeps_its_code_and_path() {
     let prep_target = |cause: ExpressionError| {
         let target = discovery(cause);
         CompositionError::LifecyclePrepFailed {
+            event: Default::default(),
             source_path: PathBuf::from("caller.md"),
             property: "start[0].prep".to_string(),
             target: "@helper.md".to_string(),

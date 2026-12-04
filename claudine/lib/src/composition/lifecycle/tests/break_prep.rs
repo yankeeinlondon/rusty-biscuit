@@ -452,7 +452,7 @@ impl crate::composition::lifecycle::prep::PrepRunner for FakeTargets {
         let overlay = serde_json::to_value(call.overlay).unwrap();
         self.calls.lock().unwrap().push((call.target.to_string(), overlay));
         if self.failing.contains(&call.target) {
-            return Err(crate::composition::lifecycle::prep::PrepFailure { message: "exited with code 3".into(), snapshot: None });
+            return Err(crate::composition::lifecycle::prep::PrepFailure { message: "exited with code 3".into(), snapshot: None, event: Default::default() });
         }
         Ok(())
     }

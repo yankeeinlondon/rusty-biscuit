@@ -552,13 +552,15 @@ impl LifecycleHost for MdStackHost<'_> {
     }
 
     fn failure(&self, failure: LifecycleRunFailure) -> LifecycleErrorInfo {
-        let (verb, message) = failure_message(failure);
-        LifecycleErrorInfo::from_action_failure_with(&MdDiagnostics, verb, message)
+        let (verb, message) = failure_message(&failure);
+        let mut info = LifecycleErrorInfo::from_action_failure_with(&MdDiagnostics, verb, message);
+        crate::user_events::execution::attach_run_failure(&failure, &mut info);
+        info
     }
 }
 
 /// The action label and message of a failure `md` classifies.
-fn failure_message(failure: LifecycleRunFailure) -> (&'static str, String) {
+fn failure_message(failure: &LifecycleRunFailure) -> (&'static str, String) {
     match failure {
         LifecycleRunFailure::UnknownEffect { event, name } => ("effect", format!("unknown effect `{name}` in `{event}`")),
         LifecycleRunFailure::ShellTemplateRefused { property, message, .. } => {
@@ -1020,11 +1022,15 @@ fn setup_failure(outcome: &LifecycleEventOutcome) -> Option<LifecycleErrorInfo> 
         return Some(error.clone());
     }
     match &outcome.control {
-        Some(StackControl::Error { reason }) => Some(LifecycleErrorInfo::from_action_failure_with(
-            &MdDiagnostics,
-            "error",
-            reason.clone().unwrap_or_else(|| "lifecycle initialize error".to_string()),
-        )),
+        Some(StackControl::Error { reason }) => {
+            let mut info = LifecycleErrorInfo::from_action_failure_with(
+                &MdDiagnostics,
+                "error",
+                reason.clone().unwrap_or_else(|| "lifecycle initialize error".to_string()),
+            );
+            crate::user_events::execution::authored_error(&mut info);
+            Some(info)
+        },
         _ => None,
     }
 }

@@ -874,10 +874,7 @@ impl Observe<'_> {
             errors.extend(head.as_ref().err());
             errors.extend(worktree.as_ref().err());
         }
-        if let Some(first) = errors.first() {
-            let problems = errors.iter().flat_map(|error| error.problems().iter().cloned()).collect();
-            return Err(ConfigError::new(first.kind(), problems));
-        }
+        if let Some(error) = ConfigError::combined(&errors) { return Err(error); }
         let user = user_layer?;
         let repository = match repository_layers {
             Some((root, head, worktree)) => Some(RepositoryLayers { root, head: head?, worktree: worktree? }),
@@ -1287,10 +1284,7 @@ fn effective_permissions(
     let files = std::iter::once(user)
         .chain(repository.into_iter().flat_map(|repository| [&repository.head, &repository.worktree]));
     let errors: Vec<&ConfigError> = files.filter_map(|file| file.permissions.as_ref().err()).collect();
-    if let Some(first) = errors.first() {
-        let problems = errors.iter().flat_map(|error| error.problems().iter().cloned()).collect();
-        return Err(ConfigError::new(first.kind(), problems));
-    }
+    if let Some(error) = ConfigError::combined(&errors) { return Err(error); }
     let valid = |file: &ConfigFile| file.permissions.clone().expect("errors were returned above");
     Ok(EffectivePermissions {
         user: valid(user),

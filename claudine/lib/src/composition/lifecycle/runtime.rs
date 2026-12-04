@@ -58,6 +58,8 @@ impl LifecycleCatchProtocolExt for LifecycleCatchProtocol {
 /// Iteration-level signals lifted from a structured stream summary.
 #[derive(Debug, Default, Clone)]
 pub struct IterationSummarySignals {
+    /// Selected occurrence shared with the original provider-signal observation.
+    pub event: darkmatter::user_events::catalog::EventAttachment,
     /// Rate-limit trailer observed during the iteration.
     pub rate_limit: Option<RateLimitInfo>,
     /// Structured exit reason such as `step_timeout`.
@@ -73,12 +75,38 @@ pub struct IterationSummarySignals {
 impl IterationSummarySignals {
     /// Extract loop-relevant fields from a completed stream summary.
     pub fn from_summary(summary: &StreamExecutionSummary) -> Self {
+        let at = chrono::Utc::now();
+        let detail = serde_json::json!({"provider":summary.provider.as_slug(), "reason":summary.error_message,
+            "exit_code":summary.exit_code, "model":summary.model, "session_id":summary.session_id,
+            "reset_at":summary.rate_limit.as_ref().and_then(|limit| limit.reset_at).map(|time| time.to_rfc3339()),
+            "retry_after_ms":summary.rate_limit.as_ref().and_then(|limit| limit.retry_after_ms)});
+        let event = summary.error_kind.as_deref()
+            .and_then(|kind| crate::diagnostics::user_events::from_runtime_kind(kind, detail.clone(), at))
+            .or_else(|| (summary.is_error || summary.exit_code != 0).then(||
+                crate::diagnostics::user_events::from_runtime_kind("agent_failure", detail, at).expect("registered provider exit")))
+            .map(Into::into).unwrap_or_default();
         Self {
+            event,
             rate_limit: summary.rate_limit.clone(),
             exit_reason: summary.error_kind.clone(),
             error_message: summary.error_message.clone(),
             provider_id: Some(summary.provider.to_string()),
             model_id: summary.model.clone(),
+        }
+    }
+
+    /// Prefer the corresponding typed signal without creating a second occurrence.
+    pub fn apply_observed_events(&mut self, signals: &[crate::signals::ObservedSignal]) {
+        let expected = self.event.occurrence().map(|event| event.facts().classification.as_str());
+        let Some(expected) = expected else { return; };
+        if let Some(signal) = signals.iter().rev().find(|signal| {
+            signal.event_attachment.occurrence().is_some_and(|event| {
+                let code = event.facts().classification.as_str();
+                code == expected || (expected == "agent/plan-capped" && code.starts_with("agent/plan-capped/"))
+                    || (expected == "agent/rate-limited" && code.starts_with("agent/plan-capped"))
+            })
+        }) {
+            self.event = signal.event_attachment.clone();
         }
     }
 

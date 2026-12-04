@@ -261,11 +261,17 @@ fn a_preparation_failure_runs_failed_then_finalize_with_shells_locked() {
 #[test]
 fn an_initialize_error_runs_failed_then_finalize_and_never_prepares() {
     for outcome in [evaluation_error("bad guard"), control(StackControl::Error { reason: Some("no changelog".into()) })] {
+        let authored_error = matches!(outcome.control, Some(StackControl::Error { .. }));
         let mut host = Scripted { outcomes: vec![("initialize", outcome)], ..Default::default() };
         let end = drive(&mut host, &every_event());
         assert_eq!(host.steps, ["initialize", "failed", "finalize"]);
         assert_eq!(end.exit_code(), 1);
         assert!(end.error.is_some());
+        if authored_error {
+            let failure = end.error.unwrap();
+            assert_eq!(failure.user_event().unwrap().facts().classification.as_str(), "lifecycle/failed");
+            assert_eq!(failure.user_event().unwrap().facts().detail()["reason"], "no changelog");
+        }
     }
 }
 

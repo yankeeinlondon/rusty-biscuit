@@ -297,6 +297,7 @@ fn schema_parse_with_frontmatter(stderr_is_tty: bool) -> CompositionError {
     .expect("frontmatter block");
     CompositionError::WithFrontmatter {
         inner: Box::new(CompositionError::SchemaParse {
+            diagnostics: Vec::new(),
             source_path: PathBuf::from("review.md"),
             property: Some("spec".to_string()),
             message: "expected `;` between constraints".to_string(),

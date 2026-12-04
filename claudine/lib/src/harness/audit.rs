@@ -83,7 +83,7 @@ pub fn audit_shell_commands(
                         ),
                     }
                 }
-                Err(HarnessError::ShellCommandDenied { .. }) => {
+                Err(HarnessError::ShellCommandDenied { .. } | HarnessError::ShellApprovalUnavailable { .. }) => {
                     debug!(command = %cmd.raw, "audit denied by policy");
                     ShellAuditOutcome {
                         command: cmd.clone(),

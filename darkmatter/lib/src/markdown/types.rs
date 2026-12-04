@@ -154,6 +154,10 @@ pub struct ProblemOrigins {
     /// expression was authored and, for a direct `load_data` result, where
     /// its data came from. Shared by every problem under that property.
     pub expressions: std::collections::BTreeMap<String, ExpressionMetadata>,
+    /// Suppliers of failing values, keyed by the full RFC 6901 property pointer
+    /// (including a missing or unknown child key). Their typed sites distinguish
+    /// setters, `with`, and parent state without parsing diagnostic prose.
+    pub suppliers: std::collections::BTreeMap<String, crate::markdown::compose::Supplier>,
     /// The document's loaded text, which the problems' lines and columns
     /// (and each expression's span) were located in: the source of the
     /// authored line a terminal shows under a problem. `None` for a document
@@ -231,6 +235,34 @@ pub enum MarkdownError {
     /// Transform pipeline error.
     #[error("Transform error: {0}")]
     Transform(String),
+
+    /// A compose-time value reads a property reserved for event-time evaluation.
+    #[error("Transform error: frontmatter key '{property}' references deferred key '{dependency}': a compose-time value must not read a deferred (event-time) key")]
+    DeferredKeyRead {
+        #[allow(missing_docs)]
+        property: String,
+        #[allow(missing_docs)]
+        dependency: String,
+    },
+
+    /// A resolved local link has no lossless portable Markdown spelling.
+    #[error("Transform error: link target '{reference}' resolves to '{}', which has no faithful portable Markdown destination. CommonMark consumes backslash escapes inside a link destination, so the native Windows spelling would not survive a parse, and leaving the authored target would retarget it once this document is transcluded.", resolved.display())]
+    NonPortableLink {
+        #[allow(missing_docs)]
+        reference: String,
+        #[allow(missing_docs)]
+        resolved: PathBuf,
+    },
+
+    /// A directory discovered for `::file-links` vanished or became unusable.
+    #[error("Transform error: failed to create FileSystem for ::file-links{at}: {source}")]
+    FileLinksTree {
+        /// The already-rendered authored line phrase, when proven.
+        at: String,
+        #[source]
+        #[allow(missing_docs)]
+        source: Box<biscuit_terminal::components::filesystem::FileSystemError>,
+    },
 
     /// A frontmatter or body `{{ … }}` interpolation failed to evaluate.
     ///
@@ -389,6 +421,8 @@ pub enum MarkdownError {
         path: String,
         /// Why it failed.
         reason: String,
+        /// The typed value or path verdict that refused the setter.
+        failure: crate::markdown::compose::setters::SetterFailure,
     },
 
     /// A caller-supplied schema-typed file value could not be materialized.
@@ -885,7 +919,8 @@ impl MarkdownError {
             MarkdownError::AstParse(_) => blocks::AST_PARSE_REMEDY.to_string(),
             MarkdownError::InvalidLineRange(_) => blocks::INVALID_LINE_RANGE_REMEDY.to_string(),
             MarkdownError::Serialization(_) => blocks::SERIALIZATION_REMEDY.to_string(),
-            MarkdownError::Transform(_) => blocks::TRANSFORM_REMEDY.to_string(),
+            MarkdownError::Transform(_) | MarkdownError::DeferredKeyRead { .. }
+            | MarkdownError::NonPortableLink { .. } | MarkdownError::FileLinksTree { .. } => blocks::TRANSFORM_REMEDY.to_string(),
             MarkdownError::Interpolation { cause, .. } => blocks::interpolation_remedy(cause),
             MarkdownError::RenderTree(source) => match source {
                 // Darkmatter built the tree the renderer refused.
@@ -949,6 +984,8 @@ impl BlockError for MarkdownError {
             MarkdownError::InvalidLineRange(message) => blocks::invalid_line_range_block(message),
             MarkdownError::Serialization(source) => blocks::serialization_block(source),
             MarkdownError::Transform(message) => self.remedy().apply(blocks::transform_block(message)),
+            MarkdownError::DeferredKeyRead { .. } | MarkdownError::NonPortableLink { .. }
+            | MarkdownError::FileLinksTree { .. } => self.remedy().apply(blocks::transform_block(self.to_string().trim_start_matches("Transform error: "))),
             MarkdownError::Interpolation {
                 key,
                 expression,
@@ -988,7 +1025,7 @@ impl BlockError for MarkdownError {
                 provided,
                 reason,
             } => blocks::parameter_binding_block(property, provided, reason),
-            MarkdownError::Setter { argument, path, reason } => blocks::setter_block(argument, path, reason),
+            MarkdownError::Setter { argument, path, reason, .. } => blocks::setter_block(argument, path, reason),
             MarkdownError::BlockedDiagnostics { blocking, .. } => blocks::blocked_diagnostics_block(blocking),
         }
     }

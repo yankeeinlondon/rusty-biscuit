@@ -8,6 +8,10 @@
 //! typed error into a code of the same `dm.<family>.<kind>` taxonomy DMLS
 //! reports, with the types left `None`.
 //!
+//! Document and execution producers also attach a typed user-event occurrence
+//! after their authored evidence has been placed. This metadata does not participate in
+//! the compatibility diagnostic's equality, identity, or serialization.
+//!
 //! `source` says as much as the value proves: a file and an authored position,
 //! a file alone with a null line and column when only the file is known (a
 //! line counted in a body a stage rewrote is not authored, so it is never
@@ -27,6 +31,8 @@
 //! apart from `source`, which stays the call site. A contract mismatch
 //! reports one record per violating location in file order, at most
 //! [`CONTRACT_RECORD_CAP`] of them, then one record counting the rest.
+
+pub mod document_events;
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -136,6 +142,10 @@ pub fn warning_diagnostic(warning: &ComposeWarning) -> Diagnostic {
         "a tolerated failure's warning lost its remedy: {}",
         record.message
     );
+    document_events::attach_warning(warning, &mut record);
+    if record.event.occurrence().is_none() {
+        crate::user_events::execution::attach_warning(warning, &mut record);
+    }
     record
 }
 
@@ -190,6 +200,7 @@ pub fn with_document_fallback(diagnostics: &mut [Diagnostic], document: Option<&
     };
     for diagnostic in diagnostics.iter_mut().filter(|diagnostic| diagnostic.source.is_none() && diagnostic.code != SETTER_INVALID_CODE) {
         diagnostic.source = Some(DiagnosticSource::file_only(Some(document.to_path_buf())));
+        crate::user_events::document::refresh(diagnostic);
     }
 }
 
@@ -207,7 +218,7 @@ pub fn with_document_fallback(diagnostics: &mut [Diagnostic], document: Option<&
 /// nearby files, as [`missing_target`](crate::findings::reference::missing_target)
 /// builds them. Listing those nearby files reads the searched directories.
 pub fn reference_issue_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
-    let record = with_missing_target_evidence(reference_issue_legacy_diagnostic(issue), issue);
+    let record = with_missing_target_evidence(reference_issue_unattached_diagnostic(issue), issue);
     // What a reference table row printed under the issue and the record does
     // not already say: its detail, and who supplied the value.
     let supplied = issue.supplier.as_ref().map(|supplier| format!("the value came from {supplier}"));
@@ -215,7 +226,9 @@ pub fn reference_issue_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
         record.message.contains(text.as_str()) || record.hint.as_deref().is_some_and(|hint| hint.contains(text.as_str()))
     };
     let evidence: Vec<String> = issue.detail.iter().cloned().chain(supplied).filter(|text| !shown(text)).collect();
-    evidence.into_iter().fold(record, Diagnostic::with_display_note)
+    let mut record = evidence.into_iter().fold(record, Diagnostic::with_display_note);
+    crate::user_events::document_reference::attach(issue, &mut record);
+    record
 }
 
 /// `record`, of `issue`, with the resolver evidence and hint a missing local
@@ -282,6 +295,12 @@ pub fn reference_issue_row(issue: &ReferenceIssue) -> Diagnostic {
 /// `md graph --validate` publish, whose JSON bytes are a compatibility
 /// contract that predates that evidence.
 pub fn reference_issue_legacy_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
+    let mut record = reference_issue_unattached_diagnostic(issue);
+    record.event = reference_issue_diagnostic(issue).event;
+    record
+}
+
+fn reference_issue_unattached_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
     let code = match issue.code {
         ReferenceIssueCode::MissingLocalTarget | ReferenceIssueCode::EmptyTarget => {
             super::policy::missing_reference_code(issue.kind).unwrap_or(REFERENCE_FAILURE_CODE)
@@ -455,6 +474,9 @@ pub fn error_diagnostics(error: &(dyn Error + 'static)) -> Vec<Diagnostic> {
         record.identity = crate::findings::FindingKey::of_reference(record).into();
     }
     crate::findings::number_occurrences(records.iter_mut());
+    document_events::attach_error(error, &mut records);
+    crate::user_events::execution::attach_error(error, &mut records);
+    for record in &mut records { crate::user_events::document::refresh(record); }
     records
 }
 
@@ -491,10 +513,11 @@ fn projected_error_diagnostics(error: &(dyn Error + 'static)) -> Vec<Diagnostic>
             return vec![reference_diagnostic(reference, top.to_string())];
         }
         if let Some(normalization) = error.downcast_ref::<crate::markdown::normalize::NormalizationError>() {
-            return vec![with_remedy(
+            let record = with_remedy(
                 unlocated(normalization_code(normalization), Severity::Error, top.to_string()),
                 normalization.remedy(),
-            )];
+            );
+            return crate::user_events::document_schema::normalization_records(normalization, &record);
         }
         if let Some(lifecycle) = error.downcast_ref::<crate::lifecycle::error::LifecycleError>()
             && let Some(diagnostic) = lifecycle.call_diagnostic()
@@ -507,6 +530,14 @@ fn projected_error_diagnostics(error: &(dyn Error + 'static)) -> Vec<Diagnostic>
         {
             let record = unlocated(expression_code(expression), Severity::Error, expression.to_string());
             return with_expression_cause(record, expression_cause(error));
+        }
+        if let Some(list) = error.downcast_ref::<crate::markdown::lists::ListError>() {
+            let load = crate::markdown::compose::expression::ListLoadError { error: list.clone(), text: None };
+            return vec![list_record(unlocated(list.code().as_str(), Severity::Error, list.to_string()), &load)];
+        }
+        if let Some(data) = error.downcast_ref::<DataError>() {
+            let record = unlocated(data.code().unwrap_or(super::context::report::ComposeWarning::EXPRESSION_EVALUATION_FAILURE_CODE), Severity::Error, data.to_string());
+            return data_records(record, data);
         }
         if let Some(records) = error
             .downcast_ref::<simplified_schema::SchemaError>()
@@ -533,9 +564,14 @@ pub fn config_error_diagnostics(error: &crate::config::load::ConfigError) -> Vec
     error
         .problems()
         .iter()
-        .map(|problem| Diagnostic {
-            source: Some(config_problem_source(problem)),
-            ..unlocated(error.code(), Severity::Error, problem.to_string())
+        .enumerate()
+        .map(|(index, problem)| {
+            let mut record = Diagnostic {
+                source: Some(config_problem_source(problem)),
+                ..unlocated(error.code(), Severity::Error, problem.to_string())
+            };
+            crate::user_events::execution::config_problem(&mut record, error, index);
+            record
         })
         .collect()
 }
@@ -577,11 +613,23 @@ pub fn registration_diagnostic(diagnostic: &crate::config::registration::Registr
         message: related.message.clone(),
         source: source(&related.file, related.line, related.column),
     }).collect();
-    Diagnostic {
+    let mut record = Diagnostic {
         source: Some(source(&diagnostic.file, diagnostic.line, diagnostic.column)),
         related,
+        event: diagnostic.event.clone(),
         ..unlocated(diagnostic.code, diagnostic.severity, diagnostic.message.clone())
+    };
+    if record.event.occurrence().is_none() {
+        let code = match diagnostic.code {
+            crate::config::registration::HOST_FOREIGN_DOCUMENT_CODE => return record,
+            crate::config::registration::HOST_AMBIGUOUS_CODE => "integration/ambiguous",
+            crate::config::registration::HOST_IDENTIFY_TOO_BROAD_CODE => "integration/always-true",
+            _ => "integration/malformed",
+        };
+        crate::user_events::document::attach(&mut record, code, serde_json::json!({"reason": diagnostic.message, "reference": diagnostic.entry.reference}), true);
     }
+    crate::user_events::document::refresh(&mut record);
+    record
 }
 
 fn config_problem_source(problem: &crate::config::load::ConfigProblem) -> DiagnosticSource {
@@ -594,9 +642,18 @@ fn config_problem_source(problem: &crate::config::load::ConfigProblem) -> Diagno
 /// The diagnostics of a failed lifecycle event: its Darkmatter cause's
 /// ([`error_diagnostics`]) when it has one, otherwise one
 /// [`LIFECYCLE_FAILURE_CODE`] record carrying the failure's complete `err.msg`.
+/// Its selected occurrence is shared with the handler, including for typed causes.
 pub fn lifecycle_failure_diagnostics(failure: &crate::lifecycle::LifecycleErrorInfo) -> Vec<Diagnostic> {
     match &failure.cause {
-        Some(cause) => error_diagnostics(cause),
+        Some(cause) => {
+            let mut records = error_diagnostics(cause);
+            if failure.event.occurrence().is_some()
+                && let Some(record) = records.iter_mut().find(|record| record.event.occurrence().is_some())
+            {
+                record.event = failure.event.clone();
+            }
+            records
+        }
         None => {
             let mut record = unlocated(LIFECYCLE_FAILURE_CODE, Severity::Error, failure.msg.clone());
             record.event = failure.event.clone();
@@ -622,6 +679,7 @@ fn markdown_error_diagnostics(error: &MarkdownError) -> Vec<Diagnostic> {
         let note = format!("failure: {}", resolution_failure_name(failure));
         *record = record.clone().with_display_note(note);
     }
+    for record in &mut diagnostics { crate::user_events::document::refresh(record); }
     diagnostics
 }
 
@@ -687,11 +745,13 @@ pub(crate) fn key_advice_diagnostic(problem: &simplified_schema::ValidationProbl
         }),
         None => file_only(named(path)),
     };
-    Diagnostic {
+    let mut record = Diagnostic {
         source,
         hint: problem.hint.clone(),
         ..unlocated(problem.code.diagnostic_code(), Severity::Warning, problem.message.clone())
-    }
+    };
+    crate::user_events::document_schema::validation_problem(&mut record, problem, true);
+    record
 }
 
 /// `record` with the terminal-only name of the property `problem` is about
@@ -771,9 +831,15 @@ fn failure_diagnostics(leaf: &MarkdownError) -> Vec<Diagnostic> {
                         event: Default::default(),
                     }
                     .with_excerpt(excerpt);
-                    with_schema_property(record, problem)
+                    let mut record = with_schema_property(record, problem);
+                    let supplier = expression_origins.suppliers.get(&crate::user_events::document_schema::property_pointer(problem));
+                    crate::user_events::document_schema::validation_problem_with_supplier(&mut record, problem, supplier, true);
+                    record
                 })
                 .collect()
+        }
+        MarkdownError::Normalization(error) => {
+            crate::user_events::document_schema::normalization_records(error, &leaf_diagnostic(leaf))
         }
         MarkdownError::ShellExpansion(shell) => shell_error_diagnostics(shell),
         MarkdownError::SchemaValidationFailed { path, source: Some(source), .. }
@@ -803,19 +869,20 @@ fn schema_file_reference_details(problem: &simplified_schema::ValidationProblem)
 }
 
 /// The coded records of a schema preparation failure: a template's
-/// ([`template_diagnostics`]), or one
-/// [`HOST_TRIGGER_CONFLICT_CODE`](crate::config::registration::merge::HOST_TRIGGER_CONFLICT_CODE)
-/// error on the document whose registered host's matched triggers conflict.
-/// `None` for any other schema error.
+/// ([`template_diagnostics`]), or one record per typed definition problem.
+/// A conflicting host trigger keeps its existing legacy code; other definition
+/// failures keep the schema-preparation code.
 pub fn schema_error_diagnostics(error: &simplified_schema::SchemaError, document: &Path) -> Option<Vec<Diagnostic>> {
-    if let simplified_schema::SchemaError::HostTriggerConflict(conflict) = error {
-        let file = conflict.document.clone().or_else(|| named(document));
-        return Some(vec![Diagnostic {
-            source: file_only(file),
-            ..unlocated(crate::config::registration::merge::HOST_TRIGGER_CONFLICT_CODE, Severity::Error, error.to_string())
-        }]);
-    }
-    template_diagnostics(error, document)
+    if let Some(records) = template_diagnostics(error, document) { return Some(records); }
+    let code = if matches!(error, simplified_schema::SchemaError::HostTriggerConflict(_)) {
+        crate::config::registration::merge::HOST_TRIGGER_CONFLICT_CODE
+    } else { simplified_schema::SCHEMA_PREPARE_CODE };
+    let file = match error {
+        simplified_schema::SchemaError::HostTriggerConflict(conflict) => conflict.document.clone().or_else(|| named(document)),
+        _ => named(document),
+    };
+    let base = Diagnostic { source: file_only(file), ..unlocated(code, Severity::Error, error.to_string()) };
+    Some(crate::user_events::document_schema::schema_error_records(error, &base, true))
 }
 
 /// The records of a schema that is a template: each slot's own failure,
@@ -896,8 +963,10 @@ fn contract_template_records(record: Diagnostic, failure: &simplified_schema::Sl
     slot_resolution_records(&failure.error, &|slot| failure_text(failure, slot))
         .into_iter()
         .map(|(_, inner)| {
-            Diagnostic { message: record.message.clone(), source: record.source.clone(), span: record.span.clone(), ..inner }
-                .with_iteration_path(&record.iteration_path())
+            let mut inner = Diagnostic { message: record.message.clone(), source: record.source.clone(), span: record.span.clone(), ..inner }
+                .with_iteration_path(&record.iteration_path());
+            crate::user_events::document::refresh(&mut inner);
+            inner
         })
         .collect()
 }
@@ -1000,7 +1069,9 @@ fn list_record(record: Diagnostic, list: &crate::markdown::compose::expression::
         });
     }
     let notes = error.row().map(|row| vec![format!("row {row} of the list")]).unwrap_or_default();
-    Diagnostic { code: error.code().as_str().to_string(), data_location, notes, related, ..record }
+    let mut record = Diagnostic { code: error.code().as_str().to_string(), data_location, notes, related, ..record };
+    crate::user_events::document_schema::list_error(&mut record, error, true);
+    record
 }
 
 /// The records of a `load_data` failure reported at `record`'s site.
@@ -1120,6 +1191,7 @@ fn contract_records(
                 actual_type: Some(violation.actual.as_str().to_string()),
                 data_location: Some(data_location),
                 notes,
+                event: Default::default(),
                 ..record.clone()
             };
             (place.order, diagnostic)
@@ -1130,7 +1202,7 @@ fn contract_records(
     let mut records: Vec<Diagnostic> = placed.into_iter().take(CONTRACT_RECORD_CAP).map(|(_, record)| record).collect();
     if omitted > 0 {
         let more = if omitted == 1 { "1 more violation is".to_string() } else { format!("{omitted} more violations are") };
-        records.push(Diagnostic { message: mismatch.message(format_args!("{more} not listed")), ..record });
+        records.push(Diagnostic { message: mismatch.message(format_args!("{more} not listed")), event: Default::default(), ..record });
     }
     records
 }
@@ -1538,7 +1610,7 @@ pub(crate) fn transclusion_code(error: &TransclusionError) -> &'static str {
 /// The code of a reference-analysis failure.
 fn reference_error_code(error: &ReferenceError) -> &'static str {
     match error {
-        ReferenceError::ParseDirective { .. } => DIRECTIVE_PARSE_CODE,
+        ReferenceError::ParseDirective { .. } | ReferenceError::SectionShape { .. } => DIRECTIVE_PARSE_CODE,
         _ => REFERENCE_FAILURE_CODE,
     }
 }
@@ -1554,6 +1626,7 @@ fn reference_error_source(
         ReferenceError::ParseDirective { ctx, line, authored, .. } => {
             parse_failure_source(ctx, *line, authored.as_ref(), span, excerpt)
         }
+        ReferenceError::SectionShape { ctx, line, .. } => parse_failure_source(ctx, *line, None, span, excerpt),
         _ => None,
     }
 }
@@ -1832,7 +1905,7 @@ fn slot_resolution_records(
     let at = |slot: &simplified_schema::simplified::Slot, span: &simplified_schema::span::SourceSpan, code: &str, message: String| {
         slot_record(slot, span, code, message, text_of)
     };
-    match error {
+    let mut records: Vec<(Option<simplified_schema::simplified::Slot>, Diagnostic)> = match error {
         SlotResolutionError::Refused(refused) => refused
             .iter()
             .map(|(slot, refusal)| {
@@ -1857,7 +1930,11 @@ fn slot_resolution_records(
         },
         SlotResolutionError::Canceled => vec![(None, unlocated(codes::SLOT_CANCELED_CODE, Severity::Error, error.to_string()))],
         _ => vec![(None, unlocated(codes::SLOT_FAILED_CODE, Severity::Error, error.to_string()))],
+    };
+    for (slot, record) in &mut records {
+        crate::user_events::document_schema::slot_resolution_record(record, error, slot.as_ref(), true);
     }
+    records
 }
 
 /// `span`, a range of `slot`'s in `text`, when `text` proves it: the slot's

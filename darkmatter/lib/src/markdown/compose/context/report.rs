@@ -1044,7 +1044,7 @@ impl ComposeWarning {
         // The record's source is the trigger file at the finding's position.
         // `line_number` stays `None`: it counts lines of the consuming
         // document, which the trigger's line does not.
-        let diagnostic = crate::markdown::compose::expression::Diagnostic {
+        let mut diagnostic = crate::markdown::compose::expression::Diagnostic {
             code: finding.code().to_string(),
             severity: crate::markdown::compose::expression::Severity::Warning,
             message: message.clone(),
@@ -1071,6 +1071,8 @@ impl ComposeWarning {
             display: Default::default(),
             event: Default::default(),
         };
+        crate::user_events::document_schema::schema_error(&mut diagnostic, finding.cause(), true);
+        let event = diagnostic.event.clone();
         Self {
             stage: "schema_validation".to_string(),
             message,
@@ -1088,7 +1090,7 @@ impl ComposeWarning {
             document: None,
             location: None,
             display: Default::default(),
-            event: Default::default(),
+            event,
         }
     }
 

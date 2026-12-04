@@ -537,6 +537,13 @@ impl TaskExecution<'_> {
         match report.problems.first() {
             None => Ok(()),
             Some(problem) => Err(CompositionError::SequenceContainerSchemaViolation {
+                diagnostic: {
+                    let mut record = darkmatter::findings::Diagnostic::projected(
+                        problem.code.diagnostic_code(), darkmatter::findings::Severity::Error, problem.message.clone(), problem.hint.clone(),
+                    ).with_source(darkmatter::findings::DiagnosticSource::file_only(Some(check.source_path().to_path_buf())));
+                    darkmatter::user_events::document_schema::validation_problem(&mut record, problem, true);
+                    Box::new(record)
+                },
                 source_path: check.source_path().to_path_buf(),
                 container: container.to_string(),
                 property: match &problem.property {

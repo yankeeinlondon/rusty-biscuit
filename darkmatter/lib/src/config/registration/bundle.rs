@@ -123,7 +123,7 @@ impl VerifiedSnapshot {
         let path = root.join(manifest_name);
         if !simplified_schema::embedded::is_plain_segment(name) || name.contains(['<', '>']) {
             let message = format!("the embedded bundle name `{name}` is not one plain path segment");
-            let refusal = Refusal { code: HOST_REGISTRATION_CODE, file: path, at: None, member: None, message, related: Vec::new()  };
+            let refusal = Refusal { event: Default::default(), code: HOST_REGISTRATION_CODE, file: path, at: None, member: None, message, related: Vec::new()  };
             return Err(Reads::default().refuse(refusal, None));
         }
         let mut reads = Reads::default();
@@ -289,6 +289,8 @@ impl VerifiedSnapshot {
 /// not match its digest (at that member's entry).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotRefusal {
+    /// Typed occurrence retained through the registration wrapper.
+    pub event: crate::user_events::catalog::EventAttachment,
     #[allow(missing_docs)]
     pub code: &'static str,
     /// What happened, naming the member when one failed.
@@ -323,12 +325,14 @@ pub struct SnapshotRefusal {
 
 impl SnapshotRefusal {
     /// A refusal at `refusal`'s file and position.
-    pub(super) fn of(refusal: Refusal, unsupported_format: Option<i128>, dependencies: Vec<HostDependency>, candidates: Vec<PathBuf>) -> Self {
+    pub(super) fn of(mut refusal: Refusal, unsupported_format: Option<i128>, dependencies: Vec<HostDependency>, candidates: Vec<PathBuf>) -> Self {
+        if refusal.event.occurrence().is_none() { refusal = refusal.classified("integration/malformed"); }
         let (line, column, line_prefix) = match refusal.at {
             Some(at) => (Some(at.line), Some(at.column), Some(at.line_prefix)),
             None => (None, None, None),
         };
         Self {
+            event: refusal.event,
             code: refusal.code,
             message: refusal.message,
             file: refusal.file,
@@ -354,6 +358,7 @@ impl SnapshotRefusal {
     #[must_use]
     pub fn diagnostic(&self, entry: &Registration) -> RegistrationDiagnostic {
         Refusal {
+            event: self.event.clone(),
             code: self.code,
             file: self.file.clone(),
             at: self.position(),
@@ -627,13 +632,14 @@ impl Reads {
             }
             Err(error) => {
                 let refusal = Refusal {
+                    event: Default::default(),
                     code: HOST_REGISTRATION_CODE,
                     file: path.to_path_buf(),
                     at: None,
                     member: None,
                     message: format!("the manifest cannot be read: {error}"),
                     related: Vec::new(),
-                };
+                }.classified(if error.kind() == io::ErrorKind::NotFound { "integration/missing-file" } else { "system/file/not-readable" });
                 Err(self.refuse_ref(refusal, None))
             }
         }
@@ -798,7 +804,11 @@ fn verify(
     reads: &mut Reads,
 ) -> Result<Arc<[u8]>, Failure> {
     let refuse = |message: String, retryable: bool| member_failure(manifest, member, message, retryable);
-    let missing = || refuse(format!("`{}` is missing from the bundle", member.reference), true);
+    let missing = || {
+        let mut failure = refuse(format!("`{}` is missing from the bundle", member.reference), true);
+        failure.refusal = Box::new((*failure.refusal).classified("integration/missing-file"));
+        failure
+    };
     match linked_component(root, &member.path) {
         Ok(None) => {}
         Ok(Some(link)) => {
@@ -827,6 +837,7 @@ fn verify(
 fn member_failure(manifest: &Path, member: &BundleMember, message: String, retryable: bool) -> Failure {
     Failure {
         refusal: Box::new(Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             file: manifest.to_path_buf(),
             at: member.at.clone(),

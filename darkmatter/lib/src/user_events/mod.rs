@@ -28,3 +28,18 @@ pub mod interpolation;
 
 /// Shared terminal, browser, data, and editor presentation.
 pub mod presentation;
+
+/// Typed document verdict placement and evidence capture.
+pub mod document;
+
+/// Typed reference-verdict projection.
+pub mod document_reference;
+
+/// Typed document-schema, list, and heading observations.
+pub mod document_schema;
+
+/// Typed execution verdicts shared by reports and lifecycle state.
+pub mod execution;
+
+/// Exact selector replacements retained until all public readers switch.
+pub mod migration;

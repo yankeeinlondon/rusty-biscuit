@@ -205,7 +205,7 @@ pub(crate) fn active_session_id() -> Option<u64> {
 /// being resolved.
 #[derive(Debug, Clone)]
 pub(crate) struct SlotCycle {
-    template: String,
+    pub(crate) template: String,
 }
 
 impl std::fmt::Display for SlotCycle {

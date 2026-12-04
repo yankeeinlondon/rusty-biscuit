@@ -125,6 +125,7 @@ fn composition_representatives() -> Vec<CompositionError> {
         },
         // composition.schema_load
         CompositionError::SchemaLoad {
+            diagnostics: Vec::new(),
             source_path: PathBuf::from("p.md"),
             message: "load failed".to_string(),
         },
@@ -137,6 +138,7 @@ fn composition_representatives() -> Vec<CompositionError> {
         },
         // composition.schema_parse
         CompositionError::SchemaParse {
+            diagnostics: Vec::new(),
             source_path: PathBuf::from("p.md"),
             property: Some("spec".to_string()),
             message: "parse failed".to_string(),

@@ -576,23 +576,20 @@ fn approve_discovered_commands_with(
                 approved.insert_exact(normalized.clone());
             }
             Err(crate::harness::error::HarnessError::ShellCommandDenied { command }) => {
-                if approval_options.approval_handler.is_some() {
-                    // Handler was available but user denied
-                    return Err(CompositionError::ShellCommandDenied {
-                        command,
-                        source_file: source_file.clone(),
-                        line: location.line(),
-                        property: location.property(),
-                    });
-                }
-                // No handler -- cannot get approval.
-                let failure = ShellApprovalFailure::NoHandler;
+                return Err(CompositionError::ShellCommandDenied {
+                    command,
+                    source_file: source_file.clone(),
+                    line: location.line(),
+                    property: location.property(),
+                });
+            }
+            Err(crate::harness::error::HarnessError::ShellApprovalUnavailable { command }) => {
                 return Err(CompositionError::ShellApprovalUnavailable {
                     command,
                     source_file: source_file.clone(),
                     line: location.line(),
                     property: location.property(),
-                    failure,
+                    failure: ShellApprovalFailure::NoHandler,
                 });
             }
             Err(crate::harness::error::HarnessError::ShellCommandBlacklisted {
@@ -777,10 +774,10 @@ fn audit_failure(
         .unwrap_or(CompositionError::PreFlightShellAuditFailed { source: error })
 }
 
-/// The approval family's refusal of `command` for `error`: a decline is
-/// [`CompositionError::ShellCommandDenied`] when `approval_options` held a
-/// handler that could ask, else [`CompositionError::ShellApprovalUnavailable`]
-/// (`no_handler`); a built-in blacklist hit is `ShellApprovalUnavailable`
+/// The approval family's typed refusal of `command` for `error`: a decline is
+/// [`CompositionError::ShellCommandDenied`], while an unavailable approver is
+/// [`CompositionError::ShellApprovalUnavailable`] (`no_handler`);
+/// a built-in blacklist hit is `ShellApprovalUnavailable`
 /// (`blacklisted`). `None` for an error outside the family.
 ///
 /// `line` is 1-based, `0` when the source proves none; `property` is the
@@ -791,15 +788,15 @@ pub fn shell_approval_refusal(
     source_file: &Path,
     line: usize,
     property: Option<String>,
-    approval_options: &ShellApprovalOptions,
+    _approval_options: &ShellApprovalOptions,
 ) -> Option<CompositionError> {
     use crate::harness::error::HarnessError;
     let (command, source_file) = (command.to_string(), source_file.to_path_buf());
     Some(match error {
-        HarnessError::ShellCommandDenied { .. } if approval_options.approval_handler.is_some() => {
+        HarnessError::ShellCommandDenied { .. } => {
             CompositionError::ShellCommandDenied { command, source_file, line, property }
         }
-        HarnessError::ShellCommandDenied { .. } => CompositionError::ShellApprovalUnavailable {
+        HarnessError::ShellApprovalUnavailable { .. } => CompositionError::ShellApprovalUnavailable {
             command,
             source_file,
             line,

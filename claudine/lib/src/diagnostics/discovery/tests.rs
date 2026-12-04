@@ -438,6 +438,7 @@ fn only_the_delegating_composition_wrappers_are_transparent() {
     );
     assert_eq!(
         CompositionError::SchemaLoad {
+            diagnostics: Vec::new(),
             source_path: PathBuf::from("p.md"),
             message: "missing".to_string(),
         }

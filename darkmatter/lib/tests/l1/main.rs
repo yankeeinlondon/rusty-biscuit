@@ -22,6 +22,7 @@ mod function_binding_conversions;
 #[cfg(feature = "effects-instrumentation")]
 mod function_catalog_parity;
 mod user_event_records;
+mod document_schema_events;
 mod compose_diagnostic_identity;
 mod compose_read_set;
 mod composition_defaults;
@@ -446,3 +447,13 @@ mod user_event_occurrences;
 mod user_event_presentation;
 
 mod user_event_gallery;
+
+mod document_user_events;
+
+mod document_reference_events;
+
+mod document_data_events;
+
+mod execution_user_events;
+
+mod user_event_migration;

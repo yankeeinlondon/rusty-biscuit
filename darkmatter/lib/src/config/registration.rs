@@ -113,6 +113,8 @@ pub const HOST_RUNTIME_ONLY_CODE: &str = "dm.host.runtime_only";
 /// [`Severity::Warning`], located in the file where the problem is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistrationDiagnostic {
+    /// Classified occurrence, retained independently of the compatibility fields.
+    pub event: crate::user_events::catalog::EventAttachment,
     /// [`HOST_REGISTRATION_CODE`] or [`HOST_IDENTIFY_TOO_BROAD_CODE`].
     pub code: &'static str,
     #[allow(missing_docs)]
@@ -141,6 +143,13 @@ pub struct RegistrationDiagnostic {
     /// conflicting name or alias collides with, or the built-in a catalog
     /// name reuses.
     pub related: Vec<RegistrationRelated>,
+}
+
+impl RegistrationDiagnostic {
+    pub(super) fn with_event(mut self) -> Self {
+        self.event = crate::markdown::compose::report_diagnostics::registration_diagnostic(&self).event;
+        self
+    }
 }
 
 /// A secondary location of a [`RegistrationDiagnostic`].
@@ -494,6 +503,7 @@ impl RegisteredHostProfile {
             [rest @ .., last] => format!("only its {} and {last} events", rest.join(", ")),
         };
         RegistrationDiagnostic {
+            event: Default::default(),
             code: HOST_FOREIGN_DOCUMENT_CODE,
             severity: Severity::Info,
             message: format!(
@@ -712,6 +722,7 @@ impl HostClaim {
                     .map(|other| format!("`{}`", other.manifest.path.display()))
                     .collect();
                 let refusal = Refusal {
+                    event: Default::default(),
                     code: HOST_REGISTRATION_CODE,
                     file: claim.manifest.path.clone(),
                     at: claim.snapshot.host_position().cloned(),
@@ -722,7 +733,7 @@ impl HostClaim {
                         others.join(", ")
                     ),
                 };
-                Some(refusal.into_diagnostic(entry))
+                Some(refusal.classified("integration/conflict").into_diagnostic(entry))
             })
             .collect()
     }
@@ -757,6 +768,7 @@ pub fn agreement(profiles: &[Arc<RegisteredHostProfile>]) -> Vec<HostClaim> {
 
 /// Why one entry was refused, before it is attached to the entry.
 struct Refusal {
+    event: crate::user_events::catalog::EventAttachment,
     code: &'static str,
     file: PathBuf,
     at: Option<SourcePosition>,
@@ -766,6 +778,34 @@ struct Refusal {
 }
 
 impl Refusal {
+    fn classified(mut self, code: &str) -> Self {
+        let mut record = crate::findings::Diagnostic::projected(self.code, Severity::Warning, self.message.clone(), None);
+        record.source = Some(crate::findings::DiagnosticSource {
+            file: Some(self.file.clone()), line: self.at.as_ref().map(|at| at.line),
+            column: self.at.as_ref().map(|at| at.column), section: None, inserted: false,
+        });
+        let mut detail = json!({"reason": self.message});
+        if let Some(member) = &self.member { detail["property"] = member.clone().into(); }
+        crate::user_events::document::attach(&mut record, code, detail, true);
+        self.event = record.event;
+        self
+    }
+
+    fn with_error(mut self, error: &(dyn std::error::Error + 'static)) -> Self {
+        let mut records = crate::markdown::compose::report_diagnostics::error_diagnostics(error);
+        if let Some(record) = records.iter_mut().find(|record| record.event.occurrence().is_some()) {
+            record.source = Some(crate::findings::DiagnosticSource {
+                file: Some(self.file.clone()), line: self.at.as_ref().map(|at| at.line),
+                column: self.at.as_ref().map(|at| at.column), section: None, inserted: false,
+            });
+            record.severity = Severity::Warning;
+            crate::user_events::document::refresh(record);
+            self.event = record.event.occurrence().expect("a classified schema refusal")
+                .with_severity(crate::user_events::EventSeverity::Warn).into();
+        }
+        self
+    }
+
     fn into_diagnostic(self, entry: &Registration) -> RegistrationDiagnostic {
         Labeled { refusal: self, label: None }.into_diagnostic(entry)
     }
@@ -780,13 +820,18 @@ struct Labeled {
 
 impl Labeled {
     fn into_diagnostic(self, entry: &Registration) -> RegistrationDiagnostic {
-        let Self { refusal, label } = self;
+        let Self { mut refusal, label } = self;
+        if refusal.event.occurrence().is_none() {
+            let code = if refusal.code == HOST_IDENTIFY_TOO_BROAD_CODE { "integration/always-true" } else { "integration/malformed" };
+            refusal = refusal.classified(code);
+        }
         let member = match (&refusal.member, &label) {
             (Some(member), Some(label)) => format!(" at `{member}` (`{label}`)"),
             (Some(member), None) => format!(" at `{member}`"),
             (None, _) => String::new(),
         };
         RegistrationDiagnostic {
+            event: refusal.event,
             code: refusal.code,
             severity: Severity::Warning,
             message: format!(
@@ -817,6 +862,7 @@ fn anchored_at(context: &FileResolutionContext, file: &Path) -> FileResolutionCo
 /// The canonical path of the manifest `entry` names.
 fn locate_manifest(entry: &Registration, context: &FileResolutionContext) -> Result<PathBuf, Refusal> {
     let refuse = |message: String| Refusal {
+        event: Default::default(),
         code: HOST_REGISTRATION_CODE,
         file: entry.declared_in.clone(),
         at: entry.at.clone(),
@@ -824,8 +870,12 @@ fn locate_manifest(entry: &Registration, context: &FileResolutionContext) -> Res
         message,
         related: Vec::new(),
     };
-    let path = resolve_local(&entry.reference, &anchored_at(context, &entry.declared_in)).map_err(refuse)?;
-    canonicalize_simplified(&path).map_err(|error| refuse(format!("the manifest `{}` cannot be resolved: {error}", path.display())))
+    let path = resolve_local_typed(&entry.reference, &anchored_at(context, &entry.declared_in))
+        .map_err(|(message, code)| refuse(message).classified(code))?;
+    canonicalize_simplified(&path).map_err(|error| {
+        let code = if error.kind() == std::io::ErrorKind::NotFound { "integration/missing-file" } else { "system/file/not-readable" };
+        refuse(format!("the manifest `{}` cannot be resolved: {error}", path.display())).classified(code)
+    })
 }
 
 /// The identity of the existing manifest the `register` entry `reference`
@@ -906,14 +956,19 @@ pub(crate) fn location_identity(path: &Path) -> PathIdentity {
 
 /// The existing local file `reference` names in `context`.
 fn resolve_local(reference: &str, context: &FileResolutionContext) -> Result<PathBuf, String> {
-    let parsed = FileReference::new(reference).map_err(|error| format!("`{reference}` is not a file reference: {error}"))?;
+    resolve_local_typed(reference, context).map_err(|(message, _)| message)
+}
+
+fn resolve_local_typed(reference: &str, context: &FileResolutionContext) -> Result<PathBuf, (String, &'static str)> {
+    let parsed = FileReference::new(reference)
+        .map_err(|error| (format!("`{reference}` is not a file reference: {error}"), "integration/malformed"))?;
     if parsed.class().kind == FileReferenceKind::Url {
-        return Err(format!("`{reference}` is remote; registration reads only local files and fetches nothing"));
+        return Err((format!("`{reference}` is remote; registration reads only local files and fetches nothing"), "integration/malformed"));
     }
     match parsed.resolve_in_context(context) {
         Ok(Some(path)) => Ok(path),
-        Ok(None) => Err(format!("`{reference}` names no existing file")),
-        Err(error) => Err(format!("`{reference}` cannot be resolved: {error}")),
+        Ok(None) => Err((format!("`{reference}` names no existing file"), "integration/missing-file")),
+        Err(error) => Err((format!("`{reference}` cannot be resolved: {error}"), "integration/malformed")),
     }
 }
 
@@ -952,6 +1007,7 @@ fn load_manifest(path: &Path, context: &FileResolutionContext, owned: &BTreeSet<
         let mut watches = refusal.candidates.clone();
         watches.extend(refusal.dependencies.iter().map(|dependency| dependency.path.clone()));
         let refusal = Refusal {
+            event: refusal.event.clone(),
             code: refusal.code,
             at: refusal.position(),
             file: refusal.file,
@@ -991,6 +1047,7 @@ pub fn load_verified(
     };
     if snapshot.embedded_bundle().is_some() {
         let refusal = Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             file: snapshot.manifest().to_path_buf(),
             at: None,
@@ -1033,6 +1090,7 @@ pub fn load_embedded(
     };
     if snapshot.embedded_bundle().is_none() {
         let refusal = Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             file: snapshot.manifest().to_path_buf(),
             at: None,
@@ -1185,6 +1243,7 @@ fn prepare_members(
         Ok(sources) => sources.with_revision(snapshot.revision()),
         Err(error) => {
             members.refusals.push(Refusal {
+                event: Default::default(),
                 code: HOST_REGISTRATION_CODE,
                 file: snapshot.manifest().to_path_buf(),
                 at: None,
@@ -1206,6 +1265,7 @@ fn prepare_members(
     files.sort_by(|left, right| left.path.cmp(&right.path));
     for member in files {
         let refuse = |at: Option<SourcePosition>, message: String| Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             file: member.location.clone(),
             at,
@@ -1275,7 +1335,7 @@ fn prepare_members(
                             file: site.file,
                             at: site.at,
                             ..refuse(None, format!("the YAML kind definition does not load: {error}"))
-                        });
+                        }.with_error(&error));
                     }
                 }
             }
@@ -1322,6 +1382,7 @@ fn prepare_members(
             }
         }
         Err(refusals) => members.refusals.extend(refusals.into_iter().map(|refusal| Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             member: snapshot.files().iter().find(|member| member.path == refusal.path).map(|member| member.field.clone()),
             file: refusal.location,
@@ -1341,6 +1402,7 @@ fn prepare_members(
         let Some(pair) = snapshot.companions().iter().find(|pair| pair.catalog.path == catalog.path) else {
             // The snapshot derives a companion for every catalog it classified.
             members.refusals.push(Refusal {
+                event: Default::default(),
                 code: HOST_REGISTRATION_CODE,
                 file: snapshot.manifest().to_path_buf(),
                 at: catalog.at.clone(),
@@ -1438,6 +1500,7 @@ fn name_collisions(snapshot: &VerifiedSnapshot, sets: &[(HostFunctionSet, &Bundl
             continue;
         };
         refusals.push(Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             file: claim.file.clone(),
             at: claim.at.clone(),
@@ -1450,7 +1513,7 @@ fn name_collisions(snapshot: &VerifiedSnapshot, sets: &[(HostFunctionSet, &Bundl
                 describe(first)
             ),
             related: vec![registration_mark(format!("the earlier {}", describe(first)), first.file.clone(), first.at.clone())],
-        });
+        }.classified("integration/conflict"));
     }
     refusals
 }
@@ -1476,13 +1539,14 @@ fn declared_types(
     checked.map(drop).map_err(|error| {
         let site = locate::declared_type_error(&error, &member.location, texts);
         Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             file: site.file,
             at: site.at,
             member: Some(member.field.clone()),
             message: format!("a declared type does not resolve: {error}"),
             related: Vec::new(),
-        }
+        }.with_error(&error)
     })
 }
 
@@ -1739,13 +1803,14 @@ fn duplicate_labels(labels: &[Label]) -> Vec<Refusal> {
                 .map(|other| format!("`{}`", other.file.display()))
                 .collect();
             (!others.is_empty()).then(|| Refusal {
+                event: Default::default(),
                 code: HOST_REGISTRATION_CODE,
                 file: label.file.clone(),
                 at: label.at.clone(),
                 member: Some(label.member.clone()),
                 message: format!("the name `{}` is also declared by {}; names are unique within a registration", label.name, others.join(", ")),
                 related: Vec::new(),
-            })
+            }.classified("integration/conflict"))
         })
         .collect()
 }
@@ -1754,6 +1819,7 @@ fn duplicate_labels(labels: &[Label]) -> Vec<Refusal> {
 fn load_lifecycle(snapshot: &VerifiedSnapshot, catalog: &PreparedCatalog) -> Result<(PathBuf, HostLifecycleProfile), Refusal> {
     let member = snapshot.lifecycle();
     let refuse = |message: String| Refusal {
+        event: Default::default(),
         code: HOST_REGISTRATION_CODE,
         file: member.location.clone(),
         at: None,
@@ -1795,6 +1861,7 @@ fn load_lifecycle(snapshot: &VerifiedSnapshot, catalog: &PreparedCatalog) -> Res
     let recorded = lifecycle.registry().host();
     if recorded != snapshot.host() {
         return Err(Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             file: snapshot.manifest().to_path_buf(),
             at: snapshot.host_position().cloned(),
@@ -1817,6 +1884,7 @@ fn load_lifecycle(snapshot: &VerifiedSnapshot, catalog: &PreparedCatalog) -> Res
 /// still take part in the host's name check.
 fn load_functions(snapshot: &VerifiedSnapshot, pair: &BundleCompanion) -> Result<HostFunctionSet, (Refusal, Option<HostFunctionSet>)> {
     let refuse = |member: &BundleMember, message: String| Refusal {
+        event: Default::default(),
         code: HOST_REGISTRATION_CODE,
         file: member.location.clone(),
         at: None,
@@ -1858,6 +1926,7 @@ fn load_functions(snapshot: &VerifiedSnapshot, pair: &BundleCompanion) -> Result
             refusal.file = file;
             refusal.at = at;
             refusal.related.push(registration_mark(message, earlier_file, earlier_at));
+            refusal = refusal.classified("integration/conflict");
         } else {
             refusal.at = facts.and_then(|facts| locate::artifact(facts, sites.failures.get(*function)));
         }
@@ -1932,6 +2001,7 @@ fn load_trigger(
     let path = &member.location;
     let text = texts(path).unwrap_or_default();
     let refuse = |code: &'static str, at: Option<SourcePosition>, message: String| Refusal {
+        event: Default::default(),
         code,
         file: path.clone(),
         at,
@@ -1945,7 +2015,7 @@ fn load_trigger(
         Ok(None) => return Err(refuse(HOST_REGISTRATION_CODE, None, "the file is not a schema trigger (`kind: schema-trigger`)".to_string())),
         Err(error) => {
             let at = locate::schema_error(&error, path, &|location: &Path| (location == path).then_some(&*text)).at;
-            return Err(refuse(HOST_REGISTRATION_CODE, at, format!("the trigger is invalid: {error}")));
+            return Err(refuse(HOST_REGISTRATION_CODE, at, format!("the trigger is invalid: {error}")).with_error(&error));
         }
     };
     let identifying = admit_identifying_trigger(&envelope.conditions, owned).map_err(|refusal| {
@@ -1972,7 +2042,7 @@ fn load_trigger(
                 Refusal {
                     file: site.file,
                     ..refuse(HOST_REGISTRATION_CODE, site.at, format!("the trigger's payload does not load: {error}"))
-                }
+                }.with_error(&error)
             },
         )?,
     };

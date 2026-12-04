@@ -49,7 +49,7 @@ fn case(name: &str) -> Case {
     Case { fixture, marker }
 }
 
-/// The dry run of a YAML sequence and its report as one line of prose.
+/// The dry run and its prose without terminal wrapping gutters.
 fn dry_run(case: &Case, frontmatter: &str) -> (Option<i32>, String, String) {
     fs::write(case.fixture.cwd().join("seq.yaml"), frontmatter).unwrap();
     let bash = case.marker.with_file_name("bash");
@@ -62,7 +62,7 @@ fn dry_run(case: &Case, frontmatter: &str) -> (Option<i32>, String, String) {
         .unwrap();
     assert!(!case.fixture.audio_spool().exists());
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    let report = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    let report = stderr.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
     (output.status.code(), report, strip_ansi(&String::from_utf8_lossy(&output.stdout)))
 }
 

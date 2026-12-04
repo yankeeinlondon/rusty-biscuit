@@ -1361,6 +1361,7 @@ fn build_and_run_loop(
                     (_, iteration) => {
                         let Some(startup) = retained.as_ref() else {
                             return Err(CompositionError::LoopIterationFailed {
+                                event: Default::default(),
                                 iteration,
                                 prompt_path: source.resolved_path.clone(),
                                 exit_code: 1,
@@ -1507,6 +1508,7 @@ fn build_and_run_loop(
                 match e.downcast::<CompositionError>() {
                     Ok(typed) => typed,
                     Err(other) => CompositionError::LoopIterationFailed {
+                        event: claudine::diagnostics::user_events::selected(other.as_ref()).map(Into::into).unwrap_or_default(),
                         iteration: ctx.iteration,
                         prompt_path: source.resolved_path.clone(),
                         exit_code: 1,

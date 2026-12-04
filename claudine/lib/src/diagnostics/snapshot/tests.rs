@@ -53,6 +53,7 @@ fn snapshot_category_is_always_the_codes_prefix() {
 fn snapshot_message_is_notification_safe() {
     // A multi-line `Display` must not reach a TTS route or webhook intact.
     let err = CompositionError::SchemaLoad {
+        diagnostics: Vec::new(),
         source_path: std::path::PathBuf::from("p.md"),
         message: "line one\nline two\ttabbed".to_string(),
     };
@@ -71,6 +72,7 @@ fn snapshot_message_is_notification_safe() {
 fn snapshot_message_keeps_an_overlong_display_whole() {
     let tail = format!("{}THE-END", "x".repeat(500));
     let err = CompositionError::SchemaLoad {
+        diagnostics: Vec::new(),
         source_path: std::path::PathBuf::from("p.md"),
         message: tail.clone(),
     };

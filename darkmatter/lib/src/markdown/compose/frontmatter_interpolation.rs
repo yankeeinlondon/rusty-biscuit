@@ -1122,11 +1122,9 @@ fn interpolate_frontmatter_impl(
             if let Some(deferred_key) =
                 collect_deferred_key_references(original, exclude_keys, globals).into_iter().next()
             {
-                return Err(LocatedFrontmatterError::from(MarkdownError::Transform(format!(
-                    "frontmatter key '{composed_key}' references deferred key \
-                     '{deferred_key}': a compose-time value must not read a \
-                     deferred (event-time) key"
-                ))));
+                return Err(LocatedFrontmatterError::from(MarkdownError::DeferredKeyRead {
+                    property: composed_key.clone(), dependency: deferred_key,
+                }));
             }
         }
     }

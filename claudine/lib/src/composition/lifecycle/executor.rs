@@ -599,7 +599,7 @@ impl LifecycleHost for StackExecutionContext<'_> {
         };
         runner
             .run(&call)
-            .map_err(|failure| PrepError::Failed { message: failure.message, snapshot: failure.snapshot })
+            .map_err(|failure| PrepError::Failed { message: failure.message, snapshot: failure.snapshot, event: failure.event })
     }
 
     /// The `!` rules of the configuration the prepared context captured for
@@ -668,8 +668,8 @@ pub(crate) fn classify_run_failure(failure: LifecycleRunFailure) -> LifecycleErr
             LifecycleRunFailure::PrepUnavailable { source_path, property } => {
                 CompositionError::LifecyclePrepUnavailable { source_path, property }
             }
-            LifecycleRunFailure::PrepFailed { source_path, property, target, message, snapshot } => {
-                CompositionError::LifecyclePrepFailed { source_path, property, target, message, snapshot }
+            LifecycleRunFailure::PrepFailed { source_path, property, target, message, snapshot, event } => {
+                CompositionError::LifecyclePrepFailed { source_path, property, target, message, snapshot, event }
             }
             LifecycleRunFailure::WithEvaluationFailed { source_path, property, path, target, message, cause } => {
                 CompositionError::LifecycleWithEvaluationFailed {

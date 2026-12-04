@@ -35,6 +35,10 @@ mod empty_prompt;
 mod lifecycle_authoring;
 mod lifecycle_preflight;
 mod site;
+mod user_events;
+#[cfg(test)]
+#[path = "user_events/tests.rs"]
+mod execution_user_events;
 pub use empty_prompt::{InlinePromptInput, prompt_body};
 pub use site::{SequenceSite, SequenceStateFinding, SettingOrigin};
 #[allow(missing_docs)]
@@ -1582,6 +1586,8 @@ pub enum CompositionError {
         /// The target failure's own diagnostic identity, when its error chain
         /// carried one. Boxed to keep `CompositionError` small.
         snapshot: Option<Box<DiagnosticSnapshot>>,
+        /// The original selected occurrence, shared with the target's report.
+        event: darkmatter::user_events::catalog::EventAttachment,
     },
 
     /// A lifecycle `edit` action could not open its file, or its editor
@@ -2323,6 +2329,8 @@ pub enum CompositionError {
         property: String,
         /// The validation message.
         message: String,
+        /// The validator's verdict before its summary is rendered by the wrapper.
+        diagnostic: Box<darkmatter::findings::Diagnostic>,
     },
 
     // -- Sequence preflight graph (phase 5) ------------------------------------
@@ -2451,6 +2459,8 @@ pub enum CompositionError {
         /// Boxed to keep `CompositionError` small — it is the `Err` type of
         /// most composition `Result`s.
         snapshot: Option<Box<DiagnosticSnapshot>>,
+        /// The original selected occurrence, shared with the launch report.
+        event: darkmatter::user_events::catalog::EventAttachment,
         /// Where it was authored.
         site: Box<SequenceSite>,
     },
@@ -2489,6 +2499,8 @@ pub enum CompositionError {
         path: PathBuf,
         /// `is not defined` or `is defined more than once`.
         problem: String,
+        /// The catalog lookup's typed verdict.
+        failure: GroupCatalogFailure,
         /// The names the catalog does define, for a did-you-mean list.
         available: Vec<String>,
         /// Where it was authored.
@@ -3221,6 +3233,8 @@ pub enum CompositionError {
         /// Boxed to keep `CompositionError` small — it is the `Err` type of
         /// most composition `Result`s.
         snapshot: Option<Box<DiagnosticSnapshot>>,
+        /// The original selected occurrence, shared with the iteration report.
+        event: darkmatter::user_events::catalog::EventAttachment,
     },
 
     // -- Schema errors --------------------------------------------------------
@@ -3242,6 +3256,8 @@ pub enum CompositionError {
         source_path: PathBuf,
         /// Human-readable description of the failure.
         message: String,
+        /// Typed schema findings captured before the legacy message erases the cause.
+        diagnostics: Vec<darkmatter::findings::Diagnostic>,
     },
 
     /// A `$schema` template's `{{ … }}` slot could not be resolved, so the
@@ -3295,6 +3311,8 @@ pub enum CompositionError {
         /// string, when the typed cause carries one. Retained for the focused
         /// excerpt; `None` for conversion / shape failures that have no span.
         span: Option<Range<usize>>,
+        /// Typed schema findings captured before the legacy message erases the cause.
+        diagnostics: Vec<darkmatter::findings::Diagnostic>,
     },
 
     /// One or more present frontmatter properties failed schema validation.
@@ -3618,6 +3636,27 @@ pub enum SourceParseStage {
     DuplicateKey,
     /// Parsing one JSONL/NDJSON record.
     JsonLine,
+}
+
+/// Why a named group could not be loaded from a catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupCatalogFailure {
+    /// No group has the requested name.
+    Missing,
+    /// More than one group has the requested name.
+    Duplicate,
+    /// The matching entry is not a group object.
+    NotObject,
+}
+
+impl GroupCatalogFailure {
+    pub(crate) fn phrase(self) -> &'static str {
+        match self {
+            Self::Missing => "is not defined",
+            Self::Duplicate => "is defined more than once",
+            Self::NotObject => "is not an object",
+        }
+    }
 }
 
 impl SourceParseStage {
@@ -3990,6 +4029,10 @@ pub struct DroppedOptional {
     pub stage: DroppedOptionalStage,
     /// Human-readable reason (the underlying validator message).
     pub reason: String,
+    /// Validator verdict retained independently of the rendered reason.
+    pub code: simplified_schema::ValidationProblemCode,
+    /// The typed reference failure when a file contract rejected the value.
+    pub file_reference: Option<simplified_schema::FileReferenceDiagnostic>,
 }
 
 impl DroppedOptional {

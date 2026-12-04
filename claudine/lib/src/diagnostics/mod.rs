@@ -77,6 +77,9 @@ mod registry;
 mod restored;
 mod snapshot;
 
+/// Typed execution observations retained beside compatibility diagnostics.
+pub mod user_events;
+
 pub use discovery::{
     DiagnosticRole, EffectiveDiagnostic, MAX_SELECTION_DEPTH, as_diagnostic, next_registered_cause,
     select_effective_diagnostic,

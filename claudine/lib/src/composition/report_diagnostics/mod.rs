@@ -15,6 +15,8 @@
 //! records where Darkmatter owns the fact, so a wrapped parse failure is
 //! `dm.expression.parse_failure` in a report while a handler still reads
 //! Claudine's code. See `claudine/docs/topics/error-architecture.md`.
+//! The additive user-event attachment carries the typed verdict through both
+//! boundaries while those legacy code projections remain in place.
 
 mod failure;
 mod warning;

@@ -82,6 +82,7 @@ fn error_info_to_value_has_kind_variant_msg() {
 #[test]
 fn composition_error_projects_diagnostic_facets_with_legacy_aliases() {
     let err = CompositionError::SchemaLoad {
+        diagnostics: Vec::new(),
         source_path: std::path::PathBuf::from("p.md"),
         message: "bad".to_string(),
     };
