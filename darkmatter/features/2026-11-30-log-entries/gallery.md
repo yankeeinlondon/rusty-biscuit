@@ -3256,7 +3256,7 @@ The `err` view is the classified record shared by public handlers and machine re
     "reason": "Expression failed its malformed check."
   },
   "title": "Malformed Expression",
-  "message": "Expression failed its malformed check.\n\nCorrect the expression at the indicated position using the available values and functions."
+  "message": "\nExpression failed its malformed check.\n\nCorrect the expression at the indicated position using the available values and functions."
 }
 ````
 
@@ -3282,7 +3282,7 @@ The `err` view is the classified record shared by public handlers and machine re
       "reason": "Expression failed its malformed check."
     },
     "title": "Malformed Expression",
-    "message": "Expression failed its malformed check.\n\nCorrect the expression at the indicated position using the available values and functions."
+    "message": "\nExpression failed its malformed check.\n\nCorrect the expression at the indicated position using the available values and functions."
   }
 }
 ````

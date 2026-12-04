@@ -10,12 +10,12 @@ docs_created_during_phase_1:
   - darkmatter/features/2026-11-30-log-entries/implementation-log.md
 skills_files_updated_during_phase_1: []
 packages:
-    - biscuit-terminal
-    - claudine
-    - claudine-cli
-    - darkmatter
-    - darkmatter-cli
-    - darkmatter-lsp
+    - "biscuit-terminal"
+    - "claudine"
+    - "claudine-cli"
+    - "darkmatter"
+    - "darkmatter-cli"
+    - "darkmatter-lsp"
 message-to-agent: |-
     Phase 7 adds user_events::execution and migration::CROSSWALK, Claudine
     diagnostics::user_events, and shared provider/native/snapshot-wrapper occurrences.
@@ -50,91 +50,135 @@ message-to-agent: |-
     reports as schema/cycle; the cycle fixture verifies both compose and validate.
 decisions-for-review:
   - |-
-    Preserve Claudine's existing report_diagnostics module instead of renaming it
-    to the plan's proposed findings.rs. The shared typed projection and all named
-    renderer routes already exist there and have focused acceptance coverage.
-    Renaming would make the file match the plan but add churn without changing
-    the result. If the reviewer prefers the proposed name, rename the module and
-    its imports; no behavior or record design needs redoing.
+      Preserve Claudine's existing report_diagnostics module instead of renaming it
+      to the plan's proposed findings.rs. The shared typed projection and all named
+      renderer routes already exist there and have focused acceptance coverage.
+      Renaming would make the file match the plan but add churn without changing
+      the result. If the reviewer prefers the proposed name, rename the module and
+      its imports; no behavior or record design needs redoing.
   - |-
-    Use ./user-events/**/event.md for the template trigger, instead of the
-    plan's ../user-events/**/event.md. The existing matcher reads local-root
-    patterns from the folder containing schemas/, so the planned pattern
-    points outside the package area and never selects its templates. Keeping
-    the existing matcher gives this feature a working, ordinary trigger.
-    Changing all trigger patterns to read from the trigger file's own folder
-    would affect existing documents and require a separate migration. If the
-    reviewer prefers that alternative, redo this trigger and the existing
-    matcher contracts and documentation together.
+      Use ./user-events/**/event.md for the template trigger, instead of the
+      plan's ../user-events/**/event.md. The existing matcher reads local-root
+      patterns from the folder containing schemas/, so the planned pattern
+      points outside the package area and never selects its templates. Keeping
+      the existing matcher gives this feature a working, ordinary trigger.
+      Changing all trigger patterns to read from the trigger file's own folder
+      would affect existing documents and require a separate migration. If the
+      reviewer prefers that alternative, redo this trigger and the existing
+      matcher contracts and documentation together.
   - |-
-    Expose the prepared editor prediction in diagnostic data.user_event now,
-    while retaining the existing code, message, range, hover, and code-action
-    payload. The plan delays the public code switch but needs the prepared
-    editor result tested end to end. Keeping the new record entirely private
-    would avoid this additive protocol field but require an editor-only test
-    capture interface. Choosing that alternative means removing this data
-    field and rewriting the protocol acceptance tests; producer facts and
-    runtime/lifecycle preparation would remain unchanged.
+      Expose the prepared editor prediction in diagnostic data.user_event now,
+      while retaining the existing code, message, range, hover, and code-action
+      payload. The plan delays the public code switch but needs the prepared
+      editor result tested end to end. Keeping the new record entirely private
+      would avoid this additive protocol field but require an editor-only test
+      capture interface. Choosing that alternative means removing this data
+      field and rewriting the protocol acceptance tests; producer facts and
+      runtime/lifecycle preparation would remain unchanged.
   - |-
-    Check missing roots in directive predicates in the editor, alongside its
-    existing member and function-call checks. The phase asks for classified
-    condition predictions; leaving the old gap would report an evaluated
-    missing condition only at runtime. This adds warnings to frozen examples
-    whose conditions read undeclared CLAUDE, AGENTS, or similar names. Keeping
-    the previous selection would avoid those additional advisories but leave
-    that editor prediction unavailable. To reverse this choice, remove the
-    directive-root finding loop and its protocol test, and restore the added
-    mapping-corpus baseline rows; the existing lifecycle condition projection
-    and runtime occurrence sharing would still work.
+      Check missing roots in directive predicates in the editor, alongside its
+      existing member and function-call checks. The phase asks for classified
+      condition predictions; leaving the old gap would report an evaluated
+      missing condition only at runtime. This adds warnings to frozen examples
+      whose conditions read undeclared CLAUDE, AGENTS, or similar names. Keeping
+      the previous selection would avoid those additional advisories but leave
+      that editor prediction unavailable. To reverse this choice, remove the
+      directive-root finding loop and its protocol test, and restore the added
+      mapping-corpus baseline rows; the existing lifecycle condition projection
+      and runtime occurrence sharing would still work.
   - |-
-    Keep the current unreadable-target event for a failed linked-heading target load
-    and retain the typed load failure as its immediate cause. The plan classifies
-    proven unreadable files; the existing checker also puts invalid Markdown in
-    that verdict. A malformed target therefore keeps the operation's read failure
-    and exposes frontmatter/malformed in cause. Promoting the parse failure to the
-    primary event would make its code more direct but change which failure is
-    selected; the link site would move to a related location. Choosing that option
-    requires changing the reference projector, its target-load test, and the docs,
-    without changing validation or file reads.
+      Keep the current unreadable-target event for a failed linked-heading target load
+      and retain the typed load failure as its immediate cause. The plan classifies
+      proven unreadable files; the existing checker also puts invalid Markdown in
+      that verdict. A malformed target therefore keeps the operation's read failure
+      and exposes frontmatter/malformed in cause. Promoting the parse failure to the
+      primary event would make its code more direct but change which failure is
+      selected; the link site would move to a related location. Choosing that option
+      requires changing the reference projector, its target-load test, and the docs,
+      without changing validation or file reads.
   - |-
-    Provider identity is optional in execution templates, including the cap parent
-    and weekly override. The initial gallery template required it, but a typed
-    runtime signal may not establish a provider. Omitting the field preserves
-    that uncertainty. A placeholder would simplify the schema at the cost of
-    inventing identity. Requiring the field instead would require changing the
-    signal capture contract and both inherited template declarations.
+      Provider identity is optional in execution templates, including the cap parent
+      and weekly override. The initial gallery template required it, but a typed
+      runtime signal may not establish a provider. Omitting the field preserves
+      that uncertainty. A placeholder would simplify the schema at the cost of
+      inventing identity. Requiring the field instead would require changing the
+      signal capture contract and both inherited template declarations.
   - |-
-    Execution wrappers retain their structured compatibility payload under
-    detail.context while projecting common authored fields directly. The plan
-    requires preserving existing facts but does not settle how every wrapper's
-    different payload is flattened. Flattening every legacy field would make
-    selectors shorter but couple each template to the old wrapper layout.
-    Choosing that alternative would require revising the wrapper projector and
-    template detail declarations; the original structured values remain available.
+      Execution wrappers retain their structured compatibility payload under
+      detail.context while projecting common authored fields directly. The plan
+      requires preserving existing facts but does not settle how every wrapper's
+      different payload is flattened. Flattening every legacy field would make
+      selectors shorter but couple each template to the old wrapper layout.
+      Choosing that alternative would require revising the wrapper projector and
+      template detail declarations; the original structured values remain available.
   - |-
-    The new shell approval detail represents each suggested rule alternative
-    as an object with a rules list. Existing approval payloads remain unchanged.
-    The schema language rejects nested lists, so this shape retains ordered
-    alternatives and validates each string without weakening the declaration
-    to an unrestricted array. Keeping nested arrays instead would require
-    relaxing the template schema or extending the schema language and updating
-    the projector, templates, and event consumers.
-    - |-
-        The old documentation example that handled every "composition" category
-        now handles author- or caller-addressable failures by origin. The new
-        classification has no single composition category. Listing every current
-        construct would preserve a closed inventory but require maintenance as
-        constructs grow; origin expresses that example's remediation intent.
-        Choosing a fixed construct list instead requires changing that example's
-        condition, not runtime behavior or the event schema.
-    - |-
-        Runtime message preparation now caches only the selected embedded template
-        and its ancestors instead of preparing the whole catalog for each short
-        command. The required verifier and editor still prepare the complete
-        catalog. Eager preparation is simpler but added about 1.3 seconds to each
-        command that reported a problem and pushed multi-command tests over their
-        time budget. Restoring eager preparation would replace the runtime cache
-        and require another approach to the startup and test execution costs.
+      The new shell approval detail represents each suggested rule alternative
+      as an object with a rules list. Existing approval payloads remain unchanged.
+      The schema language rejects nested lists, so this shape retains ordered
+      alternatives and validates each string without weakening the declaration
+      to an unrestricted array. Keeping nested arrays instead would require
+      relaxing the template schema or extending the schema language and updating
+      the projector, templates, and event consumers.
+      - |-
+          The old documentation example that handled every "composition" category
+          now handles author- or caller-addressable failures by origin. The new
+          classification has no single composition category. Listing every current
+          construct would preserve a closed inventory but require maintenance as
+          constructs grow; origin expresses that example's remediation intent.
+          Choosing a fixed construct list instead requires changing that example's
+          condition, not runtime behavior or the event schema.
+      - |-
+          Runtime message preparation now caches only the selected embedded template
+          and its ancestors instead of preparing the whole catalog for each short
+          command. The required verifier and editor still prepare the complete
+          catalog. Eager preparation is simpler but added about 1.3 seconds to each
+          command that reported a problem and pushed multi-command tests over their
+          time budget. Restoring eager preparation would replace the runtime cache
+          and require another approach to the startup and test execution costs.
+      - |-
+          A shared occurrence now offers an explicit claim for terminal delivery.
+          This prevents one provider failure printed immediately and propagated
+          through a loop from printing twice. The plan requires early reporting
+          and occurrence reuse but does not prescribe delivery bookkeeping.
+          Keeping the claim on the occurrence preserves it through wrappers;
+          keeping it in each command's reporting state would avoid delivery state
+          in the library but require coordination across those wrappers. Choosing
+          command-owned bookkeeping requires replacing the claim API and its
+          Claudine call sites. Machine records and passive renderers are unchanged.
+      - |-
+          When several shell checks fail before launch, lifecycle handlers receive
+          the first typed failure in check order, while every failed command is
+          still reported in order. The plan did not choose a single error for
+          that previously untyped aggregate. An aggregate event or the last failure
+          would expose different handler codes and evidence. Choosing either
+          alternative requires changing that selection and its handler tests;
+          execution, approval decisions, and the complete report are unaffected.
+      - |-
+          A missing-property diagnostic can span an entire schema block. I kept
+          authoring help when its range is contained in that diagnostic, including
+          equal ranges. At a narrower error token, the classified entry comes
+          first and existing expression/type help follows it. The plan required
+          event hover negotiation but did not decide overlap priority. Showing
+          only the event hides useful local types; always showing only authoring
+          help hides the event. Combined token hovers are longer. Choosing another
+          priority requires changing hover dispatch, its documentation, and the
+          original delete-property, unknown-function and guarded-type regressions;
+          event data is unchanged.
+      - |-
+          I kept file-by-file validation results in their existing format while
+          switching classified diagnostic entries and lifecycle errors together.
+          The plan names the diagnostic slots inside existing command envelopes;
+          it does not replace the validator's problem/result model. Those results
+          still include native list and schema result codes, which the current
+          documentation now distinguishes from event codes. Converting every
+          coded validation result would make the formats more uniform but change
+          consumers of the existing validator results. Choosing that alternative
+          requires changing the result writers, their schemas and baselines, and
+          the validation documentation.
+  - |-
+      I assigned invalid command-line duration values and incompatible timeout modes to the existing command/invalid-value code, and retired wrapper options to parameters/removed. The plan switches the public contract but does not assign codes to these previously untyped refusals. Reusing the existing codes keeps caller option/value facts available without growing the public catalog. Separate codes for timeout mode conflicts would allow finer handler selection but would add templates, editor metadata and migration rules. Choosing separate codes later would require changing these CLI adapters and assertions, adding the templates and regenerating the published catalog artifacts.
+  - |-
+      Kept union-validation refusals as parameters/invalid-value when the retained validator verdict is a constraint failure. The plan requires classification from typed evidence but does not specify how combined union failures should be narrowed. For example, a numeric agent value rejected by a string-or-list definition keeps the validator’s constraint classification; ordinary typed mismatch verdicts still use parameters/invalid-type. Inferring a type failure from error wording or a schema-path suffix would be fragile. The alternative is to retain new typed information about all rejected union branches in the shared validator, which would give more precise type classifications but expands this change into that validator’s API and tests. Choosing that alternative requires adding the typed evidence, updating its projection, and adjusting the affected consumer expectations.
 source_files_during_phase_2:
   - claudine/cli/tests/l1/error_renderer_corpus.rs
   - claudine/lib/generated/shipped.json
@@ -690,36 +734,67 @@ skills_files_updated_during_phase_7:
     - .claude/skills/claudine/SKILL.md
     - .claude/skills/darkmatter/SKILL.md
 source_files_during_phase_8:
+    - "claudine/cli/src/commands/compose/loop_run.rs"
+    - "claudine/cli/src/commands/compose/mod.rs"
+    - "claudine/cli/src/commands/compose/prep.rs"
     - "claudine/cli/src/commands/document_check/choice.rs"
     - "claudine/cli/src/commands/document_check/inputs.rs"
     - "claudine/cli/src/commands/document_check/keys.rs"
     - "claudine/cli/src/commands/document_check/launch.rs"
     - "claudine/cli/src/commands/document_check/mod.rs"
     - "claudine/cli/src/commands/document_check/outcome.rs"
+    - "claudine/cli/src/commands/document_check/preview.rs"
     - "claudine/cli/src/commands/document_check/selection.rs"
     - "claudine/cli/src/commands/document_check/tasks.rs"
     - "claudine/cli/src/commands/errors.rs"
+    - "claudine/cli/src/commands/mcp/default.rs"
+    - "claudine/cli/src/commands/mcp/export.rs"
+    - "claudine/cli/src/commands/mcp/mod.rs"
+    - "claudine/cli/src/commands/schema_interactive/mod.rs"
+    - "claudine/cli/src/commands/sequence.rs"
+    - "claudine/cli/src/commands/wrap/composition/pipeline.rs"
+    - "claudine/cli/src/commands/wrap/composition/pipeline/tests.rs"
     - "claudine/cli/src/commands/wrap/composition/preflight.rs"
     - "claudine/cli/src/commands/wrap/composition/staged_boot.rs"
     - "claudine/cli/src/commands/wrap/composition/tests.rs"
     - "claudine/cli/src/commands/wrap/exec/spawn/semantic.rs"
+    - "claudine/cli/src/commands/wrap/exec/termination/message.rs"
+    - "claudine/cli/src/commands/wrap/flags.rs"
+    - "claudine/cli/src/commands/wrap/harness_orch/attempt/tests.rs"
     - "claudine/cli/src/commands/wrap/harness_orch/loop_control.rs"
+    - "claudine/cli/src/commands/wrap/harness_orch/loop_control/control_dispatch.rs"
     - "claudine/cli/src/commands/wrap/harness_orch/loop_control/error_routing.rs"
     - "claudine/cli/src/commands/wrap/harness_orch/loop_control/lifecycle_events.rs"
+    - "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/active_state_wiring.rs"
+    - "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/budget_scoping.rs"
     - "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/coordinator_adoption.rs"
+    - "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/overlay_layering.rs"
+    - "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/proxy.rs"
+    - "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/recovery_identity.rs"
     - "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs"
     - "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/terminal_evaluation.rs"
     - "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/terminal_routing.rs"
     - "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/unowned_handoff.rs"
+    - "claudine/cli/src/commands/wrap/harness_orch/types.rs"
+    - "claudine/cli/src/commands/wrap/profile/apply.rs"
+    - "claudine/cli/src/commands/wrap/profile/qwen.rs"
+    - "claudine/cli/src/commands/wrap/prompt_source.rs"
     - "claudine/cli/src/commands/wrap/sequence/container.rs"
     - "claudine/cli/src/commands/wrap/sequence/iterate.rs"
     - "claudine/cli/src/commands/wrap/sequence/mod.rs"
     - "claudine/cli/src/commands/wrap/sequence/task_run.rs"
+    - "claudine/cli/src/commands/wrap/wrapper_stages.rs"
+    - "claudine/cli/src/commands/wrap/wrapper_stages/tests.rs"
     - "claudine/cli/src/main.rs"
+    - "claudine/cli/src/output/api_errors.rs"
     - "claudine/cli/src/output/error_report.rs"
     - "claudine/cli/src/output/error_report/tests.rs"
     - "claudine/cli/src/output/error_walker.rs"
     - "claudine/cli/src/output/error_walker/tests.rs"
+    - "claudine/cli/src/output/mod.rs"
+    - "claudine/cli/src/output/native_exit.rs"
+    - "claudine/cli/src/request.rs"
+    - "claudine/cli/tests/bin/fake_goose/main.rs"
     - "claudine/cli/tests/common/incomplete_subagents.rs"
     - "claudine/cli/tests/common/mod.rs"
     - "claudine/cli/tests/fixtures/frozen_prompts/prompts/_implement/implement-plan.md"
@@ -777,11 +852,28 @@ source_files_during_phase_8:
     - "claudine/cli/tests/fixtures/lifecycle_traces/skip.md"
     - "claudine/cli/tests/fixtures/lifecycle_traces/success.md"
     - "claudine/cli/tests/fixtures/shipped_implement_route/_implement/implement-plan.md"
+    - "claudine/cli/tests/l1/agent_cwd.rs"
     - "claudine/cli/tests/l1/agent_text_is_data.rs"
+    - "claudine/cli/tests/l1/argv_normalization.rs"
+    - "claudine/cli/tests/l1/authored_text_rendering.rs"
+    - "claudine/cli/tests/l1/caller_schema_override.rs"
     - "claudine/cli/tests/l1/characterization_error_routes.rs"
+    - "claudine/cli/tests/l1/codex_app_server.rs"
+    - "claudine/cli/tests/l1/command_routing.rs"
+    - "claudine/cli/tests/l1/compose_caller_file_provenance.rs"
     - "claudine/cli/tests/l1/compose_cli.rs"
     - "claudine/cli/tests/l1/compose_frontmatter_model.rs"
+    - "claudine/cli/tests/l1/compose_initialize_acceptance.rs"
+    - "claudine/cli/tests/l1/compose_initialize_staged_boot.rs"
+    - "claudine/cli/tests/l1/compose_presence_parity.rs"
     - "claudine/cli/tests/l1/compose_prompt_tiers.rs"
+    - "claudine/cli/tests/l1/compose_removed_grammar.rs"
+    - "claudine/cli/tests/l1/compose_schema_cli.rs"
+    - "claudine/cli/tests/l1/composition_outputs.rs"
+    - "claudine/cli/tests/l1/config_json5_wiring.rs"
+    - "claudine/cli/tests/l1/config_yaml_wiring.rs"
+    - "claudine/cli/tests/l1/contextual_errors.rs"
+    - "claudine/cli/tests/l1/ctx_per_run.rs"
     - "claudine/cli/tests/l1/current_boundaries.rs"
     - "claudine/cli/tests/l1/current_pid.rs"
     - "claudine/cli/tests/l1/dry_run_authored_trails.rs"
@@ -791,17 +883,25 @@ source_files_during_phase_8:
     - "claudine/cli/tests/l1/dry_run_check.rs"
     - "claudine/cli/tests/l1/dry_run_collection_deferrals.rs"
     - "claudine/cli/tests/l1/dry_run_discovery_shapes.rs"
+    - "claudine/cli/tests/l1/dry_run_dropped_optionals.rs"
+    - "claudine/cli/tests/l1/dry_run_duration_flags.rs"
     - "claudine/cli/tests/l1/dry_run_empty_inline_prompt.rs"
+    - "claudine/cli/tests/l1/dry_run_file_choices.rs"
+    - "claudine/cli/tests/l1/dry_run_group_scope.rs"
     - "claudine/cli/tests/l1/dry_run_independent_references.rs"
     - "claudine/cli/tests/l1/dry_run_initialized_files.rs"
     - "claudine/cli/tests/l1/dry_run_inline_prompt_declarations.rs"
     - "claudine/cli/tests/l1/dry_run_interactive_session.rs"
     - "claudine/cli/tests/l1/dry_run_invocation_prerequisites.rs"
+    - "claudine/cli/tests/l1/dry_run_later_state.rs"
+    - "claudine/cli/tests/l1/dry_run_launch_hints.rs"
     - "claudine/cli/tests/l1/dry_run_launch_identity.rs"
     - "claudine/cli/tests/l1/dry_run_launch_refusals.rs"
     - "claudine/cli/tests/l1/dry_run_launch_values.rs"
     - "claudine/cli/tests/l1/dry_run_loop_caps.rs"
     - "claudine/cli/tests/l1/dry_run_missing_inputs.rs"
+    - "claudine/cli/tests/l1/dry_run_network_approval.rs"
+    - "claudine/cli/tests/l1/dry_run_occurrence_matrix.rs"
     - "claudine/cli/tests/l1/dry_run_one_row_per_cause.rs"
     - "claudine/cli/tests/l1/dry_run_portable_paths.rs"
     - "claudine/cli/tests/l1/dry_run_recovered_warnings.rs"
@@ -809,31 +909,133 @@ source_files_during_phase_8:
     - "claudine/cli/tests/l1/dry_run_root_independent.rs"
     - "claudine/cli/tests/l1/dry_run_root_probe.rs"
     - "claudine/cli/tests/l1/dry_run_schema_key_occurrences.rs"
+    - "claudine/cli/tests/l1/dry_run_schema_reference_template.rs"
     - "claudine/cli/tests/l1/dry_run_shared_observations.rs"
     - "claudine/cli/tests/l1/dry_run_source_effects.rs"
     - "claudine/cli/tests/l1/dry_run_task_turn_writes.rs"
     - "claudine/cli/tests/l1/dry_run_with_defects.rs"
+    - "claudine/cli/tests/l1/effective_diagnostic_render.rs"
+    - "claudine/cli/tests/l1/entry_point_parity.rs"
+    - "claudine/cli/tests/l1/error_guards/boxed-diagnostic-allow.toml"
+    - "claudine/cli/tests/l1/error_guards/sequence-scope-allow.toml"
     - "claudine/cli/tests/l1/error_guards/transport-allow.toml"
     - "claudine/cli/tests/l1/error_renderer_corpus.rs"
     - "claudine/cli/tests/l1/errors_command.rs"
+    - "claudine/cli/tests/l1/guarded_shell_values.rs"
+    - "claudine/cli/tests/l1/handoff_owners.rs"
+    - "claudine/cli/tests/l1/initialize_state_matrix.rs"
     - "claudine/cli/tests/l1/inline_completion_lifecycle.rs"
+    - "claudine/cli/tests/l1/inline_compose_indented_frontmatter.rs"
+    - "claudine/cli/tests/l1/inline_compose_sequence_mismatch.rs"
+    - "claudine/cli/tests/l1/invalid_trigger_warnings.rs"
+    - "claudine/cli/tests/l1/launch_network_slots.rs"
+    - "claudine/cli/tests/l1/launch_refusal_blocks.rs"
+    - "claudine/cli/tests/l1/launch_trigger_schemas.rs"
+    - "claudine/cli/tests/l1/level1_compose_autocomplete_failure_pty.rs"
+    - "claudine/cli/tests/l1/level1_inline_compose_mismatch_pty.rs"
+    - "claudine/cli/tests/l1/level1_provider_overlay_home.rs"
+    - "claudine/cli/tests/l1/level1_review_router_partial_pty.rs"
     - "claudine/cli/tests/l1/level1_structured_error_message.rs"
     - "claudine/cli/tests/l1/lifecycle_downgrade_outcome.rs"
+    - "claudine/cli/tests/l1/lifecycle_edit_action.rs"
+    - "claudine/cli/tests/l1/lifecycle_message_drain.rs"
+    - "claudine/cli/tests/l1/lifecycle_mutation_root.rs"
     - "claudine/cli/tests/l1/lifecycle_refusal_reports.rs"
+    - "claudine/cli/tests/l1/lifecycle_root_preparation.rs"
+    - "claudine/cli/tests/l1/lifecycle_shell_templates.rs"
     - "claudine/cli/tests/l1/lifecycle_traces.rs"
     - "claudine/cli/tests/l1/lifecycle_wrapper_identity.rs"
     - "claudine/cli/tests/l1/literal_glob_hint.rs"
+    - "claudine/cli/tests/l1/live_recovered_warnings.rs"
+    - "claudine/cli/tests/l1/loop_cli.rs"
     - "claudine/cli/tests/l1/loop_initialize_state.rs"
+    - "claudine/cli/tests/l1/mcp_cli.rs"
+    - "claudine/cli/tests/l1/provider_error_finalize.rs"
+    - "claudine/cli/tests/l1/provider_tail_launch.rs"
+    - "claudine/cli/tests/l1/provider_tail_ownership.rs"
     - "claudine/cli/tests/l1/section_value_origin.rs"
     - "claudine/cli/tests/l1/sequence_containers.rs"
     - "claudine/cli/tests/l1/sequence_dry_run_parity.rs"
+    - "claudine/cli/tests/l1/sequence_errors_cli.rs"
     - "claudine/cli/tests/l1/sequence_frozen_graph.rs"
+    - "claudine/cli/tests/l1/sequence_initialize_include_preflight.rs"
     - "claudine/cli/tests/l1/sequence_list_parity.rs"
     - "claudine/cli/tests/l1/sequence_live_empty_prompt.rs"
     - "claudine/cli/tests/l1/sequence_preflight_baselines.rs"
+    - "claudine/cli/tests/l1/sequence_prompt_property.rs"
     - "claudine/cli/tests/l1/sequence_referenced_state.rs"
+    - "claudine/cli/tests/l1/sequence_schema.rs"
+    - "claudine/cli/tests/l1/sequence_selected_source.rs"
     - "claudine/cli/tests/l1/sequence_shell_templates.rs"
     - "claudine/cli/tests/l1/sequence_sources_cli.rs"
+    - "claudine/cli/tests/l1/sequence_task_providers.rs"
+    - "claudine/cli/tests/l1/setter_after_switch.rs"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_conditional_set_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_conditional_set_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_unverifiable_target_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_unverifiable_target_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_file_choice_pending_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_file_choice_pending_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_interactive_unsupported_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_interactive_unsupported_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_sequence_mismatch_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_sequence_mismatch_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_interactive_timeout_conflict_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_interactive_timeout_conflict_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_invalid_arguments_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_invalid_arguments_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_list_not_runnable_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_list_not_runnable_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_row_action_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_row_action_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_sequence_without_action_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_sequence_without_action_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_missing_properties_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_missing_properties_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_model_required_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_model_required_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_multiple_executables_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_multiple_executables_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_no_executable_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_no_executable_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_operation_mismatch_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_operation_mismatch_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_optional_dropped_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_optional_dropped_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_not_installed_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_not_installed_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_tail_mismatch_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_tail_mismatch_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unknown_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unknown_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unresolved_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unresolved_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_selection_key_as_data_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_selection_key_as_data_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_shape_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_shape_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_undefined_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_undefined_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_shell_approval_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_shell_approval_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_option_invalid_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_option_invalid_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_target_invalid_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_target_invalid_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_with_reserved_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_with_reserved_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run1_reports_every_problem_and_previews_the_composable_task.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run2_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run2_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_exclusive_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_exclusive_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_missing_prompt_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_missing_prompt_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_unknown_field_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_unknown_field_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_yaml_json.snap"
     - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__01-undeclared-property.snap"
     - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__02-expression-parse-error.snap"
     - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__03-missing-file-transclusion.snap"
@@ -849,24 +1051,34 @@ source_files_during_phase_8:
     - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__11-sequence-with-key-typo.snap"
     - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__12-sequence-step-missing-name-live.snap"
     - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__12-sequence-step-missing-name.snap"
-    - "claudine/cli/tests/l1/steer_cli.rs"
     - "claudine/cli/tests/l1/supplied_value_origin.rs"
     - "claudine/cli/tests/l1/task_guards.rs"
+    - "claudine/cli/tests/l1/task_input_precedence.rs"
     - "claudine/cli/tests/l1/tts_prewarm.rs"
+    - "claudine/cli/tests/l1/unknown_member_identity.rs"
     - "claudine/cli/tests/l1/user_event_occurrences.rs"
+    - "claudine/cli/tests/l1/with_file_provenance.rs"
+    - "claudine/cli/tests/l1/wrap_basics.rs"
+    - "claudine/cli/tests/l1/wrap_compose_agent.rs"
+    - "claudine/cli/tests/l1/wrap_compose_preflight.rs"
     - "claudine/cli/tests/l1/wrap_compose_validation.rs"
     - "claudine/cli/tests/l1/wrap_incomplete_subagents.rs"
     - "claudine/cli/tests/l1/wrap_inline_compose.rs"
     - "claudine/cli/tests/l1/wrap_opencode.rs"
+    - "claudine/cli/tests/l1/wrap_provider_flags.rs"
+    - "claudine/cli/tests/l1/wrap_sequence_composition.rs"
     - "claudine/cli/tests/l1/wrap_sigint.rs"
     - "claudine/cli/tests/level2/level2_lifecycle_control.rs"
     - "claudine/cli/tests/level2/level2_lifecycle_dispatch.rs"
+    - "claudine/docs/providers/dispatch-inventory.json"
     - "claudine/justfile"
     - "claudine/lib/generated/globals.lifecycle.json"
     - "claudine/lib/generated/shipped.json"
     - "claudine/lib/src/composition/error/empty_prompt.rs"
     - "claudine/lib/src/composition/error/mod.rs"
     - "claudine/lib/src/composition/error/render/mod.rs"
+    - "claudine/lib/src/composition/error/render/provider.rs"
+    - "claudine/lib/src/composition/error/render/sequence.rs"
     - "claudine/lib/src/composition/error/tests.rs"
     - "claudine/lib/src/composition/error/user_events.rs"
     - "claudine/lib/src/composition/error/user_events/tests.rs"
@@ -888,16 +1100,26 @@ source_files_during_phase_8:
     - "claudine/lib/src/composition/lifecycle/prewarm/sequence/tests.rs"
     - "claudine/lib/src/composition/lifecycle/prewarm/tests.rs"
     - "claudine/lib/src/composition/lifecycle/prewarm/worker/tests.rs"
+    - "claudine/lib/src/composition/lifecycle/report.rs"
     - "claudine/lib/src/composition/lifecycle/tests/container_runtime.rs"
     - "claudine/lib/src/composition/lifecycle/tests/diagnostics.rs"
     - "claudine/lib/src/composition/lifecycle/tests/grammar.rs"
     - "claudine/lib/src/composition/lifecycle/tests/validation.rs"
+    - "claudine/lib/src/composition/looping/engine.rs"
+    - "claudine/lib/src/composition/looping/engine/tests/gate_action_errors.rs"
+    - "claudine/lib/src/composition/looping/engine/tests/gate_ambient.rs"
     - "claudine/lib/src/composition/looping/engine/tests/lifecycle_control.rs"
     - "claudine/lib/src/composition/prepare/bootstrap/tests.rs"
     - "claudine/lib/src/composition/prepare/tests.rs"
     - "claudine/lib/src/composition/report_diagnostics/failure.rs"
     - "claudine/lib/src/composition/report_diagnostics/mod.rs"
+    - "claudine/lib/src/composition/report_diagnostics/tests.rs"
+    - "claudine/lib/src/composition/report_diagnostics/warning.rs"
+    - "claudine/lib/src/composition/schema/classify.rs"
+    - "claudine/lib/src/composition/schema/supplied.rs"
     - "claudine/lib/src/composition/schema/tests.rs"
+    - "claudine/lib/src/composition/sequence/preflight/check.rs"
+    - "claudine/lib/src/composition/sequence/preflight/mod.rs"
     - "claudine/lib/src/composition/sequence/preflight/tests.rs"
     - "claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs"
     - "claudine/lib/src/composition/sequence/task/mod.rs"
@@ -910,13 +1132,19 @@ source_files_during_phase_8:
     - "claudine/lib/src/diagnostics/snapshot.rs"
     - "claudine/lib/src/diagnostics/snapshot/tests.rs"
     - "claudine/lib/src/diagnostics/user_events.rs"
+    - "claudine/lib/src/diagnostics/user_events/tests.rs"
+    - "claudine/lib/src/harness/audit.rs"
+    - "claudine/lib/src/harness/model.rs"
+    - "claudine/lib/src/harness/report.rs"
     - "claudine/lib/src/harness/runtime.rs"
     - "claudine/lib/src/signals/hub.rs"
+    - "claudine/lib/src/stream/badges.rs"
     - "claudine/lib/tests/fixtures/claudine-schemas/bundle-in-then.md"
     - "claudine/lib/tests/fixtures/claudine-schemas/depth3.md"
     - "claudine/lib/tests/fixtures/claudine-schemas/long-forms.md"
     - "claudine/lib/tests/fixtures/frozen_prompts/prompts/_reviews/cross-platform.md"
     - "claudine/lib/tests/l1/agent_errors_fleet.rs"
+    - "claudine/lib/tests/l1/host_catalog.rs"
     - "darkmatter/cli/schemas/output/clean.yaml"
     - "darkmatter/cli/schemas/output/code-block.yaml"
     - "darkmatter/cli/schemas/output/compose.yaml"
@@ -939,6 +1167,7 @@ source_files_during_phase_8:
     - "darkmatter/cli/src/args/cli.rs"
     - "darkmatter/cli/src/args/policy.rs"
     - "darkmatter/cli/src/commands/compose.rs"
+    - "darkmatter/cli/src/commands/compose/combined.rs"
     - "darkmatter/cli/src/commands/compose/lifecycle.rs"
     - "darkmatter/cli/src/commands/frontmatter.rs"
     - "darkmatter/cli/src/commands/graph.rs"
@@ -964,6 +1193,17 @@ source_files_during_phase_8:
     - "darkmatter/cli/tests/fixtures/error_renderer/md-compose-07-invalid-block-condition.stderr.txt"
     - "darkmatter/cli/tests/fixtures/error_renderer/md-compose-08-required-input-missing.stderr.txt"
     - "darkmatter/cli/tests/fixtures/error_renderer/md-compose-09-schema-type-mismatch.stderr.txt"
+    - "darkmatter/cli/tests/fixtures/findings/notes_json.json"
+    - "darkmatter/cli/tests/fixtures/findings/notes_plain.txt"
+    - "darkmatter/cli/tests/fixtures/reference_baselines/graph_validate_broken_json.txt"
+    - "darkmatter/cli/tests/fixtures/reference_baselines/graph_validate_broken_markdown.txt"
+    - "darkmatter/cli/tests/fixtures/reference_baselines/graph_validate_broken_plain.txt"
+    - "darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_broken_json.txt"
+    - "darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_broken_markdown.txt"
+    - "darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_broken_plain.txt"
+    - "darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_listing_json.txt"
+    - "darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_listing_plain.txt"
+    - "darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_missing_input_json.txt"
     - "darkmatter/cli/tests/l1/clean_fidelity.rs"
     - "darkmatter/cli/tests/l1/clean_frontmatter.rs"
     - "darkmatter/cli/tests/l1/collection_blocks.rs"
@@ -972,19 +1212,25 @@ source_files_during_phase_8:
     - "darkmatter/cli/tests/l1/compose_collection_controls.rs"
     - "darkmatter/cli/tests/l1/compose_combined_report.rs"
     - "darkmatter/cli/tests/l1/compose_data_output.rs"
+    - "darkmatter/cli/tests/l1/compose_diagnostic_identity.rs"
+    - "darkmatter/cli/tests/l1/compose_edit_action.rs"
     - "darkmatter/cli/tests/l1/compose_expression_failures.rs"
     - "darkmatter/cli/tests/l1/compose_file_interpolate.rs"
     - "darkmatter/cli/tests/l1/compose_foreign_documents.rs"
     - "darkmatter/cli/tests/l1/compose_host_scope.rs"
     - "darkmatter/cli/tests/l1/compose_inclusion_failure_findings.rs"
+    - "darkmatter/cli/tests/l1/compose_interpolation.rs"
+    - "darkmatter/cli/tests/l1/compose_lifecycle.rs"
     - "darkmatter/cli/tests/l1/compose_lifecycle_refusals.rs"
     - "darkmatter/cli/tests/l1/compose_member_warnings.rs"
     - "darkmatter/cli/tests/l1/compose_missing_target_recovery.rs"
     - "darkmatter/cli/tests/l1/compose_portable_paths.rs"
     - "darkmatter/cli/tests/l1/compose_refs_and_missing.rs"
     - "darkmatter/cli/tests/l1/compose_remedy_matrix.rs"
+    - "darkmatter/cli/tests/l1/compose_remote_caching.rs"
     - "darkmatter/cli/tests/l1/compose_report_diagnostics.rs"
     - "darkmatter/cli/tests/l1/compose_schema.rs"
+    - "darkmatter/cli/tests/l1/compose_schema_enhancements.rs"
     - "darkmatter/cli/tests/l1/compose_setters.rs"
     - "darkmatter/cli/tests/l1/compose_shared_observations.rs"
     - "darkmatter/cli/tests/l1/compose_state_set.rs"
@@ -999,48 +1245,80 @@ source_files_during_phase_8:
     - "darkmatter/cli/tests/l1/expression_recovery.rs"
     - "darkmatter/cli/tests/l1/finding_identity_matrix.rs"
     - "darkmatter/cli/tests/l1/get_set_rm.rs"
+    - "darkmatter/cli/tests/l1/hash_kind_save_diff.rs"
     - "darkmatter/cli/tests/l1/host_registration.rs"
     - "darkmatter/cli/tests/l1/invalid_trigger_warnings.rs"
     - "darkmatter/cli/tests/l1/link_titles.rs"
     - "darkmatter/cli/tests/l1/list_data.rs"
+    - "darkmatter/cli/tests/l1/literal_glob_hint.rs"
     - "darkmatter/cli/tests/l1/load_data.rs"
     - "darkmatter/cli/tests/l1/output_commands.rs"
     - "darkmatter/cli/tests/l1/output_envelope.rs"
     - "darkmatter/cli/tests/l1/policy_verbs.rs"
     - "darkmatter/cli/tests/l1/property_paths.rs"
     - "darkmatter/cli/tests/l1/reference_report.rs"
+    - "darkmatter/cli/tests/l1/reference_report_baselines.rs"
+    - "darkmatter/cli/tests/l1/render_alias_parity.rs"
     - "darkmatter/cli/tests/l1/render_basic.rs"
     - "darkmatter/cli/tests/l1/render_dispatch.rs"
     - "darkmatter/cli/tests/l1/render_style_acceptance.rs"
     - "darkmatter/cli/tests/l1/render_style_carried_warnings.rs"
     - "darkmatter/cli/tests/l1/render_style_wiring.rs"
     - "darkmatter/cli/tests/l1/schema_key_hints.rs"
+    - "darkmatter/cli/tests/l1/schema_trigger_rename.rs"
     - "darkmatter/cli/tests/l1/schema_triggers.rs"
     - "darkmatter/cli/tests/l1/schema_validate.rs"
+    - "darkmatter/cli/tests/l1/schema_validate_baseline_selection.rs"
     - "darkmatter/cli/tests/l1/schema_validate_yaml.rs"
+    - "darkmatter/cli/tests/l1/standalone_baseline.rs"
     - "darkmatter/cli/tests/l1/supplied_section_recovery.rs"
     - "darkmatter/cli/tests/l1/user_event_occurrences.rs"
     - "darkmatter/cli/tests/l1/user_event_timestamps.rs"
     - "darkmatter/cli/tests/l1/validate_refs.rs"
+    - "darkmatter/dmls/benches/pipeline_work_a3.rs"
+    - "darkmatter/dmls/src/bench.rs"
     - "darkmatter/dmls/src/capabilities.rs"
+    - "darkmatter/dmls/src/diagnostics/call_check.rs"
     - "darkmatter/dmls/src/diagnostics/codes.rs"
+    - "darkmatter/dmls/src/diagnostics/document_events.rs"
     - "darkmatter/dmls/src/diagnostics/frontmatter.rs"
+    - "darkmatter/dmls/src/diagnostics/frontmatter/severity_tests.rs"
+    - "darkmatter/dmls/src/diagnostics/nested_span/nested_span_tests.rs"
+    - "darkmatter/dmls/src/diagnostics/observed.rs"
     - "darkmatter/dmls/src/diagnostics/publisher.rs"
     - "darkmatter/dmls/src/diagnostics/user_events.rs"
     - "darkmatter/dmls/src/overlay/analysis.rs"
     - "darkmatter/dmls/src/overlay/error_codes.rs"
     - "darkmatter/dmls/src/overlay/event_views.rs"
+    - "darkmatter/dmls/src/overlay/sequence_states.rs"
+    - "darkmatter/dmls/src/providers/code_actions.rs"
     - "darkmatter/dmls/src/providers/collections.rs"
+    - "darkmatter/dmls/src/providers/diagnostics.rs"
+    - "darkmatter/dmls/src/providers/dsl.rs"
+    - "darkmatter/dmls/src/providers/formatting.rs"
     - "darkmatter/dmls/src/providers/frontmatter.rs"
+    - "darkmatter/dmls/src/providers/frontmatter/composition_tests.rs"
+    - "darkmatter/dmls/src/providers/frontmatter/enum_item_tests.rs"
+    - "darkmatter/dmls/src/providers/frontmatter/sequence_tests.rs"
+    - "darkmatter/dmls/src/providers/frontmatter/snapshot_tests.rs"
+    - "darkmatter/dmls/src/providers/lifecycle_host_tests.rs"
     - "darkmatter/dmls/src/providers/mod.rs"
+    - "darkmatter/dmls/src/providers/semantic_tokens.rs"
+    - "darkmatter/dmls/src/providers/wiki.rs"
     - "darkmatter/dmls/src/router.rs"
+    - "darkmatter/dmls/src/workspace/documents.rs"
     - "darkmatter/dmls/tests/common/mod.rs"
+    - "darkmatter/dmls/tests/common/oracle.rs"
+    - "darkmatter/dmls/tests/fixtures/response_contracts/a3_fault_item_hovers.json"
+    - "darkmatter/dmls/tests/fixtures/response_contracts/a3_lifecycle_faults.json"
     - "darkmatter/dmls/tests/fixtures/shared_type_editor/claudine_lifecycle.json"
     - "darkmatter/dmls/tests/l1/call_check_agreement.rs"
+    - "darkmatter/dmls/tests/l1/claudine_editor_parity.rs"
     - "darkmatter/dmls/tests/l1/claudine_schema_discovery.rs"
     - "darkmatter/dmls/tests/l1/claudine_schema_key_parity.rs"
     - "darkmatter/dmls/tests/l1/claudine_task_guards.rs"
     - "darkmatter/dmls/tests/l1/collection_editor.rs"
+    - "darkmatter/dmls/tests/l1/config_contracts.rs"
     - "darkmatter/dmls/tests/l1/content_policy_baseline.rs"
     - "darkmatter/dmls/tests/l1/core_schema_types.rs"
     - "darkmatter/dmls/tests/l1/current_member_diagnostics.rs"
@@ -1050,11 +1328,14 @@ source_files_during_phase_8:
     - "darkmatter/dmls/tests/l1/entry_point_parity.rs"
     - "darkmatter/dmls/tests/l1/expression_call_diagnostics.rs"
     - "darkmatter/dmls/tests/l1/expression_scopes.rs"
+    - "darkmatter/dmls/tests/l1/file_interpolate_option.rs"
     - "darkmatter/dmls/tests/l1/frontmatter_response_contracts.rs"
     - "darkmatter/dmls/tests/l1/generation_reads.rs"
+    - "darkmatter/dmls/tests/l1/host_catalog_reload.rs"
     - "darkmatter/dmls/tests/l1/host_function_diagnostics.rs"
     - "darkmatter/dmls/tests/l1/host_globals.rs"
     - "darkmatter/dmls/tests/l1/host_registration_watches.rs"
+    - "darkmatter/dmls/tests/l1/incremental_graph_equivalence.rs"
     - "darkmatter/dmls/tests/l1/invalid_trigger_warnings.rs"
     - "darkmatter/dmls/tests/l1/lifecycle_event_views.rs"
     - "darkmatter/dmls/tests/l1/lifecycle_host_profile.rs"
@@ -1079,6 +1360,7 @@ source_files_during_phase_8:
     - "darkmatter/dmls/tests/l1/required_defaults.rs"
     - "darkmatter/dmls/tests/l1/review_cycle_schema.rs"
     - "darkmatter/dmls/tests/l1/schema_key_diagnostics.rs"
+    - "darkmatter/dmls/tests/l1/schema_reference_parity.rs"
     - "darkmatter/dmls/tests/l1/schema_reference_sessions.rs"
     - "darkmatter/dmls/tests/l1/schema_roots_parity.rs"
     - "darkmatter/dmls/tests/l1/schema_slots_editor.rs"
@@ -1096,22 +1378,28 @@ source_files_during_phase_8:
     - "darkmatter/dmls/tests/l1/user_event_migration.rs"
     - "darkmatter/dmls/tests/l1/user_event_occurrences.rs"
     - "darkmatter/dmls/tests/l1/validation_timing_log.rs"
+    - "darkmatter/dmls/tests/l1/value_hovers.rs"
     - "darkmatter/dmls/tests/l1/wiki_universe_equivalence.rs"
     - "darkmatter/dmls/tests/l1/workspace_file_list.rs"
     - "darkmatter/dmls/tests/l1/workspace_schema_scopes.rs"
     - "darkmatter/dmls/tests/l1/yaml_document_catalog_editor.rs"
+    - "darkmatter/dmls/tests/l1/yaml_document_editor.rs"
     - "darkmatter/dmls/tests/l1/yaml_document_session.rs"
     - "darkmatter/docs/schemas/err.yaml"
+    - "darkmatter/justfile"
     - "darkmatter/lib/examples/user_event_gallery.rs"
     - "darkmatter/lib/generated/shipped.json"
+    - "darkmatter/lib/src/config/registration.rs"
     - "darkmatter/lib/src/findings/presentation/entry.rs"
     - "darkmatter/lib/src/findings/presentation/generic.rs"
     - "darkmatter/lib/src/findings/presentation/reference.rs"
     - "darkmatter/lib/src/findings/reference.rs"
     - "darkmatter/lib/src/findings/report.rs"
+    - "darkmatter/lib/src/findings/sink.rs"
     - "darkmatter/lib/src/lifecycle/cancellation.rs"
     - "darkmatter/lib/src/lifecycle/context.rs"
     - "darkmatter/lib/src/lifecycle/context/tests.rs"
+    - "darkmatter/lib/src/lifecycle/executor.rs"
     - "darkmatter/lib/src/lifecycle/executor/outcome.rs"
     - "darkmatter/lib/src/lifecycle/host_profile.rs"
     - "darkmatter/lib/src/lifecycle/md_host/tests.rs"
@@ -1119,24 +1407,81 @@ source_files_during_phase_8:
     - "darkmatter/lib/src/markdown/compose/collection_blocks/scopes.rs"
     - "darkmatter/lib/src/markdown/compose/context/report.rs"
     - "darkmatter/lib/src/markdown/compose/expression/diagnostics.rs"
+    - "darkmatter/lib/src/markdown/compose/interpolation/rewrite.rs"
     - "darkmatter/lib/src/markdown/compose/policy.rs"
     - "darkmatter/lib/src/markdown/compose/report_diagnostics.rs"
     - "darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs"
     - "darkmatter/lib/src/markdown/compose/shell_expansion/mod.rs"
     - "darkmatter/lib/src/markdown/reference/report.rs"
     - "darkmatter/lib/src/markdown/reference/validate.rs"
+    - "darkmatter/lib/src/markdown/schemas/tests/embedded_sources.rs"
     - "darkmatter/lib/src/user_events/catalog.rs"
     - "darkmatter/lib/src/user_events/document.rs"
     - "darkmatter/lib/src/user_events/document_reference.rs"
+    - "darkmatter/lib/src/user_events/document_schema.rs"
     - "darkmatter/lib/src/user_events/execution.rs"
     - "darkmatter/lib/src/user_events/migration.rs"
     - "darkmatter/lib/src/user_events/presentation.rs"
     - "darkmatter/lib/src/user_events/record.rs"
+    - "darkmatter/lib/tests/content_policy_fixtures/mod.rs"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/01-undeclared-property/doc.md"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/02-expression-parse-error/doc.md"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/03-missing-file-transclusion/doc.md"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/04-missing-prologue/doc.md"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/05-frontmatter-yaml-syntax/doc.md"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/06-unterminated-block/doc.md"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/07-invalid-block-condition/doc.md"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/08-required-input-missing/doc.md"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/09-schema-type-mismatch/doc.md"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/10-sequence-missing-prompt/plan.md"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/10-sequence-missing-prompt/seq.md"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/10-sequence-missing-prompt/seq.yaml"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/11-sequence-with-key-typo/seq.md"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/11-sequence-with-key-typo/seq.yaml"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/11-sequence-with-key-typo/write.md"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/12-sequence-step-missing-name/plan.md"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/12-sequence-step-missing-name/seq.md"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/12-sequence-step-missing-name/seq.yaml"
+    - "darkmatter/lib/tests/fixtures/error_renderer_corpus/13-inline-undeclared-property/doc.md"
+    - "darkmatter/lib/tests/fixtures/user_event_gallery.md"
+    - "darkmatter/lib/tests/l1/collection_blocks/provenance.rs"
+    - "darkmatter/lib/tests/l1/content_policy_disk_baseline.rs"
+    - "darkmatter/lib/tests/l1/diagnostic_projection.rs"
+    - "darkmatter/lib/tests/l1/document_reference_events.rs"
+    - "darkmatter/lib/tests/l1/document_schema_events.rs"
+    - "darkmatter/lib/tests/l1/document_user_events.rs"
+    - "darkmatter/lib/tests/l1/dynamic_schema_slot_surfaces.rs"
+    - "darkmatter/lib/tests/l1/execution_user_events.rs"
+    - "darkmatter/lib/tests/l1/findings.rs"
+    - "darkmatter/lib/tests/l1/findings_portable_paths.rs"
+    - "darkmatter/lib/tests/l1/global_catalog.rs"
+    - "darkmatter/lib/tests/l1/list_error_catalog.rs"
     - "darkmatter/lib/tests/l1/reference_report.rs"
+    - "darkmatter/lib/tests/l1/report_diagnostics.rs"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_compose_warning_json.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_compose_warning_plain.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_reference_missing_document_json.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_reference_missing_document_plain.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_near_miss_key_json.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_near_miss_key_plain.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_removed_key_json.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_removed_key_plain.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_slot_network_denied_json.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_slot_network_denied_plain.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_unknown_key_json.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_unknown_key_plain.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_failure_json.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_failure_plain.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_pending_section_target_json.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_pending_section_target_plain.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_remote_needs_approval_json.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_remote_needs_approval_plain.snap"
     - "darkmatter/lib/tests/l1/user_event_catalog.rs"
     - "darkmatter/lib/tests/l1/user_event_gallery.rs"
+    - "darkmatter/lib/tests/l1/user_event_migration.rs"
     - "darkmatter/lib/tests/l1/user_event_occurrences.rs"
     - "darkmatter/lib/tests/l1/user_event_presentation.rs"
+    - "darkmatter/lib/tests/l1/variable_type_projection.rs"
     - "darkmatter/schemas/partials/error.yaml"
     - "darkmatter/user-events/agent/exited/event.md"
     - "darkmatter/user-events/agent/launch-failed/event.md"
@@ -1424,6 +1769,7 @@ docs_updated_during_phase_8:
     - "darkmatter/features/2026-11-30-log-entries/gallery.md"
     - "darkmatter/features/2026-11-30-log-entries/implementation-log.md"
     - "darkmatter/features/2026-11-30-log-entries/plan.md"
+    - "darkmatter/features/2026-11-30-log-entries/spec.md"
 docs_created_during_phase_8: []
 skills_files_updated_during_phase_8:
     - ".claude/skills/claudine/SKILL.md"
@@ -1444,6 +1790,7 @@ skills_files_updated_during_phase_8:
     - ".claude/skills/darkmatter/remote-cache.md"
     - ".claude/skills/darkmatter/schema.md"
     - ".claude/skills/darkmatter/testing.md"
+    - ".claude/skills/os/windows-paths.md"
     - "claudine/docs/use-skills/use-claudine/SKILL.md"
     - "claudine/docs/use-skills/use-claudine/cli.md"
     - "claudine/docs/use-skills/use-claudine/composition.md"
@@ -3036,3 +3383,489 @@ Compiled catalog verifier and gallery succeeded from an unrelated temporary laun
 Later boundary tests identified additional typed evidence loss, all kept as regressions with original inputs: exact deny now examines a tolerated warning's shared classified record before deciding whether to continue; runtime reads of declared unavailable globals emit `expression/not-allowed`; invalid-permission slot refusals retain the configuration event; file reparsing uses the already captured bytes and path; a rejected target role permits its checker-proven requesting declaration to supersede a file-only fallback. List events retain `detail.reason` tokens plus `detail.explanation`; reference facts are consistent at direct and nested detail paths, and human entries retain iteration breadcrumbs. Prospective empty-body entries retain their distinct wording.
 
 Two Phase 7 advisory crosswalk rows were wrong: conditional agent assignments and deferred targets without agent evidence actually produce uncertain `agent/missing` warnings. The crosswalk and current CLI/preflight examples now match those typed producers. No producer behavior changed for that correction.
+
+
+An independent repository commit closed the earlier renderer feature during this run, moving its corpus into `_completed` and breaking compile-time includes. No agent in this phase moved or staged that feature. The nineteen immutable numbered-case inputs are now frozen under `darkmatter/lib/tests/fixtures/error_renderer_corpus`; Darkmatter and Claudine compile against those package fixtures. Original bytes and all twelve acceptance cases remain intact; tests no longer depend on a feature's lifecycle directory. Historical feature content is unchanged by this phase.
+
+
+The broader Claudine consumer tests exposed two delivery defects: identical provider events printed twice across a loop boundary, and authored initialize/finalize errors returned as untyped prose. Claudine now retains the typed lifecycle outcome through its wrapper. Explicit terminal delivery is claimed once per shared occurrence; passive rendering and serialization stay repeatable, and distinct observations with identical facts remain distinct. F2 consumer controls preserve separate provider-plus-handler failures, while the original repeated-provider case still requires one entry.
+
+Additional original-input regressions retain anonymous stdin's authored line/caret without inventing an event file, native shell stderr and command excerpts, the actual I/O cause of unreadable schema roots, caller origin and exact raw style-setter arguments, and the host's `composed` spelling in locked-shell messages. Human schema-trigger traces use the same active codes as their diagnostic records; native fields in the command's raw trace data remain unchanged.
+
+
+The remaining Darkmatter CLI consumer migration passed 1,247 unique tests in 17 scoped slices across 54 modules, maximum 3.012 s and no slow test. The reference owner passed 41 library and 104 CLI cases, maximum 1.092 s and 0.342 s respectively. Exact commands and changed-file inventories are in `/tmp/remaining-dm-cli-verification.json` and the Phase 8 verification logs; final package gates follow below.
+
+Output-envelope conformance passed all 187 cases. Its negative controls now distinguish generic event-envelope validation from the selected shipped template's detail validation; the original valid and malformed data-location inputs remain covered at their owning boundary. Four-format literal-source tests retain the original underscore-containing filename/frontmatter input and assert the active record, raw location, null consequence, and composed document. The eight output-open failures remain routine `dm.output.open_failed` records as the plan requires.
+
+A later `md edit` conformance control exposed unclassified `EditorError` results. Their typed projections now retain editor configuration, exit code, operation, and native cause; the missing-editor fixture keeps its exact original arguments and asserts that nothing was created. Deleted/empty edited-file failures retain the existing cleanup behavior and use specific records rather than the old generic row.
+
+
+The new gallery test had the same lifecycle-directory dependency as the older corpus. Its maintained expected output now lives at `darkmatter/lib/tests/fixtures/user_event_gallery.md`, refreshed by `just user-event-catalog --write` after catalog validation. The feature's gallery remains the requested review snapshot. This preserves the exact multi-target comparison without depending on a later feature-directory move.
+
+
+The final Claudine dry-run controls corrected one more crosswalk row: the typed inline-compose/sequence mismatch is `command/invalid-value`. A successful implicit body task remains a routine `composition.no_executable` notice; only the actual missing executable is a classified failure. Original dry-run inputs and the crosswalk guard are retained.
+
+The exact missing-action control also corrected `composition.markdown_sequence_without_action` to `sequence/missing`, matching the existing typed producer and its located missing prompt source.
+
+The advisory selector-as-data crosswalk now uses the typed `parameters/invalid-value` event with its original property/value, warning severity and passive certainty. Current sequence documentation was corrected alongside those crosswalk assertions.
+
+
+### Added targeted regressions
+
+The following named tests were added or renamed during this phase; changed existing corpus inputs remain unchanged. Public crate tests cover F1 typed identity and F2 report/lifecycle boundaries; process tests cover F2 shipped CLI, filesystem and stream wiring. No new test needs a focused terminal or browser. New tests are in declared L1 modules and the final tier audit checks their selection.
+
+- `claudine/cli/src/commands/errors.rs`: `inventory_matches_active_catalog_and_omits_retired_aliases`.
+- `claudine/cli/src/output/error_report/tests.rs`: `classifications_and_remediation_survive_for_each_cause`, `a_rejected_equals_form_does_not_leak_the_forwarded_secret`.
+- `claudine/cli/src/output/error_walker/tests.rs`: `early_argument_refusals_are_caller_events_without_a_request_snapshot`.
+- `claudine/cli/tests/l1/dry_run_check.rs`: `every_pinned_row_uses_the_active_or_routine_contract`.
+- `claudine/cli/tests/l1/user_event_occurrences.rs`: `two_classified_problems_keep_report_order`, `native_rejection_reuses_the_occurrence_in_handlers_and_terminal`, `native_api_failure_preserves_provider_json_and_the_shared_entry`.
+- `claudine/lib/src/composition/error/user_events/tests.rs`: `captured_failure_reuses_one_occurrence_in_reports_and_lifecycle`, `a_collected_report_does_not_replace_its_stopping_cause_with_the_first_error`, `an_authored_action_failure_keeps_the_handler_event_in_its_returned_error`.
+- `claudine/lib/src/composition/lifecycle/context/tests.rs`: `composition_error_projects_the_finished_event_without_aliases`, `harness_shell_refusal_preserves_the_authored_command`, `provider_error_names_the_provider_and_environment`, `permission_error_uses_the_typed_filesystem_verdict`, `event_optional_retry_fields_are_omitted_when_unknown`, `a_hand_built_unclassified_snapshot_cannot_reintroduce_aliases`.
+- `claudine/lib/src/composition/lifecycle/report.rs`: `tolerated_and_container_failures_reuse_the_captured_event`.
+- `claudine/lib/src/composition/looping/engine/tests/lifecycle_control.rs`: `loop_initialize_failure_reuses_the_event_seen_by_finalize`.
+- `claudine/lib/src/diagnostics/snapshot/tests.rs`: `an_unknown_snapshot_stays_lossless_without_inventing_a_public_classification`.
+- `claudine/lib/src/signals/hub.rs`: `live_and_final_readers_share_the_signal_occurrence`.
+- `darkmatter/cli/tests/l1/compose_inclusion_failure_findings.rs`: `an_included_missing_link_publishes_its_inclusion_trail_on_both_commands`.
+- `darkmatter/cli/tests/l1/compose_lifecycle.rs`: `a_long_composed_error_reaches_the_diagnostic_and_err_reason_whole`.
+- `darkmatter/cli/tests/l1/output_envelope.rs`: `undeclared_property_keeps_a_literal_location_in_each_format`, `a_repository_argument_error_uses_a_classified_entry_without_document_excerpt`.
+- `darkmatter/cli/tests/l1/render_style_carried_warnings.rs`: `a_denied_warning_keeps_its_warning_entry_beside_the_allowed_ones`.
+- `darkmatter/cli/tests/l1/user_event_occurrences.rs`: `a_policy_stop_retains_the_json_envelope_and_warning_grade`, `exact_site_selector_preserves_the_other_undefined_site`, `an_unopened_document_retains_the_callers_reference_in_a_finished_event`, `an_invalid_style_setter_is_classified_before_document_rendering`, `a_non_mapping_style_file_has_a_typed_located_entry`, `schema_detect_keeps_a_parse_failure_as_a_finished_frontmatter_event`, `repeated_argument_views_reuse_the_original_occurrence_time`, `grouped_reference_entries_use_classified_headers_and_timestamps`.
+- `darkmatter/dmls/src/overlay/error_codes.rs`: `builtin_catalog_is_closed_and_uses_typed_template_fields`, `classification_guards_intersect_reachable_detail_and_keep_cause_independent`.
+- `darkmatter/dmls/tests/l1/lifecycle_list_errors.rs`: `an_unproven_detail_read_offers_no_class_specific_fields_and_is_not_flagged`, `md_warns_on_retired_unknown_and_out_of_surface_codes`.
+- `darkmatter/dmls/tests/l1/registered_error_codes.rs`: `classification_members_complete_and_partial_guards_narrow_detail`, `routine_cancellation_completes_and_narrows_without_inventing_classification_fields`.
+- `darkmatter/dmls/tests/l1/undeclared_member.rs`: `unquoted_shell_ternary_reports_its_yaml_error_before_member_analysis`.
+- `darkmatter/dmls/tests/l1/user_event_migration.rs`: `editor_bookkeeping_and_typed_projection_crosswalk_match_live_routes`.
+- `darkmatter/lib/src/lifecycle/context/tests.rs`: `an_action_failure_projects_a_finished_event_without_legacy_aliases`, `an_internal_snapshot_remains_available_without_leaking_its_old_fields`, `a_registered_cause_is_retained_for_existing_snapshot_consumers`.
+- `darkmatter/lib/tests/l1/diagnostic_projection.rs`: `an_in_memory_document_omits_unproved_location`.
+- `darkmatter/lib/tests/l1/list_error_catalog.rs`: `an_unavailable_detail_field_is_omitted_from_the_public_event`.
+- `darkmatter/lib/tests/l1/reference_report.rs`: `a_redirect_loop_reports_failure_without_claiming_connection_or_timeout`, `a_refused_connection_keeps_its_typed_event_across_report_views`, `classified_reference_entries_share_terminal_and_html_frames`.
+- `darkmatter/lib/tests/l1/user_event_catalog.rs`: `cold_runtime_templates_match_full_catalog_inheritance_and_cause_validation`, `terminal_delivery_is_shared_without_changing_passive_views_or_other_occurrences`.
+- `darkmatter/lib/tests/l1/user_event_gallery.rs`: `runtime_preparation_matches_the_verified_catalog_for_every_gallery_occurrence`.
+- `darkmatter/lib/tests/l1/user_event_occurrences.rs`: `refreshing_display_evidence_retains_the_finished_public_occurrence`.
+- `darkmatter/lib/tests/l1/user_event_presentation.rs`: `grouped_finding_reports_use_classified_frames_for_html_and_markdown`, `narrow_classified_headers_wrap_without_changing_the_record`, `anonymous_parse_evidence_keeps_its_line_without_a_serialized_file`.
+
+This phase changes public serializers, renderers, inventories and consumers rather than adding a configuration loader. Existing loader/field validators remain responsible for absent/null/type/duplicate/trailing-content behavior; original malformed YAML, quoted/native values, source-refusals and schema fixtures remain in the public CLI and crate corpus. Shipped catalog examples and normal CLI invocations cover the actual embedded artifacts. Internal snapshot persistence and round-trip tests retain their prior format.
+
+
+Final standalone artifact proof: copied the compiled verifier and gallery executables into a fresh unrelated directory, with no template sources present. The verifier checked 153 embedded templates and 167 active classifications; gallery output exactly matched the stable fixture (399,309 bytes) and refreshed the review gallery. Final package tests use eight workers, sequentially, on a Sniff-observed 16-core Linux host; initial load was 10.46/5.88/4.34.
+
+
+The final direct/referenced shell-approval fixtures exposed a linked-check mismatch: a routine unchecked row retained an outer wrapper message while its blocker already held the original typed reason. `FindingSink::not_checked_within` now links that captured reason, with the existing legacy-message fallback when no reason was captured. The original two F2 Claudine cases failed again alone before this fix. Added F2 crate regression `findings::a_skipped_check_retains_its_classified_blockers_original_reason` covers reason present/absent, routine serialization, exact source coordinates and counts.
+
+
+### Migration sequence for review
+
+1. Typed producers retain their captured occurrence while internal snapshots and durable wire users keep their established representation.
+2. Human entries, classified machine slots and lifecycle `err` switch together to the finished public event; exact selectors follow the checked crosswalk and named recoveries keep their own identity.
+3. Built-in host inventories, editor narrowing/hover, output schemas, current examples and caller skills consume that same contract. Historical feature/fix documents and captured external reports remain snapshots.
+4. The review gallery is `gallery.md` beside this log. Its maintained compiled-test fixture lives under `darkmatter/lib/tests/fixtures`, and catalog, shipped-schema and unrelated-launch checks verify publication.
+
+The twelve original renderer acceptance cases retain their original input bytes, status and stream assertions across Darkmatter and Claudine; the occurrence suites add ordered two-problem reports, four machine formats, timestamp behavior, Markdown stdout isolation, approval outcomes and retry-field presence/absence. Lifecycle tests preserve failed/failure/finalize cleanup ordering and verdicts.
+
+
+Claudine targeted verification is green and drained: 192 harness cases; 156 event cases (maximum 3.263 s); 150 dry-run cases (maximum 3.543 s); and the active/routine golden guard. The late precomputed-finding path now attaches its original typed failure before publication. No scoped test is slow. Full phase gates follow serially with no agents running.
+
+
+The first full Darkmatter run stopped at a foreign-snapshot compatibility assertion (confirmed alone). Its new test incorrectly required the preserved native cause to disappear. The implementation correctly retains its code/message/detail without inventing classification or restoring category aliases. The assertion now checks both retained cause evidence and absent classification/retired category fields; snapshot bytes and production behavior are unchanged. No test was slow before the fail-fast stop.
+
+The next full run used `just test --max-fail 20` to discover unvisited failures in one bounded run, still with eight workers. All 22 failures were confirmed individually with exact `just test-slice` filters. One interpolation test retained a Phase 6 serialization-equality assertion; it now compares the public diagnostic to its finished event and rejects retired fields for the original four inputs. The other 21 failures were the same copied-bundle defect across embedded and disk Content Policy fixtures: their controls could not resolve the new `classification.yaml`/`user-event.yaml` dependencies. Both fixture inventories now include those actual shipped partials. No matrix verdict, cell, parser, schema constraint or production behavior was weakened. The affected columns are baseline envelope/declarations, policy kind/types/definition, short form, long form/rule/action, plus the disk authoring/control and override checks; all original invalid-shape expectations remain.
+
+
+The next unvisited producer tests retained transitional Phase 6/7 expectations: classified diagnostics serialized like their event-free adapters, reference records omitted `at`, and refining a runtime shell event left public `err` unchanged. All 26 reported failures and two proactively identified execution cases failed again alone. Their shared helpers now assert exact finished-event serialization, timestamp presence, retired-field absence, and unchanged internal context instead. Original producer inputs and native code/detail/cause assertions remain. The anonymous malformed URL control now checks both the precise retained parser cause (`invalid IPv6 address`) and its generic reference summary (`malformed URL`), without inventing a file.
+
+The 93-case producer slice passed 92 initially; its DMLS call-argument case still expected coarse `boolean` rather than the retained checker verdict `literal true`. Confirmed alone, then required event/editor actual-type equality while preserving exact original `min(true, 5)` input and value checks. The exact rerun passed (1.378 s). The renamed execution regression is `execution_user_events::runtime_shell_exit_shares_occurrence_with_report_and_retains_internal_context`.
+
+
+Full-run findings/global-catalog migrations retained the original missing-file, approval and schema inputs. All 22 failures were repeated individually. The global-catalog copied bundle now includes both new partials, and its field guard uses a complete classified lifecycle event (including kind/cause/location/retry time) rather than a foreign snapshot; required fields match the public schema. The malformed/duplicate `err` mutation cells now edit `message`, their actual load-bearing field. All other field/document-shape cells retain their expected verdicts. Approval grants moved under `detail`; portable reference fields moved under `detail.reference_details`. The path helper now proves it sees all three expected paths instead of passing on an empty list. Finding snapshots were regenerated with validated UTC observation times normalized to `<at>`; unchanged inputs, counts and routine notices remain controls.
+
+
+The next full run reached reference CLI baselines and exposed remaining consumer assertions; every failure was rerun alone before edits. Two production regressions are retained as exact original-input tests: lifecycle fallback delivery must keep the finished report occurrence instead of overwriting it with an earlier warning seed, and document-function literal-glob guidance must survive outside legacy `Display`. The lifecycle constructor now retains the typed report selection; typed `glob_hint()` is captured as structured notes, with both human and JSON CLI assertions. A schema-ownership guard correctly rejected the overly generic local name `Selection`; the classification comparison type was renamed without weakening the guard. The mixed legacy no-executable code has an explicit guarded routine-success/sequence-missing split.
+
+Before Windows verification, the real refused-loopback test timeout was raised from one to four seconds: the existing OS skill records Windows SYN retries lasting about two seconds. It must observe a refusal, rather than preempt it with the test's own timeout; the normal Linux control remains immediate. No production deadline changed.
+
+
+The literal fallback identity regression uncovered the shared-cache root cause: evidence refinements cloned an empty `OnceLock` by value, so independent first readers prepared distinct event Arcs. Added `user_event_catalog::evidence_refinements_share_the_unfinished_message_cell`, observed it failing, then changed refinements to share the message cell through `Arc<OnceLock<_>>`. Changes to actual facts still start a new prepared view; display-only refinements share even an unfinished cell. The original injected template-evaluation failure still requires exact report/lifecycle Arc identity and full JSON equality.
+
+Tail CLI verification completed: 56 consumer tests (maximum .729 s), 14 reference baselines twice (maximum .115 s), and the generated-help control. Original six JSON baseline native fields and statuses match HEAD recursively outside the switched diagnostics. The baseline normalizer now preserves Markdown escapes instead of turning backslashes into slashes.
+
+
+Final editor-tail discovery found old protocol-only filters in configuration, typed-data and YAML-session consumers. Their original positive/error/unsaved-buffer inputs were replayed alone: direct provider APIs correctly retain native codes and were left intact; published protocol records now require the active schema/parameter code and attached-event agreement. The slot no-effects negative check uses the same active replacement surface. Five YAML-session controls preserve exact ranges, missing-target admission, bad-constraint versus unknown-type distinction, and repeated unsaved read/change/close restoration.
+
+
+The original YAML delete-property session exposed a hover regression: a missing-property event spanning the schema block hid a valid type declaration. Confirmed alone before the fix; hover now keeps a strictly more specific authoring range and otherwise uses the classified view. Exact rerun passed (1.370 s). Passive sequence observation attachment passed 28 protocol tests (maximum 3.532 s) plus a .035 s negative-source control. Thirteen recursive Claudine editor parity failures were reproduced alone, then the full module passed 42/42 (maximum 3.577 s) without changing source paths, ranges, original inputs or no-effects checks.
+
+
+The final comparison migration passed 70 unique DMLS tests (maximum 4.070 s), including UTF-8/UTF-16 and LF/CRLF schema-key parity, collection positions, and shared call fields. All 27 failures were confirmed alone. Public records and native six-field checker evidence are now compared separately instead of deserializing public events into legacy adapters. No production attachment gap remained. The test-only prefix crosswalk helper also preserves both paths of the explicitly mixed no-executable entry, with positive success/failure and unrelated-code controls.
+
+
+The last editor regressions exposed two occurrence-boundary defects. Ordinary Markdown has no frontmatter overlay, so repeated diagnostics captured different observation times and strict code-action validation rejected the original diagnostic. Open buffers now own a document-version occurrence memo for that case; closing/replacing a buffer drops it. Frontmatter keeps its existing analysis memo. Full diagnostic-data equality remains required, and the original missing-wiki-note edit passes (1.344 s). Typed wiki projections cover ten active verdicts, retain candidates and file-only portability evidence, and use passive certainty. Wiki and action modules passed 18 and 7 cases, plus 19 action dependents (maximum 2.106 s).
+
+Shell refusals now attach the captured command and typed refusal reason; registration diagnostics reuse the library's original typed record. All eight original host failures were reproduced alone, then the three-module slice passed 22/22 (maximum 1.702 s), preserving ranges, related information and recovery. Markdown link checks decline schema-owned semantic regions, just as substrate hover already did: the original inline/pure/tagged `<starting::x-509>` inputs retain type help and have no false link diagnostic. Rich token hovers retain existing guarded type help after the classified entry. The original body-guard regression and the intentionally changed `err.kind` response golden pass, with the old timeout input retained verbatim.
+
+Added targeted regression: `providers::wiki::tests::typed_wiki_verdicts_preserve_editor_envelopes_and_snapshot_events` (F2 public provider/action boundary, L1) covers all ten wiki verdicts, event identity, native/public quick-fix equivalence and malformed-link rejection. The test-only oracle reads the attached active code before falling back to a native envelope. No configuration loader was added.
+
+
+The final editor session slice passed 112/112 on Linux (maximum 2.262 s). The unknown-function token hover intentionally now leads with `expression/unknown` and retains its original generic expression help; the known-function signature and range remain unchanged. The original 11 failures were each reproduced alone.
+
+Verification correction: running skill publication alongside the full Darkmatter test gate rebuilt `target/debug/md` without its `test-fixtures` hooks. Ten process checks then observed missing pinned width/source-open hooks. This is an invalid verification run, not a renderer change; no golden is blessed for it. Publication and tier audits are now drained, and the affected tests will be replayed individually before the isolated full gate. Concurrent artifact preparation also raised observed load to 24.69 on 16 cores. All slow results were under 10 s and require exact-alone measurement before being cleared. The final isolated run will have no concurrent build commands.
+
+All three tier audits passed with zero stranded tests. All six final catalog/schema/publication checks passed. The standalone executables, copied without any templates into an unrelated temporary directory, verified 153 templates/167 classifications and produced the exact 399,309-byte maintained gallery.
+
+
+The invalid concurrent-build run ultimately reached 19,074/19,667 tests. Its ten hook failures all pass again individually with the canonical test build restored, without changing renderer code, corpus inputs or goldens (0.049–0.163 s). It additionally exposed thirteen genuine remaining editor migration edges, each reproduced alone: four call-check assertions and nine registration/host cases. The call assertions now compare public event codes while preserving native producer constants and the exact recursive-composition agreement. Host-selection diagnostics forward the original registration event, and a known host-only lifecycle key carries `lifecycle/unknown` with its established host/event facts. The registration crosswalk includes its typed schema splits and the bundle-read filesystem refusal instead of flattening them into integration errors.
+
+
+Exact-alone timing clearance for the invalid concurrent-build run (observed load 24.69/16 cores, every result below 10 s):
+
+| Test | Loaded seconds | Alone seconds |
+| --- | ---: | ---: |
+| `shipped_schema_corpus::loadable_shipped_schemas_resolve_and_lower` | 5.053 | 1.184 |
+| `claudine_schema_bundle::depth_four_container_controls_validate_and_their_innermost_defects_are_located` | 7.657 | 2.197 |
+| `claudine_schema_bundle::sequence_documents_select_the_sequence_trigger_and_validate_through_the_cli` | 6.836 | 1.787 |
+| `compose_after_initialize::a_code_directive_reads_the_post_initialize_target` | 5.119 | 1.734 |
+| `compose_after_initialize::an_epilogue_reads_the_post_initialize_target` | 5.266 | 1.916 |
+| `compose_after_initialize::a_file_directive_reads_the_post_initialize_target` | 5.334 | 1.914 |
+| `compose_after_initialize::a_prologue_reads_the_post_initialize_target` | 5.436 | 2.019 |
+| `finding_identity_matrix::child_included_twice::lifecycle_and_human_reports` | 5.797 | 1.721 |
+| `finding_identity_matrix::map_copies::lifecycle_and_human_reports` | 6.382 | 1.847 |
+| `finding_identity_matrix::recoveries_before_a_childs_own_policy_stop::lifecycle_and_human_reports` | 6.214 | 2.201 |
+| `finding_identity_matrix::recoveries_in_a_child_that_then_fails::lifecycle_and_human_reports` | 5.838 | 1.848 |
+| `finding_identity_matrix::recoveries_in_a_grandchild_that_then_fails::lifecycle_and_human_reports` | 5.237 | 1.999 |
+| `supplied_section_recovery::ordinary_repeated_supplied_slots_keep_their_rows` | 5.341 | 2.107 |
+| `supplied_section_recovery::lifecycle_repeated_supplied_slots_keep_their_rows` | 6.594 | 2.462 |
+| `supplied_section_recovery::ordinary_denial_keeps_one_supplied_section_row` | 6.246 | 2.251 |
+| `supplied_section_recovery::lifecycle_denial_keeps_one_supplied_section_row` | 7.626 | 2.637 |
+
+All sixteen are below five seconds alone. No timeout, retry, skip, golden update or test-name change was used to clear them.
+
+
+The final call-check slice passed 25/25 (maximum 1.542 s), and the registration/host slice passed 32/32 (maximum 1.918 s). All original thirteen editor failures passed exact-alone after their fixes. The final registration checks also require attached/public code equality and the structured `host=relay`, `event=success` facts. The isolated final gates started only after every agent and slice command drained.
+
+Dependent coverage follows the actual changed record readers: Darkmatter's area suite covers its library, CLI, language server and Zed launcher; Claudine's area suite covers its library and CLI. Those are the finding/lifecycle record consumers identified by the plan. The terminal methods are additive; its complete own area gate covers the shared renderer. Other reverse dependencies do not read the changed occurrence, finding-report or lifecycle record contract, so no unrelated workspace-wide tests were added. Focused native-Windows tests will additionally exercise the changed records, classified frames, reference paths, lifecycle projection and editor metadata.
+
+
+The isolated full run reached 19,395 tests with no slow tests, then exposed 26 more late editor migrations. All 26 were reproduced alone. Reference/suffix/recovery modules passed 11/11 (maximum 1.820 s); trigger/context/default modules passed 29/29 (maximum 1.569 s); typed-data modules passed 49/49 (maximum 1.644 s). The suffix parser now uses `shell/malformed`, matching its typed shell boundary and existing crosswalk. Matched trigger conflicts retain `schema/conflict`, and callable catalog failures retain `schema/malformed`. Native producer constants remain native; public comparisons use the event.
+
+The strengthened F2 missing-load regression failed at `data.at` before the observation adapter fix (1.392 s), then passed (1.375 s). `failure_diagnostic` now retains native compatibility evidence without a second public record and reuses the original typed occurrence, adjusted only for the editor's warning severity/placement. Reference/failure evidence, file-creation recovery and destination-validation state are unchanged.
+
+An owned nextest listing stalled before executing any test (child `--list` blocked writing its pipe while its parent waited). Its process tree and driver were terminated and drained; exact replay succeeded. No timeout, test limit, skip or recipe was changed. Other slices waited on the existing host lock and then drained.
+
+The final unvisited-tail audit covers bounded anchored modules instead of discovering one more stale assertion through another full suite: 74 occurrence/member tests, 54 ownership/value tests, 49 workspace/wiki tests and 87 YAML/launcher tests. The audit found four additional native/public or sorted-code assertions and one negative predicate that conflated a trigger warning with a preparation failure after their codes merged. Each failed alone; exact corrections preserve the original input and require one located warning, code/event equality and unchanged scope logs. Current documentation and the repo skill were corrected for the schema conflict/catalog classifications. Three misleading JSON examples were replaced with the actual native validation-result shape or clearly abbreviated event fields.
+
+Claudine's first full gate exposed remaining public-reader migrations and four
+real evidence losses, rather than execution changes. Every failing case was
+reproduced by its exact name before editing its expectations. The scoped
+library proof keeps native `DiagnosticSnapshot` fields intact; `Captured`
+now delegates its diagnostic role to its inner error so a transparent,
+already-emitted wrapper does not select itself a second time. The public
+`composition::error::tests::check_failed::every_err_field_and_the_snapshot_are_the_causes`
+regression verifies the original cause through both readers.
+
+Additional requirement-to-test mapping (all L1, declared existing targets):
+
+- Caller argument/environment boundary (F1 plus F2 CLI):
+  `diagnostics::user_events::tests::launch_directory_failures_keep_caller_values_and_established_io_evidence`,
+  `effective_diagnostic_render::reserved_positional_setter_renders_a_command_argument_entry`
+  and the existing AGENT_CWD refusal retain typed caller input without invented
+  source positions. Reserved positional setters use `command/invalid-value`.
+- Signal-to-live/final boundary (F1/F2):
+  `diagnostics::user_events::tests::signal_entries_retain_input_reason_and_repetition_stop_evidence`
+  and the original Codex human-input/repetition cases keep the prompt and exact
+  repetition counts. Only the actual stop formatter says the process was
+  terminated; a generic signal does not invent that outcome.
+- Completion/drop report boundary (F1/F2):
+  `composition::report_diagnostics::tests::completion_entries_keep_authored_types_and_each_untabled_problem`
+  checks retained authored statuses and an additional problem outside those
+  rows. Dropped-input tests keep source, stage and dropped consequence. The
+  existing launch completion examples retain type, description and each
+  invalid property rather than accepting a generic failure title.
+- Eager file preparation/interactive downgrade boundary (F1/F2):
+  `composition::schema::tests::eager_file_refusal_retains_the_validator_problem_in_public_reporting`
+  uses the exact missing-review input and a present-file control.
+  `UnresolvedFileReference` carries its original `ValidationProblem` through
+  downgrade. CLI missing-file tests retain no-launch proof. Two union setter
+  cases also reject duplicated `/spec/spec` paths; a locating path is not
+  duplicated as a second property.
+- Malformed expression template/CLI boundary (F2):
+  `effective_diagnostic_render::inline_document_failure_preserves_expression_and_proven_source`
+  keeps the exact `toupper(` input, its raw expression, source and caret. The
+  shared expression template renders the captured expression when supplied.
+- Markdown sequence handlers and preflight (F2): existing list-parity and
+  referenced-state cases retain typed row/action/name/document/source facts,
+  root and child schema types/descriptions, cleanup order and no-launch state.
+  List file provenance is read from canonical `detail.file`; unavailable
+  optional row/name values are omitted rather than copied from native null
+  placeholders.
+
+The remaining scoped reader groups completed without slow tests: library
+34/34 (maximum 1.342 s), early CLI 83/83 (2.366 s), data/provenance 68/68
+(2.129 s), schema CLI 75/75 (2.306 s), launch 63/63 (1.808 s), and dropped
+optional/declaration 59/59 (2.736 s). The miscellaneous 180-test group reached
+178 passing and identified the two producer regressions above; both then
+passed alone together in 0.845 s. These slices do not replace the final area
+suite. Tests continue to assert their original files, invocation, side
+effects, precise hints and native snapshot contracts.
+
+The final reader audit also covered routes whose legacy assertions had still
+passed. Removed wrapper composition flags now retain a typed refusal and use
+the registered `parameters/removed` leaf. CLI duration parsing shares a typed
+`DurationFlagError` across real and passive routes: `command/invalid-value`,
+caller origin, actual option/value, and no invented document location. The
+original frontmatter harness classification stays `parameters/invalid-value`.
+`output::error_walker::tests::duration_and_retired_flags_are_caller_entries_at_the_parse_boundary`
+checks all three retired flags, all three invalid duration flags, valid `1s`
+and the `0s` disable boundary. The original F2 dry-duration controls keep
+no-launch, clean streams and real/dry parity.
+
+Pending file-choice records now publish candidate paths as the existing
+`suggestions` field, fixing a closed-template schema rejection caused by an
+undeclared `files` key. Sequence supplied-file refusals attach the retained
+validator problem before publication. The original redirected-file-choice
+checks also exposed supporting notes appended after capture: `with_note`
+now extends public `detail.notes` as well as display evidence, preserving
+observation, cause and the shared terminal delivery claim. Display-only notes
+remain display-only. The new public regression
+`document_user_events::supporting_notes_added_after_capture_retain_public_context_and_delivery_identity`
+warms the original view, enriches a cloned view, compares their time/code and
+notes, and proves the delivery claim remains shared.
+
+A list state schema failure had kept `detail.reference` but replaced its
+finished reason with the list enum `unresolved`. The projection now uses its
+retained typed schema cause. The original Claudine missing-state fixture
+keeps `./missing.yaml` in `err.message`, cleanup order and registration state.
+`document_schema_events::a_missing_list_state_schema_keeps_its_reference_in_the_finished_message`
+adds a normal public composition check and a correction control that creates
+the missing schema and successfully reads the same list.
+
+Final bounded sequence evidence is 195/195, maximum 2.802 s; lifecycle refusal
+evidence is 34/34, maximum 1.438 s plus 26 exact checks, maximum 1.283 s.
+The latter covers four looping owners, tolerated terminal handlers, nested
+failures, long targets/roots, exact division-by-zero locations and suppressed
+refusals. No test tier, timeout, skip, production deadline or slice cap was
+weakened. Two temporary compile failures during a shared edit were corrected
+and rerun before tests started. Several Nextest listing subprocesses stalled
+before emitting a test start; only their owning processes were stopped and
+those exact commands were replayed. A read-only investigation found no
+confirmed repository pipe-draining defect or justified timeout change.
+
+Late regressions are green: the two new Darkmatter public-composition/note
+checks pass (0.111 s combined; missing-state control 0.064 s). The final
+49-test corpus/provenance/caller slice passes without slow tests, including
+all twelve corpus cases, provider launch counts, source guidance and clean
+machine streams. Five reviewed corpus baselines changed only to restore
+captured expression text, dropped-input context, or declared missing-input
+types in the shared human/machine message. Native captured snapshots remain
+unchanged. The final completion gate reruns Darkmatter after these template
+and supporting-context corrections; earlier passing observations are retained
+as superseded evidence rather than reused for the changed tree.
+
+The remaining CLI audit is complete: 129 body-mode checks and 110 option,
+choice, supplier, PTY and drain checks all pass. The drain regression had
+waited ten seconds for an obsolete header; after changing that observed
+condition to the classified entry it passes in 2.187 s, retaining its
+withheld-response, one-request and exit-one assertions. This was a stale
+observation predicate, not a shortened production deadline. All nine invalid
+CLI duration cases now require caller option/value detail, a single live
+entry, no fabricated file location and no launches; three valid controls
+still launch once. No owned tests were moved out of L1.
+
+Final artifact verification passed after all source edits: catalog write/check
+(153 templates, 167 active classifications), dependency-ordered root shipped
+schema regeneration, and separate freshness checks in simplified-schema,
+Darkmatter and Claudine. Both caller-skill publications passed with the newly
+built `md`; Claudine's existing steering.md publication remains explicitly
+skipped because it has no generated body. The two compiled catalog/gallery
+executables were copied to an unrelated empty launch directory containing no
+templates. Verification succeeded and gallery stdout matched the refreshed
+399,313-byte fixture exactly. The review gallery was refreshed from that
+fixture. No source template files are needed beside the executables.
+
+The post-correction full Darkmatter run exercised all 19,669 L1 tests:
+19,664 passed and five failed against older message baselines; the ten
+pre-existing ignored tests were unchanged. No test reached 5 s (maximum
+4.130 s). All five failures were reproduced alone before updating their
+expectations: the human and JSON malformed-expression cases 02 and 07,
+and `frontmatter_response_contracts::a3_lifecycle_fault_diagnostics_and_completions_are_unchanged`.
+The reviewed changes add the captured expression paragraph to two terminal
+fixtures, two exact machine-message expectations and the DMLS embedded event
+message; input files, code, hints, ranges and completion assertions stay intact.
+The full gate is rerun after these corrections.
+
+Dependent-package selection was checked against the repository dependency
+inventory and source uses. Classified finding/lifecycle readers are the
+Darkmatter CLI/LSP and Claudine library/CLI; the area gates cover those and
+Claudine's contract/generator consumers in the same canonical builds. No Rust
+consumer outside Darkmatter and Claudine imports Darkmatter's finding or user
+event projections. The other direct consumers use unchanged Markdown display,
+link formatting, request construction or raw schema-validation results;
+Messenger's loader reads the latter directly rather than classified findings.
+Biscuit Terminal has only documentation changes in this phase; its earlier
+additive status methods are also covered by its required area gate.
+
+The adjacent timeout-mode checks also returned untyped errors. Their original
+`--timeout 5m` and `--step-timeout 5m` rejection and acceptance controls are
+preserved in `reject_interactive_timeouts_refuses_each_timeout_with_interactive`
+and `validate_timeout_constraints_still_requires_non_interactive_for_timeouts`.
+They now additionally verify caller identity, `command/invalid-value`, the
+known option and no document location through the actual shared terminal
+renderer. Typed mode refusals retain the original Display text and the same
+pre-launch policy. The choice to reuse existing caller error codes is recorded
+in the review decisions.
+
+The next Claudine full run reached 8,886 tests (8,861 passed, 25 failed), with
+no slow tests, and exposed additional public consumers that retained legacy
+assertions. Consumer migration has been reopened in the plan until the entire
+CLI reader population is audited. I am running one root-owned, package-scoped
+CLI discovery with `BISCUIT_SLICE_MAX_TESTS=10000` and `--max-fail 1000` to
+collect the remaining reader failures in one canonical build, rather than
+repeatedly running unaffected library tests until the first twenty failures.
+This raises the slice guard only for this bounded discovery; the shared host
+lock still serializes execution and every subagent retains the 200-test cap.
+
+The bounded CLI discovery reached 3,258 of 8,396 selected tests before its
+1,000-failure limit (2,256 passed, 1,002 failed due to in-flight tests, ten
+existing ignored cases). Many failures are fixture matrices exercising the
+same missed projection or shared expected-code constant. Empty-body preview
+findings, sequence-root interactive refusals and unreadable launch-directory
+findings now attach their known typed classifications before publication.
+Typed SchemaValidation records use the retained validator problem; selected
+report reasons keep their authored-address reconciliation. Configuration
+reasons include the retained property pointer, and primary lifecycle errors
+are being passed their actual typed signal for display scope.
+
+A second root-owned package slice covers the unvisited CLI suffix, excluding
+the 95 module prefixes completed by the first discovery and retaining the
+partially visited entry-point parity module. It keeps the same temporary
+10,000-test cap, uses eight execution threads, and allows all selected results
+to be collected with `--max-fail 10000`. This is an inventory pass over
+previously unvisited consumers; it does not repeat passing library coverage.
+The shared slice lock still prevents concurrent test execution.
+
+### Continued consumer audit: retained causes and wrapper scope
+
+- All 44 failures in the eight root-owned dry-run consumer modules were reproduced with their original inputs and original assertions. Twenty initial commands stopped at a concurrent compile error before any test started; `/tmp/phase8-root-small-before-retry.json` records all twenty actual isolated failures. These tests retain their repair controls, source positions, effect/launch counts, and observation counters while moving classified assertions to the public record.
+- The live lifecycle audit exposed discarded causes at an unrecovered success/blocked `error()` downgrade. The marker now carries the original typed lifecycle error as its source, and the failed loop iteration retains that occurrence. The distinction between a provider that ran and a launch that never happened is unchanged.
+- Loop parse/evaluate wrappers and task guards now project their actual inner typed errors explicitly. Transparent error enums must not be treated as ordinary source-chain hops: doing so skipped the expression error and produced a generic category. Known authored call/property/task context is published through canonical trail frames and human evidence while the selected leaf message and observation time remain intact.
+- A remote-read refusal was retaining only its URL as its event reason. The typed file-reference projector now retains the already-built diagnostic reason; policy classification still comes from the typed refusal, and the URL remains a separate reference. The original loopback `deny` tests cover this loss together with zero network requests.
+- Consumer batches now use their bounded module audits and already-collected exact regression representatives, then retry each newly exposed failure alone. This preserves every case while avoiding hundreds of redundant process invocations for one shared old-field assertion. No test selection cap was raised for these batches.
+
+- The complete eight-module audit selected 128 tests: 117 passed and 11 failed, with no slow tests. Every failure was then rerun alone (`/tmp/phase8-root-eight-new-before.json`). Remaining consumer changes include `warn`, flattened related locations with `note`, task trail `frame`, and reference evidence under `detail.reference_details`. Network policy assertions inspect the retained typed reason rather than Markdown escaping. Portable-path assertions still inspect every structured string; only classified rendered Markdown messages are excluded because Markdown escape backslashes are not path separators.
+- Retaining the original `with` evaluation cause exposed a genuine location regression: the command's Darkmatter projection branch bypassed its already-proven task-field source. That branch now improves an unlocated or same-file, line-less projection with the checker's proven authored token, without replacing a different file's location. All five original `with` defect tests keep exact lines, leaf classification, authored trail, live refusal, and provider-launch controls.
+- The reference-entry parity fixture's original tree-escape shard failed with its previous flat failure reader. Its reader now uses the canonical reference evidence, `detail.reference_details.failure`, retaining the existing full consumer/placement matrix.
+- The first loop failure entry now receives the known loop iteration, exit code, and structured provider kind before its shared terminal delivery claim is taken. Adding those facts only to the later outer wrapper was insufficient: the shared claim correctly suppressed that second emission. The original provider occurrence, live ordering, and single delivery are preserved.
+
+- Observed crosswalk expansions were added for typed `composition.lifecycle_invalid` leaves (`expression/unknown`, `expression/arguments/too-many`, and `sequence/invalid-type`) and an included child's arithmetic failure (`dm.transclusion.failure` → `expression/arguments/invalid-value`). These are captured old/new report pairs exercised by the unchanged authored-input consumer fixtures, not runtime classifications inferred from messages.
+
+### Final consumer tails and additional retained evidence
+
+- The live lifecycle batch passed 385 tests across 15 modules, with no slow tests (maximum 3.137 s). The dense dry-run batch passed 1,063 tests across seven modules, split into nine bounded slices (maximum 3.566 s). The context batch passed 560 tests across ten modules (maximum 3.398 s), and the wrapper batch passed 246 tests across fourteen modules (maximum 3.024 s). All their command sessions were drained before completion.
+- The root-owned eight dry-run modules passed all 128 tests; the complete reference parity module passed all 75. The seven additional CLI modules also passed their complete bounded slices. Original arithmetic, missing-input, remote-policy, source-order, file-format, CRLF, path, recovery and no-launch controls remain exercised.
+- Strict consumer checks found and verified two late hint losses: a configuration remedy added after capture must also update the admitted public hint field, and the sequence-root interactive refusal's custom remedy must be reachable through the shared remedy reader. Launch refusals now retain their actual setting origins and original supported remedies; forwarded provider arguments retain their typed provenance in human evidence, with credential masking.
+- Ordinary non-TTY `--edit`, direct provider approval flags, and repository-scoped MCP operations outside a repository now retain typed caller refusals and publish `command/invalid-value`. They no longer appear as internal defects. Indented inline frontmatter preserves its actual `FrontmatterTextEdit` cause as `frontmatter/malformed`, including the corrective command and unchanged no-effect checks.
+- Retained reference supplier facts now reach the classified entry's supporting evidence. A selected sequence container's typed container address is retained in its canonical sequence trail and human scope, independently of the original validator's leaf reason. Generic wrapper detail is not injected into arbitrary retained events: closed expression detail schemas must remain valid, and enclosing call identity belongs in trails and display evidence.
+- `steer` discovery's `source` field is a service identity, not a diagnostic location; its unchanged native listing contract is preserved. The consumer assertion was corrected to read that field. Trigger warning tests now assert the classified warning header and preserve warning-before-error order, trigger ownership, and provider effects.
+
+- The final selected-sequence batch passed all 499 tests across thirteen modules, with no slow tests (maximum 3.222 s). Its original supplier and selected-container fixtures verified the actual production fixes before the final module gates; their authoring inputs and initialization/launch prevention checks are unchanged.
+- Document-supplied launch origins use typed related locations, rather than embedding an absolute path in a supporting string. The normal entry renderer can therefore preserve relative paths and hyperlinks, and human snapshots do not depend on a wrapped temporary directory. Caller/environment origins remain their original supplier evidence.
+- Final verification will rebuild Darkmatter and Claudine after these late source changes. Earlier passing runs remain historical evidence, not a substitute for the current-tree gates. Biscuit Terminal's completed build, test and lint evidence remains applicable because its source has not changed during the consumer audit.
+
+- The final small dry-run tail passed all 296 tests across seven bounded modules, with no slow tests (maximum 3.325 s). Six test files and sixteen individual snapshots were reviewed and updated. The three launch-origin snapshots passed repeated reads with updates disabled after the typed related-location fix. An experimental test normalizer was fully removed; its interrupted partial run is not counted as evidence.
+
+### Final package verification in progress
+
+All delegated work and its commands have finished. The consumer migration task is complete. Artifact verification, publication, the final serial Darkmatter and Claudine gates, tier coverage, Windows checks, metadata readback and the final slow-test ledger refresh remain the closing checks. No work has been staged or committed, and no formatting command has run.
+
+The current-tree full Darkmatter run completed 19,671 tests: 19,670 passed, one failed, ten existing ignored tests, and zero slow tests. The sole failure, `output_envelope::a_missing_frontmatter_file_reports_its_entry_on_stderr`, reproduced alone in 0.079 s. Its exact expected entry still contained only `missing.md`; the corrected file-reference projector now retains the original typed expression context (`frontmatter("missing.md").title` and its invalid-path reason). Updating that literal expectation preserves the complete stderr, stream, source, hint and location assertions. The exact case passes in 0.080 s. Claudine's final gates run before the final full Darkmatter rerun so any additional shared producer fixes can be included without another redundant Darkmatter run.
+
+### Additional requirement-to-test mapping
+
+| Changed behavior | Public regression or complete consumer scope | Boundary and fidelity |
+| --- | --- | --- |
+| Aggregate validation retains every remaining problem and its primary typed verdict | `document_schema_events::aggregate_parameter_entries_keep_all_typed_problems_and_the_selected_primary`; complete owner/schema reconciliation consumer matrices | F1 typed library result plus F2 CLI and filesystem |
+| Adding admitted detail preserves cause, time, evidence and delivery identity | `user_event_catalog::wrapper_detail_keeps_the_original_cause_observation_and_delivery_claim` | F1 public occurrence and serialization |
+| Transparent expression causes survive loop, guard and task wrappers | Complete `unknown_member_identity`, `task_guards`, `loop_cli`, `dry_run_with_defects` modules | F2 actual CLI, authored files, no-launch and recovery state |
+| Terminal lifecycle downgrades retain the original authored event | Complete `lifecycle_downgrade_outcome`, `handoff_owners`, `inline_completion_lifecycle` modules | F2 provider fixture, lifecycle sequence, files and final status |
+| Call and selected-container identity remains available with the original leaf message | Complete `lifecycle_prep`, `sequence_selected_source`, `sequence_frozen_graph`, `supplied_launch_origin` scopes | F2 canonical trail, rendered evidence and unchanged effects |
+| Caller and environment provenance survives launch refusal | Exact timeout supplier tests and complete `dry_run_launch_values`, `launch_refusal_blocks`, wrapper consumer modules | F2 public JSON and actual CLI stderr |
+| Missing-reference reasons, policy remedies and supplier evidence remain visible | Complete eight root dry-run modules, 75 reference parity cases, configuration prerequisite matrix and supplier fixture | F2 loopback network/CLI/filesystem with request, open and preparation counters |
+| Caller refusals and uneditable frontmatter do not become internal failures | Real `--edit`, native approval flag, repository-scope MCP and indented inline-baseline cases | F2 normal binaries with original input and effect controls |
+| Snapshot publication is deterministic | Nine `dry_run_check::codes` cases, sixteen reviewed snapshots, repeated reads with updates disabled, then complete 151-test module | F2 human and data output through normal CLI |
+| Templates and shipped schemas work without runtime source files | Catalog verifier, dependency-ordered shipped-schema refresh/check, copied verifier and gallery in an otherwise empty launch directory | F2 shipped executables/artifacts; 153 templates, 167 active classifications, exact 399,313-byte gallery equality |
+
+No file-format loader or deserializer was introduced by these late projector, rendering and consumer changes; the configuration input matrices remain in their existing public validation tests. Native versus quoted values, absent/defaulted values, malformed shapes, repair controls and source boundaries were preserved rather than replaced by output-only smoke tests.
+
+Final-gate regression audit: the Claudine full run completed with 16,640 passed, four failed, 16 existing ignored, and no slow tests. All four failures reproduced individually before edits. Three assertions still expected the retired plain-text document-origin wording; their existing launch and refusal controls now assert the typed related-site rendering. The baseline assertion exposed a missing known file location before typed cause forwarding.
+
+Four focused regressions failed on the original implementation before fixes: Darkmatter `user_event_catalog::enclosing_placement_keeps_original_related_sites_and_is_repeatable` and `document_reference_events::routine_reference_projection_keeps_the_original_notice_evidence`; Claudine `composition::error::execution_user_events::baseline_stamp_uses_typed_cause` and `composition::error::execution_user_events::prep_keeps_the_childs_proven_setting_origin_in_report_and_lifecycle`. The first two use public occurrence/reference projection results (F1/L1); the latter two cross the typed document-to-host report/lifecycle boundary with temporary authored files (F2/L1). Enclosing placement now appends newly proven supporting sites without discarding original sites; repeated refresh retains the finished occurrence and delivery claim. Excluded routine reference notices retain their original evidence. Typed baseline causes keep their known file without inventing a line.
+
+The final CLI audit identified two remaining native rendering paths: sequence launch refusals printed both a native block and the captured entry, and rate-limit halts still printed a native block. Existing F2/L1 launch-refusal and loop CLI tests now reject `CompositionError:` and require the registered rate-limit code while retaining exit 75, launch controls, task context and remedies. Four representative cases failed both as a bounded slice and individually before the production edit (`/tmp/phase8-retired-live-blocks-before.json`). The sequence renderer suppresses the redundant native block when an occurrence exists and retains the known root task frame in the same event used by summary/lifecycle readers. Rate-limit halts use the normal timestamped occurrence delivery gate.
+
+The remaining rollback renderer is now a registered secondary occurrence, preserving the initiating error and file state. Its existing filesystem/CLI test was strengthened to require `system/file/not-writable` and reject the native heading; it failed before and passed after (0.896 s). The obsolete sequence launch-block cache, enum case and projector were removed after the new occurrence path replaced their only active reader. Root task context is retained both as typed trail and display evidence, while original supporting sites, timestamp, cause and terminal delivery claim remain attached.
+
+Final targeted result: the retained-evidence/reference regressions passed 2/2; the combined Claudine typed-cause, launch-refusal, rate-limit and rollback slice passed 31/31, maximum 3.191 s, with no slow tests. All original failing inputs and positive launch controls are retained. `git diff --check` passed before the final gates. The separate author review brief and guarded-inclusion follow-up specification already present in the working tree are preserved and excluded from this implementation's file inventory.
+
+The final Claudine lint found two control-flow lints in phase code (an optional snapshot match and a nested captured-record conditional). Both were simplified without changing behavior; the full suite had not started yet. The lifecycle documentation guard passed during the same lint invocation. The Darkmatter diagnostic skill now distinguishes classified `LogEntry` rendering from routine `DiagnosticEntry` rendering instead of retaining the old renderer description.
+
+The next full Claudine run completed 16,645 tests: 16,644 passed and one stale consumer assertion failed; 16 existing ignored cases were skipped and no test reached 5 s. The lone failure, `dry_run_launch_values::independent_timeouts::referenced_inline_warning_leaves_both_launch_refusals`, reproduced alone. Its original sequence/prompt input and all three independent dry-run codes, positions, exit status and zero-launch assertions remain unchanged. The live check now requires `agent/unsupported` plus the complete operation/provider/capture reason instead of a retired native heading.
+
+The corrected live-heading assertion passed alone (2.481 s), followed by all 17 independent-timeout cases (maximum 2.690 s, no slow tests). No production code changed after the preceding full run. The final lint and full tests are rerun to close the canonical gates on the updated test source.
+
+Native Windows first passed Biscuit Terminal's 189 status cases and Darkmatter's 183 occurrence/reference cases. The Darkmatter CLI slice passed 33/34, with one baseline mismatch; `reference_report_baselines::validate_refs_missing_input_json` reproduced alone on Windows before the fix. The caller's original native path and correct rendered Markdown were preserved: the fixture normalizer recognized Debug/JSON escape layers but not the additional Markdown layer. The fix is limited to the known fixture path prefix and its separators, preserving unrelated paths and Markdown escapes. A new L1 helper regression uses the exact failing Windows workspace spelling at one, two, four and eight backslashes per separator and asserts unchanged outside text. No production rendering changed. The OS skill records this additional escape-layer trap. Local Darkmatter compilation is deferred until the ongoing Claudine gate finishes, avoiding the previously demonstrated shared-binary build interference.
+
+Windows fix attempt 1 exposed a missing representation in the helper test: one/two/four/eight separators passed, but the public CLI case still failed. Decoding both the Rust assertion string and its JSON payload proved that the finished Markdown contains three backslashes per separator, rather than a power-of-two encoding. The normalizer now matches runs only between the literal components of its known fixture prefix and collapses only that path's separators. The representation regression includes one, two, three, four, eight and sixteen backslashes and unchanged outside Markdown/path controls. This is fix attempt 2; production output and the baseline's expected semantic content remain unchanged.
+
+Claudine's final full L1 gate passed 16,645/16,645 with 16 existing ignored tests and zero tests at or above 5 s; build and lint also passed. Windows fix attempt 2 did not reach tests because the CLI has no direct regex dependency. The helper now uses only the standard library: it recognizes the backslash-run lengths actually present in output and replaces only full known fixture-prefix spellings. No dependency was added. Fix attempt 3 verifies both the original public CLI regression and all six path-escape representations.
+
+Windows fix attempt 3 passed the original missing-input CLI baseline and the new representation regression. The same two tests passed on Linux in 0.059 s and 0.011 s respectively. The matcher introduces no regex dependency and preserves every non-fixture path and Markdown escape in the control text. The original full selected Windows CLI slice is rerun before the remaining native Windows packages.
+
+Final Linux gates passed: Biscuit Terminal build/lint and 4,036 L1 tests; Claudine build/lint and 16,645 L1 tests; Darkmatter build/lint and 19,674 L1 tests (including DMLS and Zed CLI). Both current saved JUnit reports contain no failures and no test at or above 5 s. All required package gates ran; none was skipped by scope. Native Windows DMLS also passed its 94 selected cases. Downstream checks now run serially after the directly changed areas, using actual consumer call sites; non-consolidated Messenger tests are selected by binary name, not an uncompiled module prefix. Every selected slice must report a nonzero test count and no slow test.
+
+Existing ignored L1 tests (unchanged by this phase; duplicate per-OS definitions are one selected test):
+
+| Area | File and test | Existing reason |
+| --- | --- | --- |
+| biscuit-terminal | `biscuit-terminal/lib/src/discovery/fonts/window_size.rs::test_window_size_pixels_does_not_panic` | opens /dev/tty and sends escape sequences - run manually in real terminal |
+| biscuit-terminal | `biscuit-terminal/lib/tests/l1/layout_matrix.rs::layout_matrix_snapshots` | FIXME(table-width): unresolved whether a `Fixed` table width means fill-the-parent; Table hugs on Auto/FitContent but stretches its last column on any Fixed, unlike the shared Width contract |
+| darkmatter | `darkmatter/lib/src/markdown/render_tree/build_context.rs::f35_7_link_policy_raw_samples` | measurement harness; opt in with DM_PERF_RAW_DIR |
+| darkmatter | `darkmatter/lib/src/markdown/render_tree/code_renderer.rs::f23_code_surface_raw_samples` | measurement harness; run explicitly with DM_PERF_RAW_DIR set |
+| darkmatter | `darkmatter/lib/src/layout/page/tests.rs::f35_6_rhythm_raw_samples` | measurement harness; opt in with DM_PERF_RAW_DIR |
+| darkmatter | `darkmatter/lib/src/markdown/compose/shell_expansion/alias.rs::resolve_alias_ll` | requires an `ll` alias in the user's login-shell configuration |
+| darkmatter | `darkmatter/dmls/tests/l1/lsp_session.rs::undeclared_properties_in_block_and_multi_line_expression_values_warn_at_their_own_ranges` | alias and block-scalar projection are not yet ported onto ScalarProjection; see `2026-09-20-alias-projection-port` |
+| darkmatter | `darkmatter/dmls/tests/l1/lsp_session.rs::tagged_anchored_and_aliased_expression_values_are_diagnosed_once_where_authored` | alias and block-scalar projection are not yet ported onto ScalarProjection; see `2026-09-20-alias-projection-port` |
+| darkmatter | `darkmatter/dmls/tests/l1/lsp_session.rs::an_aliased_dash_separated_key_fix_avoids_the_defining_scalars_quote` | alias and block-scalar projection are not yet ported onto ScalarProjection; see `2026-09-20-alias-projection-port` |
+| darkmatter | `darkmatter/dmls/tests/l1/lsp_session.rs::a_dash_separated_key_behind_an_unprovable_alias_offers_no_fix` | alias and block-scalar projection are not yet ported onto ScalarProjection; see `2026-09-20-alias-projection-port` |
+| darkmatter | `darkmatter/dmls/tests/l1/lsp_session.rs::aliases_are_analyzed_in_the_definition_the_yaml_parser_resolved` | alias and block-scalar projection are not yet ported onto ScalarProjection; see `2026-09-20-alias-projection-port` |
+| darkmatter | `darkmatter/dmls/src/diagnostics/frontmatter.rs::a_malformed_alias_target_is_parsed_once_and_reported_by_the_rejecting_alias` | alias analysis is not yet ported onto ScalarProjection; see `2026-09-20-alias-projection-port` |
+| claudine | `claudine/lib/src/doctor/path_tests.rs::child_reports_its_lookup` | subprocess fixture invoked by the current-process lookup tests |
+| claudine | `claudine/cli/src/completion/schema_completion/tests/x2_spike.rs::x2_spike_alternative_walks` | measurement spike; run explicitly |
+| claudine | `claudine/lib/src/pipeline_spike/tests.rs::pipeline_spike_c6_prewarm_batch` | measurement spike; run explicitly |
+| claudine | `claudine/lib/src/pipeline_spike/tests.rs::pipeline_spike_c7_literal_hint_prediction` | measurement spike; run explicitly |
+| claudine | `claudine/cli/tests/l1/system_prompt_perf_bench.rs::bench_system_prompt_resolution_cold_and_warm` | diagnostic perf bench; run with --ignored --nocapture |
+| claudine | `claudine/cli/tests/l1/system_prompt_perf_bench.rs::bench_resolve_and_prepare_step_by_step` | diagnostic perf bench; run with --ignored --nocapture |
+| claudine | `claudine/cli/tests/l1/system_prompt_perf_bench.rs::bench_request_topology_probe_and_reuse` | diagnostic perf bench; run with --ignored --nocapture |
+| claudine | `claudine/cli/tests/l1/system_prompt_perf_bench.rs::bench_raw_darkmatter_compose_passes` | diagnostic perf bench; run with --ignored --nocapture |
+| claudine | `claudine/cli/tests/l1/compose_ttff_perf.rs::compose_emits_first_stderr_byte_within_budget` | perf gate; run explicitly with --ignored |
+| claudine | `claudine/cli/tests/l1/completion_perf.rs::perf_compose_empty_partial_meets_target` | performance harness; run explicitly with --ignored |
+| claudine | `claudine/cli/tests/l1/completion_perf.rs::perf_compose_long_prefix_meets_target` | performance harness; run explicitly with --ignored |
+| claudine | `claudine/cli/tests/l1/completion_perf.rs::perf_inline_compose_empty_partial_meets_target` | performance harness; run explicitly with --ignored |
+| claudine | `claudine/cli/tests/l1/completion_perf.rs::perf_enter_compose_partial_meets_target` | performance harness; run explicitly with --ignored |
+| claudine | `claudine/lib/src/composition/sequence/task/tests/pipeline_spike.rs::pipeline_spike_c1_group_leg_state` | measurement spike; run explicitly |
+| claudine | `claudine/lib/src/composition/sequence/task/tests/pipeline_spike.rs::pipeline_spike_c3_container_snapshots` | measurement spike; run explicitly |
+| claudine | `claudine/lib/src/composition/sequence/task/tests/pipeline_spike.rs::pipeline_spike_a4_group_step` | measurement spike; run explicitly |
+
+The normal recipes intentionally exclude higher terminal/browser/real tiers; Biscuit Terminal reports 53 such filtered cases in addition to its two ignored tests. Claudine has 16 ignored L1 cases and Darkmatter has ten. No new ignore, tier marker, timeout exemption, retry, or focus-taking test was introduced.
+
+Final downstream results, run serially after all direct Linux gates passed:
+
+| Package | Selected tests | Maximum seconds | Exact command |
+| --- | ---: | ---: | --- |
+| biscuit-icon-cli | 2 | 0.077 | `just test-slice 'package(=biscuit-icon-cli) & (test(=code_block_output_has_no_debug_preamble) \| test(=v43_show_code_block_flag_emits_highlighted))' --max-fail 20` |
+| biscuit-speaks-cli | 10 | 0.011 | `just test-slice 'package(=biscuit-speaks-cli) & (test(/^tests::test_(voice\|filter_voices\|effective_voice\|escape_markdown)/) \| test(=test_cli_list_providers_subcommand))' --max-fail 20` |
+| biscuit-terminal-cli | 2 | 0.058 | `just test-slice 'package(=biscuit-terminal-cli) & (test(=commands::mermaid::tests::a_source_fallback_matches_darkmatters_code_block) \| test(=commands::compose::tests::example_compose_renders_markdown))' --max-fail 20` |
+| playa-cli | 3 | 0.008 | `just test-slice 'package(=playa-cli) & (test(=tests::builds_meta_markdown_with_formatting_and_links) \| test(=tests::meta_markdown_leaves_uninstalled_players_unlinked) \| test(=tests::missing_players_omits_the_installed_ones))' --max-fail 20` |
+| research | 25 | 0.006 | `just test-slice 'package(=research) & test(/^list::format::tests::/)' --max-fail 20` |
+| messenger | 112 | 0.558 | `just test-slice 'package(=messenger) & binary(/^(research_validation\|research_context\|research_publication\|research_corpus\|research_lifecycle)$/)' --max-fail 20` |
+| messenger-cli | 24 | 0.686 | `just test-slice 'package(=messenger-cli) & binary(/^(research_cli\|research_lifecycle_cli)$/)' --max-fail 20` |
+| sniff-detection-cli | 1 | 0.022 | `just test-slice 'package(=sniff-detection-cli) & test(=cli::test_topics_subcommand_output)' --max-fail 20` |
+
+All 179 downstream tests passed, with nonzero selection in every slice and zero slow tests. No dependent source needed changes. The remaining direct consumers use unchanged Markdown/rendering APIs; the selected controls verify those calls, while Messenger covers its actual schema-loading and validation boundaries.
