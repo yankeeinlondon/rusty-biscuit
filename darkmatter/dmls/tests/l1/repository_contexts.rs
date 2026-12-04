@@ -227,7 +227,11 @@ fn a_document_in_no_repository_resolves_against_its_own_folder() {
         .filter(|diagnostic| diagnostic["code"] == json!("dm.transclusion.broken_path"))
         .collect();
     assert_eq!(broken.len(), 1, "{diagnostics:#?}");
-    assert_eq!(broken[0]["data"], json!({ "resolution_failure": "MissingContext" }));
+    let mut data = broken[0]["data"].clone();
+    let event = data.as_object_mut().unwrap().remove("user_event").unwrap();
+    assert_eq!(event["code"], "transclude/not-ready");
+    assert_eq!(event["detail"]["failure"], "missing-context");
+    assert_eq!(data, json!({ "resolution_failure": "MissingContext" }));
     assert!(!codes(&diagnostics).contains(&"dm.context.build_failure".to_string()));
     fixture.shutdown();
 }
@@ -329,7 +333,11 @@ fn repository_sigils_resolve_in_every_feature() {
     // only `&missing.md`, a link, is broken.
     let diagnostics = current_diagnostics(&mut fixture, &doc_uri);
     assert_eq!(codes(&diagnostics), vec!["dm.links.broken_path".to_string()], "{diagnostics:#?}");
-    assert_eq!(diagnostics[0]["data"], json!({ "resolution_failure": "NoMatch" }));
+    let mut data = diagnostics[0]["data"].clone();
+    let event = data.as_object_mut().unwrap().remove("user_event").unwrap();
+    assert_eq!(event["code"], "link/missing-file");
+    assert_eq!(event["detail"]["reference"], "&missing.md");
+    assert_eq!(data, json!({ "resolution_failure": "NoMatch" }));
 
     // Document links: three frontmatter values, three transclusions, and the
     // two resolved Markdown links (the link graph).

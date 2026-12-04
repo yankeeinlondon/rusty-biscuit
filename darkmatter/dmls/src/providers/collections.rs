@@ -61,7 +61,21 @@ pub(super) fn diagnostics(
     for finding in collections::region_findings(ctx.text, &site, view) {
         if let Some(range) = ctx.source_map.byte_range_to_lsp(finding.span) {
             let severity = if finding.warning { DiagnosticSeverity::WARNING } else { DiagnosticSeverity::ERROR };
-            out.push(diagnostic(range, severity, &finding.code, source::COMPOSE, finding.message));
+            let record = diagnostic(range, severity, &finding.code, source::COMPOSE, finding.message.clone());
+            out.push(crate::diagnostics::document_events::project(ctx, record, |record| {
+                match finding.event {
+                    collections::RegionEvent::Header { callback } => darkmatter::user_events::document::attach(
+                        record, if callback { "expression/malformed" } else { "directive/malformed" },
+                        serde_json::json!({"reason": finding.message}), false,
+                    ),
+                    collections::RegionEvent::Recovered { reference, directive } => darkmatter::user_events::document::attach(
+                        record, "collection/untyped-source", serde_json::json!({
+                            "reason": finding.message, "reference": reference, "directive": directive,
+                        }), false,
+                    ),
+                    collections::RegionEvent::Error(error) => darkmatter::markdown::compose::report_diagnostics::document_events::collection(record, &error, false),
+                }
+            }));
         }
     }
 
@@ -82,13 +96,12 @@ pub(super) fn diagnostics(
         }
         for (name, span) in expressions::unknown_function_calls(&authored.site.expression, text) {
             if let Some(range) = ctx.source_map.byte_range_to_lsp(authored.authored(span)) {
-                out.push(diagnostic(
-                    range,
-                    DiagnosticSeverity::ERROR,
-                    crate::diagnostics::codes::code::EXPRESSION_UNKNOWN_FUNCTION,
-                    source::COMPOSE,
-                    expressions::unknown_function_message(&name),
-                ));
+                let record = diagnostic(range, DiagnosticSeverity::ERROR,
+                    crate::diagnostics::codes::code::EXPRESSION_UNKNOWN_FUNCTION, source::COMPOSE,
+                    expressions::unknown_function_message(&name));
+                out.push(crate::diagnostics::document_events::attach(ctx, record, "expression/unknown", serde_json::json!({
+                    "reason": "the function catalog does not declare this function", "name": name, "what": "function",
+                })));
             }
         }
     }

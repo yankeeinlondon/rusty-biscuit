@@ -1118,7 +1118,20 @@ impl ProviderEnv {
             .registry
             .diagnostics(&ctx)
             .into_iter()
-            .map(|diagnostic| json(serde_json::to_value(diagnostic).expect("serialize")))
+            .map(|diagnostic| {
+                let mut value = serde_json::to_value(diagnostic).expect("serialize");
+                // Fresh and reused graphs produce independent observations.
+                if value.pointer("/data/user_event").is_some() {
+                    assert!(value.pointer("/data/user_event/at").is_some());
+                    for pointer in ["/data/user_event/at", "/data/user_event/cause/at"] {
+                        if let Some(at) = value.pointer_mut(pointer) {
+                            assert!(at.is_string());
+                            *at = "<occurrence time>".into();
+                        }
+                    }
+                }
+                json(value)
+            })
             .collect();
         diagnostics.sort();
         let mut per_offset = Vec::new();

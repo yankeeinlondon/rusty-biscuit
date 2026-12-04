@@ -443,12 +443,14 @@ pub(crate) fn interpolate_text_selected<L: EvaluationLookup>(
                             ));
                         }
                         EvalResult::Error { error, original } => {
-                            warnings.push(ComposeWarning::expression_failure(
+                            let warning = ComposeWarning::expression_failure(
                                 warning_stage,
                                 format!("failed to evaluate '{}': {}", original, error),
                                 ComposeWarning::EXPRESSION_EVALUATION_FAILURE_CODE,
                                 origin,
-                            ));
+                            );
+                            crate::markdown::compose::report_diagnostics::document_events::defer_expression(&warning, &error, &loc.expression);
+                            warnings.push(warning);
                         }
                     }
                 }
@@ -459,12 +461,14 @@ pub(crate) fn interpolate_text_selected<L: EvaluationLookup>(
                     ));
                 }
                 Err(e) => {
-                    warnings.push(ComposeWarning::expression_failure(
+                    let warning = ComposeWarning::expression_failure(
                         warning_stage,
                         format!("failed to parse '{}': {}", loc.expression, e),
                         ComposeWarning::EXPRESSION_PARSE_FAILURE_CODE,
                         origin,
-                    ));
+                    );
+                    crate::markdown::compose::report_diagnostics::document_events::defer_expression(&warning, &ExpressionError::from(e), &loc.expression);
+                    warnings.push(warning);
                 }
             }
         }
@@ -642,6 +646,51 @@ mod tests {
             .with_context(ComposeContext::fixed_for_testing())
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn lenient_document_events_keep_typed_verdicts_until_authored_placement() {
+        use std::sync::Arc;
+        use crate::markdown::compose::context::effective_state::ResolvingLookup;
+        use crate::markdown::compose::expression::ResolutionContext;
+        use crate::markdown::compose::report_diagnostics::{error_diagnostics, warning_diagnostic};
+        use crate::user_events::EventSeverity;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = make_state(json!({}));
+        let lookup = ResolvingLookup::new(&state, ResolutionContext::new(biscuit_file::FileResolutionContext::new(dir.path().to_path_buf())));
+        let evaluator = Evaluator::new(&lookup);
+        for (input, code) in [
+            ("{{ frontmatter('https://example.com/doc.md') }}", "transclude/not-approved/non-interactive"),
+            ("{{ true * 2 }}", "expression/invalid-type"),
+            ("{{ min(1) }}", "expression/arguments/missing"),
+            ("{{ > invalid }}", "expression/malformed"),
+        ] {
+            let mut result = interpolate_text(input, &evaluator, ScanMode::Plain, ExpressionFailurePolicy::Lenient, "interpolation").unwrap();
+            assert_eq!(result.output, input);
+            assert_eq!(result.warnings.len(), 1);
+            let warning = result.warnings.pop().unwrap();
+            assert!(warning.event.occurrence().is_none(), "a seed cannot finish before placement");
+            let at = warning.event.pending_facts().expect("typed producer seed").at;
+            let span = crate::markdown::AuthoredSpan::locate(input, 0..input.len()).unwrap();
+            let warning = warning.at_authored(Some(dir.path().join("doc.md")), &span);
+            let record = warning_diagnostic(&warning);
+            let event = record.user_event().unwrap();
+            assert_eq!(event.facts().classification.as_str(), code, "{input}");
+            assert_eq!(event.facts().at, at);
+            assert_eq!(event.severity(), EventSeverity::Warn);
+            assert_eq!(event.facts().location.as_ref().unwrap().line.unwrap().get(), 1);
+            assert!(!event.message().contains("could not be prepared"));
+            assert!(Arc::ptr_eq(&event, &warning.user_event().unwrap()));
+            let error = MarkdownError::BlockedDiagnostics { blocking: vec![warning.clone()], earlier: vec![] };
+            let denied = error_diagnostics(&error);
+            assert_eq!(denied.len(), 1);
+            assert!(Arc::ptr_eq(&event, &denied[0].user_event().unwrap()));
+            let lifecycle = crate::lifecycle::LifecycleErrorInfo::from_error_or_action_with(&crate::lifecycle::md_host::MdDiagnostics, "compose", &error);
+            assert!(Arc::ptr_eq(&event, &lifecycle.user_event().unwrap()));
+            let without_event = { let mut record = record.clone(); record.event = Default::default(); record };
+            assert_eq!(serde_json::to_value(&record).unwrap(), serde_json::to_value(without_event).unwrap());
+        }
     }
 
     #[test]

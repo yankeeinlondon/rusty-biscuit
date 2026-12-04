@@ -246,6 +246,9 @@ fn a_bad_age_fails_every_property_with_its_location() {
         assert_eq!(finding["severity"], json!(1), "{finding:#?}");
         assert!(finding["code"].as_str().unwrap().starts_with("dm.schema."), "{finding:#?}");
         assert_eq!(finding["range"]["start"]["line"], json!(line_of(WORKED, &format!("{key}: \"{{{{"))), "{finding:#?}");
+        assert_eq!(finding["data"]["user_event"]["code"], "parameters/invalid-type", "{finding:#?}");
+        assert_eq!(finding["data"]["user_event"]["detail"]["certain"], true, "{finding:#?}");
+        assert_eq!(finding["data"]["user_event"]["detail"]["data_location"], finding["data"]["data_location"], "{finding:#?}");
         if direct {
             let location = &finding["data"]["data_location"];
             assert_eq!(location["line"], json!(4), "{finding:#?}");
@@ -345,6 +348,8 @@ fn an_unrecovered_missing_load_warns_until_the_file_is_created() {
     let warnings = with_code(&diagnostics, "dm.expression.evaluation_failure");
     assert_eq!(warnings.len(), 1, "{diagnostics:#?}");
     assert_eq!(warnings[0]["severity"], json!(2), "{:#?}", warnings[0]);
+    assert_eq!(warnings[0]["data"]["user_event"]["code"], "transclude/missing-file", "{:#?}", warnings[0]);
+    assert_eq!(warnings[0]["data"]["user_event"]["detail"]["certain"], true, "{:#?}", warnings[0]);
     assert_eq!(warnings[0]["range"]["start"]["line"], json!(line_of(&text, "people: \"{{")), "{:#?}", warnings[0]);
     assert!(destination_findings(&diagnostics).is_empty(), "{diagnostics:#?}");
 

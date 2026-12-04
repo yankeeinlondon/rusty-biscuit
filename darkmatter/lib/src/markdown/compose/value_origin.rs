@@ -32,6 +32,34 @@ pub enum OverrideOrigin {
     Data,
 }
 
+/// The operation that supplied a document value, independent of its display wording.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SupplySite {
+    #[allow(missing_docs)]
+    With,
+    #[allow(missing_docs)]
+    Setter,
+    #[allow(missing_docs)]
+    Parent,
+    #[allow(missing_docs)]
+    State,
+    #[allow(missing_docs)]
+    Default,
+    #[default]
+    #[allow(missing_docs)]
+    Caller,
+}
+
+impl SupplySite {
+    #[allow(missing_docs)]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::With => "with", Self::Setter => "setter", Self::Parent => "parent",
+            Self::State => "state", Self::Default => "default", Self::Caller => "caller",
+        }
+    }
+}
+
 /// Who supplied a top-level frontmatter value the document did not author:
 /// a caller override, a setter, a task's `with:`, an `initialize` `set`.
 ///
@@ -44,16 +72,29 @@ pub enum OverrideOrigin {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Supplier {
     noun: String,
+    site: SupplySite,
+    origin: crate::user_events::EventOrigin,
     at: Option<(std::path::PathBuf, crate::markdown::types::AuthoredSpan)>,
 }
 
 impl Supplier {
-    /// A supplier named by `noun`, a phrase that completes "the value came
-    /// from …" (``a command-line override (`--set`)``).
+    /// A caller supplier named by `noun`, a phrase that completes "the value came
+    /// from …" (``a command-line override (`--set`)``). Hosts use
+    /// [`Self::with_origin`] for values supplied by an authored action.
     #[must_use]
     pub fn new(noun: impl Into<String>) -> Self {
-        Self { noun: noun.into(), at: None }
+        Self { noun: noun.into(), site: SupplySite::Caller, origin: crate::user_events::EventOrigin::Caller, at: None }
     }
+
+    /// Retain the typed operation where a host chooses a value's supplier.
+    #[must_use]
+    pub fn with_site(mut self, site: SupplySite) -> Self {
+        self.site = site;
+        self
+    }
+
+    #[allow(missing_docs)]
+    pub fn site(&self) -> SupplySite { self.site }
 
     /// This supplier, proven to have written the value at `span` of `file`.
     #[must_use]
@@ -67,6 +108,16 @@ impl Supplier {
         &self.noun
     }
 
+    /// Who supplied the value, independently of the operation that passed it.
+    #[must_use]
+    pub fn with_origin(mut self, origin: crate::user_events::EventOrigin) -> Self {
+        self.origin = origin;
+        self
+    }
+
+    #[allow(missing_docs)]
+    pub fn origin(&self) -> crate::user_events::EventOrigin { self.origin }
+
     /// Where the supplier wrote the value, when that is proven.
     pub fn at(&self) -> Option<(&std::path::Path, &crate::markdown::types::AuthoredSpan)> {
         self.at.as_ref().map(|(file, span)| (file.as_path(), span))
@@ -74,7 +125,7 @@ impl Supplier {
 
     /// The default supplier of a `--set` override key.
     pub(crate) fn set_override() -> Self {
-        Self::new("a command-line override (`--set`)")
+        Self::new("a command-line override (`--set`)").with_site(SupplySite::Setter)
     }
 
     /// The default supplier of a data override key.
@@ -85,30 +136,30 @@ impl Supplier {
     /// The supplier of a key `--state` filled because the document left it
     /// absent or `null`.
     pub(crate) fn external_state() -> Self {
-        Self::new("the composition state (`--state`)")
+        Self::new("the composition state (`--state`)").with_site(SupplySite::State)
     }
 
     /// The supplier of a key a caller's fallback value
     /// ([`with_data_defaults`](super::ComposeOptions::with_data_defaults))
     /// filled because nothing else set it.
     pub(crate) fn data_default() -> Self {
-        Self::new("a default value the caller supplied")
+        Self::new("a default value the caller supplied").with_site(SupplySite::Default)
     }
 
     /// The supplier of a value a child document takes from the document that
     /// includes it.
     pub(crate) fn including_document() -> Self {
-        Self::new("the including document")
+        Self::new("the including document").with_site(SupplySite::Parent).with_origin(crate::user_events::EventOrigin::Author)
     }
 
     /// The supplier of a key the including directive's `set` wrote.
     pub(crate) fn directive_set() -> Self {
-        Self::new("the including directive's `set` option")
+        Self::new("the including directive's `set` option").with_site(SupplySite::Setter).with_origin(crate::user_events::EventOrigin::Author)
     }
 
     /// The supplier of a key a `key=value` setter wrote.
     pub(crate) fn setter(argument: &str) -> Self {
-        Self::new(format!("the command-line setter `{argument}`"))
+        Self::new(format!("the command-line setter `{argument}`")).with_site(SupplySite::Setter)
     }
 }
 

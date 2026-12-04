@@ -136,5 +136,6 @@ fn declarations_and_absence_handling_produce_no_classified_warning() {
 fn malformed_expression_is_not_misreported_as_an_undefined_value() {
     let (_, found) = diagnostics("---\nname: Ada\n---\n{{ nmae + }}\n");
     assert!(found.iter().any(|d| d["code"] == "dm.expression.malformed"), "{found:#?}");
-    assert!(!found.iter().any(|d| d["data"].get("user_event").is_some()), "{found:#?}");
+    assert!(!found.iter().any(|d| d["data"]["user_event"]["code"] == "interpolate/undefined-untyped"), "{found:#?}");
+    assert!(found.iter().any(|d| d["data"]["user_event"]["code"] == "expression/malformed"), "{found:#?}");
 }

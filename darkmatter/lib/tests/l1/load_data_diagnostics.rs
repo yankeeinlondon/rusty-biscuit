@@ -636,6 +636,10 @@ fn a_violation_inside_a_map_callback_keeps_its_iteration_path_and_data_location(
     assert!(!record.iteration_path().is_empty(), "{record:#?}");
     assert_eq!(places(std::slice::from_ref(&record)), vec![place("/0", 1, 3)]);
     assert_eq!(record.source.as_ref().and_then(|source| source.line), Some(1));
+    let event = record.user_event().expect("the callback's typed data event");
+    assert_eq!(event.facts().classification.as_str(), "data/invalid-type");
+    assert!(matches!(event.facts().trail.as_slice(), [darkmatter::user_events::EventTrailFrame::Iteration { collection, label: darkmatter::user_events::EventTrailLabel::Index(0) }] if collection == "map"));
+    assert_eq!(event.facts().location.as_ref().unwrap().line.unwrap().get(), 1);
 }
 
 #[test]

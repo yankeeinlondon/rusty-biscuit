@@ -123,7 +123,10 @@ fn list_diagnostics(ctx: &DocumentContext, validation: &YamlValidation, out: &mu
             .list_finding_range(finding)
             .and_then(|span| ctx.source_map.byte_range_to_lsp(span))
             .unwrap_or_default();
-        out.push(diagnostic(range, DiagnosticSeverity::ERROR, source::SCHEMA, finding.code().as_str(), finding.message().to_string()));
+        let diagnostic = diagnostic(range, DiagnosticSeverity::ERROR, source::SCHEMA, finding.code().as_str(), finding.message().to_string());
+        out.push(super::document_events::project(ctx, diagnostic, |record| {
+            darkmatter::user_events::document_schema::list_error(record, finding, false);
+        }));
     }
 }
 
@@ -182,7 +185,7 @@ fn load_diagnostic(ctx: &DocumentContext, error: &SchemaError) -> Diagnostic {
             message: "the key is first written here".to_string(),
         }]);
     }
-    out
+    super::document_events::attach(ctx, out, "frontmatter/malformed", serde_json::json!({"reason": error.to_string()}))
 }
 
 /// A callable catalog's failed callable check, ranged where the library
@@ -231,7 +234,7 @@ fn catalog_diagnostic(
     if !related.is_empty() {
         out.related_information = Some(related);
     }
-    out
+    super::document_events::attach(ctx, out, "schema/malformed", serde_json::json!({"reason": message}))
 }
 
 /// A `kind` that cannot select a definition, on the `kind` value, with each
@@ -267,5 +270,5 @@ fn selection_diagnostic(ctx: &DocumentContext, error: &SchemaError, cause: &Kind
     if !related.is_empty() {
         out.related_information = Some(related);
     }
-    out
+    super::document_events::schema(ctx, out, error)
 }

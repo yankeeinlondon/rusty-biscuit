@@ -102,6 +102,8 @@ fn issue(code: ReferenceIssueCode, severity: ReferenceSeverity, source: ComposeS
         failure: None,
         supplier: None,
         resolution: None,
+        event: Default::default(),
+        target_error: None,
     }
 }
 

@@ -22,3 +22,5 @@ pub use publisher::DiagnosticsPublisher;
 pub use scheduler::{DiagnosticTier, DiagnosticsScheduler};
 
 pub(crate) mod user_events;
+
+pub(crate) mod document_events;

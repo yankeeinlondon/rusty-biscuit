@@ -993,8 +993,9 @@ pub struct CallCheck {
     /// The argument spans, in order, for ranging argument diagnostics.
     pub argument_spans: Vec<SourceSpan>,
     pub problem: Option<CallProblem>,
-    /// The runtime binder's own error when every argument is a literal and
-    /// the call does not bind: the type error composition would report.
+    /// The runtime binder's typed count rejection, or its own error when
+    /// literal arguments do not bind. Count bounds remain available without
+    /// parsing the signature's display text.
     pub binding_error: Option<CallBindingError>,
     /// The argument whose authored literal text is not a well-formed file
     /// reference, bound to the parameter its function registers as
@@ -1065,7 +1066,9 @@ impl CallCheck {
         if let Some(problem) = self.data_problem.as_ref().filter(|_| self.problem.is_none()) {
             return problem.message.clone();
         }
-        if let Some(error) = &self.binding_error {
+        if let Some(error) = &self.binding_error
+            && !matches!(self.problem, Some(CallProblem::Arity { .. }))
+        {
             return error.to_string();
         }
         self.findings()
@@ -1260,6 +1263,7 @@ fn classify_call(
             supplied: arguments.len(),
             signatures: signatures(),
         });
+        check.binding_error = registration.check_arity(arguments.len()).err();
         return;
     }
 

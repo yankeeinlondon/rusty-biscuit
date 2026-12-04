@@ -136,27 +136,10 @@ fn map_reference_parse_error(err: crate::markdown::compose::TransclusionError) -
             caret_col,
             authored,
         },
-        // The local query keeps one parse family; the section's own wording
-        // stays its message.
         crate::markdown::compose::TransclusionError::SectionShape { key, ctx, line, supplier } => {
-            let message = match supplier {
-                Some(supplier) => format!("Frontmatter '{key}' must be a string or array of strings (the value came from {})", supplier.noun()),
-                None => format!("Frontmatter '{key}' must be a string or array of strings"),
-            };
-            ReferenceError::ParseDirective {
-                directive_text: directive_text_at_line(&ctx.content, line),
-                ctx,
-                line,
-                message,
-                caret_col: None,
-                authored: None,
-            }
+            ReferenceError::SectionShape { key, ctx, line, supplier }
         }
-        other => {
-            // This is a fallback for errors that aren't ParseDirective but
-            // occurred during parsing.
-            ReferenceError::Validation(other.to_string())
-        }
+        other => ReferenceError::DirectiveFailure(Box::new(other)),
     }
 }
 

@@ -454,8 +454,18 @@ pub(crate) fn empty_body_finding(cause: &EmptyBodyCause, document: Option<std::p
         Some((line, column)) => DiagnosticSource::at(document, line, column),
         None => DiagnosticSource::file_only(document),
     };
-    Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Warning, format!("{lead}: the document {}", cause.phrase()), cause.hint(darkmatter::findings::AuthoredConstruct::Body))
-        .with_source(source)
+    let mut record = Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Warning, format!("{lead}: the document {}", cause.phrase()), cause.hint(darkmatter::findings::AuthoredConstruct::Body))
+        .with_source(source);
+    let (what, excluded) = match cause {
+        EmptyBodyCause::AuthoredEmpty => ("authored-empty", None),
+        EmptyBodyCause::Whitespace => ("whitespace", None),
+        EmptyBodyCause::ExcludedBlocks { blocks } => ("excluded-blocks", Some(blocks)),
+        EmptyBodyCause::EmptyRendered => ("empty-rendered", None),
+    };
+    let mut detail = serde_json::json!({ "reason": cause.phrase(), "what": what });
+    if let Some(blocks) = excluded { detail["value"] = serde_json::json!(blocks); }
+    darkmatter::user_events::document::attach(&mut record, "body/empty", detail, !prospective);
+    record
 }
 
 /// The `dm.compose.empty_body` warning of a composition that ran, when its
@@ -474,6 +484,25 @@ pub(crate) fn empty_body_warning(
 mod tests {
     use super::*;
     use darkmatter::markdown::compose::passive::DeferralReason;
+
+    #[test]
+    fn empty_body_event_preserves_the_observed_cause_and_passive_certainty() {
+        use darkmatter::findings::ExcludedBlock;
+        for cause in [EmptyBodyCause::AuthoredEmpty, EmptyBodyCause::Whitespace, EmptyBodyCause::EmptyRendered,
+            EmptyBodyCause::ExcludedBlocks { blocks: vec![ExcludedBlock { line: 3, authored_column: Some(1), condition: "false".into() }] }]
+        {
+            for prospective in [false, true] {
+                let record = empty_body_finding(&cause, None, prospective);
+                let event = record.user_event().unwrap();
+                assert_eq!(event.facts().classification.as_str(), "body/empty");
+                assert_eq!(event.facts().detail()["certain"], !prospective);
+                assert_eq!(event.facts().detail()["reason"], cause.phrase());
+                assert_eq!(event.severity(), darkmatter::user_events::EventSeverity::Warn);
+                assert!(!event.message().contains("could not be prepared"));
+                assert_eq!(record.code, EMPTY_BODY_CODE);
+            }
+        }
+    }
 
     fn deferral(construct: DeferredConstruct, authored: &str) -> Deferral {
         Deferral {

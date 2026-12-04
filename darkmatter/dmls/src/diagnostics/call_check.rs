@@ -1,5 +1,5 @@
 //! Argument-type diagnostics for function calls: Darkmatter's shared call
-//! diagnostics ([`expression_call_diagnostics`]) shown in the editor.
+//! diagnostics ([`expression_call_diagnostics`](darkmatter::markdown::compose::expression::expression_call_diagnostics)) shown in the editor.
 //!
 //! Darkmatter decides every code, severity, message, and expected/actual
 //! type ([`ExpressionDiagnostic`]); this module only ranges a record and maps
@@ -44,8 +44,8 @@
 //! [`darkmatter::lifecycle::lifecycle_call_checks`].
 
 use darkmatter::markdown::compose::expression::{
-    CallCheck, DeclaredTypes, ExpressionDiagnostic, Severity, SpannedExpr, TypeScope, expression_call_diagnostics,
-    expression_member_findings, incomplete_host_calls, unknown_current_member_diagnostics,
+    CallCheck, DeclaredTypes, ExpressionDiagnostic, Severity, SpannedExpr, TypeScope,
+    expression_member_findings, incomplete_host_calls, unknown_current_member_diagnostics, check_expression_calls,
 };
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Range};
 
@@ -55,6 +55,8 @@ use crate::providers::DocumentContext;
 pub(crate) struct CallDiagnostic {
     diagnostic: ExpressionDiagnostic,
     undefined: Option<darkmatter::user_events::interpolation::UndefinedValue>,
+    check: Option<CallCheck>,
+    current_member: Option<String>,
 }
 
 impl std::ops::Deref for CallDiagnostic {
@@ -63,7 +65,7 @@ impl std::ops::Deref for CallDiagnostic {
 }
 
 impl From<ExpressionDiagnostic> for CallDiagnostic {
-    fn from(diagnostic: ExpressionDiagnostic) -> Self { Self { diagnostic, undefined: None } }
+    fn from(diagnostic: ExpressionDiagnostic) -> Self { Self { diagnostic, undefined: None, check: None, current_member: None } }
 }
 
 /// The protocol severity of a library severity.
@@ -83,7 +85,7 @@ pub(crate) fn lsp_diagnostic(
     found: CallDiagnostic,
     site: darkmatter::user_events::interpolation::ValueSite,
 ) -> Diagnostic {
-    let CallDiagnostic { diagnostic: found, undefined } = found;
+    let CallDiagnostic { diagnostic: found, undefined, check, current_member } = found;
     let record = Diagnostic {
         range,
         severity: Some(lsp_severity(found.severity)),
@@ -101,7 +103,15 @@ pub(crate) fn lsp_diagnostic(
             detail.site = site;
             super::user_events::attach(ctx, range, record, detail)
         }
-        None => record,
+        None => match (check, current_member) {
+            (Some(check), _) => super::document_events::project(ctx, record, |finding| {
+                darkmatter::markdown::compose::report_diagnostics::document_events::call(finding, &check, false);
+            }),
+            (_, Some(name)) => super::document_events::attach(ctx, record, "expression/unknown", serde_json::json!({
+                "reason": "the selected host does not declare this current member", "name": name, "what": "member",
+            })),
+            _ => record,
+        },
     }
 }
 
@@ -148,7 +158,8 @@ pub(crate) fn host_catalog<'a>(ctx: &DocumentContext<'a>) -> Option<&'a darkmatt
 /// undeclared-member warning, which `strict` does not change. `text` is the
 /// text `expr` was parsed from; every span is in it.
 pub(crate) fn call_diagnostics(expr: &SpannedExpr, text: &str, site: &TypeScope<'_>, strict: bool) -> Vec<CallDiagnostic> {
-    let mut found: Vec<CallDiagnostic> = expression_call_diagnostics(expr, site, strict).into_iter().map(Into::into).collect();
+    let mut found = check_diagnostics(&check_expression_calls(expr, site), strict);
+    found.extend(incomplete_diagnostics(expr));
     found.extend(undefined_members(expr, text, site));
     found.extend(current_member_diagnostics(expr, text, site));
     found
@@ -177,6 +188,8 @@ fn undefined_members(expr: &SpannedExpr, text: &str, site: &TypeScope<'_>) -> Ve
                 consequence: None,
                 certain: false,
             }),
+            check: None,
+            current_member: None,
         }
     }).collect()
 }
@@ -184,7 +197,8 @@ fn undefined_members(expr: &SpannedExpr, text: &str, site: &TypeScope<'_>) -> Ve
 /// The call findings, for a lifecycle stack's expression, whose undeclared
 /// member reads are not checked, then the unknown-`current`-member errors.
 pub(crate) fn stack_call_diagnostics(expr: &SpannedExpr, text: &str, site: &TypeScope<'_>, strict: bool) -> Vec<CallDiagnostic> {
-    let mut found: Vec<CallDiagnostic> = expression_call_diagnostics(expr, site, strict).into_iter().map(Into::into).collect();
+    let mut found = check_diagnostics(&check_expression_calls(expr, site), strict);
+    found.extend(incomplete_diagnostics(expr));
     found.extend(current_member_diagnostics(expr, text, site));
     found
 }
@@ -195,7 +209,10 @@ pub(crate) fn stack_call_diagnostics(expr: &SpannedExpr, text: &str, site: &Type
 /// host's, [`with_host_catalog`]), so a read the lazy root would refuse
 /// is an error wherever its expression is checked.
 pub(crate) fn current_member_diagnostics(expr: &SpannedExpr, text: &str, site: &TypeScope<'_>) -> Vec<CallDiagnostic> {
-    unknown_current_member_diagnostics(expr, text, site).into_iter().map(Into::into).collect()
+    unknown_current_member_diagnostics(expr, text, site).into_iter().map(|diagnostic| {
+        let name = text.get(diagnostic.span.clone()).unwrap_or_default().to_string();
+        CallDiagnostic { diagnostic, undefined: None, check: None, current_member: Some(name) }
+    }).collect()
 }
 
 /// One warning, under both strictness settings, per call in `expr` to a host
@@ -209,7 +226,9 @@ pub(crate) fn incomplete_diagnostics(expr: &SpannedExpr) -> Vec<CallDiagnostic> 
 /// The shown findings of checks Darkmatter already made, such as the
 /// lifecycle surfaces' ([`darkmatter::lifecycle::lifecycle_call_checks`]).
 pub(crate) fn check_diagnostics(checks: &[CallCheck], strict: bool) -> Vec<CallDiagnostic> {
-    checks.iter().flat_map(|check| check.diagnostics(strict)).map(Into::into).collect()
+    checks.iter().flat_map(|check| check.diagnostics(strict).into_iter().map(|diagnostic| {
+        CallDiagnostic { diagnostic, undefined: None, check: Some(check.clone()), current_member: None }
+    })).collect()
 }
 
 #[cfg(all(test, feature = "effects-instrumentation"))]

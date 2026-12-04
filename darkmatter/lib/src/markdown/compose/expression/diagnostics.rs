@@ -266,6 +266,7 @@ impl Diagnostic {
     #[must_use]
     pub fn with_source(mut self, source: DiagnosticSource) -> Self {
         self.source = Some(source);
+        crate::user_events::document::refresh(&mut self);
         self
     }
 
@@ -282,6 +283,7 @@ impl Diagnostic {
     #[must_use]
     pub fn with_trail(mut self, trail: crate::findings::Trail) -> Self {
         self.trail = std::mem::take(&mut self.trail).within(trail);
+        crate::user_events::document::refresh(&mut self);
         self
     }
 

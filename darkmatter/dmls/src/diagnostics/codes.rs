@@ -189,7 +189,9 @@ pub mod code {
     pub const EXPRESSION_UNAVAILABLE_GLOBAL: &str = "dm.expression.unavailable_global";
     /// A string compared with `err.code`, inside a lifecycle stack of a host
     /// whose lifecycle artifact publishes its error codes, that is none of
-    /// them.
+    /// them. Its attached event is `expression/unknown`, with
+    /// `detail.what: error-code`; this legacy protocol code survives until
+    /// the public event-contract switch.
     pub const EXPRESSION_UNKNOWN_ERROR_CODE: &str = "dm.expression.unknown_error_code";
     /// A `{{ … }}` span inside a quoted string literal on a single-pass
     /// lifecycle surface, where it is never interpolated.

@@ -1727,6 +1727,20 @@ pub fn unavailable_global_reads(expr: &SpannedExpr, view: &BindingView) -> Vec<(
         .collect()
 }
 
+/// Typed unavailable bindings for event classification at the editor boundary.
+pub(crate) fn unavailable_global_findings(
+    expr: &SpannedExpr,
+    view: &BindingView,
+) -> Vec<(SourceSpan, darkmatter::markdown::compose::expression::binding::UnavailableBinding)> {
+    validate_expression(expr, view).into_iter().filter_map(|(span, error)| match error {
+        ExpressionError::Binding(binding) => match *binding {
+            BindingError::Unavailable(unavailable) => Some((span, *unavailable)),
+            _ => None,
+        },
+        _ => None,
+    }).collect()
+}
+
 /// The message for a `dm.expression.unknown_function` diagnostic.
 pub fn unknown_function_message(name: &str) -> String {
     format!("`{name}` is not a Darkmatter expression function")

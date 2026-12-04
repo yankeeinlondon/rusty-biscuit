@@ -81,7 +81,8 @@ pub enum ListErrorCode {
     State,
     /// Authored shell expansion in a string template.
     TemplateShell,
-    /// A template expression that failed to evaluate.
+    /// A template expression that failed to evaluate. The producer retains
+    /// the typed expression failure as its cause.
     TemplateExpression,
     /// A list that reads itself, directly or through other lists.
     Cycle,
@@ -258,6 +259,7 @@ struct Fields {
     position: Option<(usize, usize)>,
     reference: Option<(PathBuf, String)>,
     cause: Option<Arc<dyn StdError + Send + Sync>>,
+    event: crate::user_events::catalog::EventAttachment,
 }
 
 #[allow(missing_docs)]
@@ -279,7 +281,12 @@ impl ListError {
             position: None,
             reference: None,
             cause: None,
+            event: Default::default(),
         }) }
+    }
+
+    pub(crate) fn event(&self) -> &crate::user_events::catalog::EventAttachment {
+        &self.inner.event
     }
 
     /// The file that declares the list.

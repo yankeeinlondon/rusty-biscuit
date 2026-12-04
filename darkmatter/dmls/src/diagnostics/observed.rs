@@ -58,10 +58,10 @@ pub(crate) fn property_diagnostics(
                 }
             }
             Some(PropertyOutcome::Missing(error)) => {
-                out.push(failure_diagnostic(error, range, DiagnosticSeverity::WARNING, Some(EVALUATION_FAILURE)));
+                out.push(failure_diagnostic(ctx, error, range, DiagnosticSeverity::WARNING, Some(EVALUATION_FAILURE)));
             }
             Some(PropertyOutcome::Failed(error)) => {
-                let found = failure_diagnostic(error, range, DiagnosticSeverity::ERROR, None);
+                let found = failure_diagnostic(ctx, error, range, DiagnosticSeverity::ERROR, None);
                 let duplicate = out.iter().any(|known| {
                     known.code == found.code && known.range.start >= range.start && known.range.end <= range.end
                 });
@@ -88,15 +88,18 @@ fn verdict_diagnostics(
         let mut found = diagnostic(range, severity, source::SCHEMA, code_value, super::frontmatter::problem_message(problem));
         let mut related = schema_origin_related(ctx, bundle, problem).unwrap_or_default();
         let mut data = schema_problem_data(problem);
-        if let Some(location) = location {
-            if let Some(information) = data_related(ctx, view, problem, &location) {
+        if let Some(location) = &location {
+            if let Some(information) = data_related(ctx, view, problem, location) {
                 related.push(information);
             }
-            data["data_location"] = serde_json::to_value(&location).unwrap_or_default();
+            data["data_location"] = serde_json::to_value(location).unwrap_or_default();
         }
         found.related_information = (!related.is_empty()).then_some(related);
         found.data = Some(data);
-        out.push(found);
+        out.push(super::document_events::project(ctx, found, |finding| {
+            finding.data_location = location;
+            darkmatter::user_events::document_schema::validation_problem(finding, problem, true);
+        }));
     }
 }
 
@@ -161,6 +164,7 @@ fn char_position_offset(text: &str, line: usize, column: usize) -> Option<usize>
 /// The diagnostic of an evaluation failure, with composition's record
 /// (code, message, data location, file-reference details) as its `data`.
 fn failure_diagnostic(
+    ctx: &DocumentContext,
     error: &darkmatter::markdown::compose::expression::ExpressionError,
     range: Range,
     severity: DiagnosticSeverity,
@@ -169,15 +173,15 @@ fn failure_diagnostic(
     let record = error_diagnostics(error).into_iter().next();
     let code_value = code_override.map(str::to_string).or_else(|| record.as_ref().map(|record| record.code.clone()));
     let message = record.as_ref().map_or_else(|| error.to_string(), |record| record.message.clone());
-    let data = record.and_then(|record| {
-        let mut value = serde_json::to_value(&record).ok()?;
+    let data = record.as_ref().and_then(|record| {
+        let mut value = serde_json::to_value(record).ok()?;
         if let Some(object) = value.as_object_mut() {
             object.remove("source");
             object.remove("span");
         }
         Some(value)
     });
-    Diagnostic {
+    let diagnostic = Diagnostic {
         range,
         severity: Some(severity),
         code: code_value.map(NumberOrString::String),
@@ -185,7 +189,15 @@ fn failure_diagnostic(
         message,
         data,
         ..Default::default()
-    }
+    };
+    super::document_events::project(ctx, diagnostic, |finding| {
+        if let Some(record) = &record {
+            finding.data_location = record.data_location.clone();
+            finding.reference_details = record.reference_details.clone();
+            finding.grants_needed = record.grants_needed.clone();
+        }
+        darkmatter::markdown::compose::report_diagnostics::document_events::expression(finding, error, true);
+    })
 }
 
 /// A sequence finding shares its payload between the authored source and

@@ -457,3 +457,41 @@ fn only_a_sequence_cell_refuses_declaration_writes() {
         assert_eq!(state.snapshot().mutations.get("template"), Some(&json!({"a": 1})));
     }
 }
+
+// F2/L1: the host's normal override adapter crosses Darkmatter's validator boundary.
+macro_rules! document_input_sites {
+    ($($name:ident: $overrides:expr => $site:literal, $origin:ident;)+) => {$(
+        #[test]
+        fn $name() {
+            use darkmatter::markdown::compose::{ComposeContext, ComposeRequest};
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("doc.md");
+            let text = "---\n$schema:\n  count: number(required)\ncount: 1\n---\nBody\n";
+            std::fs::write(&path, text).unwrap();
+            let overrides: LayeredOverrides = $overrides;
+            let options = overrides.apply_to(ComposeOptions::new_with_context(ComposeContext::capture_for_content(dir.path(), text)).with_source_file(path.clone()));
+            let request = ComposeRequest::with_context(options, crate::test_support::context_at(dir.path())).unwrap();
+            let failure = darkmatter::markdown::Markdown::try_from(path.as_path()).unwrap().compose_with_warnings(&request).unwrap_err();
+            let records = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(&failure.error);
+            let event = records.iter().find_map(darkmatter::findings::Diagnostic::user_event).expect("the host input receives the same typed event");
+            assert_eq!(event.facts().classification.as_str(), "parameters/invalid-type");
+            assert_eq!(event.facts().detail()["via"], $site);
+            assert_eq!(event.facts().origin, Some(darkmatter::user_events::EventOrigin::$origin));
+            assert!(!event.message().contains("could not be prepared"));
+            assert!(event.facts().location.as_ref().is_none_or(|location| location.line.is_none()), "a supplied value must not borrow count's displaced authored line");
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].code, "dm.schema.type_mismatch");
+        }
+    )+};
+}
+
+document_input_sites! {
+    document_event_retains_command_setter_site: LayeredOverrides::authored(Some(&json!({"count": "wrong"}))) => "setter", Caller;
+    document_event_retains_task_with_site: LayeredOverrides::task_with(&serde_json::Map::from_iter([("count".into(), json!("wrong"))])) => "with", Author;
+    document_event_retains_runtime_set_site: {
+        let mut overrides = LayeredOverrides::new();
+        overrides.insert_supplied(OverrideOrigin::Data, "count".into(), json!("wrong"), runtime_set_supplier());
+        overrides
+    } => "setter", Author;
+    document_event_retains_proxy_with_site: LayeredOverrides::proxy_overlay(&crate::composition::AnchoredOverlay::new(indexmap::IndexMap::from_iter([("count".into(), json!("wrong"))]), &biscuit_file::FileResolutionContext::from_snapshot(std::env::temp_dir(), None, std::collections::HashMap::new()))) => "with", Author;
+}

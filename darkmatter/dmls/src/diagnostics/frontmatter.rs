@@ -32,6 +32,7 @@ use lsp_types::{
 
 use crate::context::resolution_failure_data;
 use crate::diagnostics::codes::{code, source};
+use crate::diagnostics::document_events;
 use crate::diagnostics::named_types;
 use crate::diagnostics::nested_span;
 use crate::overlay::event_views::LifecycleHost;
@@ -91,7 +92,9 @@ fn user_event_template_diagnostics(ctx: &DocumentContext, prefix: &str) -> Vec<D
         "path": error.path,
         "failure": error.message,
     }));
-    vec![found]
+    vec![document_events::attach(ctx, found, error.classification.as_str(), serde_json::json!({
+        "reason": error.message, "property": error.path,
+    }))]
 }
 
 fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec<Diagnostic> {
@@ -111,13 +114,10 @@ fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec
             .source_map
             .byte_range_to_lsp(error.span.clone())
             .unwrap_or_else(zero_range);
-        out.push(diagnostic(
-            range,
-            DiagnosticSeverity::ERROR,
-            source::FRONTMATTER,
-            code::FM_YAML_PARSE,
-            error.message.clone(),
-        ));
+        let found = diagnostic(
+            range, DiagnosticSeverity::ERROR, source::FRONTMATTER, code::FM_YAML_PARSE, error.message.clone(),
+        );
+        out.push(document_events::attach(ctx, found, "frontmatter/malformed", serde_json::json!({"reason": error.message})));
     }
 
     if let Some(view) = overlay.host.as_deref() {
@@ -223,22 +223,18 @@ fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec
     if let SuggestionState::TriggerWarning(finding) = &overlay.suggestions {
         let span = trigger_error_range(ctx.text, finding.cause());
         let range = ctx.source_map.byte_range_to_lsp(span).unwrap_or_else(zero_range);
-        out.push(invalid_trigger_diagnostic_at(finding, range));
+        out.push(document_events::schema(ctx, invalid_trigger_diagnostic_at(finding, range), finding.cause()));
     }
 
     // Only a document whose `kind` names the trigger envelope, and that its
     // selected definition has not judged, carries this error.
     if let SuggestionState::TriggerError(error) = &overlay.suggestions {
         let span = trigger_error_range(ctx.text, error);
-        out.push(diagnostic(
-            ctx.source_map
-                .byte_range_to_lsp(span)
-                .unwrap_or_else(zero_range),
-            DiagnosticSeverity::ERROR,
-            source::SCHEMA,
-            code::SCHEMA_PREPARE,
-            error.to_string(),
-        ));
+        let found = diagnostic(
+            ctx.source_map.byte_range_to_lsp(span).unwrap_or_else(zero_range),
+            DiagnosticSeverity::ERROR, source::SCHEMA, code::SCHEMA_PREPARE, error.to_string(),
+        );
+        out.push(document_events::schema(ctx, found, error));
     }
 
     out
@@ -390,13 +386,13 @@ pub(crate) fn schema_advisory_diagnostics(
         .and_then(|entry| ctx.source_map.byte_range_to_lsp(entry.value_span.clone()))
         .unwrap_or_else(zero_range);
     out.extend(bundle.advisories.iter().map(|advisory| {
-        diagnostic(
-            range,
-            DiagnosticSeverity::WARNING,
-            advisory.source(),
-            advisory.code(),
-            advisory.message(),
-        )
+        let found = diagnostic(range, DiagnosticSeverity::WARNING, advisory.source(), advisory.code(), advisory.message());
+        let classification = match advisory.kind() {
+            simplified_schema::SchemaAdvisoryKind::MissingSimplifiedEnvelope => "schema/malformed",
+        };
+        document_events::attach(ctx, found, classification, serde_json::json!({
+            "reason": advisory.message(), "file": biscuit_file::to_forward_slash_string(advisory.path()),
+        }))
     }));
 }
 
@@ -408,7 +404,22 @@ pub fn invalid_trigger_diagnostic(finding: &InvalidTriggerFinding) -> Diagnostic
         let start = Position::new(u32::try_from(line.saturating_sub(1)).unwrap_or(u32::MAX), 0);
         Range::new(start, start)
     });
-    invalid_trigger_diagnostic_at(finding, range)
+    let published = invalid_trigger_diagnostic_at(finding, range);
+    let mut record = darkmatter::findings::Diagnostic::projected(
+        finding.code(), darkmatter::findings::Severity::Warning, finding.message(), None,
+    ).with_source(darkmatter::findings::DiagnosticSource {
+        file: finding.source().path().map(std::path::Path::to_path_buf),
+        line: finding.position().map(|(line, _)| line),
+        column: finding.position().map(|(_, column)| column), section: None, inserted: false,
+    });
+    if let Some(path) = finding.cause_path() {
+        record.related.push(darkmatter::findings::DiagnosticRelated {
+            message: "the trigger's schema failed to load here".into(),
+            source: darkmatter::findings::DiagnosticSource::file_only(Some(path.to_path_buf())),
+        });
+    }
+    darkmatter::user_events::document_schema::schema_error(&mut record, finding.cause(), false);
+    document_events::record(published, &record)
 }
 
 /// The skipped-trigger warning at `range`, with the payload or import its
@@ -552,7 +563,7 @@ fn schema_prepare_diagnostic_with_origin(
     if !related.is_empty() {
         diagnostic.related_information = Some(related);
     }
-    out.push(diagnostic);
+    out.push(document_events::schema(ctx, diagnostic, error));
 }
 
 /// A located failure's secondary ranges in this document, as related
@@ -690,7 +701,7 @@ pub(crate) fn schema_problem_diagnostics(
         );
         specialized.related_information = schema_origin_related(ctx, bundle, problem);
         specialized.data = Some(schema_problem_data(problem));
-        out.push(specialized);
+        out.push(document_events::problem(ctx, specialized, problem, false));
     }
 
     for problem in report.problems.iter().chain(&report.key_advice) {
@@ -741,7 +752,7 @@ pub(crate) fn schema_problem_diagnostics(
         );
         diagnostic.related_information = schema_origin_related(ctx, bundle, problem);
         diagnostic.data = Some(schema_problem_data(problem));
-        out.push(diagnostic);
+        out.push(document_events::problem(ctx, diagnostic, problem, false));
     }
 
     // Deferred-composition values (`$(...)` / `{{ … }}`) are intentionally NOT
@@ -903,7 +914,7 @@ fn semantic_authored_diagnostics(
         if !related.is_empty() {
             specialized.related_information.get_or_insert_with(Vec::new).extend(related);
         }
-        out.push(specialized);
+        out.push(document_events::schema(ctx, specialized, &error));
         diagnosed.insert(value.pointer.clone());
     }
     diagnosed
@@ -1150,13 +1161,14 @@ fn expression_diagnostics(
                     .filter(|span| span.start < span.end)
                     .unwrap_or_else(|| value.expression_span());
                 if let Some(range) = ctx.source_map.byte_range_to_lsp(span) {
-                    out.push(diagnostic(
-                        range,
-                        DiagnosticSeverity::ERROR,
-                        source::FRONTMATTER,
+                    let found = diagnostic(
+                        range, DiagnosticSeverity::ERROR, source::FRONTMATTER,
                         error.diagnostic_code().unwrap_or(code::EXPRESSION_MALFORMED),
                         format!("malformed expression: {}", error.message),
-                    ));
+                    );
+                    out.push(document_events::attach(ctx, found, "expression/malformed", serde_json::json!({
+                        "reason": error.message, "expression": expression, "property": value.entry.pointer,
+                    })));
                 }
             }
             Ok(parsed) => {
@@ -1196,29 +1208,26 @@ fn expression_diagnostics(
                 for (name, span) in crate::overlay::expressions::unknown_function_calls(&parsed, expression) {
                     let doc_span = value.project(span).unwrap_or_else(|| value.expression_span());
                     if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
-                        out.push(diagnostic(
-                            range,
-                            DiagnosticSeverity::ERROR,
-                            source::FRONTMATTER,
-                            code::EXPRESSION_UNKNOWN_FUNCTION,
+                        let found = diagnostic(
+                            range, DiagnosticSeverity::ERROR, source::FRONTMATTER, code::EXPRESSION_UNKNOWN_FUNCTION,
                             crate::overlay::expressions::unknown_function_message(&name),
-                        ));
+                        );
+                        out.push(document_events::attach(ctx, found, "expression/unknown", serde_json::json!({
+                            "reason": "the function catalog does not declare this function", "name": name, "what": "function",
+                        })));
                     }
                 }
                 let Some(known_roots) = &known_roots else {
                     continue;
                 };
                 let view = known_roots.view(event.as_ref());
-                for (span, message) in crate::overlay::expressions::unavailable_global_reads(&parsed, &view) {
+                for (span, message) in crate::overlay::expressions::unavailable_global_findings(&parsed, &view) {
                     let doc_span = value.project(span).unwrap_or_else(|| value.expression_span());
                     if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
-                        out.push(diagnostic(
-                            range,
-                            DiagnosticSeverity::ERROR,
-                            source::FRONTMATTER,
-                            code::EXPRESSION_UNAVAILABLE_GLOBAL,
-                            message,
-                        ));
+                        let found = diagnostic(range, DiagnosticSeverity::ERROR, source::FRONTMATTER, code::EXPRESSION_UNAVAILABLE_GLOBAL, message.to_string());
+                        out.push(document_events::attach(ctx, found, "expression/not-allowed", serde_json::json!({
+                            "reason": message.to_string(), "name": message.path,
+                        })));
                     }
                 }
                 let findings = known_roots.findings(
@@ -1330,21 +1339,22 @@ fn stack_expression_diagnostics<'a>(
             }
         }
         let view = views.entry(expression.event.id()).or_insert_with(|| known_roots.view(Some(&expression.event)));
-        let mut push = |span: std::ops::Range<usize>, severity, code_value: &str, message: String| {
-            if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(span)) {
-                out.push(diagnostic(range, severity, source::FRONTMATTER, code_value, message));
-            }
-        };
         for (name, span) in crate::overlay::expressions::unknown_function_calls(&parsed, &expression.text) {
-            push(
-                span,
-                DiagnosticSeverity::ERROR,
-                code::EXPRESSION_UNKNOWN_FUNCTION,
-                crate::overlay::expressions::unknown_function_message(&name),
-            );
+            if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(span)) {
+                let found = diagnostic(range, DiagnosticSeverity::ERROR, source::FRONTMATTER,
+                    code::EXPRESSION_UNKNOWN_FUNCTION, crate::overlay::expressions::unknown_function_message(&name));
+                out.push(document_events::attach(ctx, found, "expression/unknown", serde_json::json!({
+                    "reason": "the function catalog does not declare this function", "name": name, "what": "function",
+                })));
+            }
         }
-        for (span, message) in crate::overlay::expressions::unavailable_global_reads(&parsed, view) {
-            push(span, DiagnosticSeverity::ERROR, code::EXPRESSION_UNAVAILABLE_GLOBAL, message);
+        for (span, message) in crate::overlay::expressions::unavailable_global_findings(&parsed, view) {
+            if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(span)) {
+                let found = diagnostic(range, DiagnosticSeverity::ERROR, source::FRONTMATTER, code::EXPRESSION_UNAVAILABLE_GLOBAL, message.to_string());
+                out.push(document_events::attach(ctx, found, "expression/not-allowed", serde_json::json!({
+                    "reason": message.to_string(), "name": message.path,
+                })));
+            }
         }
         let quote = ctx
             .text
@@ -1404,11 +1414,6 @@ fn error_code_diagnostics<'a>(
     for expression in stacks {
         let codes = expression.event.error_codes();
         let Ok(parsed) = expression.parse() else { continue };
-        let mut push = |span: std::ops::Range<usize>, code_value: &str, message: String| {
-            if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(span)) {
-                out.push(diagnostic(range, DiagnosticSeverity::WARNING, source::FRONTMATTER, code_value, message));
-            }
-        };
         for (code, span) in error_codes::compared_codes(&parsed) {
             if codes.detail(&code).is_some() || !codes.checks(&code) {
                 continue;
@@ -1419,7 +1424,12 @@ fn error_code_diagnostics<'a>(
                 Some(near) => format!("`{code}` is not {what}; did you mean `{near}`?"),
                 None => format!("`{code}` is not {what}, so the comparison never holds"),
             };
-            push(span, code::EXPRESSION_UNKNOWN_ERROR_CODE, message);
+            if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(span)) {
+                let found = diagnostic(range, DiagnosticSeverity::WARNING, source::FRONTMATTER, code::EXPRESSION_UNKNOWN_ERROR_CODE, message);
+                out.push(document_events::attach(ctx, found, "expression/unknown", serde_json::json!({
+                    "reason": "the selected host does not publish this error code", "name": code, "what": "error-code",
+                })));
+            }
         }
         let outer = error_codes::guard_codes(ast, expression.index);
         for read in error_codes::detail_reads(&parsed, &outer) {
@@ -1437,7 +1447,12 @@ fn error_code_diagnostics<'a>(
                     fields.iter().map(|field| format!("`{field}`")).collect::<Vec<_>>().join(", ")
                 ),
             };
-            push(read.span.clone(), code::EXPRESSION_UNDECLARED_MEMBER, message);
+            if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(read.span.clone())) {
+                let found = diagnostic(range, DiagnosticSeverity::WARNING, source::FRONTMATTER, code::EXPRESSION_UNDECLARED_MEMBER, message);
+                out.push(document_events::attach(ctx, found, "expression/unknown", serde_json::json!({
+                    "reason": "the guarded error detail does not declare this member", "name": spelling, "what": "member",
+                })));
+            }
         }
     }
 }
@@ -1751,13 +1766,15 @@ fn style_diagnostics(ctx: &DocumentContext, ast: &FrontmatterAst, out: &mut Vec<
             // error — do not flag it.
             StyleWarningKind::KnownButInactive { .. } => continue,
         };
-        out.push(diagnostic(
-            range,
-            DiagnosticSeverity::WARNING,
-            source::STYLE,
-            code_value,
-            message,
-        ));
+        let classification = match warning.kind {
+            StyleWarningKind::UnknownKey => "style/unknown",
+            StyleWarningKind::Deprecated { .. } => "style/deprecated",
+            StyleWarningKind::KnownButInactive { .. } => continue,
+        };
+        let found = diagnostic(range, DiagnosticSeverity::WARNING, source::STYLE, code_value, message.clone());
+        out.push(document_events::attach(ctx, found, classification, serde_json::json!({
+            "reason": message, "property": warning.path,
+        })));
     }
 }
 
@@ -1799,13 +1816,10 @@ fn suggestion_warning(ctx: &DocumentContext, problem: &SuggestionLintProblem) ->
         .byte_range_to_lsp(problem.span.clone())
         .unwrap_or_else(zero_range);
     let message = suggestion_message(problem);
-    diagnostic(
-        range,
-        DiagnosticSeverity::WARNING,
-        source::SCHEMA,
-        code::SCHEMA_INVALID_SUGGESTION,
-        message,
-    )
+    let found = diagnostic(range, DiagnosticSeverity::WARNING, source::SCHEMA, code::SCHEMA_INVALID_SUGGESTION, message.clone());
+    document_events::attach(ctx, found, "schema/malformed", serde_json::json!({
+        "reason": message, "name": problem.decoded,
+    }))
 }
 
 /// A reason-specific message for an invalid suggestion candidate.
@@ -1862,13 +1876,9 @@ fn standalone_error_diagnostic(ctx: &DocumentContext, error: &SchemaError) -> Di
         .source_map
         .byte_range_to_lsp(span)
         .unwrap_or_else(zero_range);
-    diagnostic(
-        range,
-        DiagnosticSeverity::ERROR,
-        source::SCHEMA,
-        code::SCHEMA_DOCUMENT_MALFORMED,
-        error.to_string(),
-    )
+    document_events::schema(ctx, diagnostic(
+        range, DiagnosticSeverity::ERROR, source::SCHEMA, code::SCHEMA_DOCUMENT_MALFORMED, error.to_string(),
+    ), error)
 }
 
 /// A standalone definition the shared parser rejects, ranged at the library's
@@ -1895,7 +1905,7 @@ fn standalone_type_definition_diagnostic(ctx: &DocumentContext) -> Option<Diagno
     );
     let related = located_related(ctx, &failure.related);
     diagnostic.related_information = (!related.is_empty()).then_some(related);
-    Some(diagnostic)
+    Some(document_events::schema(ctx, diagnostic, &failure.error))
 }
 
 /// The value span of the deepest entry `ast` holds along `path`'s leading
@@ -1951,13 +1961,9 @@ fn standalone_declaration_diagnostic(ctx: &DocumentContext) -> Option<Diagnostic
     let node = standalone_payload_node(ctx.text, payload_key)?;
     let span = invalid_union_arm_span(payload, &node).unwrap_or_else(|| node.span.clone());
     let range = ctx.source_map.byte_range_to_lsp(span)?;
-    Some(diagnostic(
-        range,
-        DiagnosticSeverity::ERROR,
-        source::SCHEMA,
-        code::SCHEMA_INVALID_SHAPE,
-        error.to_string(),
-    ))
+    Some(document_events::schema(ctx, diagnostic(
+        range, DiagnosticSeverity::ERROR, source::SCHEMA, code::SCHEMA_INVALID_SHAPE, error.to_string(),
+    ), &error))
 }
 
 /// The payload key of a standalone document: its exported `$schema`, else
@@ -3196,11 +3202,19 @@ mod tests {
             .inspect(|diagnostic| assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR)))
             .map(|diagnostic| {
                 let range = diagnostic.range;
+                let mut data = diagnostic.data.clone();
+                if let Some(object) = data.as_mut().and_then(serde_json::Value::as_object_mut)
+                    && let Some(event) = object.remove("user_event")
+                {
+                    assert!(event["code"].as_str().is_some_and(|code| code.parse::<darkmatter::user_events::Classification>().is_ok()));
+                    assert!(event["title"].is_string() && event["message"].is_string());
+                    if object.is_empty() { data = None; }
+                }
                 (
                     code_of(diagnostic).unwrap(),
                     [range.start.line, range.start.character, range.end.line, range.end.character],
                     diagnostic.message.as_str(),
-                    diagnostic.data.clone(),
+                    data,
                 )
             })
             .collect()

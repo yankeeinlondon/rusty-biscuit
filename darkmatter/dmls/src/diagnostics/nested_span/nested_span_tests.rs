@@ -328,7 +328,7 @@ fn ranges_are_inner_for_exact_styles_and_whole_for_folded_and_tagged() {
                 "\"{{ ok ? 'a {{ x }}' : 'b' }}\"",
             ]
         );
-        let offered: Vec<bool> = found.iter().map(|d| d.data.is_some()).collect();
+        let offered: Vec<bool> = found.iter().map(|diagnostic| !titles(ctx, diagnostic).is_empty()).collect();
         assert_eq!(offered, vec![true, true, true, false, false]);
     });
 }
@@ -659,7 +659,8 @@ fn folded_tagged_and_line_spanning_literals_offer_no_action() {
         let found = nested(ctx);
         assert_eq!(found.len(), 3, "{found:#?}");
         for diagnostic in &found {
-            assert!(diagnostic.data.is_none());
+            assert!(diagnostic.data.as_ref().and_then(NestedSpanRewrite::from_data).is_none());
+            assert_eq!(diagnostic.data.as_ref().unwrap()["user_event"]["code"], "expression/not-allowed");
             assert!(titles(ctx, diagnostic).is_empty());
         }
     });

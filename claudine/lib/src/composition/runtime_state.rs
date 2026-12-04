@@ -492,7 +492,7 @@ fn setter_supplier(key: &str, value: &Value) -> Supplier {
     match value {
         Value::String(text) => Supplier::new(format!("the command-line setter `{key}={text}`")),
         _ => Supplier::new(format!("a command-line setter of `{key}`")),
-    }
+    }.with_site(darkmatter::markdown::compose::SupplySite::Setter)
 }
 
 /// The supplier of a data key no layer named.
@@ -502,12 +502,12 @@ fn data_supplier() -> Supplier {
 
 /// The supplier of a key a lifecycle `set` wrote earlier in the run.
 pub fn runtime_set_supplier() -> Supplier {
-    Supplier::new("a lifecycle `set` earlier in the run")
+    Supplier::new("a lifecycle `set` earlier in the run").with_site(darkmatter::markdown::compose::SupplySite::Setter).with_origin(darkmatter::user_events::EventOrigin::Author)
 }
 
 /// The supplier of a key a task's `with:` supplied.
 pub fn task_with_supplier(key: &str) -> Supplier {
-    Supplier::new(format!("the task's `with.{key}`"))
+    Supplier::new(format!("the task's `with.{key}`")).with_site(darkmatter::markdown::compose::SupplySite::With).with_origin(darkmatter::user_events::EventOrigin::Author)
 }
 
 impl LayeredOverrides {

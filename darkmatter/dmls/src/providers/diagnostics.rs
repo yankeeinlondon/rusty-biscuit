@@ -76,7 +76,14 @@ fn link_diagnostics(ctx: &DocumentContext, doc_id: crate::graph::DocumentId, out
                 None,
             ),
         };
-        out.push(Diagnostic {
+        let classification = match kind {
+            LinkDiagnostic::BrokenPath { failure: biscuit_file::ResolutionFailure::InvalidReference | biscuit_file::ResolutionFailure::MissingContext } => "link/malformed",
+            LinkDiagnostic::BrokenPath { failure: biscuit_file::ResolutionFailure::Io } => "system/file/not-readable",
+            LinkDiagnostic::BrokenPath { failure: biscuit_file::ResolutionFailure::NoMatch } => "link/missing-file",
+            LinkDiagnostic::BrokenPath { failure: biscuit_file::ResolutionFailure::UnsupportedRemote } => "link/malformed-url",
+            LinkDiagnostic::MissingAnchor => "link/missing-anchor",
+        };
+        let found = Diagnostic {
             range,
             severity: Some(DiagnosticSeverity::WARNING),
             code: Some(NumberOrString::String(code_value.to_string())),
@@ -84,7 +91,14 @@ fn link_diagnostics(ctx: &DocumentContext, doc_id: crate::graph::DocumentId, out
             message,
             data,
             ..Default::default()
+        };
+        let mut detail = serde_json::json!({
+            "reason": found.message, "reference": link.raw_target,
         });
+        if let LinkDiagnostic::BrokenPath { failure } = kind {
+            detail["failure"] = darkmatter::markdown::errors::resolution_failure_name(failure).into();
+        }
+        out.push(crate::diagnostics::document_events::attach(ctx, found, classification, detail));
     }
 }
 
@@ -95,22 +109,22 @@ fn duplicate_heading_diagnostics(
     out: &mut Vec<Diagnostic>,
 ) {
     // Group heading occurrences (range + base slug) by base slug.
-    let mut occurrences: Vec<(String, lsp_types::Range)> = Vec::new();
+    let mut occurrences: Vec<(String, String, lsp_types::Range)> = Vec::new();
     for (_, node) in ctx.graph.headings(doc_id) {
         if let Some(heading) = node.as_heading()
             && let Some(range) = ctx.source_map.byte_range_to_lsp(heading.title_span.clone())
         {
-            occurrences.push((generate_heading_slug(&heading.title), range));
+            occurrences.push((heading.title.clone(), generate_heading_slug(&heading.title), range));
         }
     }
 
     for index in 0..occurrences.len() {
-        let (slug, range) = &occurrences[index];
+        let (heading, slug, range) = &occurrences[index];
         let twins: Vec<&lsp_types::Range> = occurrences
             .iter()
             .enumerate()
-            .filter(|(other, (other_slug, _))| *other != index && other_slug == slug)
-            .map(|(_, (_, other_range))| other_range)
+            .filter(|(other, (_, other_slug, _))| *other != index && other_slug == slug)
+            .map(|(_, (_, _, other_range))| other_range)
             .collect();
         if twins.is_empty() {
             continue;
@@ -122,7 +136,7 @@ fn duplicate_heading_diagnostics(
                 message: "conflicting heading".to_string(),
             })
             .collect();
-        out.push(Diagnostic {
+        let found = Diagnostic {
             range: *range,
             severity: Some(DiagnosticSeverity::WARNING),
             code: Some(NumberOrString::String(code::DUPLICATE_HEADING.to_string())),
@@ -130,6 +144,9 @@ fn duplicate_heading_diagnostics(
             message: format!("duplicate heading slug `{slug}`: anchors are disambiguated `-1`, `-2`, …"),
             related_information: Some(related),
             ..Default::default()
-        });
+        };
+        out.push(crate::diagnostics::document_events::attach(ctx, found, "heading/conflict", serde_json::json!({
+            "reason": "multiple headings generate the same anchor slug", "name": heading, "slug": slug,
+        })));
     }
 }

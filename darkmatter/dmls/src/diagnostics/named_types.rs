@@ -278,7 +278,7 @@ impl<'a> NamedTypeScope<'a> {
         let range = span
             .and_then(|span| self.ctx.source_map.byte_range_to_lsp(span))
             .unwrap_or_default();
-        Diagnostic {
+        let diagnostic = Diagnostic {
             range,
             severity: Some(DiagnosticSeverity::ERROR),
             code: Some(lsp_types::NumberOrString::String(code_value.to_string())),
@@ -286,7 +286,8 @@ impl<'a> NamedTypeScope<'a> {
             message: error.to_string(),
             related_information: (!related.is_empty()).then_some(related),
             ..Default::default()
-        }
+        };
+        super::document_events::schema(self.ctx, diagnostic, error)
     }
 
     /// The primary range: the reference name when this document wrote it,

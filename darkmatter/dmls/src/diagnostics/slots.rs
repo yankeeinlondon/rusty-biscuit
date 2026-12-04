@@ -135,6 +135,14 @@ pub(crate) fn failure_diagnostics(
         if pending_only && out.iter().any(|known| known.range == published.range && known.code == published.code) {
             continue;
         }
+        if !pending_only {
+            published = super::document_events::project(ctx, published, |finding| {
+                if record.source.is_some() { finding.source = record.source.clone(); }
+                finding.grants_needed = record.grants_needed.clone();
+                finding.detail = record.detail.clone();
+                darkmatter::user_events::document_schema::slot_record(finding, slot_error, slot.as_ref(), false);
+            });
+        }
         out.push(published);
     }
     if !pending_only && status.is_some_and(|status| status.refreshing) {

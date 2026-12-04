@@ -36,7 +36,7 @@ pub fn may_contain_collections(text: &str) -> bool {
 }
 
 /// One static finding of the shared analysis, ranged in the document.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct RegionFinding {
     /// The registered diagnostic code (the library's, unchanged).
     pub code: String,
@@ -47,6 +47,15 @@ pub struct RegionFinding {
     pub span: Range<usize>,
     /// The library's message.
     pub message: String,
+    /// The checker outcome retained for the event projector.
+    pub(crate) event: RegionEvent,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum RegionEvent {
+    Header { callback: bool },
+    Recovered { reference: String, directive: &'static str },
+    Error(Box<darkmatter::markdown::compose::collection_blocks::CollectionError>),
 }
 
 /// The header, structural, and typing findings of every region of `text`,
@@ -75,6 +84,7 @@ pub fn region_findings(text: &str, site: &TypeScope<'_>, view: Option<&BindingVi
                 warning: false,
                 span: widen(text, problem.span.clone()),
                 message: problem.message.clone(),
+                event: RegionEvent::Header { callback: problem.callback },
             });
         }
     }
@@ -96,6 +106,7 @@ pub fn region_findings(text: &str, site: &TypeScope<'_>, view: Option<&BindingVi
                     warning: true,
                     span: widen(text, recovered.span),
                     message: recovered.diagnostic.message,
+                    event: RegionEvent::Recovered { reference: recovered.reference, directive: recovered.kind.opener() },
                 });
             }
         }
@@ -114,6 +125,7 @@ pub fn region_findings(text: &str, site: &TypeScope<'_>, view: Option<&BindingVi
                     warning: false,
                     span: span.range(),
                     message: error.to_string(),
+                    event: RegionEvent::Error(Box::new(error.clone())),
                 });
             }
         }

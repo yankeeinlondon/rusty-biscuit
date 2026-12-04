@@ -75,6 +75,9 @@ impl Subject {
 /// different keys stay apart even when they render alike (two entries of a
 /// list naming one file).
 ///
+/// An attached event retains its observation time and cause while following
+/// the collector's final location, trail, related positions, and evidence.
+///
 /// A finding without an identity, or held beside one without, is compared by
 /// what it renders: pushing one equivalent to a held finding (same code,
 /// severity, location, message, and trail) stores nothing. Two producers that
@@ -109,8 +112,9 @@ impl FindingSink {
     /// also when `finding` is a `dm.reference.*` record with no identity:
     /// every producer of one identifies it where it places it
     /// ([`UnidentifiedReference`](super::reference::UnidentifiedReference)).
-    pub fn push(&mut self, subject: SubjectId, finding: Diagnostic) -> FindingId {
+    pub fn push(&mut self, subject: SubjectId, mut finding: Diagnostic) -> FindingId {
         assert!(subject.0 < self.subjects.len(), "finding pushed for an unregistered subject");
+        crate::user_events::document::refresh(&mut finding);
         debug_assert!(
             !finding.code.starts_with(crate::markdown::compose::report_diagnostics::REFERENCE_CODE_PREFIX)
                 || finding.identity.is_some(),
@@ -135,6 +139,7 @@ impl FindingSink {
             if !held.identity.is_some() {
                 held.identity = finding.identity;
             }
+            crate::user_events::document::refresh(held);
             return FindingId(index);
         }
         self.entries.push(ReportEntry { subject, diagnostic: finding, check: None });
@@ -219,6 +224,7 @@ impl FindingSink {
             && !entry.diagnostic.related.contains(&related)
         {
             entry.diagnostic.related.push(related);
+            crate::user_events::document::refresh(&mut entry.diagnostic);
         }
     }
 
@@ -292,6 +298,7 @@ fn fill(held: &mut Diagnostic, new: Diagnostic) {
     if !held.identity.is_some() {
         held.identity = identity;
     }
+    crate::user_events::document::refresh(held);
 }
 
 /// Adds the terminal-only evidence `held` lacks.

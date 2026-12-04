@@ -331,6 +331,8 @@ fn a_yaml_documents_contract_is_prepared_and_compiled_off_the_dispatch_thread() 
 /// diagnostics follow the data. Changing the declaration prepares again.
 #[test]
 fn a_data_only_edit_reuses_the_prepared_contract_and_reads_no_schema_file() {
+    // Measure document preparation separately from the message catalog's one-time startup.
+    darkmatter::user_events::catalog::embedded_catalog().unwrap();
     let workspace = LspWorkspace::new();
     let root = workspace.path();
     init_repository(root);

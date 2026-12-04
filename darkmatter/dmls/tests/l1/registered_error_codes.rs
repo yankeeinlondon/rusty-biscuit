@@ -350,4 +350,9 @@ fn the_shared_list_codes_are_known_beside_the_hosts_own() {
     assert!(labels.iter().any(|label| label == "dm.list.requirement"), "{labels:?}");
     assert!(ranges(&clean, UNKNOWN_CODE).is_empty(), "{clean:#?}");
     assert_eq!(ranges(&diagnostics, UNKNOWN_CODE), [range_of(&text, "dm.list.requirment")], "{diagnostics:#?}");
+    let unknown = diagnostics.iter().find(|diagnostic| diagnostic["code"] == UNKNOWN_CODE).unwrap();
+    assert_eq!(unknown["data"]["user_event"]["code"], "expression/unknown");
+    assert_eq!(unknown["data"]["user_event"]["detail"]["what"], "error-code");
+    assert_eq!(unknown["data"]["user_event"]["detail"]["name"], "dm.list.requirment");
+    assert_eq!(unknown["data"]["user_event"]["detail"]["certain"], false);
 }

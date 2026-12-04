@@ -379,6 +379,7 @@ impl CliStyleInputs {
             .map(|problem| {
                 let mut record = output_diagnostic(problem.code, Severity::Error, &problem.to_string());
                 record.source = problem.origin.as_ref().and_then(|origin| self.source_of(origin));
+                darkmatter::markdown::compose::report_diagnostics::document_events::style_problem(&mut record, problem, true);
                 record
             })
             .collect();
@@ -391,6 +392,7 @@ impl CliStyleInputs {
         let message = format!("{}{}", diagnostic.message()?, origin_suffix(&diagnostic.origin));
         let mut record = output_diagnostic(code, Severity::Warning, &message);
         record.source = self.source_of(&diagnostic.origin);
+        darkmatter::markdown::compose::report_diagnostics::document_events::style_warning(&mut record, diagnostic, true);
         Some(record)
     }
 

@@ -2460,7 +2460,31 @@
       "source": "darkmatter.schema",
       "message": "[\"bad\"] is not valid under any of the schemas listed in the 'anyOf' keyword",
       "data": {
-        "instance_path": "/loop/max"
+        "instance_path": "/loop/max",
+        "user_event": {
+          "code": "parameters/invalid-value",
+          "type": "parameters",
+          "subtype": "invalid-value",
+          "severity": "error",
+          "at": "<occurrence time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<workspace>/invalid.md",
+            "line": 5,
+            "column": 8
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "[\"bad\"] is not valid under any of the schemas listed in the 'anyOf' keyword",
+            "property": "/loop/max",
+            "schema_path": "/$defs/loop-bundle/properties/max/anyOf",
+            "certain": false
+          },
+          "title": "Invalid Value for Parameter: /loop/max",
+          "message": "\\[\"bad\"\\] is not valid under any of the schemas listed in the 'anyOf' keyword\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+        }
       }
     }
   ]

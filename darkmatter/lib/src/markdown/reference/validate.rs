@@ -182,6 +182,10 @@ pub struct ReferenceIssue {
     /// came from …"); the issue then has no position in the document.
     /// `None` for every other issue. Not serialized.
     pub supplier: Option<String>,
+    /// Shared classified occurrence; excluded from the legacy wire record.
+    pub event: crate::user_events::catalog::EventAttachment,
+    /// The typed failure loading a fragment target, retained without parsing its text.
+    pub target_error: Option<std::sync::Arc<crate::markdown::MarkdownError>>,
 }
 
 impl ReferenceIssue {
@@ -595,6 +599,8 @@ fn validate_graph_contents(
                         failure: None,
                         supplier: None,
                         resolution: None,
+                        event: Default::default(),
+                        target_error: None,
                     });
                 } else if options.validate_remote {
                     // Remote validation will be done in a batch below
@@ -627,6 +633,8 @@ fn validate_graph_contents(
                 failure: None,
                 supplier: None,
                 resolution: None,
+                event: Default::default(),
+                target_error: None,
                             });
                         } else {
                             report.references_valid += 1;
@@ -658,6 +666,8 @@ fn validate_graph_contents(
                 failure: None,
                 supplier: None,
                 resolution: None,
+                event: Default::default(),
+                target_error: None,
                 });
                 report.references_valid += 1;
             }
@@ -708,6 +718,8 @@ fn validate_graph_contents(
                             failure: None,
                             supplier: None,
                             resolution: None,
+                            event: Default::default(),
+                            target_error: None,
                         });
                     }
                 }
@@ -939,6 +951,8 @@ fn validate_local_path(
                 failure: None,
                 supplier: None,
                 resolution: None,
+                event: Default::default(),
+                target_error: None,
             });
             Ok(None)
         }
@@ -1026,6 +1040,8 @@ fn missing_local_target(
         failure: None,
         supplier: None,
         resolution: resolution.map(std::sync::Arc::from),
+        event: Default::default(),
+        target_error: None,
     }
 }
 
@@ -1058,6 +1074,8 @@ fn invalid_local_target(
         failure: Some(failure),
         supplier: None,
         resolution: None,
+        event: Default::default(),
+        target_error: None,
     }
 }
 
@@ -1099,6 +1117,8 @@ fn empty_target(record: &ReferenceRecord, trail: &[ReferenceTrailStep]) -> Refer
         failure: None,
         supplier: None,
         resolution: None,
+        event: Default::default(),
+        target_error: None,
     }
 }
 
@@ -1265,6 +1285,8 @@ fn validate_cross_doc_fragment(
                 failure: None,
                 supplier: None,
                 resolution: None,
+                event: Default::default(),
+                target_error: Some(std::sync::Arc::new(error)),
             });
             return;
         }
@@ -1296,6 +1318,8 @@ fn missing_cross_doc_fragment(
         failure: None,
         supplier: None,
         resolution: None,
+        event: Default::default(),
+        target_error: None,
     }
 }
 
@@ -1838,6 +1862,8 @@ mod tests {
             failure: None,
             supplier: None,
             resolution: None,
+            event: Default::default(),
+            target_error: None,
         };
         let report = ReferenceValidationReport {
             references_scanned: 1,
@@ -1912,6 +1938,8 @@ mod tests {
             failure: None,
             supplier: None,
             resolution: None,
+            event: Default::default(),
+            target_error: None,
         };
         let report = ReferenceValidationReport {
             references_scanned: 1,

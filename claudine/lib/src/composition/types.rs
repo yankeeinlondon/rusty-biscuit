@@ -678,7 +678,7 @@ impl AnchoredOverlay {
     pub fn supplier(&self, key: &str) -> Option<darkmatter::markdown::compose::Supplier> {
         self.values.get(key).filter(|value| !value.is_null())?;
         let action = if self.retried.contains(key) { "retry" } else { "proxy" };
-        Some(darkmatter::markdown::compose::Supplier::new(format!("the `{action}` action's `with.{key}`")))
+        Some(darkmatter::markdown::compose::Supplier::new(format!("the `{action}` action's `with.{key}`")).with_site(darkmatter::markdown::compose::SupplySite::With).with_origin(darkmatter::user_events::EventOrigin::Author))
     }
 
     #[allow(missing_docs)]

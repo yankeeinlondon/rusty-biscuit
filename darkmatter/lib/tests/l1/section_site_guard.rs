@@ -39,7 +39,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("markdown/compose/transclusion/parser.rs", "authored_key_line(", 1, "a rewritten section's deferral"),
     ("markdown/compose/call_precheck.rs", "authored_key_line(", 1, "a call check's key line"),
     ("markdown/compose/unknown_identifiers.rs", "authored_key_line(", 1, "an undeclared read in a frontmatter value"),
-    ("markdown/compose/schema_validation.rs", ".value_supplier_at(", 2, "a schema problem on a supplied value loses its position"),
+    ("markdown/compose/schema_validation.rs", ".value_supplier_at(", 3, "schema problems drop displaced positions and retain the winning supplier for event facts"),
     ("markdown/compose/pipeline/mod.rs", ".value_supplier(", 1, "an interpolation failure names its supplier"),
     ("markdown/compose/pipeline/mod.rs", ".value_supplier_at(", 1, "an interpolation failure below a written mapping"),
 ];

@@ -980,7 +980,18 @@ fn without_workspace(value: &Value, workspace: &LspWorkspace) -> Value {
     let text = serde_json::to_string(value).unwrap();
     let uri = url::Url::from_directory_path(workspace.path()).unwrap().to_string();
     let path = serde_json::to_string(&workspace.path().display().to_string()).unwrap();
-    serde_json::from_str(&text.replace(&uri, "<workspace>/").replace(path.trim_matches('"'), "<workspace>")).unwrap()
+    let mut normalized: Value = serde_json::from_str(&text.replace(&uri, "<workspace>/").replace(path.trim_matches('"'), "<workspace>")).unwrap();
+    if let Some(diagnostics) = normalized.as_array_mut() {
+        for diagnostic in diagnostics {
+            for pointer in ["/data/user_event/at", "/data/user_event/cause/at"] {
+                if let Some(at) = diagnostic.pointer_mut(pointer) {
+                    assert!(at.is_string());
+                    *at = "<occurrence time>".into();
+                }
+            }
+        }
+    }
+    normalized
 }
 
 /// Completion, hover, and a located diagnostic through Claudine's `loop` and

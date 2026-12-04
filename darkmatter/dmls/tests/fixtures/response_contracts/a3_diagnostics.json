@@ -15,7 +15,34 @@
     "source": "darkmatter.compose",
     "message": "broken transclusion: no file matches `../_no_formatting.md`",
     "data": {
-      "resolution_failure": "NoMatch"
+      "resolution_failure": "NoMatch",
+      "user_event": {
+        "code": "transclude/missing-file",
+        "type": "transclude",
+        "subtype": "missing-file",
+        "severity": "warn",
+        "at": "<observation-time>",
+        "origin": "author",
+        "disposition": "correctable",
+        "location": {
+          "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+          "line": 155,
+          "column": 8
+        },
+        "trail": [],
+        "related": [],
+        "detail": {
+          "reason": "the directive target did not resolve",
+          "reference": "../_no_formatting.md",
+          "targets": [
+            "../_no_formatting.md"
+          ],
+          "failure": "no-match",
+          "certain": false
+        },
+        "title": "Missing File for Transclusion: ../_no_formatting.md",
+        "message": "the directive target did not resolve\n\nCheck the reference and inclusion options at the indicated source."
+      }
     }
   },
   {
@@ -34,7 +61,34 @@
     "source": "darkmatter.compose",
     "message": "broken transclusion: no file matches `../_frontmatter_edits.md`",
     "data": {
-      "resolution_failure": "NoMatch"
+      "resolution_failure": "NoMatch",
+      "user_event": {
+        "code": "transclude/missing-file",
+        "type": "transclude",
+        "subtype": "missing-file",
+        "severity": "warn",
+        "at": "<observation-time>",
+        "origin": "author",
+        "disposition": "correctable",
+        "location": {
+          "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+          "line": 157,
+          "column": 8
+        },
+        "trail": [],
+        "related": [],
+        "detail": {
+          "reason": "the directive target did not resolve",
+          "reference": "../_frontmatter_edits.md",
+          "targets": [
+            "../_frontmatter_edits.md"
+          ],
+          "failure": "no-match",
+          "certain": false
+        },
+        "title": "Missing File for Transclusion: ../_frontmatter_edits.md",
+        "message": "the directive target did not resolve\n\nCheck the reference and inclusion options at the indicated source."
+      }
     }
   },
   {
@@ -53,7 +107,34 @@
     "source": "darkmatter.compose",
     "message": "broken transclusion: no file matches `../_headless-orchestration.md`",
     "data": {
-      "resolution_failure": "NoMatch"
+      "resolution_failure": "NoMatch",
+      "user_event": {
+        "code": "transclude/missing-file",
+        "type": "transclude",
+        "subtype": "missing-file",
+        "severity": "warn",
+        "at": "<observation-time>",
+        "origin": "author",
+        "disposition": "correctable",
+        "location": {
+          "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+          "line": 169,
+          "column": 8
+        },
+        "trail": [],
+        "related": [],
+        "detail": {
+          "reason": "the directive target did not resolve",
+          "reference": "../_headless-orchestration.md",
+          "targets": [
+            "../_headless-orchestration.md"
+          ],
+          "failure": "no-match",
+          "certain": false
+        },
+        "title": "Missing File for Transclusion: ../_headless-orchestration.md",
+        "message": "the directive target did not resolve\n\nCheck the reference and inclusion options at the indicated source."
+      }
     }
   },
   {
@@ -72,7 +153,34 @@
     "source": "darkmatter.compose",
     "message": "broken transclusion: no file matches `../_decisions.md`",
     "data": {
-      "resolution_failure": "NoMatch"
+      "resolution_failure": "NoMatch",
+      "user_event": {
+        "code": "transclude/missing-file",
+        "type": "transclude",
+        "subtype": "missing-file",
+        "severity": "warn",
+        "at": "<observation-time>",
+        "origin": "author",
+        "disposition": "correctable",
+        "location": {
+          "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+          "line": 204,
+          "column": 8
+        },
+        "trail": [],
+        "related": [],
+        "detail": {
+          "reason": "the directive target did not resolve",
+          "reference": "../_decisions.md",
+          "targets": [
+            "../_decisions.md"
+          ],
+          "failure": "no-match",
+          "certain": false
+        },
+        "title": "Missing File for Transclusion: ../_decisions.md",
+        "message": "the directive target did not resolve\n\nCheck the reference and inclusion options at the indicated source."
+      }
     }
   },
   {
@@ -91,7 +199,34 @@
     "source": "darkmatter.compose",
     "message": "broken transclusion: no file matches `../_input-robustness.md`",
     "data": {
-      "resolution_failure": "NoMatch"
+      "resolution_failure": "NoMatch",
+      "user_event": {
+        "code": "transclude/missing-file",
+        "type": "transclude",
+        "subtype": "missing-file",
+        "severity": "warn",
+        "at": "<observation-time>",
+        "origin": "author",
+        "disposition": "correctable",
+        "location": {
+          "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+          "line": 239,
+          "column": 8
+        },
+        "trail": [],
+        "related": [],
+        "detail": {
+          "reason": "the directive target did not resolve",
+          "reference": "../_input-robustness.md",
+          "targets": [
+            "../_input-robustness.md"
+          ],
+          "failure": "no-match",
+          "certain": false
+        },
+        "title": "Missing File for Transclusion: ../_input-robustness.md",
+        "message": "the directive target did not resolve\n\nCheck the reference and inclusion options at the indicated source."
+      }
     }
   },
   {
@@ -110,7 +245,34 @@
     "source": "darkmatter.compose",
     "message": "broken transclusion: no file matches `../_test-tiers.md`",
     "data": {
-      "resolution_failure": "NoMatch"
+      "resolution_failure": "NoMatch",
+      "user_event": {
+        "code": "transclude/missing-file",
+        "type": "transclude",
+        "subtype": "missing-file",
+        "severity": "warn",
+        "at": "<observation-time>",
+        "origin": "author",
+        "disposition": "correctable",
+        "location": {
+          "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+          "line": 246,
+          "column": 8
+        },
+        "trail": [],
+        "related": [],
+        "detail": {
+          "reason": "the directive target did not resolve",
+          "reference": "../_test-tiers.md",
+          "targets": [
+            "../_test-tiers.md"
+          ],
+          "failure": "no-match",
+          "certain": false
+        },
+        "title": "Missing File for Transclusion: ../_test-tiers.md",
+        "message": "the directive target did not resolve\n\nCheck the reference and inclusion options at the indicated source."
+      }
     }
   },
   {
@@ -129,7 +291,34 @@
     "source": "darkmatter.compose",
     "message": "broken transclusion: no file matches `../_set_spec_schema.md`",
     "data": {
-      "resolution_failure": "NoMatch"
+      "resolution_failure": "NoMatch",
+      "user_event": {
+        "code": "transclude/missing-file",
+        "type": "transclude",
+        "subtype": "missing-file",
+        "severity": "warn",
+        "at": "<observation-time>",
+        "origin": "author",
+        "disposition": "correctable",
+        "location": {
+          "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+          "line": 323,
+          "column": 8
+        },
+        "trail": [],
+        "related": [],
+        "detail": {
+          "reason": "the directive target did not resolve",
+          "reference": "../_set_spec_schema.md",
+          "targets": [
+            "../_set_spec_schema.md"
+          ],
+          "failure": "no-match",
+          "certain": false
+        },
+        "title": "Missing File for Transclusion: ../_set_spec_schema.md",
+        "message": "the directive target did not resolve\n\nCheck the reference and inclusion options at the indicated source."
+      }
     }
   },
   {
@@ -148,7 +337,34 @@
     "source": "darkmatter.compose",
     "message": "broken transclusion: no file matches `../_finish-before-exit.md`",
     "data": {
-      "resolution_failure": "NoMatch"
+      "resolution_failure": "NoMatch",
+      "user_event": {
+        "code": "transclude/missing-file",
+        "type": "transclude",
+        "subtype": "missing-file",
+        "severity": "warn",
+        "at": "<observation-time>",
+        "origin": "author",
+        "disposition": "correctable",
+        "location": {
+          "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+          "line": 388,
+          "column": 8
+        },
+        "trail": [],
+        "related": [],
+        "detail": {
+          "reason": "the directive target did not resolve",
+          "reference": "../_finish-before-exit.md",
+          "targets": [
+            "../_finish-before-exit.md"
+          ],
+          "failure": "no-match",
+          "certain": false
+        },
+        "title": "Missing File for Transclusion: ../_finish-before-exit.md",
+        "message": "the directive target did not resolve\n\nCheck the reference and inclusion options at the indicated source."
+      }
     }
   },
   {
@@ -167,7 +383,34 @@
     "source": "darkmatter.compose",
     "message": "broken transclusion: no file matches `../_test-scope.md`",
     "data": {
-      "resolution_failure": "NoMatch"
+      "resolution_failure": "NoMatch",
+      "user_event": {
+        "code": "transclude/missing-file",
+        "type": "transclude",
+        "subtype": "missing-file",
+        "severity": "warn",
+        "at": "<observation-time>",
+        "origin": "author",
+        "disposition": "correctable",
+        "location": {
+          "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+          "line": 390,
+          "column": 8
+        },
+        "trail": [],
+        "related": [],
+        "detail": {
+          "reason": "the directive target did not resolve",
+          "reference": "../_test-scope.md",
+          "targets": [
+            "../_test-scope.md"
+          ],
+          "failure": "no-match",
+          "certain": false
+        },
+        "title": "Missing File for Transclusion: ../_test-scope.md",
+        "message": "the directive target did not resolve\n\nCheck the reference and inclusion options at the indicated source."
+      }
     }
   },
   {
@@ -186,7 +429,34 @@
     "source": "darkmatter.compose",
     "message": "broken transclusion: no file matches `../_os.md`",
     "data": {
-      "resolution_failure": "NoMatch"
+      "resolution_failure": "NoMatch",
+      "user_event": {
+        "code": "transclude/missing-file",
+        "type": "transclude",
+        "subtype": "missing-file",
+        "severity": "warn",
+        "at": "<observation-time>",
+        "origin": "author",
+        "disposition": "correctable",
+        "location": {
+          "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+          "line": 392,
+          "column": 8
+        },
+        "trail": [],
+        "related": [],
+        "detail": {
+          "reason": "the directive target did not resolve",
+          "reference": "../_os.md",
+          "targets": [
+            "../_os.md"
+          ],
+          "failure": "no-match",
+          "certain": false
+        },
+        "title": "Missing File for Transclusion: ../_os.md",
+        "message": "the directive target did not resolve\n\nCheck the reference and inclusion options at the indicated source."
+      }
     }
   }
 ]
