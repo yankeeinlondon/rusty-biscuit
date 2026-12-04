@@ -1221,6 +1221,9 @@ _test_local_all specs *args="": _storage_preflight
         "${nextest_bin[@]}" run "${selected[@]}" -E "${filter}" --no-tests=pass \
             ${forwarded[@]+"${forwarded[@]}"} || exit_code=$?
         echo
+        if (( ${#package_names[@]} > 1 )) && [[ -z "${BISCUIT_TEST_NARROW:-}" ]]; then
+            just _summarize_packages || true
+        fi
         just _record_slow_tests L1
         just _report_elapsed L1 "${SECONDS}"
         exit "${exit_code}"
@@ -1228,6 +1231,59 @@ _test_local_all specs *args="": _storage_preflight
         cargo test "${selected[@]}" ${forwarded[@]+"${forwarded[@]}"} -- \
             --skip level2_ --skip level3_ --skip browser_ --skip real_ --skip slow_ --skip perf_
     fi
+
+# Print one line per package from the Nextest JUnit report of the run that just
+# finished. A local area run is one Nextest invocation with one summary, so
+# this is where a package's own count, failures, and slow tests are shown.
+# `Elapsed` is first test start to last test end for that package; packages
+# overlap where Nextest moves from one binary to the next. Never fails a run.
+_summarize_packages report="":
+    #!/usr/bin/env python3
+    import os, subprocess, sys, json
+    import xml.etree.ElementTree as ET
+    from datetime import datetime, timedelta
+
+    report = {{ quote(report) }}
+    if not report:
+        try:
+            meta = json.loads(subprocess.run(
+                ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+                capture_output=True, text=True, check=True).stdout)
+        except Exception:
+            sys.exit(0)
+        report = os.path.join(meta["target_directory"], "nextest",
+                              os.environ.get("NEXTEST_PROFILE", "default"), "test-results.xml")
+    try:
+        root = ET.parse(report).getroot()
+    except Exception:
+        sys.exit(0)
+
+    slow_at = 5.0
+    rows = {}
+    for suite in root.iter("testsuite"):
+        package = suite.get("name", "").split("::")[0]
+        row = rows.setdefault(package, {"tests": 0, "failed": 0, "slow": 0, "start": None, "end": None})
+        for case in suite.iter("testcase"):
+            seconds = float(case.get("time") or 0)
+            row["tests"] += 1
+            row["failed"] += any(child.tag in ("failure", "error") for child in case)
+            row["slow"] += seconds >= slow_at
+            try:
+                start = datetime.fromisoformat(case.get("timestamp"))
+            except (TypeError, ValueError):
+                continue
+            end = start + timedelta(seconds=seconds)
+            row["start"] = min(row["start"] or start, start)
+            row["end"] = max(row["end"] or end, end)
+    if not rows:
+        sys.exit(0)
+
+    width = max(len("Package"), *(len(name) for name in rows))
+    print(f"{'Package':<{width}}  {'Tests':>7}  {'Failed':>6}  {'Slow':>4}  {'Elapsed':>8}")
+    for name, row in rows.items():
+        elapsed = (row["end"] - row["start"]).total_seconds() if row["start"] else 0.0
+        print(f"{name:<{width}}  {row['tests']:>7}  {row['failed']:>6}  {row['slow']:>4}  {elapsed:>7.1f}s")
+    print()
 
 # Show this area's slow-test history, or add a CI run to it. Runs no tests:
 # every canonical test recipe records its own slow tests (`_record_slow_tests`).

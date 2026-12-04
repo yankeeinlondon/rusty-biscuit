@@ -531,6 +531,22 @@ given, resolves each selected package's declared features, and hands them to a
 single nextest invocation with `--no-fail-fast`, so one scheduler sees every
 selected test binary and one failure cannot hide the rest. Selector-narrowed
 runs inherit the flag by design; see the `rust-testing` skill for why.
+
+A local L1 run of more than one package, from the root or from a package
+area, is one nextest invocation and so prints one `Summary` line. Below it the
+recipe prints one row per package, read from the run's JUnit report:
+
+```text
+Package           Tests  Failed  Slow   Elapsed
+darkmatter        14098       0     0     72.4s
+darkmatter-cli     3115       0     0     48.9s
+darkmatter-lsp     2434       0     0    317.5s
+```
+
+`Slow` counts tests at or above five seconds. `Elapsed` runs from the
+package's first test start to its last test end. A `just test-slice` run
+prints no table.
+
 Ctrl+C stops it immediately with exit code 130, and
 `just check-test-interrupts` verifies that contract for every area.
 
