@@ -137,7 +137,13 @@ fn portable_under(root: &Path, value: Value) -> Value {
         match value {
             Value::String(text) => Value::String(replace(&text)),
             Value::Array(items) => Value::Array(items.into_iter().map(|item| walk(item, replace)).collect()),
-            Value::Object(map) => Value::Object(map.into_iter().map(|(key, item)| (key, walk(item, replace))).collect()),
+            Value::Object(mut map) => {
+                if let Some(event) = map.get_mut("user_event").and_then(Value::as_object_mut) {
+                    assert!(event.get("at").is_some_and(Value::is_string));
+                    event.insert("at".to_string(), json!("<observation-time>"));
+                }
+                Value::Object(map.into_iter().map(|(key, item)| (key, walk(item, replace))).collect())
+            }
             other => other,
         }
     }
@@ -379,6 +385,7 @@ fn a3_lifecycle_fault_diagnostics_and_completions_are_unchanged() {
     ];
     let actual = session.with_document(&text, |ctx, registry| {
         let diagnostics = registry.diagnostics(ctx);
+        assert_eq!(registry.diagnostics(ctx), diagnostics, "one snapshot retains its prepared occurrences");
         let completions: Vec<Value> = completions
             .iter()
             .map(|(label, offset)| {

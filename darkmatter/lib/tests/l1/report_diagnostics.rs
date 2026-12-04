@@ -134,6 +134,7 @@ fn a_warning_keeps_its_record_or_its_code() {
                 trail: darkmatter::findings::Trail::default(),
                 identity: Default::default(),
                 display: Default::default(),
+                event: Default::default(),
             }
         );
     }

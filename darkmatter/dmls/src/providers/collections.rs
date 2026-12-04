@@ -71,7 +71,13 @@ pub(super) fn diagnostics(
         let text = &authored.site.text;
         for found in call_check::call_diagnostics(&authored.site.expression, text, &authored.site.scope, strict) {
             if let Some(range) = ctx.source_map.byte_range_to_lsp(authored.authored(found.span.clone())) {
-                out.push(call_check::lsp_diagnostic(range, source::COMPOSE, found));
+                let predicate = matches!(authored.site.role, ExpressionRole::Gate | ExpressionRole::Filter | ExpressionRole::While | ExpressionRole::Until)
+                    || (authored.site.role == ExpressionRole::Positional && scan.headers.iter().any(|header| {
+                        header.directive.span.start == authored.site.region.start
+                            && header.directive.kind == darkmatter::markdown::compose::directives_api::DirectiveKind::Filter
+                    }));
+                let site = if predicate { darkmatter::user_events::interpolation::ValueSite::Condition } else { darkmatter::user_events::interpolation::ValueSite::Interpolation };
+                out.push(call_check::lsp_diagnostic(ctx, range, source::COMPOSE, found, site));
             }
         }
         for (name, span) in expressions::unknown_function_calls(&authored.site.expression, text) {

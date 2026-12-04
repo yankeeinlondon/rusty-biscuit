@@ -51,7 +51,9 @@ fn members(diagnostics: &[Value]) -> Vec<Reported> {
         .map(|diagnostic| {
             let range = &diagnostic["range"];
             assert_eq!(range["start"]["line"], range["end"]["line"], "{diagnostic:#?}");
-            assert_eq!(diagnostic["data"], json!({ "expected_type": null, "actual_type": null }), "{diagnostic:#?}");
+            assert_eq!(diagnostic["data"]["expected_type"], Value::Null, "{diagnostic:#?}");
+            assert_eq!(diagnostic["data"]["actual_type"], Value::Null, "{diagnostic:#?}");
+            assert_eq!(diagnostic["data"]["user_event"]["detail"]["certain"], false, "{diagnostic:#?}");
             (
                 range["start"]["line"].as_u64().unwrap(),
                 range["start"]["character"].as_u64().unwrap(),

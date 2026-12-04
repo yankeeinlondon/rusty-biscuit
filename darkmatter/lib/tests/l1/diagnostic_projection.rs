@@ -87,6 +87,7 @@ fn a_record_with_no_reference_details_omits_those_fields() {
         trail: darkmatter::findings::Trail::default(),
         identity: Default::default(),
         display: Default::default(),
+        event: Default::default(),
     };
 
     assert_eq!(

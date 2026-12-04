@@ -12,6 +12,7 @@
 //! surface is the one exception (see `nested_span`).
 
 use darkmatter::markdown::Markdown;
+use darkmatter::user_events::interpolation::ValueSite;
 use simplified_schema::format::is_pending_expression_value;
 use darkmatter::markdown::schemas::{ValidationOptions, ValidationReport};
 use simplified_schema::{
@@ -1247,14 +1248,15 @@ fn expression_diagnostics(
                     };
                     if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
                         let diagnostic = crate::providers::dsl::undeclared_property_diagnostic(
-                            range,
-                            source::FRONTMATTER,
-                            &finding,
+                            ctx, range, source::FRONTMATTER, &finding,
+                            if nested_span::lifecycle::is_predicate(&path) { ValueSite::Condition } else { ValueSite::Interpolation },
                         );
                         // On an alias token every finding shares one range, so
                         // a repeated identifier would repeat the diagnostic. Only
                         // this value's findings can match: the token is its own.
-                        if value.is_exact() || !out[first..].contains(&diagnostic) {
+                        if value.is_exact() || !out[first..].iter().any(|earlier| {
+                            earlier.range == diagnostic.range && earlier.code == diagnostic.code && earlier.message == diagnostic.message
+                        }) {
                             out.push(diagnostic);
                         }
                     }
@@ -1361,7 +1363,10 @@ fn stack_expression_diagnostics<'a>(
                 without_fix(finding)
             };
             if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
-                out.push(crate::providers::dsl::undeclared_property_diagnostic(range, source::FRONTMATTER, &finding));
+                out.push(crate::providers::dsl::undeclared_property_diagnostic(
+                    ctx, range, source::FRONTMATTER, &finding,
+                    if nested_span::lifecycle::is_predicate(&ast.path_at(expression.index)) { ValueSite::Condition } else { ValueSite::Interpolation },
+                ));
             }
         }
     }
@@ -1628,8 +1633,13 @@ impl<'d> FrontmatterCalls<'d> {
         found: crate::diagnostics::call_check::CallDiagnostic,
         out: &mut Vec<Diagnostic>,
     ) {
+        let site = ctx.overlay.and_then(|overlay| overlay.ast.as_deref()).and_then(|ast| {
+            let entry = ast.entry_at_offset(doc_span.start)?;
+            let index = ast.entries().iter().position(|candidate| std::ptr::eq(candidate, entry))?;
+            Some(if nested_span::lifecycle::is_predicate(&ast.path_at(index)) { ValueSite::Condition } else { ValueSite::Interpolation })
+        }).unwrap_or(ValueSite::Interpolation);
         if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
-            out.push(crate::diagnostics::call_check::lsp_diagnostic(range, source::FRONTMATTER, found));
+            out.push(crate::diagnostics::call_check::lsp_diagnostic(ctx, range, source::FRONTMATTER, found, site));
         }
     }
 }

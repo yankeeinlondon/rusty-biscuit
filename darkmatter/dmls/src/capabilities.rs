@@ -258,6 +258,8 @@ pub struct ClientProfile {
     pub supports_linked_editing: bool,
     /// `window/workDoneProgress` is rendered.
     pub supports_work_done_progress: bool,
+    /// Preferred supported hover format. Absent advertisement keeps Markdown.
+    pub hover_format: lsp_types::MarkupKind,
     /// Hover media richness.
     pub hover_media: HoverMediaProfile,
     /// The IWES-documented Helix quirk: a one-character selection on a
@@ -336,6 +338,13 @@ impl ClientProfile {
             supports_work_done_progress: window
                 .and_then(|w| w.work_done_progress)
                 .unwrap_or(false),
+            hover_format: text_document
+                .and_then(|td| td.hover.as_ref())
+                .and_then(|hover| hover.content_format.as_ref())
+                .and_then(|formats| formats.iter().find(|format| matches!(format,
+                    lsp_types::MarkupKind::Markdown | lsp_types::MarkupKind::PlainText)))
+                .cloned()
+                .unwrap_or(lsp_types::MarkupKind::Markdown),
             hover_media: HoverMediaProfile::TextFirst,
             helix_one_char_selection_is_empty: false,
         };
@@ -343,6 +352,25 @@ impl ClientProfile {
         profile.needs_watch_fallback = !profile.client_watches_files;
         profile.apply_keyed_defaults();
         profile
+    }
+
+    /// Prepare a classified event hover without changing its diagnostic.
+    /// The router adopts this projection at the coordinated public switch.
+    pub fn user_event_hover(
+        &self,
+        entry: &darkmatter::user_events::presentation::LogEntry,
+        range: Option<lsp_types::Range>,
+    ) -> lsp_types::Hover {
+        let value = match self.hover_format {
+            lsp_types::MarkupKind::Markdown => entry.markdown(),
+            _ => entry.plain(),
+        };
+        lsp_types::Hover {
+            contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
+                kind: self.hover_format.clone(), value,
+            }),
+            range,
+        }
     }
 
     /// Adjusts gates for clients whose capabilities under-report (R-7).
@@ -711,4 +739,61 @@ mod tests {
                 .is_none()
         );
     }
+
+    fn event_hover_keeps_protocol_evidence(formats: serde_json::Value, markdown: bool) {
+        use darkmatter::user_events::{EventDisposition, EventFacts, EventOrigin, EventSeverity};
+        use darkmatter::user_events::catalog::EventOccurrence;
+        use darkmatter::user_events::presentation::LogEntry;
+        use lsp_types::{Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location, Position, Range};
+
+        let profile = profile_with(PositionEncoding::Utf16, json!({
+            "textDocument": {"hover": {"contentFormat": formats}}
+        }));
+        let mut facts = EventFacts::new("interpolate/undefined-untyped".parse().unwrap(),
+            json!({"name": "nmae", "site": "interpolation", "certain": false}),
+            EventSeverity::Warn, "2026-11-30T09:34:00Z".parse().unwrap()).unwrap();
+        facts.origin = Some(EventOrigin::Author);
+        facts.disposition = Some(EventDisposition::Correctable);
+        let occurrence = EventOccurrence::new(facts).unwrap();
+        let entry = LogEntry::new(&occurrence, None);
+        let range = Range::new(Position::new(3, 9), Position::new(3, 13));
+        let diagnostic = Diagnostic {
+            range, severity: Some(DiagnosticSeverity::WARNING),
+            related_information: Some(vec![DiagnosticRelatedInformation {
+                location: Location::new("file:///related.md".parse().unwrap(), range),
+                message: "Declared here".into(),
+            }]),
+            data: Some(json!({"user_event": occurrence.finished().as_ref()})),
+            ..Default::default()
+        };
+        let before = serde_json::to_value(&diagnostic).unwrap();
+        let hover = profile.user_event_hover(&entry, Some(diagnostic.range));
+        let serialized = serde_json::to_value(hover).unwrap();
+        assert_eq!(serialized["range"], before["range"]);
+        assert_eq!(serialized["contents"]["kind"], if markdown { "markdown" } else { "plaintext" });
+        assert_eq!(serialized["contents"]["value"], if markdown { entry.markdown() } else { entry.plain() });
+        assert!(serialized["contents"]["value"].as_str().unwrap().contains("nmae"));
+        assert_eq!(serde_json::to_value(diagnostic).unwrap(), before);
+        assert_eq!(before["severity"], 2);
+        assert_eq!(before["relatedInformation"][0]["location"]["uri"], "file:///related.md");
+    }
+
+    #[test]
+    fn user_event_hover_respects_markdown_client_preference() {
+        event_hover_keeps_protocol_evidence(json!(["markdown", "plaintext"]), true);
+    }
+
+    #[test]
+    fn user_event_hover_respects_plain_client_preference() {
+        event_hover_keeps_protocol_evidence(json!(["plaintext", "markdown"]), false);
+    }
+
+
+    #[test]
+    fn user_event_hover_format_keeps_the_default_without_an_offer() {
+        for capabilities in [json!({}), json!({"textDocument": {"hover": {"contentFormat": []}}})] {
+            assert_eq!(profile_with(PositionEncoding::Utf16, capabilities).hover_format, lsp_types::MarkupKind::Markdown);
+        }
+    }
+
 }

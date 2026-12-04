@@ -126,10 +126,22 @@ pub(crate) fn undeclared_warnings(
             Some(DiagnosticExcerpt::of_line(document.clone(), text.line(line)?, line, None, None))
         });
         let message = message(&candidate.root, display.as_deref(), line, key);
-        warnings.push(
-            ComposeWarning::undeclared_property(candidate.stage, message, &candidate.root, document.clone(), line)
-                .with_excerpt(excerpt),
-        );
+        let mut warning = ComposeWarning::undeclared_property(candidate.stage, message, &candidate.root, document.clone(), line)
+            .with_excerpt(excerpt);
+        candidate.event.get_or_init(|| {
+            use crate::user_events::interpolation::{UndefinedValue, ValueSite};
+            let site = if candidate.stage == "condition" { ValueSite::Condition } else { ValueSite::Interpolation };
+            let location = document.as_ref().map(|file| crate::user_events::EventLocation {
+                file: biscuit_file::to_forward_slash_string(file),
+                line: line.and_then(std::num::NonZeroUsize::new), column: None, section: None,
+            });
+            UndefinedValue {
+                name: candidate.root.clone(), suggestion: None, member: None, declared_type: None,
+                site, consequence: Some("null".to_string()), certain: true,
+            }.occurrence(location).with_evidence(warning.display.clone())
+        });
+        warning.event = candidate.event.clone();
+        warnings.push(warning);
     }
     warnings
 }

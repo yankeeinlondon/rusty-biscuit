@@ -2325,7 +2325,7 @@ mod tests {
         let resolution = crate::context::test_support::resolution_in_repository(&root, &path);
         let state = OverlayState::default();
         let text = template.replace(
-            "title: 'Undefined Variable: {{ detail.name }}'",
+            template.lines().find(|line| line.starts_with("title:")).unwrap(),
             r#"title: "{{ load_data('missing.yaml') }}""#,
         ).replace("name: string(required)", "name: 'Missing@./unread.yaml'");
         assert!(!properties::sites_to_observe(&text).is_empty(), "the control must be eligible outside template authoring");

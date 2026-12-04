@@ -439,3 +439,10 @@ mod user_event_authoring;
 mod user_event_catalog;
 
 mod user_event_templates;
+
+mod user_event_occurrences;
+
+#[cfg(feature = "effects-instrumentation")]
+mod user_event_presentation;
+
+mod user_event_gallery;

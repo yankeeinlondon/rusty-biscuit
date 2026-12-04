@@ -121,3 +121,4 @@ mod yaml_serializer_guard;
 mod zed_extension_contract;
 
 mod user_event_templates;
+mod user_event_occurrences;

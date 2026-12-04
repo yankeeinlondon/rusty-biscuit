@@ -718,6 +718,7 @@ mod shared_fields {
             trail: darkmatter::findings::Trail::default(),
             identity: Default::default(),
             display: Default::default(),
+            event: Default::default(),
         }
     }
 

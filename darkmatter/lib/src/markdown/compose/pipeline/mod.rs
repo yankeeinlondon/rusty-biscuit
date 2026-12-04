@@ -1058,7 +1058,7 @@ pub(crate) fn blocking_guard<'a>(
                 *checked += 1;
                 let known = |candidate: &UnknownRootCandidate| candidate.root == root;
                 if !report.unknown_root_candidates.as_slice().iter().any(known) && !candidates.iter().any(known) {
-                    candidates.push(UnknownRootCandidate { root, stage: "interpolation", locus });
+                    candidates.push(UnknownRootCandidate { root, stage: "interpolation", locus, event: Default::default() });
                 }
             }
             blocked = blocked

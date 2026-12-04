@@ -1,5 +1,5 @@
 ---
-title: 'Undefined Variable: {{ detail.name }}'
+title: '{{ detail.member ? "Undefined Member: " + detail.member + " of " + detail.name : "Undefined Variable: " + detail.name }}'
 severity: warn
 $schema:
     detail:
@@ -7,6 +7,10 @@ $schema:
         name: string(required)
         suggestion: string
         certain: boolean
+        member: string
+        declared_type: string
+        site: enum(interpolation, condition)
+        consequence: string
 example:
     code: interpolate/undefined-untyped
     origin: author
@@ -20,8 +24,8 @@ example:
         suggestion: name
 ---
 
-While substituting values into the document, Darkmatter found a variable
-with no value at run time and no type in the document's `$schema`.
+While substituting values into the document, Darkmatter found
+{{ detail.member ? "a member that its object's known type does not declare" : "a variable with no value at run time and no type in the document's schema" }}.
 
 - Check the spelling{{ detail.suggestion ? " or try " + detail.suggestion : "" }}.
 - If the variable is optional, declare it in the document's `$schema` so

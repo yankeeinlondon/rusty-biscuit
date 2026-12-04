@@ -542,6 +542,7 @@ mod tests {
             options: OutputOptions::new(Width::Source, TerminalProfile::plain()),
             explicit_width: false,
             width_warning: None,
+            timestamps: false,
         };
         ReportSink::new(&output, Some("doc.md".to_string()), show, false)
     }

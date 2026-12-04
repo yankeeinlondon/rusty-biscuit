@@ -1,0 +1,62 @@
+//! F2/L1: the compiled gallery consumes the shipped catalog and real renderers.
+
+#[path = "../../examples/user_event_gallery.rs"]
+mod example;
+
+use biscuit_terminal::components::renderable::TerminalRenderable;
+use biscuit_terminal::terminal::Terminal;
+use darkmatter::user_events::presentation::LogEntry;
+use renderable::browser::BrowserRenderable;
+use renderable::{OutputOptions, TerminalProfile, Width};
+
+#[test]
+fn gallery_matches_the_compiled_example() {
+    let committed = include_str!("../../../features/2026-11-30-log-entries/gallery.md");
+    assert_eq!(example::gallery(), committed, "regenerate with cargo run -p darkmatter --example user_event_gallery");
+}
+
+#[test]
+fn gallery_entries_share_the_frame_and_keep_source_and_policy_evidence() {
+    let terminal = Terminal::from_output_options(&OutputOptions::new(Width::Unlimited, TerminalProfile::plain()));
+    let entries = example::entries();
+    for (label, occurrence) in &entries {
+        let entry = LogEntry::new(occurrence, None);
+        let text = entry.render(&terminal);
+        let html = entry.render_html_fragment().render();
+        assert!(text.starts_with('■'), "{label}: {text}");
+        assert_eq!(text.matches('■').count(), 1, "{label}: {text}");
+        assert!(html.contains("status-block__header"), "{label}: {html}");
+        assert!(html.contains("status-block__body"), "{label}: {html}");
+        assert_eq!(serde_json::to_value(&entry).unwrap(), serde_json::to_value(occurrence.finished().as_ref()).unwrap());
+        if label.starts_with("Supplied source") {
+            assert!(text.contains("{{ untouched }}"));
+            assert!(text.contains("<b>literal</b>"));
+            assert!(!text.contains("│"));
+            assert!(!html.contains("href=\"https://invalid.example"));
+            assert!(!html.contains("<b>literal</b>"));
+        }
+    }
+    let warning = entries.iter().find(|(label, _)| label.starts_with("Authored warning")).unwrap().1.finished();
+    let denied = entries.iter().find(|(label, _)| label.starts_with("Same warning denied")).unwrap().1.finished();
+    assert!(std::sync::Arc::ptr_eq(&warning, &denied));
+    assert_eq!(serde_json::to_value(warning.as_ref()).unwrap()["severity"], "warn");
+    let parent = entries.iter().find(|(label, _)| label == "Catalog: agent/plan-capped").unwrap().1.finished();
+    let child = entries.iter().find(|(label, _)| label.starts_with("Capability child")).unwrap().1.finished();
+    assert_eq!(parent.title(), child.title());
+    let fallback = entries.iter().find(|(label, _)| label.starts_with("Template refusal")).unwrap().1.finished();
+    assert_eq!(fallback.title(), "interpolate/not-allowed");
+    assert_eq!(fallback.message(), "The message for this event could not be prepared.");
+}
+
+#[test]
+fn gallery_catalog_examples_preserve_their_facts_with_a_fixed_clock() {
+    let entries = example::entries();
+    for template in darkmatter::user_events::catalog::embedded_catalog().unwrap().templates() {
+        let occurrence = &entries.iter().find(|(label, _)| label == &format!("Catalog: {}", template.prefix())).unwrap().1;
+        let data = serde_json::to_value(occurrence.finished().as_ref()).unwrap();
+        for (key, expected) in template.example().as_object().unwrap() {
+            if key == "at" { assert_eq!(data[key], "2026-11-30T09:34:00Z"); }
+            else { assert_eq!(&data[key], expected, "{}: {key}", template.prefix()); }
+        }
+    }
+}

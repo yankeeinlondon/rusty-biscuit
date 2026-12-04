@@ -1,5 +1,5 @@
 ---
-title: 'Undefined Condition Variable: {{ detail.name }}'
+title: '{{ detail.member ? "Undefined Condition Member: " + detail.member + " of " + detail.name : "Undefined Condition Variable: " + detail.name }}'
 severity: warn
 $schema:
     detail:
@@ -7,6 +7,10 @@ $schema:
         name: string(required)
         suggestion: string
         certain: boolean
+        member: string
+        declared_type: string
+        site: enum(interpolation, condition)
+        consequence: string
 example:
     code: condition/undefined-untyped
     origin: author
@@ -17,8 +21,8 @@ example:
         suggestion: enabled
 ---
 
-While checking a condition, Darkmatter found a variable with no value at
-run time and no type in the document's `$schema`.
+While checking a condition, Darkmatter found
+{{ detail.member ? "a member that its object's known type does not declare" : "a variable with no value at run time and no type in the document's schema" }}.
 
 Check the spelling{{ detail.suggestion ? " or try " + detail.suggestion : "" }}.
 If an absent value is intended, declare the variable as optional in the

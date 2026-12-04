@@ -1382,6 +1382,7 @@ mod tests {
                 MemberSiteKey::leaf("/t".to_string(), start),
                 0,
                 MemberCandidate {
+                    detail: None,
                     expression: "a.b".into(),
                     order: 2,
                     warning: ComposeWarning::new("interpolation", "member b"),

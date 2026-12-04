@@ -7382,7 +7382,7 @@ fn tagged_anchored_and_aliased_expression_values_are_diagnosed_once_where_author
             .iter()
             .filter(|diagnostic| diagnostic_span(diagnostic) == alias_token)
             .map(|diagnostic| {
-                assert!(diagnostic.get("data").is_none_or(Value::is_null), "no fix on an alias token: {diagnostic}");
+                assert!(diagnostic["data"].get("replacement").is_none(), "no fix on an alias token: {diagnostic}");
                 diagnostic["message"].as_str().unwrap()
             })
             .collect();
@@ -7437,12 +7437,8 @@ fn an_aliased_dash_separated_key_fix_avoids_the_defining_scalars_quote() {
 
     assert_eq!(unknown.len(), 1, "{unknown:#?}");
     assert_eq!(diagnostic_span(&unknown[0]), (5, 11, 19), "inside the anchored scalar: {}", unknown[0]);
-    assert_eq!(
-        unknown[0]["data"],
-        json!({ "key": "foo--bar", "replacement": "fm[\"foo--bar\"]" }),
-        "{}",
-        unknown[0]
-    );
+    assert_eq!(unknown[0]["data"]["key"], "foo--bar", "{}", unknown[0]);
+    assert_eq!(unknown[0]["data"]["replacement"], "fm[\"foo--bar\"]", "{}", unknown[0]);
 
     fixture.shutdown();
 }
@@ -7476,7 +7472,7 @@ fn a_dash_separated_key_behind_an_unprovable_alias_offers_no_fix() {
     assert_eq!(unknown.len(), 1, "{unknown:#?}");
     assert_eq!(diagnostic_span(&unknown[0]), (7, 6, 11), "the alias token: {}", unknown[0]);
     assert_eq!(unknown[0]["severity"], json!(2), "WARNING: {}", unknown[0]);
-    assert!(unknown[0].get("data").is_none_or(Value::is_null), "{}", unknown[0]);
+    assert!(unknown[0]["data"].get("replacement").is_none(), "{}", unknown[0]);
     let actions = fixture
         .request(
             "textDocument/codeAction",
@@ -7601,11 +7597,9 @@ fn dash_separated_key_carries_its_replacement_and_quick_fix() {
         (at("f7:", "a- b"), "a-b", "a-b"),
     ];
     for (diagnostic, key, replacement) in &cases {
-        assert_eq!(
-            diagnostic["data"],
-            json!({ "key": key, "replacement": replacement }),
-            "structured data: {diagnostic}"
-        );
+        assert_eq!(diagnostic["data"]["key"], json!(key), "structured data: {diagnostic}");
+        assert_eq!(diagnostic["data"]["replacement"], json!(replacement), "structured data: {diagnostic}");
+        assert_eq!(diagnostic["data"]["user_event"]["detail"]["suggestion"], json!(key), "{diagnostic}");
         // With `data` echoed, and without it (a client that drops `data`): the
         // same single edit over the subtraction.
         let mut stripped = diagnostic.clone();
@@ -7631,10 +7625,10 @@ fn dash_separated_key_carries_its_replacement_and_quick_fix() {
         }
     }
 
-    // Ambiguous arithmetic: generic diagnostics with no data and no fix.
+    // Ambiguous arithmetic has passive event data but no replacement or fix.
     for (marker, needle) in [("D3:", "iteration"), ("B1:", "bin_op")] {
         let diagnostic = at(marker, needle);
-        assert!(diagnostic.get("data").is_none_or(Value::is_null), "{diagnostic}");
+        assert!(diagnostic["data"].get("replacement").is_none(), "{diagnostic}");
         let actions = fixture
             .request(
                 "textDocument/codeAction",

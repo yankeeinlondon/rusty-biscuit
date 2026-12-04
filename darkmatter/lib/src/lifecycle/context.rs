@@ -115,6 +115,8 @@ pub struct LifecycleErrorInfo {
     /// kept so a library caller can inspect the original Darkmatter failure.
     /// Not projected into `err.*`; `None` for every other failure.
     pub cause: Option<LifecycleCause>,
+    /// Classified stopping occurrence, independent of the legacy handler snapshot.
+    pub event: crate::user_events::catalog::EventAttachment,
 }
 
 /// The typed error behind a lifecycle evaluation failure, shared by every copy
@@ -177,6 +179,9 @@ impl StdError for LifecycleCause {
 }
 
 impl LifecycleErrorInfo {
+    /// Classified view shared with the stopping warning, without changing `err.*` yet.
+    pub fn user_event(&self) -> Option<Arc<crate::user_events::UserEvent>> { self.event.finished() }
+
     /// Build from the diagnostic `catalog` selects for `error`'s chain,
     /// labeled `kind`/`variant`, falling back to `error`'s own normalized prose
     /// when the chain has none.
@@ -197,6 +202,7 @@ impl LifecycleErrorInfo {
                     property: None,
                     reason: LifecycleEvaluationReason::Expression,
                     cause: None,
+                    event: Default::default(),
                 }
             }
         }
@@ -216,10 +222,21 @@ impl LifecycleErrorInfo {
         error: &(dyn StdError + 'static),
     ) -> Self {
         let variant = verb.into();
-        match catalog.select(error) {
+        let mut info = match catalog.select(error) {
             Some(snapshot) => Self::from_snapshot("LifecycleAction", variant, snapshot),
             None => Self::from_action_failure_with(catalog, variant, error.to_string()),
+        };
+        let mut current = Some(error);
+        while let Some(cause) = current {
+            if let Some(markdown) = cause.downcast_ref::<MarkdownError>()
+                && let Some(warning) = markdown.blocked_diagnostics().and_then(|warnings| warnings.first())
+            {
+                info.event = warning.event.clone();
+                break;
+            }
+            current = cause.source();
         }
+        info
     }
 
     /// [`Self::from_error_or_action_with`] for an event-time evaluation
@@ -268,6 +285,7 @@ impl LifecycleErrorInfo {
             property: None,
             reason: LifecycleEvaluationReason::Expression,
             cause: None,
+            event: Default::default(),
         }
     }
 
@@ -282,6 +300,7 @@ impl LifecycleErrorInfo {
             property: None,
             reason: LifecycleEvaluationReason::Expression,
             cause: None,
+            event: Default::default(),
         }
     }
 

@@ -121,7 +121,9 @@ message while keeping the producer's severity and original result.
 The catalog selects the longest registered template prefix. For example,
 `agent/plan-capped/weekly` currently selects the `agent/plan-capped` template.
 Active coverage is explicit; registration alone does not require a template for
-an unmigrated producer. Runtime producer migration remains **planned**.
+an unmigrated producer. Undefined document-property and closed-object member
+reads now attach occurrences in composition, Claudine, and DMLS. Migration of
+other diagnostic families remains **planned**.
 
 ```mermaid
 flowchart LR
@@ -131,6 +133,108 @@ flowchart LR
     V -->|Preparation fails| B[Literal fallback with original facts]
     B --> E
 ```
+
+## Read an undefined-value occurrence
+
+After composition, `ComposeWarning::user_event()` and the projected
+`Diagnostic::user_event()` return the same `Arc<UserEvent>`. A blocking policy
+uses the original warning occurrence, so `--deny all` changes the run outcome
+while the event keeps severity `warn`. The lifecycle failure adapter retains
+that occurrence too; its existing `err.*` fields keep their legacy contract.
+
+For `Hello {{ nmae }}`, the event has code
+`interpolate/undefined-untyped`, title `Undefined Variable: nmae`, and detail:
+
+```json
+{"name":"nmae","site":"interpolation","certain":true,"consequence":"null"}
+```
+
+The runtime does not invent a spelling suggestion. A reached condition such
+as `::block when="nmae"` uses `condition/undefined-untyped` and
+`site: condition`. Its absent read is known to be `null`; the event does not
+claim that every expression containing that read evaluates false.
+
+A known-object read such as `server.nmae` records `name: server`,
+`member: nmae`, and the proven base's `declared_type`. Its title identifies
+the missing member. Reaching a member selector is recorded before its base
+finishes evaluating, so this finding omits `consequence` rather than claiming
+a returned value it has not observed. Optional or absence-handled reads keep
+the existing warning selection rules.
+
+DMLS attaches the same classified shape under diagnostic `data.user_event`.
+It retains the legacy code, message, range, hover, and fixes. Directive
+predicates are checked for missing roots as well as missing members and
+invalid calls. Repeated publications of one frontmatter analysis snapshot
+reuse the same occurrence and observation time. Passive predictions use `certain: false`, omit a recovery consequence, and keep any
+spelling suggestion the analyzer proved.
+
+An occurrence retains its original observation time and display evidence
+across report clones. Read that evidence through
+`warning.event.occurrence().map(|event| event.evidence())`; it includes the
+source excerpt the producer already held and never rereads the file.
+Evidence, preparation metadata, warning identity, and deduplication keys
+remain outside the event's serialized record. Supplied values with no
+provable authored position carry no borrowed line or column.
+
+## Render an entry for each reader
+
+`user_events::presentation::LogEntry` presents a captured occurrence without
+reading its source again. The title, classification, severity, Markdown body,
+proven location, related positions, notes, and excerpt use one structured
+`StatusBlock`. Terminal and HTML rendering share that tree; links, lists, and
+code blocks retain their structure. Plain output includes the severity as text,
+and the rectangle marker and body bar use the severity color where supported.
+
+```rust
+use darkmatter::user_events::presentation::LogEntry;
+use biscuit_terminal::components::renderable::TerminalRenderable;
+use renderable::browser::BrowserRenderable;
+
+let entry = LogEntry::new(&occurrence, Some(launch_directory));
+let terminal_text = entry.render(&destination_terminal);
+let html = entry.render_html_fragment().render();
+let editor_markdown = entry.markdown();
+let editor_plain_text = entry.plain();
+let data = serde_json::to_value(&entry)?;
+```
+
+Choose the terminal profile and width for the stream receiving the entry.
+A plain profile disables terminal formatting. An unlimited width adds no
+right-side fill. Supplied values stay literal, even when they contain Markdown,
+HTML, or expression syntax. A supplied value without a proven authored position
+shows its file when known and has no invented line, caret, or excerpt.
+
+Call `.with_timestamps(true)` to show the event's occurrence time in the header
+using the local timezone. `.with_time_offset(offset)` pins the display offset
+for a reproducible rendering. A timestamp that does not fit beside the header
+wraps onto another line. The serialized event always retains the original UTC
+`at`; the display setting changes no facts. The public `md --timestamps` flag
+is **planned** for the coordinated switch. Until then, ordinary CLI output keeps
+its existing presentation.
+
+DMLS prepares Markdown or plain event hovers according to the client's first
+supported `textDocument.hover.contentFormat` preference. Missing advertisement
+keeps its existing Markdown default. The prepared adapter leaves diagnostic
+ranges, related positions, severity, and data intact; using it in the hover
+router is **planned** for the public switch.
+
+```mermaid
+flowchart LR
+    P[Typed producer and captured evidence] --> E[Shared finished event]
+    E --> D[Machine record]
+    E --> L[Lifecycle projection]
+    E --> V[LogEntry render tree]
+    V --> T[Terminal]
+    V --> H[HTML]
+    V --> M[Markdown or plain editor view]
+```
+
+Generate a deterministic comparison with
+`cargo run -p darkmatter --example user_event_gallery` from the repository root.
+The example embeds its catalog, uses a fixed clock, timezone offset, and width,
+and prints terminal, HTML, JSON, and a preview of the classified `err` record.
+Existing lifecycle expressions continue using their legacy fields until the
+public switch.
 
 ## Author and verify a template
 

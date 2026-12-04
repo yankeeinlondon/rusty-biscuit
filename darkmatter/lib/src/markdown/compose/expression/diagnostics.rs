@@ -126,6 +126,7 @@ impl ExpressionDiagnostic {
             trail: crate::findings::Trail::default(),
             identity: Default::default(),
             display: Default::default(),
+            event: Default::default(),
         }
     }
 
@@ -205,9 +206,20 @@ pub struct Diagnostic {
     /// evidence a terminal-only path used to print. Never serialized and not
     /// part of the record's equality.
     pub display: DiagnosticDisplay,
+    /// Shared prepared occurrence; excluded from legacy serialization and equality.
+    pub event: crate::user_events::catalog::EventAttachment,
 }
 
 impl Diagnostic {
+    /// The classified view, prepared once across warning, machine, and lifecycle readers.
+    pub fn user_event(&self) -> Option<std::sync::Arc<crate::user_events::UserEvent>> { self.event.finished() }
+
+    #[allow(missing_docs)]
+    pub fn with_event_occurrence(mut self, occurrence: crate::user_events::catalog::EventOccurrence) -> Self {
+        self.event = occurrence.into();
+        self
+    }
+
     /// A new actionable finding: what failed and why in `message`, the next
     /// step in `hint`. Locate it with [`Self::with_source`] and give its
     /// context with [`Self::with_trail`].
@@ -246,6 +258,7 @@ impl Diagnostic {
             trail: crate::findings::Trail::default(),
             identity: Default::default(),
             display: Default::default(),
+            event: Default::default(),
         }
     }
 

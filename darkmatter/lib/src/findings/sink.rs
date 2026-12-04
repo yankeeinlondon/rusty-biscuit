@@ -126,6 +126,7 @@ impl FindingSink {
             entry.subject == subject && unidentified(&entry.diagnostic, &finding) && located_in(&finding, &entry.diagnostic)
         }) {
             let held = &mut self.entries[index].diagnostic;
+            if held.event.occurrence().is_none() { held.event = finding.event.clone(); }
             held.source = finding.source;
             held.span = finding.span;
             // The excerpt moves with the location it proves.
@@ -251,7 +252,8 @@ fn unidentified(held: &Diagnostic, new: &Diagnostic) -> bool {
 /// Fills what `held` lacks from `new`, a later report of the same problem:
 /// never replaces a hint, location, or anything else `held` already has.
 fn fill(held: &mut Diagnostic, new: Diagnostic) {
-    let Diagnostic { source, span, hint, notes, related, reference_details, identity, display, .. } = new;
+    let Diagnostic { source, span, hint, notes, related, reference_details, identity, display, event, .. } = new;
+    if held.event.occurrence().is_none() { held.event = event; }
     // A held record located at no line takes the newcomer's located source
     // in the same file (or any source, when it names none).
     let takes_source = match (&held.source, &source) {

@@ -1,5 +1,6 @@
 //! Level-1 regression guard: frontmatter diagnostics on mapping-only documents
-//! stay byte-identical across the sequence-descent change to the entry arena.
+//! retain their legacy fields across the sequence-descent change to the entry arena.
+//! Classified event payloads are covered by the user-event and response-contract suites.
 //!
 //! The corpus is every `prompts/` document whose frontmatter holds no YAML
 //! sequence at commit `3df43cc67`, frozen under
@@ -97,7 +98,13 @@ fn normalize_paths(value: &mut Value, manifest: &Path) {
             }
         }
         Value::Array(items) => items.iter_mut().for_each(|item| normalize_paths(item, manifest)),
-        Value::Object(map) => map.values_mut().for_each(|item| normalize_paths(item, manifest)),
+        Value::Object(map) => {
+            if let Some(data) = map.get_mut("data").and_then(Value::as_object_mut) {
+                data.remove("user_event");
+                if data.is_empty() { map.remove("data"); }
+            }
+            map.values_mut().for_each(|item| normalize_paths(item, manifest));
+        }
         _ => {}
     }
 }

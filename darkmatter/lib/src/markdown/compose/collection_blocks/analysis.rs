@@ -279,6 +279,7 @@ fn recovered_source(source: &str, path: Option<&Path>, plan: &RegionPlan, span: 
         trail: crate::findings::Trail::default(),
         identity: Default::default(),
         display: Default::default(),
+        event: Default::default(),
     };
     RecoveredSource { kind: plan.kind, reference, span, diagnostic }
 }

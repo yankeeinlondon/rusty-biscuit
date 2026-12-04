@@ -42,6 +42,8 @@ pub struct OutputEnvironment {
     /// Whether stdin is a terminal: a render with no input then has nothing
     /// to read. Checked without reading stdin.
     pub stdin_is_terminal: bool,
+    /// Whether human log entry headers show the occurrence's local time.
+    pub timestamps: bool,
 }
 
 impl OutputEnvironment {
@@ -60,6 +62,7 @@ impl OutputEnvironment {
             stderr_columns: test_stderr_columns()
                 .or_else(|| stderr_is_terminal.then(|| columns.or_else(stderr_terminal_columns)).flatten()),
             stdin_is_terminal: std::io::stdin().is_terminal(),
+            timestamps: test_timestamps(),
         }
     }
 
@@ -124,14 +127,45 @@ fn test_stderr_columns() -> Option<u32> {
     }
 }
 
+/// Private invocation input until the public timestamp flag switches on.
+fn test_timestamps() -> bool {
+    #[cfg(feature = "test-fixtures")]
+    {
+        std::env::var("MD_TEST_TIMESTAMPS").is_ok_and(|value| value == "1")
+    }
+    #[cfg(not(feature = "test-fixtures"))]
+    {
+        false
+    }
+}
+
 /// Every record in `records` as a log entry for `terminal`, one blank line
 /// apart, with paths under `launch_dir` shown relative to it.
 #[must_use]
 pub fn document_entries_text(records: &[Diagnostic], launch_dir: Option<&std::path::Path>, terminal: &Terminal) -> String {
+    document_entries_text_with_timestamps(records, launch_dir, terminal, false)
+}
+
+/// Entry rendering with the resolved human timestamp preference.
+/// Untimed entries preserve the legacy projection until public cutover.
+#[must_use]
+pub fn document_entries_text_with_timestamps(
+    records: &[Diagnostic],
+    launch_dir: Option<&std::path::Path>,
+    terminal: &Terminal,
+    timestamps: bool,
+) -> String {
     use biscuit_terminal::components::renderable::TerminalRenderable as _;
     records
         .iter()
-        .map(|record| darkmatter::findings::DiagnosticEntry::new(record, launch_dir).render(terminal))
+        .map(|record| {
+            if timestamps && let Some(occurrence) = record.event.occurrence() {
+                darkmatter::user_events::presentation::LogEntry::new(occurrence, launch_dir)
+                    .with_timestamps(true).render(terminal)
+            } else {
+                darkmatter::findings::DiagnosticEntry::new(record, launch_dir).render(terminal)
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n\n")
 }
@@ -144,8 +178,9 @@ pub fn emit_document_entries(records: &[Diagnostic], launch_dir: Option<&std::pa
     if records.is_empty() {
         return;
     }
-    let terminal = OutputEnvironment::detect().stderr_entry_terminal(plain);
-    eprintln!("{}", stderr_text(document_entries_text(records, launch_dir, &terminal)));
+    let environment = OutputEnvironment::detect();
+    let terminal = environment.stderr_entry_terminal(plain);
+    eprintln!("{}", stderr_text(document_entries_text_with_timestamps(records, launch_dir, &terminal, environment.timestamps)));
 }
 
 /// The [`Terminal`] for what this process renders to stderr.
@@ -166,6 +201,8 @@ pub struct ResolvedOutput {
     pub explicit_width: bool,
     /// The warning width resolution produced (a fractional `--width`).
     pub width_warning: Option<String>,
+    /// Timestamp preference for human log entries only, independent of the deliverable.
+    pub timestamps: bool,
 }
 
 /// Resolves `target` and `--width`, with `default_width` when `--width` is
@@ -201,6 +238,7 @@ pub fn resolve_output(
         options: OutputOptions::new(resolved.width, profile).with_verbosity(verbosity),
         explicit_width: width.is_some(),
         width_warning: resolved.warning,
+        timestamps: environment.timestamps,
     })
 }
 
@@ -232,6 +270,7 @@ pub fn output_diagnostic(code: &str, severity: Severity, message: &str) -> Diagn
         trail: darkmatter::findings::Trail::default(),
         identity: Default::default(),
         display: Default::default(),
+        event: Default::default(),
     }
 }
 
@@ -437,6 +476,20 @@ mod tests {
         assert_eq!(options.width, Width::Unlimited);
         assert!(options.terminal_profile.is_plain());
         assert_eq!(term.color_depth, ColorDepth::None);
+    }
+
+    #[test]
+    fn timestamps_follow_the_resolved_environment_and_leave_deliverable_options_unchanged() {
+        for target in [OutputTarget::Markdown, OutputTarget::Json, OutputTarget::Plain] {
+            let baseline = resolve_output(target, None, WidthRequest::Auto, 0, &piped()).unwrap();
+            let environment = OutputEnvironment { timestamps: true, ..piped() };
+            let timed = resolve_output(target, None, WidthRequest::Auto, 0, &environment).unwrap();
+            assert!(!baseline.timestamps);
+            assert!(timed.timestamps);
+            assert_eq!(baseline.target, timed.target);
+            assert_eq!(baseline.options, timed.options);
+            assert_eq!(baseline.width_warning, timed.width_warning);
+        }
     }
 
     #[test]

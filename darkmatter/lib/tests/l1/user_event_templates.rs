@@ -231,12 +231,12 @@ fn title_result_and_expression_syntax_fail_only_on_their_own_boundary() {
         let error = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap_err();
         assert_eq!(error.classification.as_str(), "expression/malformed", "{body}: {error}");
     }
-    let title = source.replace("Undefined Variable: {{ detail.name }}", "{{ env.HOME }}");
+    let title = source.replacen(source.lines().find(|line| line.starts_with("title:")).unwrap(), "title: '{{ env.HOME }}'", 1);
     let error = PreparedTemplate::parse("interpolate/undefined-untyped", &title).unwrap_err();
     assert_eq!(error.path, "title");
     assert_eq!(error.classification.as_str(), "expression/not-allowed");
     assert_eq!(error.offset, title.find("title:").unwrap());
-    let escaped = source.replacen("title: 'Undefined Variable: {{ detail.name }}'", "title: \"Prefix\\u0020{{ env.HOME }}\"", 1);
+    let escaped = source.replacen(source.lines().find(|line| line.starts_with("title:")).unwrap(), "title: \"Prefix\\u0020{{ env.HOME }}\"", 1);
     let error = PreparedTemplate::parse("interpolate/undefined-untyped", &escaped).unwrap_err();
     assert_eq!(error.offset, escaped.find("title:").unwrap());
 }

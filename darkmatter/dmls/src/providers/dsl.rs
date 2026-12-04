@@ -30,6 +30,7 @@ use darkmatter::markdown::compose::{
 use darkmatter::markdown::extract_frontmatter_block;
 use darkmatter::markdown::language_grammar::LanguageGrammar;
 use darkmatter::markdown::span::SourceSpan;
+use darkmatter::user_events::interpolation::{UndefinedValue, ValueSite};
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionTextEdit, Diagnostic, DiagnosticRelatedInformation,
     DiagnosticSeverity, DocumentLink, Documentation, FoldingRange, Hover, HoverContents, Location,
@@ -1186,13 +1187,13 @@ fn expression_diagnostics(
     let unguarded = TypeScope::unguarded(&declared);
     let guards = collections::scopes(ctx.text);
     let strict = ctx.config.expressions.strict;
-    let calls = |expr: &SpannedExpr, text: &str, at: usize, project: &dyn Fn(SourceSpan) -> SourceSpan| {
+    let calls = |expr: &SpannedExpr, text: &str, at: usize, value_site: ValueSite, project: &dyn Fn(SourceSpan) -> SourceSpan| {
         let site = guards.scope_at(unguarded.clone(), at);
         call_check::call_diagnostics(expr, text, &site, strict)
             .into_iter()
             .filter_map(|found| {
                 let range = ctx.source_map.byte_range_to_lsp(project(found.span.clone()))?;
-                Some(call_check::lsp_diagnostic(range, source::COMPOSE, found))
+                Some(call_check::lsp_diagnostic(ctx, range, source::COMPOSE, found, value_site))
             })
             .collect::<Vec<_>>()
     };
@@ -1219,10 +1220,20 @@ fn expression_diagnostics(
                 Some(2) if authored.get(1..authored.len() - 1) == Some(value.value.as_str()) => Some(value.span.start + 1),
                 _ => None,
             };
-            out.extend(calls(&expr, &value.value, directive.span.start, &|span: SourceSpan| match base {
+            out.extend(calls(&expr, &value.value, directive.span.start, ValueSite::Condition, &|span: SourceSpan| match base {
                 Some(base) => base + span.start..base + span.end,
                 None => value.span.clone(),
             }));
+            if let (Some(known), Some(view)) = (&known_roots, &view) {
+                let site = guards.scope_at(unguarded.clone(), directive.span.start);
+                for finding in known.findings_in(view, &expr, &value.value, expressions::parse, None, Some(&site)) {
+                    let span = finding_span(&finding);
+                    let doc_span = base.map_or_else(|| value.span.clone(), |base| base + span.start..base + span.end);
+                    if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
+                        out.push(undeclared_property_diagnostic(ctx, range, source::COMPOSE, &finding, ValueSite::Condition));
+                    }
+                }
+            }
         }
     }
     collections_provider::diagnostics(ctx, view.as_ref(), &declared, strict, out);
@@ -1245,7 +1256,7 @@ fn expression_diagnostics(
             }
             Ok(expr) => {
                 let base = interpolation.inner.start;
-                out.extend(calls(&expr, &interpolation.text, base, &|span: SourceSpan| base + span.start..base + span.end));
+                out.extend(calls(&expr, &interpolation.text, base, ValueSite::Interpolation, &|span: SourceSpan| base + span.start..base + span.end));
                 for (name, span) in expressions::unknown_function_calls(&expr, &interpolation.text) {
                     if let Some(range) =
                         ctx.source_map.byte_range_to_lsp(base + span.start..base + span.end)
@@ -1277,7 +1288,7 @@ fn expression_diagnostics(
                     if let Some(range) =
                         ctx.source_map.byte_range_to_lsp(base + span.start..base + span.end)
                     {
-                        out.push(undeclared_property_diagnostic(range, source::COMPOSE, &finding));
+                        out.push(undeclared_property_diagnostic(ctx, range, source::COMPOSE, &finding, ValueSite::Interpolation));
                     }
                 }
             }
@@ -1400,9 +1411,11 @@ pub(crate) fn finding_span(finding: &expressions::UndeclaredPropertyFinding) -> 
 /// the compose runtime uses for the same condition. A proven dash-separated-key
 /// fix rides in `data` as a [`expressions::KeyReferenceFix`].
 pub(crate) fn undeclared_property_diagnostic(
+    ctx: &DocumentContext,
     range: Range,
     source_value: &str,
     finding: &expressions::UndeclaredPropertyFinding,
+    site: ValueSite,
 ) -> Diagnostic {
     let data = match finding {
         expressions::UndeclaredPropertyFinding::DashSeparatedKey { fix: Some(fix), .. } => {
@@ -1410,7 +1423,7 @@ pub(crate) fn undeclared_property_diagnostic(
         }
         _ => None,
     };
-    Diagnostic {
+    let legacy = Diagnostic {
         data,
         ..diagnostic(
             range,
@@ -1419,7 +1432,15 @@ pub(crate) fn undeclared_property_diagnostic(
             source_value,
             expressions::undeclared_property_message(finding),
         )
-    }
+    };
+    let (name, suggestion) = match finding {
+        expressions::UndeclaredPropertyFinding::Property { root, .. } => (root.clone(), None),
+        expressions::UndeclaredPropertyFinding::DashSeparatedKey { authored, key, .. } => (authored.clone(), Some(key.clone())),
+    };
+    crate::diagnostics::user_events::attach(ctx, range, legacy, UndefinedValue {
+        name, suggestion, member: None, declared_type: None, site,
+        consequence: None, certain: false,
+    })
 }
 
 /// Shell commands the built-in blacklist disallows (`::shell`,
@@ -2288,6 +2309,7 @@ mod tests {
             supports_selection_range: false,
             supports_linked_editing: false,
             supports_work_done_progress: false,
+            hover_format: lsp_types::MarkupKind::Markdown,
             hover_media: HoverMediaProfile::default(),
             helix_one_char_selection_is_empty: false,
         };
@@ -2377,6 +2399,7 @@ mod tests {
             supports_selection_range: false,
             supports_linked_editing: false,
             supports_work_done_progress: false,
+            hover_format: lsp_types::MarkupKind::Markdown,
             hover_media: HoverMediaProfile::default(),
             helix_one_char_selection_is_empty: false,
         };
@@ -2457,6 +2480,7 @@ mod tests {
             supports_selection_range: false,
             supports_linked_editing: false,
             supports_work_done_progress: false,
+            hover_format: lsp_types::MarkupKind::Markdown,
             hover_media: HoverMediaProfile::default(),
             helix_one_char_selection_is_empty: false,
         }

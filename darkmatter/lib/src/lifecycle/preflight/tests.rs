@@ -33,6 +33,7 @@ fn info() -> LifecycleErrorInfo {
         property: None,
         reason: Default::default(),
         cause: None,
+        event: Default::default(),
     }
 }
 

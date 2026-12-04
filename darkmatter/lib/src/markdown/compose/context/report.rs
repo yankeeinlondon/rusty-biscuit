@@ -309,6 +309,7 @@ pub(crate) struct UnknownRootCandidate {
     pub(crate) root: String,
     pub(crate) stage: &'static str,
     pub(crate) locus: CandidateLocus,
+    pub(crate) event: crate::user_events::catalog::EventAttachment,
 }
 
 /// Where an undeclared-property candidate was read, as precisely as the reading
@@ -631,6 +632,7 @@ impl ComposeReport {
             }
             let locus = locus(&root);
             self.unknown_root_candidates.push_first(UnknownRootCandidate {
+                event: Default::default(),
                 root: root.root,
                 stage,
                 locus,
@@ -690,6 +692,9 @@ pub struct ComposeWarning {
 
     /// The shared diagnostic of a warning backed by a finding.
     pub diagnostic: Option<Box<crate::markdown::compose::expression::Diagnostic>>,
+
+    /// Shared classified observation; never changes warning equality or identity.
+    pub event: crate::user_events::catalog::EventAttachment,
 
     /// The finding owns human presentation. Producers with an existing
     /// terminal message can attach a diagnostic for data output alone.
@@ -857,6 +862,11 @@ impl WarningSubject {
 }
 
 impl ComposeWarning {
+    /// The same classified record used by machine and lifecycle projections.
+    pub fn user_event(&self) -> Option<std::sync::Arc<crate::user_events::UserEvent>> {
+        self.event.finished().or_else(|| self.diagnostic.as_deref().and_then(|record| record.user_event()))
+    }
+
     /// Code of the `unknown context variable` warning.
     pub const UNKNOWN_CONTEXT_VARIABLE_CODE: &'static str = "dm.expression.unknown_context_variable";
     /// Code of the undeclared-property advisory, shared with DMLS.
@@ -895,6 +905,7 @@ impl ComposeWarning {
             document: None,
             location: None,
             display: Default::default(),
+            event: Default::default(),
         }
     }
 
@@ -1000,6 +1011,7 @@ impl ComposeWarning {
             use_finding_presentation: false,
             location: None,
             display: Default::default(),
+            event: Default::default(),
         }
     }
 
@@ -1057,6 +1069,7 @@ impl ComposeWarning {
             trail: crate::findings::Trail::default(),
             identity: Default::default(),
             display: Default::default(),
+            event: Default::default(),
         };
         Self {
             stage: "schema_validation".to_string(),
@@ -1075,6 +1088,7 @@ impl ComposeWarning {
             document: None,
             location: None,
             display: Default::default(),
+            event: Default::default(),
         }
     }
 
@@ -1139,6 +1153,7 @@ impl ComposeWarning {
             trail: crate::findings::Trail::default(),
             identity: Default::default(),
             display: Default::default(),
+            event: Default::default(),
         }
         .with_excerpt(excerpt);
         Self {
@@ -1512,6 +1527,7 @@ mod tests {
                 document: None,
                 location: None,
                 display: Default::default(),
+                event: Default::default(),
             }
         };
         let mut report = ComposeReport::new();

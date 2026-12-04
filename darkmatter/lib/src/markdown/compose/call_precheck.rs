@@ -133,6 +133,7 @@ struct Advisory {
 /// An undeclared member of one authored expression: a candidate the
 /// evaluator turns into a warning only if it reaches the selector.
 struct MemberAdvisory {
+    condition: bool,
     site: MemberSiteKey,
     /// The text the expression was parsed from.
     expression: super::member_sites::AuthoredExpression,
@@ -202,12 +203,14 @@ impl Advisories {
         origin_of: &dyn Fn(std::ops::Range<usize>) -> std::ops::Range<usize>,
         leaf: Option<(&[Segment], &str)>,
         key: Option<&str>,
+        condition: bool,
     ) {
         let Some(site) = site else {
             return;
         };
         for finding in expression_member_findings(expr, text, scope) {
             self.members.push(MemberAdvisory {
+                condition,
                 site: site.clone(),
                 expression: text.into(),
                 origin: origin_of(finding.span.clone()),
@@ -421,7 +424,13 @@ fn member_candidates(locator: &Locator<'_>, members: Vec<MemberAdvisory>) -> Mem
         let located = locator.locate(member.leaf.as_ref(), member.key.as_deref(), &member.origin);
         let message = member.finding.message();
         let message = message.strip_suffix('.').unwrap_or(&message);
-        let diagnostic = member.finding.diagnostic().at(locator.document.clone(), located.position);
+        let excerpt = located.position.and_then(|(line, column)| {
+            let text = &locator.loaded.as_ref()?.content;
+            let source_line = text.lines().nth(line - 1)?;
+            let caret = source_line.char_indices().nth(column - 1).map(|(byte, _)| byte);
+            Some(super::expression::DiagnosticExcerpt::of_line(locator.document.clone(), source_line, line, Some(column), caret))
+        });
+        let diagnostic = member.finding.diagnostic().at(locator.document.clone(), located.position).with_excerpt(excerpt.clone());
         let warning = ComposeWarning {
             source: Some(ComposeWarning::EXPRESSION_SOURCE.to_string()),
             code: Some(diagnostic.code.clone()),
@@ -443,7 +452,14 @@ fn member_candidates(locator: &Locator<'_>, members: Vec<MemberAdvisory>) -> Mem
             MemberCandidate {
                 order: member.finding.span.start,
                 expression: member.expression,
-                warning,
+                detail: Some(crate::user_events::interpolation::UndefinedValue {
+                    name: member.finding.subject.clone(), suggestion: None,
+                    member: Some(member.finding.member.clone()), declared_type: Some(member.finding.declared_type.clone()),
+                    site: if member.condition { crate::user_events::interpolation::ValueSite::Condition }
+                        else { crate::user_events::interpolation::ValueSite::Interpolation },
+                    consequence: None, certain: true,
+                }),
+                warning: warning.with_excerpt(excerpt),
             },
         );
     }
@@ -567,6 +583,7 @@ fn check_frontmatter_value(
                     &|span| offset + span.start..offset + span.end,
                     leaf,
                     Some(key),
+                    false,
                 );
             };
             let (location, check, at) =
@@ -643,6 +660,7 @@ fn record_shell_members(
                 &|found| span.start + found.start..span.start + found.end,
                 Some((&path, text)),
                 Some(key),
+                piece == super::member_sites::ShellPiece::Condition,
             );
         }
     }
@@ -732,6 +750,11 @@ fn check_body(
                 &|span| expression_site.authored_range(span),
                 None,
                 None,
+                matches!(expression_site.role,
+                    super::collection_blocks::scopes::ExpressionRole::Gate
+                    | super::collection_blocks::scopes::ExpressionRole::Filter
+                    | super::collection_blocks::scopes::ExpressionRole::While
+                    | super::collection_blocks::scopes::ExpressionRole::Until),
             );
             if let Some((check, at)) = rejected {
                 let start = expression_site.authored_range(at..at + 1).start;
@@ -759,7 +782,7 @@ fn check_body(
             let offset = condition_start(body, directive.span.start, when);
             let (check, at) = rejected_condition(when, &scope, &mut |checks, incomplete, expr, scope| {
                 advisories.record(checks, incomplete, BODY_RANK, offset, None, None);
-                advisories.record_members(expr, when, scope, body_key(offset), &|span| offset + span.start..offset + span.end, None, None);
+                advisories.record_members(expr, when, scope, body_key(offset), &|span| offset + span.start..offset + span.end, None, None, true);
             })?;
             let error = condition_rejection(markdown, when, directive.line, check);
             Some((offset + at, transclusion::TransclusionError::from(error).into()))
@@ -791,6 +814,7 @@ fn check_body(
                 &|span| offset + span.start..offset + span.end,
                 None,
                 None,
+                false,
             );
         };
         if let Some((location, check, at)) =
@@ -831,6 +855,7 @@ fn check_block_conditions(
                         &|span| offset + span.start..offset + span.end,
                         None,
                         None,
+                        true,
                     );
                 },
             ) {

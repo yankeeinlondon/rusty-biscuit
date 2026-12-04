@@ -1340,8 +1340,8 @@ pub(crate) struct StderrEntries {
     launch_dir: PathBuf,
     document: Option<PathBuf>,
     shown: std::cell::RefCell<(darkmatter::findings::FindingSink, darkmatter::findings::SubjectId, Vec<darkmatter::findings::FindingId>)>,
-    /// Stderr's terminal, and the one entries render with.
-    terminals: std::cell::OnceCell<(biscuit_terminal::terminal::Terminal, biscuit_terminal::terminal::Terminal)>,
+    /// Stderr's terminal, the one entries render with, and the timestamp preference.
+    terminals: std::cell::OnceCell<(biscuit_terminal::terminal::Terminal, biscuit_terminal::terminal::Terminal, bool)>,
 }
 
 impl StderrEntries {
@@ -1356,12 +1356,12 @@ impl StderrEntries {
         }
     }
 
-    fn terminals(&self) -> &(biscuit_terminal::terminal::Terminal, biscuit_terminal::terminal::Terminal) {
+    fn terminals(&self) -> &(biscuit_terminal::terminal::Terminal, biscuit_terminal::terminal::Terminal, bool) {
         self.terminals.get_or_init(|| {
             let environment = crate::output::OutputEnvironment::detect();
             let terminal = environment.stderr_terminal();
             let entry = environment.entry_terminal(terminal.clone(), false);
-            (terminal, entry)
+            (terminal, entry, environment.timestamps)
         })
     }
 
@@ -1376,7 +1376,8 @@ impl StderrEntries {
         if records.is_empty() {
             return;
         }
-        let text = crate::output::document_entries_text(records, Some(&self.launch_dir), &self.terminals().1);
+        let (_, terminal, timestamps) = self.terminals();
+        let text = crate::output::document_entries_text_with_timestamps(records, Some(&self.launch_dir), terminal, *timestamps);
         eprintln!("{}", crate::output::stderr_text(text));
     }
 

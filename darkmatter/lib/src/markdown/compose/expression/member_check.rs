@@ -40,6 +40,8 @@ pub struct MemberFinding {
     /// The authored text of the base the member is read from: `server`,
     /// `fm.server`, `server.a`, `(server)`, `load_data("h.yaml")`.
     pub subject: String,
+    /// The proven type of the selected base at this read.
+    pub declared_type: String,
     /// The member name's byte span in the parsed text; a bracket key's
     /// includes its quotes.
     pub span: SourceSpan,
@@ -130,7 +132,7 @@ fn node_finding(node: &SpannedExpr, records: &[StaticMemberRead<'_>], text: &str
                     MemberDeclaration::Undeclared if record.handles_absence => return None,
                     MemberDeclaration::Undeclared => {
                         let start = node.span.start + prefix_length + 1;
-                        return Some(finding(name, prefix, start..start + name.len()));
+                        return Some(finding(name, prefix, start..start + name.len(), shape));
                     }
                 }
             }
@@ -164,7 +166,7 @@ fn node_finding(node: &SpannedExpr, records: &[StaticMemberRead<'_>], text: &str
                         let later: usize = segments[step + 1..].iter().map(|later| later.len() + 1).sum();
                         let end = node.span.end - later;
                         let subject = std::iter::once(authored.as_str()).chain(segments[..step].iter().copied()).collect::<Vec<_>>().join(".");
-                        return Some(finding(segment, &subject, end - segment.len()..end));
+                        return Some(finding(segment, &subject, end - segment.len()..end, shape));
                     }
                 }
             }
@@ -181,7 +183,7 @@ fn node_finding(node: &SpannedExpr, records: &[StaticMemberRead<'_>], text: &str
             }
             match declares_member(&base_type(inner, site), key, definitions) {
                 MemberDeclaration::Undeclared if !record.handles_absence => {
-                    Some(finding(key, &authored_text(text, inner), index.span.clone()))
+                    Some(finding(key, &authored_text(text, inner), index.span.clone(), base_type(inner, site)))
                 }
                 _ => None,
             }
@@ -190,10 +192,11 @@ fn node_finding(node: &SpannedExpr, records: &[StaticMemberRead<'_>], text: &str
     }
 }
 
-fn finding(member: &str, subject: &str, span: SourceSpan) -> MemberFinding {
+fn finding(member: &str, subject: &str, span: SourceSpan, shape: Shape) -> MemberFinding {
     MemberFinding {
         member: member.to_string(),
         subject: subject.to_string(),
+        declared_type: super::call_check::ArgumentType::Typed(shape).to_string(),
         span,
         node_ordinal: 0,
     }

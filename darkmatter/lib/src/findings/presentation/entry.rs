@@ -142,6 +142,11 @@ impl DiagnosticEntry {
         }
     }
 
+    /// Evidence shared with classified event entries, excluding the legacy message.
+    pub(crate) fn evidence_nodes(&self, width: Option<usize>) -> Vec<RenderNode> {
+        self.body(width).into_iter().skip(1).collect()
+    }
+
     /// The body blocks for a body `width` cells wide (`None`: unlimited).
     fn body(&self, width: Option<usize>) -> Vec<RenderNode> {
         let mut blocks = vec![rows_block(&self.message)];

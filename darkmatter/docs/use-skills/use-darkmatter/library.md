@@ -349,6 +349,6 @@ background), `CodeBlock`, `TocTree`, `FileTree`, `DeltaReport`, and
 `(first_line, text)` pairs in source order and renders them in one panel
 with source line numbers and gap markers.
 
-## Classifications and captured facts
+## Classifications, captured facts, and entry rendering
 
 ::file ../../errors/user-events.md interpolate=false exclude="## Author and verify a template"

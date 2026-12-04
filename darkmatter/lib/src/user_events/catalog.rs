@@ -230,6 +230,9 @@ pub fn embedded_catalog() -> Result<&'static PreparedCatalog, &'static CatalogEr
 }
 
 struct Occurrence {
+    evidence: crate::findings::DiagnosticDisplay,
+    #[cfg(feature = "effects-instrumentation")]
+    catalog: Option<Arc<PreparedCatalog>>,
     facts: EventFacts,
     fallback: UserEvent,
     cause: Option<EventOccurrence>,
@@ -250,13 +253,27 @@ impl EventOccurrence {
             facts.clone(), None, facts.classification.as_str(),
             "The message for this event could not be prepared.",
         )?;
-        Ok(Self { inner: Arc::new(Occurrence { facts, fallback, cause: None, finished: OnceLock::new() }) })
+        Ok(Self { inner: Arc::new(Occurrence { facts, fallback, evidence: Default::default(), #[cfg(feature = "effects-instrumentation")] catalog: test_hooks::current(), cause: None, finished: OnceLock::new() }) })
     }
+
+    /// Retain the display evidence beside the observation, shared by every reader.
+    pub fn with_evidence(self, evidence: crate::findings::DiagnosticDisplay) -> Self {
+        Self { inner: Arc::new(Occurrence {
+            facts: self.inner.facts.clone(), fallback: self.inner.fallback.clone(), evidence,
+            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
+            cause: self.inner.cause.clone(), finished: self.inner.finished.clone(),
+        }) }
+    }
+
+    #[allow(missing_docs)]
+    pub fn evidence(&self) -> &crate::findings::DiagnosticDisplay { &self.inner.evidence }
 
     /// Attach a separately classified occurrence before readers finish this event.
     pub fn with_cause(self, cause: EventOccurrence) -> Self {
         Self { inner: Arc::new(Occurrence {
             facts: self.inner.facts.clone(), fallback: self.inner.fallback.clone(),
+            evidence: self.inner.evidence.clone(),
+            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
             cause: Some(cause), finished: OnceLock::new(),
         }) }
     }
@@ -268,12 +285,73 @@ impl EventOccurrence {
     pub fn finished(&self) -> Arc<UserEvent> {
         Arc::clone(self.inner.finished.get_or_init(|| {
             let cause = self.inner.cause.as_ref().map(|cause| UserEventCause::from((*cause.finished()).clone()));
-            let mut event = match embedded_catalog() {
+            #[cfg(feature = "effects-instrumentation")]
+            let catalog = match self.inner.catalog.as_deref() { Some(catalog) => Ok(catalog), None => embedded_catalog() };
+            #[cfg(not(feature = "effects-instrumentation"))]
+            let catalog = embedded_catalog();
+            let mut event = match catalog {
                 Ok(catalog) => catalog.finish(&self.inner.facts, cause.as_ref()).unwrap_or_else(|_| self.inner.fallback.clone()),
                 Err(_) => self.inner.fallback.clone(),
             };
             event.cause = cause;
             Arc::new(event)
         }))
+    }
+}
+
+impl fmt::Debug for EventOccurrence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EventOccurrence").field("facts", &self.inner.facts).finish_non_exhaustive()
+    }
+}
+
+/// Transitional preparation metadata: neither equality nor legacy wire identity.
+/// Clones share the observation even if policy checks it before report reconciliation.
+#[derive(Debug, Clone, Default)]
+pub struct EventAttachment(Arc<OnceLock<EventOccurrence>>);
+
+impl EventAttachment {
+    #[allow(missing_docs)]
+    pub fn occurrence(&self) -> Option<&EventOccurrence> { self.0.get() }
+
+    /// Capture once at the producer boundary, including across candidate clones.
+    pub fn get_or_init(&self, capture: impl FnOnce() -> EventOccurrence) -> &EventOccurrence {
+        self.0.get_or_init(capture)
+    }
+
+    #[allow(missing_docs)]
+    pub fn finished(&self) -> Option<Arc<UserEvent>> { self.occurrence().map(EventOccurrence::finished) }
+}
+
+impl From<EventOccurrence> for EventAttachment {
+    fn from(occurrence: EventOccurrence) -> Self { Self(Arc::new(OnceLock::from(occurrence))) }
+}
+
+impl PartialEq for EventAttachment {
+    fn eq(&self, _: &Self) -> bool { true }
+}
+impl Eq for EventAttachment {}
+
+/// Scoped catalog injection for producer-to-consumer tests; never compiled in production.
+#[cfg(feature = "effects-instrumentation")]
+pub mod test_hooks {
+    use super::PreparedCatalog;
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    thread_local! {
+        static CATALOG: RefCell<Option<Arc<PreparedCatalog>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn current() -> Option<Arc<PreparedCatalog>> { CATALOG.with_borrow(Clone::clone) }
+
+    /// Occurrences captured inside `run` keep this catalog after the scope ends.
+    pub fn with_catalog<T>(catalog: PreparedCatalog, run: impl FnOnce() -> T) -> T {
+        struct Restore(Option<Arc<PreparedCatalog>>);
+        impl Drop for Restore {
+            fn drop(&mut self) { CATALOG.set(self.0.take()); }
+        }
+        let _restore = Restore(CATALOG.replace(Some(Arc::new(catalog))));
+        run()
     }
 }

@@ -39,7 +39,9 @@
 //!
 //! Every outcome is stored, including an entry no definition reaches and an
 //! expression whose text cannot be decoded, so a miss is never retried.
-//! Evaluated values and resolved file targets are not stored: they depend on
+//! Classified diagnostic occurrences share this snapshot too, retaining their
+//! observation time and prepared message across repeated publications.
+//! Evaluated document values and resolved file targets are not stored: they depend on
 //! more than the snapshot.
 //!
 //! Building a snapshot does no I/O, evaluates nothing, and mutates no
@@ -259,6 +261,7 @@ fn shared<V: Clone>(map: &Mutex<HashMap<u64, V>>, key: u64, build: impl FnOnce()
 /// The shared analysis of one document snapshot.
 pub struct FrontmatterAnalysis {
     identity: Option<AnalysisIdentity>,
+    occurrences: SharedStore<String, darkmatter::user_events::catalog::EventOccurrence>,
     ast: Option<Arc<FrontmatterAst>>,
     root: OnceLock<SchemaShape>,
     /// The source identity of each merged-view property copied from a single
@@ -293,6 +296,7 @@ impl FrontmatterAnalysis {
     ) -> Self {
         Self {
             identity: Some(identity),
+            occurrences: SharedStore::default(),
             ast,
             root: OnceLock::new(),
             sources: Mutex::default(),
@@ -310,6 +314,7 @@ impl FrontmatterAnalysis {
     pub(crate) fn detached() -> Self {
         Self {
             identity: None,
+            occurrences: SharedStore::default(),
             ast: None,
             root: OnceLock::new(),
             sources: Mutex::default(),
@@ -320,6 +325,15 @@ impl FrontmatterAnalysis {
             shared: Arc::default(),
             presentation: OnceLock::new(),
         }
+    }
+
+    /// Repeated publications of one snapshot retain the observation and finished message.
+    pub(crate) fn user_event(
+        &self,
+        key: String,
+        capture: impl FnOnce() -> darkmatter::user_events::catalog::EventOccurrence,
+    ) -> darkmatter::user_events::catalog::EventOccurrence {
+        self.occurrences.get_or_insert_with(key, capture).0.clone()
     }
 
     /// Whether this snapshot was built from exactly `identity`'s inputs.

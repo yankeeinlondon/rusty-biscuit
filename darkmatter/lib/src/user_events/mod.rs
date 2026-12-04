@@ -22,3 +22,9 @@ pub mod template;
 
 /// Passive identification for schema and editor authoring routes.
 pub mod authoring;
+
+/// Typed runtime and passive evidence for undefined value reads.
+pub mod interpolation;
+
+/// Shared terminal, browser, data, and editor presentation.
+pub mod presentation;

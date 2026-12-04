@@ -123,7 +123,32 @@
       "severity": 2,
       "code": "dm.expression.undeclared_property",
       "source": "darkmatter.frontmatter",
-      "message": "`ready_flag` is an undeclared document property (unknown type; `null` unless supplied at runtime)"
+      "message": "`ready_flag` is an undeclared document property (unknown type; `null` unless supplied at runtime)",
+      "data": {
+        "user_event": {
+          "code": "condition/undefined-untyped",
+          "type": "condition",
+          "subtype": "undefined-untyped",
+          "severity": "warn",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 45,
+            "column": 13
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "name": "ready_flag",
+            "site": "condition",
+            "certain": false
+          },
+          "title": "Undefined Condition Variable: ready_flag",
+          "message": "While checking a condition, Darkmatter found\na variable with no value at run time and no type in the document's schema.\n\nCheck the spelling.\nIf an absent value is intended, declare the variable as optional in the\nschema and handle the absent case in the condition."
+        }
+      }
     },
     {
       "range": {
@@ -139,7 +164,32 @@
       "severity": 2,
       "code": "dm.expression.undeclared_property",
       "source": "darkmatter.frontmatter",
-      "message": "`nope_root` is an undeclared document property (unknown type; `null` unless supplied at runtime)"
+      "message": "`nope_root` is an undeclared document property (unknown type; `null` unless supplied at runtime)",
+      "data": {
+        "user_event": {
+          "code": "interpolate/undefined-untyped",
+          "type": "interpolate",
+          "subtype": "undefined-untyped",
+          "severity": "warn",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 41,
+            "column": 17
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "name": "nope_root",
+            "site": "interpolation",
+            "certain": false
+          },
+          "title": "Undefined Variable: nope_root",
+          "message": "While substituting values into the document, Darkmatter found\na variable with no value at run time and no type in the document's schema.\n\n- Check the spelling.\n- If the variable is optional, declare it in the document's `$schema` so\n  Darkmatter knows an empty value is allowed."
+        }
+      }
     },
     {
       "range": {

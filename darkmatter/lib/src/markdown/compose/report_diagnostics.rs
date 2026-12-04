@@ -124,6 +124,7 @@ const UNION_DETAIL_LINES: usize = 6;
 /// dry run) publishes it without its fix.
 pub fn warning_diagnostic(warning: &ComposeWarning) -> Diagnostic {
     let mut record = unidentified_warning_diagnostic(warning);
+    if warning.event.occurrence().is_some() { record.event = warning.event.clone(); }
     if !record.identity.is_some() {
         record.identity = recovered_inclusion_key(warning, &record.code).into();
     }
@@ -328,6 +329,7 @@ pub fn reference_issue_legacy_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
         trail: crate::findings::Trail::included(&issue.included_via),
         identity: reference_issue_key(issue, code).into(),
         display: Default::default(),
+        event: Default::default(),
     }
     .with_excerpt(reference_excerpt(issue))
 }
@@ -595,7 +597,11 @@ fn config_problem_source(problem: &crate::config::load::ConfigProblem) -> Diagno
 pub fn lifecycle_failure_diagnostics(failure: &crate::lifecycle::LifecycleErrorInfo) -> Vec<Diagnostic> {
     match &failure.cause {
         Some(cause) => error_diagnostics(cause),
-        None => vec![unlocated(LIFECYCLE_FAILURE_CODE, Severity::Error, failure.msg.clone())],
+        None => {
+            let mut record = unlocated(LIFECYCLE_FAILURE_CODE, Severity::Error, failure.msg.clone());
+            record.event = failure.event.clone();
+            vec![record]
+        }
     }
 }
 
@@ -762,6 +768,7 @@ fn failure_diagnostics(leaf: &MarkdownError) -> Vec<Diagnostic> {
                         trail: crate::findings::Trail::default(),
                         identity: Default::default(),
                         display: Default::default(),
+                        event: Default::default(),
                     }
                     .with_excerpt(excerpt);
                     with_schema_property(record, problem)
@@ -1446,6 +1453,7 @@ fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
         trail: crate::findings::Trail::default(),
         identity: Default::default(),
         display: Default::default(),
+        event: Default::default(),
     }
     .with_excerpt(excerpt);
     // A supplied value has no document position; its status block named who
@@ -2105,5 +2113,6 @@ fn unlocated(code: &str, severity: Severity, message: String) -> Diagnostic {
         trail: crate::findings::Trail::default(),
         identity: Default::default(),
         display: Default::default(),
+        event: Default::default(),
     }
 }

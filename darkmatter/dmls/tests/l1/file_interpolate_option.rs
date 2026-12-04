@@ -367,7 +367,14 @@ fn child_view(editor: &Editor, parents: &[(&str, &str)]) -> (Vec<Diagnostic>, Ve
     files.push((child.as_path(), text));
     let graph = editor.graph(&files);
     editor.with_document(&child, text, &graph, |ctx, registry| {
-        let diagnostics = registry.diagnostics(ctx);
+        let mut diagnostics = registry.diagnostics(ctx);
+        // Each independent analysis has its own observation time; compare all authored facts.
+        for diagnostic in &mut diagnostics {
+            if let Some(event) = diagnostic.data.as_mut().and_then(|data| data.get_mut("user_event")) {
+                assert!(event["at"].is_string());
+                event.as_object_mut().unwrap().remove("at");
+            }
+        }
         let tokens = semantic_tokens_full(ctx)
             .data
             .iter()

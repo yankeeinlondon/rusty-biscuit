@@ -173,3 +173,6 @@ mod lifecycle_schema_fallback;
 mod schema_recursive;
 mod yaml_serializer_guard;
 mod schema_key_hints;
+mod user_event_occurrences;
+
+mod user_event_timestamps;
