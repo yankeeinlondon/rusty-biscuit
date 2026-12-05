@@ -1,12 +1,10 @@
 ---
 kind: feature
 created: 2026-12-04
-status: human-in-the-loop
+status: finalized-spec
 area: tree-hugger
 owner: Ken Snyder <ken@ken.net>
-needs-rulings: true
-required-rulings:
-    - Whether test discovery follows unproven name matches beyond direct dependents
+needs-rulings: false
 reviewed: true
 reviewed-by: codex/gpt-6.1-sol
 reviewed-on: "2026-12-04"
@@ -121,7 +119,8 @@ they are. A helper in `#[cfg(test)] mod tests` is still test-only, but is
 not a test entry point.
 
 For this Rust-only feature, recognize module-level free functions marked
-with `#[test]`, `#[tokio::test]`, `#[rstest]`, or `#[rstest::rstest]`.
+with `#[test]`, `#[tokio::test]`, `#[rstest]`, or `#[rstest::rstest]`,
+with or without arguments (`#[tokio::test(flavor = "multi_thread")]`).
 Recognize these literal attributes inside `cfg_attr` too, without claiming
 its condition is enabled. A nested function, method, `#[rstest::fixture]`,
 `#[serial_test::serial]`, or tracing attribute alone is not an entry point.
@@ -173,10 +172,10 @@ through a function value can matter as much as a direct call.
   dangling.
 - **Uncertain references.** Keep the existing rule for ordinary dependents:
   only `established` and `resolved` edges are followed. A directly reached
-  test with `name_only` evidence can be reported as a candidate. Whether the
-  new test search also follows uncertain helper paths is the author ruling
-  under Open Questions; no implicit change to ordinary dependent traversal
-  is authorized by this specification.
+  test with `name_only` evidence is reported as a candidate. By default the
+  test search follows proven edges only. `--include name-only-test-paths`
+  also follows `name_only` references through helpers, for the test list
+  alone (see [the ruling](#ruling-uncertain-references-through-helpers)).
 - **No declaration owner.** First associate a closure or anonymous region
   with its enclosing callable, when the captured syntax proves one, for
   this test search only. A closure inside one test then selects that test;
@@ -281,8 +280,9 @@ by distance, selection, tier, file, declaration position, target kind and
 name, then runtime name, with a documented fixed order for enums and nulls.
 
 Expose typed test-discovery coverage beside each change: whether it ran,
-the requested depth, whether uncertain paths were followed, unexpanded
-helpers at the depth boundary, and ownerless impacts without a local test.
+the requested depth, whether uncertain paths were followed, the number of
+`name_only` helper sites left unfollowed, unexpanded helpers at the depth
+boundary, and ownerless impacts without a local test.
 These are report limits, not a claim of complete runtime coverage or new
 fatal errors. Preserve existing exit statuses. A consumer must read this
 coverage as well as the selectors before treating an empty result as useful.
@@ -315,6 +315,27 @@ Implementation updates `tree-hugger/docs/blast-radius.md`,
 any affected caller skills. Document recognized macros, depth behavior,
 fallbacks, selector reconciliation, and coverage limits with examples.
 
+## Other languages
+
+Decided by the author on 2026-12-04, in `2026-12-04-blast-radius`: this
+change is Rust only, and every language tree-hugger supports follows.
+JavaScript, TypeScript, and Python come immediately after, then Lua, PHP,
+and Go, then the rest.
+
+So nothing added here may assume Rust in its shape:
+
+- `visibility.is_runnable_test` means "a test entry point" in any language.
+  Only its recognition rules are Rust's.
+- A test's placement names the **runner** that runs it. The `package`,
+  `target`, `test_name`, `name_match`, and `filter` facts above are the
+  Cargo and nextest placement, carried under that runner's name, so a
+  pytest or a JavaScript runner placement is added beside it and not
+  squeezed into Cargo's fields.
+- The reference walk, the selection kinds, distance, tier, evidence, and
+  the coverage limits are language-neutral and are written that way.
+- A reached test in a language with no placement support yet is reported as
+  `unplaced` with the reason `unsupported_language`, never dropped.
+
 ## Tests
 
 - Fast library fixtures cover test markers versus helpers and decorators,
@@ -323,8 +344,10 @@ fallbacks, selector reconciliation, and coverage limits with examples.
 - A helper reached by two tests yields both tests. Cover depth 1 versus 2,
   cycles, duplicate references, equally short paths of different strengths,
   shared helpers, a changed test at distance 0, and a removed declaration
-  with a surviving test. Tests for uncertain helper traversal follow the
-  author ruling below, including its coverage and flag semantics.
+  with a surviving test. For an uncertain helper, cover the default (no
+  test, one unfollowed site counted) and `--include name-only-test-paths`
+  (the test at tier `name_only`), and that ordinary dependents are the same
+  in both.
 - Cover a closure inside a test, a closure inside a helper, an ownerless
   import, a genuine file fallback, and a shared helper file with no tests.
   Assert that fallback selection never claims a proven test-reference path.
@@ -360,50 +383,36 @@ fallbacks, selector reconciliation, and coverage limits with examples.
 - Storing resolved references. The second run above still took 29 s with
   every file's analysis cached, so this is the next performance question,
   but it does not block correct output.
-- Languages other than Rust.
+- Languages other than Rust, in this change. See "Other languages" for
+  what this change must leave room for.
 - Building or running tests, evaluating build configurations, arbitrary
   macro expansion, custom harness protocols, or proving test completeness.
 - Selecting tests for file-level changes or changing CI scope and gates.
 
-## Open Questions
+## Ruling: uncertain references through helpers
 
-### Should test discovery follow uncertain references through helpers?
+Decided by the author on 2026-12-04.
 
 Today a reference known only by its name is reported at distance 1 and is
-never followed further. The draft's request to report a test behind a
-`name_only` step intentionally goes beyond that contract. For example,
-an unresolved `parse()` in `helper`, followed by a proven call to `helper`
-in `checks::valid`, can produce a candidate test at distance 2. Following
-such names can recover useful tests, but a common name can also connect
-many unrelated helpers and increase search time and false positives.
+never followed further. An unresolved `parse()` in `helper`, followed by a
+proven call to `helper` in `checks::valid`, could produce a candidate test
+at distance 2. Following such names recovers useful tests, but a common
+name can connect many unrelated helpers.
 
-Choose one policy before implementing uncertain-helper traversal:
+**The test search follows uncertain paths only when asked.**
 
-1. **Recommend: opt in to uncertain paths for the test list only.** Add an
-   explicit option such as `--include name-only-test-paths`, bounded by
-   `--depth`; ordinary dependents retain their proven-only walk. Without
-   it, the example above does not produce `checks::valid`; with it, it
-   produces that candidate with tier `name_only` and distance 2. The
-   advantage is that a consumer can trade a broader search for additional
-   candidates without changing existing report costs by default. The cost
-   is another option and two discovery behaviors to explain and test. This
-   is recommended because it preserves today's predictable default while
-   allowing the draft's broader discovery when a consumer needs it.
-2. **Always follow uncertain paths for the new test list.** The example
-   always produces `checks::valid` as `name_only`. This provides broader
-   candidates without another option, but adds potentially large searches
-   to default runs. Keep the ordinary dependent walk unchanged and expose
-   that the test walk used uncertain paths.
-3. **Keep proven traversal everywhere.** Only a directly reached test may
-   be `name_only`; the uncertain helper in the example produces no test.
-   This is simplest and keeps current costs, but consumers must widen the
-   run whenever uncertain helpers could hide tests, reducing the feature's
-   ability to narrow work.
+- By default only proven edges are followed. The example produces no test,
+  and the change's test-discovery coverage counts one `name_only` helper
+  site left unfollowed, so a consumer knows when to widen.
+- `--include name-only-test-paths` follows `name_only` references through
+  helpers, bounded by `--depth`. The example then produces `checks::valid`
+  with tier `name_only` and distance 2. Every later edge on such a path
+  keeps the path's tier at `name_only`.
+- Ordinary dependents keep their proven-only walk under either setting.
+- The existing `--include name-only` controls ordinary row presentation
+  only; its five-file listing threshold never truncates test discovery or
+  changes the reached set.
 
-In either policy that follows uncertain paths, every subsequent edge keeps
-the path's tier at `name_only`. Existing `--include name-only` controls
-ordinary row presentation only; its five-file listing threshold must not
-silently truncate test discovery or change the reached set. Preserve depth
-bounds, cycle detection, shared search work, and explicit coverage of the
-chosen policy. No additional hosts or performance study is proposed as
-part of this ruling.
+Rejected: always following uncertain paths (large searches and unrelated
+tests in default runs), and never following them (a consumer must widen to
+the package whenever an uncertain helper exists).
