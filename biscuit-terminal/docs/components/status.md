@@ -92,7 +92,7 @@ use renderable::tree::RenderNode;
 
 let entry = StatusBlock::new(StatusState::Error)
     .with_rectangle_marker()
-    .header("Error (dm.expression.parse_failure)")
+    .header("Error: Invalid Expression (expression/malformed)")
     .body_nodes(vec![
         RenderNode::paragraph(vec![RenderNode::text("interpolation failed")]),
         RenderNode::paragraph(vec![RenderNode::text("hint: close the call")]),
@@ -102,7 +102,7 @@ let entry = StatusBlock::new(StatusState::Error)
 Without color this renders as:
 
 ```text
-■ Error (dm.expression.parse_failure)
+■ Error: Invalid Expression (expression/malformed)
 ┃ interpolation failed
 ┃
 ┃ hint: close the call
@@ -166,3 +166,10 @@ methods are used.
 ## CLI
 
 Not directly exposed as a standalone CLI command.
+
+Darkmatter's `LogEntry` supplies a finished event title and Markdown body to
+this frame and preserves one occurrence time across terminal, HTML and data
+views. `md --timestamps` opts human entries into local header time; Claudine
+enables it for user entries. The UTC `at` in the record never changes. Use the
+destination stream's terminal profile so `NO_COLOR`, width and OSC 8 support
+apply where the entry is actually printed.
