@@ -4,11 +4,10 @@ created: 2026-12-05
 status: draft-spec
 area: darkmatter
 owner: Ken Snyder <ken@ken.net>
-needs-rulings: true
+needs-rulings: false
 reviewed: false
 implemented: false
 related:
-    - 2026-11-30-log-entries
     - 2026-11-30-log-entries
 $schema:
     status: |-
@@ -243,20 +242,25 @@ phase is a reviewable set of templates with their producers and tests.
 - One rendered-example golden per template, so a wording change is a visible
   diff.
 
-## Open rulings
+## Rulings
 
-1. **Names of the two kinds.** Recommended: `lifecycle/not-allowed/resume`
-   and `lifecycle/not-allowed/shell`. The alternative is flat leaves such as
-   `lifecycle/resume-incompatible`, which a handler on `lifecycle/not-allowed`
-   would no longer match.
-2. **Shared wording.** Recommended: a child code may inherit its parent's
-   template (already supported), and nothing else is shared. The alternative
-   is letting templates transclude shared partials, which reopens `::file` in
-   templates.
-3. **Root name for facts.** Recommended: keep `detail.*` in templates, since
-   it is what an author writes as `err.detail.*` in a handler. The
-   alternative is exposing the record as `err.*` inside the template so both
-   places read identically.
+Decided by the author on 2026-12-05.
+
+1. **Names of the two kinds: nested.** The codes are
+   `lifecycle/not-allowed/resume` and `lifecycle/not-allowed/shell`, so a
+   handler on `lifecycle/not-allowed` still matches both. Flat leaves such as
+   `lifecycle/resume-incompatible` were rejected because existing parent
+   handlers would silently stop matching.
+2. **Shared wording: inheritance only.** A child code may use its parent's
+   template through the existing longest-prefix selection, and nothing else
+   is shared. Shared partials were rejected: they would bring back the shared
+   generic sentence this fix removes and reopen file reads (`::file`) during
+   template evaluation.
+3. **Root name for facts: `detail.*`.** Templates read `detail.*` and the
+   record members (`location`, `code`, …) at the root. A handler reads the
+   same facts under `err.`. Exposing `err.*` inside templates was rejected
+   because every template and the verifier, docs, and DMLS completion would
+   need the extra level for no gain to template authors.
 
 ## Non-goals
 
