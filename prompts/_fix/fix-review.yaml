@@ -31,4 +31,4 @@ loop:
 success:
     - message: "the fix/review cycle for `{{spec-name}}` has completed and the spec is considered production ready! [{{ctx.repo}},{{ctx.branch}}]"
 failure:
-    - message: "the fix/review cycle for `{{spec-name}}` failed: {{err.msg}}"
+    - message: "the fix/review cycle for `{{spec-name}}` failed: {{err.message}}"

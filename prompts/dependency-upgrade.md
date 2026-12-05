@@ -12,9 +12,9 @@ start:
 success:
     success: "Dependency planning session completed. Review the plan at {{ctx.repo_root}}/reviews/{{ctx.today}}-dependency-upgrade/plan.md."
 blocked:
-    warn: "Dependency planning was blocked before the agent started: {{err.msg}}"
+    warn: "Dependency planning was blocked before the agent started: {{err.message}}"
 failure:
-    warn: "Dependency planning failed: {{err.msg}}. Any partial plan still needs review."
+    warn: "Dependency planning failed: {{err.message}}. Any partial plan still needs review."
 ---
 # Dependency Upgrade and Alignment Planner
 

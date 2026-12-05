@@ -25,7 +25,7 @@ start:
 success:
     message: "✅ the plan review of `{{parent_dir(plan)}}/{{basename(plan)}}` has completed"
 failure:
-    message: "💥 the plan review of `{{parent_dir(plan)}}/{{basename(plan)}}` failed to complete ({{err.msg}})"
+    message: "💥 the plan review of `{{parent_dir(plan)}}/{{basename(plan)}}` failed to complete ({{err.message}})"
 ---
 
 # Review a Plan Before Execution

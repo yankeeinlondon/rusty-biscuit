@@ -37,7 +37,7 @@ failure:
     message: |-
         💥  the staged files in {{ctx.area || ctx.repo }}'s **{{ctx.branch}} branch failed to commit as requested on `{{ctx.hostname}}`! The error was:
 
-        {{err.msg}}
+        {{err.message}}
 ---
 
 # Commit Staged Files

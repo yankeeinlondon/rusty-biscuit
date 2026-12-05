@@ -62,10 +62,10 @@ initialize:
               on-failure: "{{ on-failure }}"
               report: "{{ report }}"
 blocked:
-    message: "💥  the PR flow for `{{ctx.branch}}` in {{ ctx.area_description || ctx.repo }} was **blocked** before any stage started: {{err.msg}}"
+    message: "💥  the PR flow for `{{ctx.branch}}` in {{ ctx.area_description || ctx.repo }} was **blocked** before any stage started: {{err.message}}"
     say: "The pull request flow was blocked before it started."
 failure:
-    message: "❌  the PR flow for `{{ctx.branch}}` in {{ ctx.area_description || ctx.repo }} failed before any stage started: {{err.msg}}"
+    message: "❌  the PR flow for `{{ctx.branch}}` in {{ ctx.area_description || ctx.repo }} failed before any stage started: {{err.message}}"
     say: "The pull request flow failed before it started."
 ---
 

@@ -52,7 +52,7 @@ success:
       else:
           - message: "⚠️ review #{{iteration}} of `{{parent_dir(baseline)}}` is NOT production ready: {{ code_link(output) }}"
 failure:
-    message: "💥 the implementation review of `{{parent_dir(baseline)}}` failed to complete ({{err.msg}})"
+    message: "💥 the implementation review of `{{parent_dir(baseline)}}` failed to complete ({{err.message}})"
 ---
 
 # Review the Implementation of Review Findings

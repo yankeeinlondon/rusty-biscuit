@@ -39,9 +39,9 @@ start:
                             report: "{{ report }}"
                             committed: "{{ true }}"
 blocked:
-    message: "⏸️  the PR flow for `{{ctx.branch}}` stopped at its uncommitted changes: {{err.msg}}"
+    message: "⏸️  the PR flow for `{{ctx.branch}}` stopped at its uncommitted changes: {{err.message}}"
 failure:
-    message: "❌  handling the uncommitted changes on `{{ctx.branch}}` failed: {{err.msg}}"
+    message: "❌  handling the uncommitted changes on `{{ctx.branch}}` failed: {{err.message}}"
     say: "Handling the uncommitted changes failed."
 ---
 

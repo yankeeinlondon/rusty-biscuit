@@ -57,11 +57,11 @@ success:
               report: "{{ report }}"
               committed: "{{ committed }}"
 failure:
-    - when: "err.category == 'timeout'"
+    - when: "err.type == 'session' && err.subtype == 'timed-out'"
       then:
           - warn: "the diagnosing agent was stopped by a timeout ({{err.code}}); resuming its session"
           - resume: "You were stopped by a timeout. Continue the diagnosis from where you left off. If a step cannot finish in the time left, record what you established, lower `confidence` accordingly, and complete the report."
-    - message: "❌  diagnosing the blocked push of `{{branch}}` failed ({{ctx.agent}}/{{ctx.model}}: {{err.msg}}); the push log is at `{{log}}`"
+    - message: "❌  diagnosing the blocked push of `{{branch}}` failed ({{ctx.agent}}/{{ctx.model}}: {{err.message}}); the push log is at `{{log}}`"
     - say: "Diagnosing the blocked push failed."
 ---
 

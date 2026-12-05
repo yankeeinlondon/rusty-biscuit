@@ -104,7 +104,7 @@ failure:
     stderr: |-
         {{feature-or-fix}} review {{iteration}} for `{{parent_dir(spec)}}` in the {{ctx.area}} package area failed to complete!
     message: |-
-        💥 {{feature-or-fix}} review #{{iteration}} for `{{parent_dir(spec)}}` in **{{ ctx.area || ctx.repo }}** failed to complete ({{err.msg}})!
+        💥 {{feature-or-fix}} review #{{iteration}} for `{{parent_dir(spec)}}` in **{{ ctx.area || ctx.repo }}** failed to complete ({{err.message}})!
     effect: phase-jump-3
 finalize:
     # Read the refresh outcome after the agent writes the review file.

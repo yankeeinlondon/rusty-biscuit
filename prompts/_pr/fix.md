@@ -63,7 +63,7 @@ success:
     - warn: "attempt {{ frontmatter(report, 'fix-attempts') }} of {{ max-attempts }} did not produce a verified fix; starting a fresh attempt"
     - retry: 2
 failure:
-    message: "❌  fixing the local test failures on `{{branch}}` failed ({{ctx.agent}}/{{ctx.model}}: {{err.msg}})"
+    message: "❌  fixing the local test failures on `{{branch}}` failed ({{ctx.agent}}/{{ctx.model}}: {{err.message}})"
     say: "Fixing the local test failures failed."
 ---
 

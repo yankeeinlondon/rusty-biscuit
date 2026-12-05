@@ -144,7 +144,7 @@ blocked:
     message: "💥  phase **{{phase}}** (_of {{total-phases}}_) was **blocked** because it has shell commands which were not approved for execution!"
 failure:
     say: "Phase {{phase}} of a plan in {{ctx.area || ctx.repo }}, ran into problems!"
-    message: "❌️  phase **{{phase}}** (_of {{total-phases}}_) failed in the plan `{{parent_dir(plan)}}` [repo: {{ctx.repo}}, agent: {{ctx.agent}}/{{ctx.model}}, host: {{ctx.hostname}}]: {{err.msg}}."
+    message: "❌️  phase **{{phase}}** (_of {{total-phases}}_) failed in the plan `{{parent_dir(plan)}}` [repo: {{ctx.repo}}, agent: {{ctx.agent}}/{{ctx.model}}, host: {{ctx.hostname}}]: {{err.message}}."
     effect: sad-trombone
 loop:
     until: "phase >= total-phases"
@@ -249,7 +249,7 @@ pre-existing failure.
 You are done when:
 
 - all functionality defined in phase {{phase}} has been implemented
-- all tests are passing (using `just test` in the {{ctx.current_package_area}} package area), and none is slow (see "A Slow Test Is a Failing Test")
+- all tests are passing (using `just test` in the {{ctx.current_package_area}} package area), and every slow test has had its two attempts and is reported (see "Slow Tests: Two Attempts, Then Report")
 - all tests meet the design requirements for testing (stated above)
 - all lints are passing (using `just lint` in the {{ctx.current_package_area}} package area)
 - all GFM tasks/todos in the plan have been completed (and have been marked as complete)

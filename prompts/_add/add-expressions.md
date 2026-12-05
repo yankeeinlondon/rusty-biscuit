@@ -32,7 +32,7 @@ success:
     message: "✅  expression functions added in **{{ctx.repo}}** (spec: `{{spec-dir}}`, {{ctx.agent}}/{{ctx.model}})"
 failure:
     say: "Adding the expression functions failed."
-    message: "❌  the add-expressions session failed in **{{ctx.repo}}** ({{ctx.agent}}/{{ctx.model}}: {{err.msg}})"
+    message: "❌  the add-expressions session failed in **{{ctx.repo}}** ({{ctx.agent}}/{{ctx.model}}: {{err.message}})"
 ---
 
 # Add Expression Functions to Darkmatter

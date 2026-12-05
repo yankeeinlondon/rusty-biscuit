@@ -81,18 +81,18 @@ success:
     - say: "The push agent finished without recording an outcome."
     - error: "the push agent did not set `status` in {{report}}"
 blocked:
-    message: "💥  the push stage for `{{ctx.branch}}` in {{ ctx.area_description || ctx.repo }} was **blocked** before the agent started: {{err.msg}}"
+    message: "💥  the push stage for `{{ctx.branch}}` in {{ ctx.area_description || ctx.repo }} was **blocked** before the agent started: {{err.message}}"
     say: "The push stage was blocked before the agent started."
 failure:
-    - when: "err.category == 'timeout'"
+    - when: "err.type == 'session' && err.subtype == 'timed-out'"
       then:
           - warn: "the push agent was stopped by a timeout ({{err.code}}); resuming its session"
           - resume: "You were stopped by a timeout. If the push is still running in the background, keep polling {{ log }}; otherwise continue from where you left off, record the outcome in {{ report }}, and stop."
-    - when: "err.is_transient || err.is_throttled"
+    - when: "err.disposition == 'transient' || err.disposition == 'throttled'"
       then:
           - warn: "the push agent failed with a recoverable error ({{err.code}}); retrying once. The hook reuses the evidence it already published, so the retry is cheap"
           - retry: 1
-    - message: "❌  the push stage for `{{ctx.branch}}` in {{ ctx.area_description || ctx.repo }} failed ({{ctx.agent}}/{{ctx.model}}: {{err.msg}})"
+    - message: "❌  the push stage for `{{ctx.branch}}` in {{ ctx.area_description || ctx.repo }} failed ({{ctx.agent}}/{{ctx.model}}: {{err.message}})"
     - say: "The push stage of the pull request flow failed in {{ ctx.area_description || ctx.repo }}."
 ---
 

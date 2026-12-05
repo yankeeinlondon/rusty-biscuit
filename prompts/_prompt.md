@@ -115,7 +115,7 @@ An event with no guard or ordering needs may be one dictionary (`success: { mess
 - **Where a notification goes.** `info`, `warn`, `success`, and `stderr` print to the terminal. `message` goes to the configured messaging route and prints **nothing** locally. `say` and `effect` are audio. An outcome the caller must see in the terminal needs one of the first group.
 - **Values are literal text.** Only `when`, `while`, and `until` are expressions. Everywhere else a brace span opts in, and it is resolved when the event fires, so a hook reports the state at that moment. A brace span inside a quoted string *inside* an expression is rejected; build the string with `+`.
 - **Two action forms.** Short form is `verb: value`, or `verb: [a, b, c]` for several arguments. Long form is `verb: { <named parameters> }`, and is required for `with:` and an action's own `no_error:`. A flow-control directive must be the last item in its list, and the first one that fires ends the whole event. Place `say` and `effect` in the order you want them to run; `say_first` is removed grammar.
-- **`err`** exists only in `blocked`, `failure`, and `finalize`. Match on `err.code`, `err.category`, `err.is_transient`, or `err.is_throttled`, never on message text. `err.msg` is safe to speak or post.
+- **`err`** exists only in `blocked`, `failure`, and `finalize`. Match on `err.code`, `err.type`, `err.disposition == 'transient'`, or `err.disposition == 'throttled'`, never on message text. `err.message` is safe to speak or post.
 
 Flow control:
 

@@ -84,12 +84,12 @@ success:
     - say: "The slow tests were not proven fixed."
     - error: "the agent did not prove that no slow tests remain"
 failure:
-    stderr: "❌ fixing slow tests failed ({{ ctx.agent }}/{{ ctx.model }}): {{ err.msg }}"
-    message: "❌ fixing slow tests in {{ ctx.area_description || ctx.repo }} failed: {{ err.msg }}"
+    stderr: "❌ fixing slow tests failed ({{ ctx.agent }}/{{ ctx.model }}): {{ err.message }}"
+    message: "❌ fixing slow tests in {{ ctx.area_description || ctx.repo }} failed: {{ err.message }}"
     say: "Fixing the slow tests failed."
 blocked:
-    stderr: "💥 fixing slow tests was blocked before the agent started: {{ err.msg }}"
-    message: "💥 fixing slow tests in {{ ctx.area_description || ctx.repo }} was blocked before it started: {{ err.msg }}"
+    stderr: "💥 fixing slow tests was blocked before the agent started: {{ err.message }}"
+    message: "💥 fixing slow tests in {{ ctx.area_description || ctx.repo }} was blocked before it started: {{ err.message }}"
     say: "Fixing the slow tests was blocked."
 ---
 

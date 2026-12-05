@@ -31,7 +31,7 @@ success:
     message: "✅  context variables added in **{{ctx.repo}}** (spec: `{{spec-dir}}`, {{ctx.agent}}/{{ctx.model}})"
 failure:
     say: "Adding the context variables failed."
-    message: "❌  the add-context-variables session failed in **{{ctx.repo}}** ({{ctx.agent}}/{{ctx.model}}: {{err.msg}})"
+    message: "❌  the add-context-variables session failed in **{{ctx.repo}}** ({{ctx.agent}}/{{ctx.model}}: {{err.message}})"
 ---
 
 # Add Context Variables to Darkmatter

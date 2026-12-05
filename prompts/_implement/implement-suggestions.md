@@ -41,7 +41,7 @@ success:
       then:
           - warn: "review #{{ file_index(review) }} repair of `{{ parent_dir(review) }}` ended with incomplete findings; see the finding ledger in {{review}}"
 failure:
-    message: "💥 implementation of the review #{{iteration}} suggestions from **{{ parent_dir(review) }}** failed to complete ({{err.msg}})!"
+    message: "💥 implementation of the review #{{iteration}} suggestions from **{{ parent_dir(review) }}** failed to complete ({{err.message}})!"
     effect: sad-trombone
 ---
 ::file "../_no_formatting.md"
@@ -300,8 +300,8 @@ Now your task is to:
    insufficient. Run `just test` and `just lint` in each affected package area
    after the final change, plus the verification tiers required by the behavior.
    Account for unrelated failures explicitly; never claim checks passed when
-   they did not. A slow test counts as a failure (see "A Slow Test Is a
-   Failing Test"). Continue with remaining findings after a blocked repair.
+   they did not. Handle a slow test as "Slow Tests: Two Attempts, Then
+   Report" describes: it gets two attempts, and is then reported, not chased. Continue with remaining findings after a blocked repair.
 
 4. Close the `## Repair` section with `### Outcome`. Keep it short; the ledger
    already holds the detail, and Git holds the changed files:

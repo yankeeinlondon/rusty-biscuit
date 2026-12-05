@@ -26,7 +26,7 @@ start:
 success:
     message: "🎉  completed the plan for the review findings in `{{review}}`"
 failure:
-    message: "💥  creating a plan for the review findings of `{{review}}` failed [{{err.code}}, {{err.msg}}]"
+    message: "💥  creating a plan for the review findings of `{{review}}` failed [{{err.code}}, {{err.message}}]"
 loop:
     until: "phase >= total-phases"
     action: "increment(phase)"

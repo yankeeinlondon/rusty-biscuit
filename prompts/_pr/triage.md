@@ -27,7 +27,7 @@ success:
     - say: "The pull request is paused. The local test failures were not fixed."
     - stop
 failure:
-    message: "❌  triage of the local test failures on `{{branch}}` failed ({{ctx.agent}}/{{ctx.model}}: {{err.msg}})"
+    message: "❌  triage of the local test failures on `{{branch}}` failed ({{ctx.agent}}/{{ctx.model}}: {{err.message}})"
     say: "Triage of the local test failures failed."
 ---
 

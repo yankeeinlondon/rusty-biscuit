@@ -24,11 +24,11 @@ success:
     - say: "The branch passed local testing, but the pull request could not be opened."
     - error: "no pull request URL was recorded in {{report}}"
 failure:
-    - when: "err.is_transient || err.is_throttled"
+    - when: "err.disposition == 'transient' || err.disposition == 'throttled'"
       then:
           - warn: "opening the pull request failed with a recoverable error ({{err.code}}); retrying once"
           - retry: 1
-    - message: "❌  opening the pull request for `{{branch}}` failed ({{ctx.agent}}/{{ctx.model}}: {{err.msg}}); the branch is pushed, so `gh pr create` can still be run by hand"
+    - message: "❌  opening the pull request for `{{branch}}` failed ({{ctx.agent}}/{{ctx.model}}: {{err.message}}); the branch is pushed, so `gh pr create` can still be run by hand"
     - say: "Opening the pull request failed."
 ---
 

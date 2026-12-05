@@ -8,7 +8,7 @@
             - a poorly constructed test that will not adequately test what it intends to
             - a test that will become unstable over time (e.g., using source code in the repo to test versus creating a static fixture to run the test on, etc.)
             - testing gaps for functionality derived from new or changed code from the specification
-            - any slow test (over 5 s, or 10 s or longer in a run on a loaded host) in the implementer's recorded runs or your own: each is a finding, and an implementation record that reports such a run as passing is wrong (see "A Slow Test Is a Failing Test")
+            - a slow test (5 s or longer) in the implementer's recorded runs or your own that the implementation record does not list as still slow after two attempts: it is a finding, and a record that reports such a run as passing without naming it is wrong (see "Slow Tests: Two Attempts, Then Report"). A slow test the record does list that way is not a finding and does not count against readiness; repeat it in your review as reported
                 - Note: you do not need to validate tests which were external to the changes imposed by the spec; anything glaring you notice there is still a finding
     - things that should NOT contribute to **readiness** include:
         - Evidence/Proof of cross-os results (this will be done as part of CI/CD)
