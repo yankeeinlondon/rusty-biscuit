@@ -80,6 +80,14 @@ fn darkmatter_catalog_and_partials_resolve_from_supplied_sources() {
             text: include_str!("../../../../darkmatter/schemas/partials/error.yaml"),
         },
         EmbeddedDocument {
+            path: "darkmatter/schemas/partials/classification.yaml",
+            text: include_str!("../../../../darkmatter/schemas/partials/classification.yaml"),
+        },
+        EmbeddedDocument {
+            path: "darkmatter/schemas/partials/user-event.yaml",
+            text: include_str!("../../../../darkmatter/schemas/partials/user-event.yaml"),
+        },
+        EmbeddedDocument {
             path: "darkmatter/schemas/partials/timing.yaml",
             text: include_str!("../../../../darkmatter/schemas/partials/timing.yaml"),
         },
