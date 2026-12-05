@@ -1,0 +1,782 @@
+---
+kind: plan
+total-phases: 8
+created: 2026-12-04
+status: "planned"
+phase: 1
+agent: "claude/sonnet"
+yolo: "true"
+---
+
+# DMLS performance, part 2: implementation plan
+
+Implements [the specification](./spec.md).
+
+## Summary and Definition of Done
+
+### The work
+
+DMLS repeats editor work today. This plan makes each piece happen once.
+
+| # | Change | Main files |
+| - | ------ | ---------- |
+| 1 | Remove the ineffective `diagnostics.debounce_ms` setting; add work counters and an `index_ms` log stage | `darkmatter/dmls/src/{config/mod.rs, diagnostics/scheduler.rs, work_counters.rs, request_timing.rs}` |
+| 2 | Read ahead from the transport through a bounded inbox; see cancellations early; own shutdown and exit | new `darkmatter/dmls/src/inbox.rs`, `router.rs`, `tests/common/mod.rs` |
+| 3 | Coalesce edits and publish at idle, or after 500 ms; add a correlated test barrier | `router.rs`, `lib.rs`, `tests/common/mod.rs` |
+| 4 | Refresh only the open documents a change can affect; invalidate schema caches by reported path | `router.rs`, new `graph/facts.rs`, `overlay/{mod.rs, yaml_contract.rs, registry.rs}`, `slot_jobs.rs` |
+| 5 | Reuse the overlay and provider diagnostics per open instance | new `darkmatter/dmls/src/router/analysis_memo.rs`, `router.rs`, `overlay/mod.rs` |
+| 6 | Drop repository contexts only for discovery inputs, with Sniff owning that set | new `sniff/lib/src/filesystem/repo/discovery_inputs.rs`, `dmls/src/{context.rs, workspace/watch.rs, router.rs}` |
+| 7 | Prepare a host's editor presentation as a second, lowest-priority worker job | `overlay/{hosts.rs, mod.rs, yaml_contract.rs, yaml_document.rs}`, `registry_jobs.rs` |
+| 8 | Prove the amount of work with counters; update docs and skills; run the full suites | tests, `docs/`, skills |
+
+### Definition of done
+
+- Every row of the spec's counter table passes as a Level 1 test after a
+  matching barrier:
+    - one body edit with an unrelated document open gives one overlay build, one
+      publish for the edited document, no context build, and no unrelated schema
+      assembly;
+    - five ordinary requests in that state give no further overlay builds or
+      provider diagnostics runs;
+    - 20 changes staged before dispatch give at most two refresh batches, with
+      the final version published;
+    - an unrelated watched Markdown update gives no context builds, overlay
+      builds, or publishes.
+- Spec requirements 1–8 each have at least one passing test named in the phase
+  that implements it.
+- Both closer-match tests in `tests/l1/generation_reads.rs` pass with a stable
+  context generation, and so does the new removal-of-winner case.
+- `diagnostics.debounce_ms` appears in no supported configuration type, example,
+  fixture meant as supported, or documentation page, and old settings that carry
+  it still load.
+- `just test` and `just lint` pass from `darkmatter/` and from `sniff/`;
+  `just test-l2` passes from `darkmatter/` for the DMLS targets it runs.
+- The editor guide, the provider diagnostics reference, DMLS docs, Sniff docs,
+  the `darkmatter`, `sniff`, and `use-dmls` skills describe the new behavior, and
+  `just publish-skills` has run from `darkmatter/`.
+- The spec's timing estimates are **not** acceptance criteria. No wall-clock
+  check is added.
+
+### Dependency order
+
+```mermaid
+flowchart LR
+    P1[1 Foundations] --> P2[2 Inbox]
+    P2 --> P3[3 Coalescing]
+    P3 --> P4[4 Affected refresh]
+    P4 --> P5[5 Analysis reuse]
+    P4 --> P6[6 Discovery inputs]
+    P5 --> P7[7 Host presentation]
+    P6 --> P7
+    P7 --> P8[8 Verification and docs]
+```
+
+Phases run in number order. Phase 6 depends on Phase 4 but not on Phase 5.
+
+## Phase 1: Foundations
+
+### Necessary Rules
+
+Every rule below is settled. Locate code by symbol name; line numbers move.
+
+#### Working rules
+
+- **R1. Preserve the worktree.** `feat/fix-sequence` holds several hundred
+  uncommitted files, including DMLS sources this plan edits. Never revert,
+  restore, stash, or checkout them. Never commit. Never run `cargo fmt`. Never
+  create a branch or worktree. Evidence: `git status` at planning time; repo
+  `CLAUDE.md`.
+- **R2. Commands.** Iterate with `just test-slice '<filterset>'` from
+  `darkmatter/`; finish each phase with `just test` and `just lint` there. Sniff
+  work uses `just test` and `just lint` from `sniff/`. Never `cargo test`.
+- **R3. Part 1 overlap.** `2026-12-04-dmls-hot-paths` also touches DMLS overlay
+  files and work counters. This plan adds only its own counters and none for the
+  embedded user-event catalog, which the spec assigns to part 1.
+- **R4. All platforms.** Compare watcher, buffer, and recorded paths through
+  `SourceBuffers::key` (already used by `SlotSnapshots::invalidate_paths` and
+  `YamlContracts::invalidate_paths`) and the router's existing path identity
+  helpers. Never compare URI strings or raw spellings. Tests build paths with
+  `Path::join`, never `/` literals.
+
+#### Configuration and observability
+
+- **R5. Delete the setting.** Remove `DiagnosticsConfig`, `DmlsConfig::diagnostics`,
+  `DiagnosticsScheduler`'s `debounce` field and `debounce()` accessor, and the
+  debounce wording in the `scheduler.rs` and `request_timing.rs` module docs.
+  `DiagnosticsConfig` has no other field, and the config structs use
+  `#[serde(default)]` without `deny_unknown_fields`, so a leftover `[diagnostics]`
+  table of any shape is ignored. `HostRegistrations`' settle window
+  (`REGISTRATION_SETTLE`) is untouched. No `.dmls.toml` JSON schema file exists in
+  the repository (`git grep` at planning time).
+- **R6. Test canary.** Tests that used `debounce_ms` to prove layering
+  (`config/mod.rs` tests, `router.rs` `semantic_tokens_refresh_needed` test,
+  `tests/l1/workspace_formatting_settings.rs`, `tests/l1/lsp_session.rs`,
+  `tests/fixtures/formatting/{dmls.toml,settings.json}`) switch to
+  `schema.slow_validation_ms` (default 200, same numeric type).
+- **R7. Four new counters** in `dmls::work_counters::WorkCounts`:
+  `overlay_builds` (recorded in the one `OverlayState` build entry point that
+  `with_document_over` reaches, `for_document_timed`), `provider_diagnostic_runs`
+  (recorded inside the provider registry's `diagnostics` call, so refresh, hover,
+  and code action all count), `refresh_batches` (one per pending-refresh flush;
+  before Phase 3, one per `refresh_all_diagnostics` and per
+  `refresh_diagnostics` call made outside it), and `publishes` (recorded in
+  `diagnostics/publisher.rs`, the one `publishDiagnostics` sender).
+  `since`, `plus`, `work_counts`, and the `each_helper_counts_its_own_work` test
+  list every new field.
+- **R8. `index_ms`.** Add `Stage::IndexBuild` to `request_timing.rs` (`Stage::ALL`
+  grows to five) logged as `index_ms`. It times `index_buffer` plus
+  `note_schema_buffer` in the message path that runs them. From Phase 3, indexing
+  done while dispatching a message is recorded on that message; indexing done by
+  an idle or 500 ms flush is logged on a separate batch completion event with
+  `message = "diagnostics batch"`, `index_ms`, and `documents`. One edit's
+  indexing is timed once.
+
+#### Inbox and ordering
+
+- **R9. Inbox shape.** New `src/inbox.rs`: a pump thread `dmls-inbox` receives
+  from a clone of `Connection::receiver` and sends into a bounded crossbeam
+  channel. The router drains it with `try_recv` into its own
+  `admitted: VecDeque<Message>` only while `admitted.len() < INBOX_CAPACITY`.
+  `INBOX_CAPACITY = 32`, one constant. Total read-ahead is therefore at most 65
+  messages, after which the transport blocks as it does today. Evidence:
+  `lsp-server` 0.8.0 `stdio.rs` uses `bounded::<Message>(0)`.
+- **R10. Pump lifetime.** The pump `select!`s on a stop channel around both its
+  receive and its send, so it can always be joined. It exits after forwarding an
+  `exit` notification (the stdio reader stops there too), when the transport
+  disconnects (dropping its sender so the router sees disconnect), or on stop.
+  `Router` owns the handle and stops and joins it on every exit from `run`.
+  `run_server`'s initialize handshake keeps reading `connection.receiver`
+  directly; the pump starts inside `Router::run`, and nothing in the router reads
+  `connection.receiver` after that.
+- **R11. Router owns shutdown.** Replace `Connection::handle_shutdown`, which
+  reads the transport directly and would miss an already admitted `exit`. Keep
+  its behavior: after the existing `abandon_index_build` and
+  `abandon_registry_waiters` answers, send the null shutdown result, then wait up
+  to 30 s on the inbox for the next message; `exit` or disconnect ends cleanly as
+  today, any other message is the same protocol error `handle_shutdown` returns.
+  An `exit` without `shutdown` still yields `ExitWithoutShutdown`.
+- **R12. Cancellation.** Before dispatching a request, and before resuming a
+  parked one (`proceed` and `answer_request`), the router fills `admitted` and
+  looks for `$/cancelRequest` notifications naming that request id. It removes
+  them (consumed once), records them in `CancelLedger`, and answers
+  `RequestCanceled` through the existing path, before any prerequisite (index
+  build, registry need) or provider. A cancel for a request not yet reached stays
+  in the queue and is processed in order. Seeing a later `didChange` never cancels
+  or alters a request.
+
+#### Coalescing and publication
+
+- **R13. Commit point.** `didChange` only applies full text to `documents`,
+  records the URI as unindexed, and marks a refresh pending.
+  `commit_edits()` runs `note_schema_buffer` and `index_buffer` for each
+  unindexed URI with its newest text. It runs before dispatching anything except
+  `textDocument/didChange` and `$/cancelRequest`: every request, every other
+  notification, every response, every `Internal` event, every timer, and every
+  flush. `shutdown` and `exit` are the exceptions: they discard pending work.
+- **R14. One pending set.** All refresh causes add to one
+  `PendingRefresh { all: bool, documents: ordered set, since: Option<Instant> }`.
+  No handler publishes open-buffer diagnostics directly except a close
+  (closed-file diagnostics publish immediately, and the closed instance leaves
+  the set).
+- **R15. Flush rule.** After handling each message or event, and before taking the
+  next one, the router fills `admitted` and flushes when the set is non-empty and
+  either `admitted` is empty or `now - since >= MAX_PENDING_REFRESH_WAIT`.
+  `MAX_PENDING_REFRESH_WAIT = 500 ms`, one constant, measured on
+  `ServerState::clock`. A flush runs `commit_edits`, refreshes the set through the
+  existing `refresh_diagnostics` queue (or `refresh_all_diagnostics` when `all`),
+  runs `publish_trigger_transitions`, then `after_message` (slot jobs and watch
+  sync). Documents parked on a registry stay with the existing
+  `PendingRegistries` refresh.
+- **R16. Shutdown suppresses publication.** Processing `shutdown`, `exit`, or
+  disconnect drops the pending set without publishing.
+- **R17. Test messages.** The router honors two notifications only when
+  `StartupHooks::observer` is set; otherwise they are unknown notifications.
+  `dmls/test/barrier {token}`: commits, flushes the pending set regardless of
+  queued messages, runs `after_message`, then sends
+  `StartupEvent::Barrier(token)`. `dmls/test/hold {}`: only when
+  `StartupHooks::inbox_gate` is set, dispatch blocks on one gate message. While
+  that gate is set the pump sends `StartupEvent::InboxAdmitted { method }` per
+  forwarded message. Neither notification advances the state counter, and hold
+  does not commit edits.
+- **R18. Fixture waits.** `LspFixture::barrier()` sends a fresh token and waits for
+  that exact token, buffering publications. `round_trip` stays unchanged.
+  `flush_server` and `flush_server_with` keep their registry waits and end with
+  `barrier()`. Tests that hold a worker gate keep their present wait boundaries.
+  Any helper that used a request response as proof that a change had published
+  (`latest*` and `settle*` helpers in `tests/l1/`) uses `barrier()` instead.
+  Parse-count tests use `barrier()`, never `workspace/symbol`.
+
+#### Affected documents
+
+- **R19. One computation.** `didOpen`, committed edits, `didClose`, and watched
+  changes all go through `affected_documents(batch)`, which snapshots graph facts
+  for every open document before the batch, applies it, and returns the
+  deduplicated union of R20–R25.
+- **R20. The edited or opened document**, including untitled buffers.
+- **R21. Graph facts.** New `graph/facts.rs`: a per-document `u64` computed from
+  the graph snapshot alone (no filesystem), hashed with `biscuit-hash`, covering:
+  for each link, the edge target (path and whether the fragment heading exists);
+  for each wiki link, its stored `WikiResolution` with candidate paths and target
+  heading slugs; `portability_twins` paths; for each `UsesFile` and `Transcludes`
+  edge, the target path; the `(path, source hash)` of every document in the
+  outgoing transclusion closure; and the `transclusion_cycle` member paths.
+  Never hash `DocumentId` or `NodeId` values. A document whose facts differ
+  between the two snapshots is affected. This covers broken and restored anchors,
+  new wiki ambiguity, transitive includers, and appearing or disappearing cycles,
+  which `dependents_of` misses (`graph/invalidate.rs`).
+- **R22. Recorded reads.** `OverlayState::invalidate_inputs(changes)` covers the
+  Markdown schema cache (`CachedSchema.deps/probes/searched`), the standalone
+  cache (`CachedStandalone.deps/probes`), `YamlContracts` entries, and a new
+  per-document set of schema reads observed by wrapping the provider diagnostics
+  call in `simplified_schema::resolve::observed::collect`. It returns the owning
+  documents. For a **disk report** of path `P`: a recorded dependency at `P` is
+  stale when its content hash differs; otherwise an entry with a probe or search
+  at `P` or below it is stale unconditionally. For a **buffer change**, keep the
+  presence and hash comparison against the open buffers. A failed `YamlContracts`
+  entry stays stale on any path (`affected`'s existing conservative rule). A
+  stale schema or standalone entry is removed and a per-URI input epoch is mixed
+  into its cache key, so every cache keyed on that key renews too.
+- **R22 evidence (the memo the spike did not find).** `OverlayState::schema_for`
+  stamps each `searched` location's presence **after** assembly
+  (`yaml_document::present` over `observed.searched`). A closer file created
+  during preparation is stamped present, so every later check matches and the
+  farther file is kept until the context generation changes. This is exactly
+  what `a_reported_closer_match_*` creates. Removing the entry on a report that
+  names a probed location fixes it without a context rebuild.
+- **R23. Slots.** `SlotSnapshots::invalidate_paths` and `recheck_stats` return the
+  owning document paths instead of `bool`. A result installed as `Installed` or
+  `Outdated` refreshes its owner only; `expire_observations` refreshes the owners
+  of expired observations. In-flight reads are covered by `install_checked`'s
+  `Outdated`. Grants and permission checks are unchanged.
+- **R24. Sequence recipients.** Keep the `refresh_diagnostics` follow-up queue. A
+  close adds every target recorded in `sequence_sources` for the closing URI to
+  the affected set before clearing the record.
+- **R25. Refresh all** (`PendingRefresh::all`) for exactly these:
+    - a configuration change or reload, an ignore-file or `.dmls.toml` change;
+    - startup file-list install and `finish_startup`;
+    - `rescan_workspace` and the client-without-watches save fallback
+      (`invalidate_unwatched_inputs`, `recheck_dependencies`);
+    - a repository context drop;
+    - a trigger registry or host registration marked stale by the change
+      (`triggers.set_buffer` / `triggers.invalidate_paths` return whether any
+      scope went stale), and a host reload timer;
+    - grant and refresh `executeCommand`s;
+    - an **existence change**: a watched `Created` for a path the index does not
+      already hold as present, a watched `Deleted` for a path that no longer
+      exists, or a `didOpen`/`didClose` of a `file:` URI with no file on disk.
+      Existence probes made by file-valued properties and directive targets are
+      not recorded, so a creation or deletion cannot be narrowed from recorded
+      facts. A content change never takes this branch.
+- **R26. Disk events keep their current input rules**: disk facts and disk-only
+  inputs update from disk; open buffers still win for ordinary references, schema
+  sources, and slot reads. Unsaved Markdown trigger and host files do not replace
+  saved registry inputs; unsaved YAML kind definitions can stale the kind
+  registry. Registry and registration warnings and their clears keep going through
+  `publish_registration_files`. The live graph rebuild is unchanged.
+
+#### Analysis reuse
+
+- **R27. State counter.** `ServerState` gains `state_epoch: Cell<u64>`, advanced
+  by `commit_edits` when it commits anything, and before handling any
+  notification other than `didChange`, `$/cancelRequest`, and the two test
+  messages, any `Internal` event, any timer, and `workspace/executeCommand`. A
+  `didChange` takes effect through `commit_edits`. Other requests and refresh
+  flushes never advance it.
+- **R28. Entry and hit rule.** One entry per open instance holds the
+  `Arc<DocumentOverlay>` and the provider diagnostics. The overlay is reused when
+  the epoch and `OverlayState::installed_stamp()` match. `installed_stamp` reads
+  counters only (trigger registry installs, `hosts_generation()`, YAML contract
+  installs, the document's slot view generation, and from Phase 7 the host
+  presentation revision) and never re-reads a source. Provider diagnostics are
+  reused when the epoch and the stamp **excluding** the presentation revision
+  match and the graph snapshot is the same `Arc` (`Arc::ptr_eq`). Capture the
+  stamp before building. Clear the entry on close.
+- **R29. What is not memoized.** Publication still applies cross-file sequence
+  findings, `listing_gates`, `registration_file_diagnostics`, and the version to
+  a copy of the provider findings. `hover` and `code_action` read provider
+  findings from the entry instead of calling the registry again (the regression
+  from commit `cd2c20d6d`). A parked request runs its cancellation, readiness, and
+  lookup checks on resume. A hit records no `overlay_build_ms` or
+  `schema_assembly_ms`. Accepted trade-off (author ruling): without reliable
+  watches an unreported external edit stays unseen until the next invalidating
+  message.
+
+#### Discovery inputs
+
+- **R30. Sniff owns the set.** New `discovery_inputs.rs`, re-exported from
+  `sniff::filesystem::repo`:
+    - `DISCOVERY_INPUT_FILE_NAMES`: `Cargo.toml`, `package.json`,
+      `pyproject.toml`, `go.mod`, `pnpm-workspace.yaml`, `go.work`,
+      `settings.gradle`, `settings.gradle.kts`, `pom.xml`, `rush.json`, `nx.json`,
+      `project.json`, `turbo.json`, `lerna.json`, `WORKSPACE`, `WORKSPACE.bazel`,
+      `MODULE.bazel`, `BUILD`, `BUILD.bazel`, `pants.toml`, `BUILD.pants`,
+      `.buckconfig`, `BUCK`, `TARGETS`, `.gitignore`, `.ignore`;
+    - `DISCOVERY_INPUT_SUFFIXES`: `.sln`, `.slnx`;
+    - `is_discovery_input(repo_root, path) -> bool`: name or suffix matches, the
+      path is under `repo_root`, and no directory between them satisfies
+      `should_skip_directory_name`;
+    - `discovery_input_globs() -> Vec<String>`: `**/<name>` and `**/*<suffix>`;
+    - `discovery_inputs(repo_root) -> Vec<PathBuf>`: a walk with the same ignore
+      and skip rules as `polyglot::walk_dirs`.
+- **R31. Evidence for the set.** DMLS contexts take their catalog from the `Repo`
+  capture, which calls `detect_repo_structure`
+  (`compose/context/capture/snapshot.rs`). Its dispatch
+  (`detect_repo_inner_with_shared_request_and_ownership`) runs the root
+  detectors, `NESTED_MARKERS`, and the Bazel, Pants, and Buck2 walks. Lockfiles
+  are excluded: they pick a JavaScript package manager's label and do not change
+  package roots or membership. `requirements.txt`, `setup.py`, and
+  `composer.json` are excluded: only root-package synthesis reads them.
+  `PACKAGE_MANIFEST_FILE_NAMES` keeps its meaning for manifest enumeration.
+- **R32. Context drop.** `RepositoryContexts::invalidate` ignores ordinary paths.
+  For a path with a `.git` component (and a `.git` file at a repository
+  boundary) it keeps today's scope rule (`owning_directory`). For a discovery
+  input it drops every entry whose repository root satisfies
+  `is_discovery_input`, because each such catalog was built from that file. It
+  returns whether anything was dropped; a drop means refresh all, and discovery
+  inputs keep invalidating trigger registries as manifests do today. A
+  discovery input that is also a listed YAML or Markdown document (for example
+  `pnpm-workspace.yaml`) still updates disk facts and keeps its editor behavior.
+  An unrelated `.gitignore` or config change keeps its existing relist too.
+- **R33. Coverage follows the context.** `watch_registration` uses
+  `sniff::…::discovery_input_globs()` plus `**/.git/config`. For each cached
+  context whose repository root is not inside a workspace root, a new
+  registration `dmls-repository-discovery-watchers` watches that root with one
+  `RelativePattern` `**/{name,…,*.sln,*.slnx}`; it is synced in `after_message`
+  like the slot watches and needs `relativePatternSupport`. `scan_manifests` /
+  `changed_manifests` become `scan_discovery_inputs` /
+  `changed_discovery_inputs`, built from `discovery_inputs` over workspace roots
+  and context repository roots. Server-rescan mode uses them as today. A
+  client-watched session without relative pattern support runs the same
+  comparison for outside repository roots on `didSave`. A repository root first
+  seen after the last scan is added to the baseline when seen, not reported as
+  changed.
+- **R34. Naming.** DMLS `watch::DISCOVERY_INPUT_NAMES` (ignore files and the
+  config file) is renamed `FILE_LIST_INPUT_NAMES`; `is_context_input` and
+  `context_input_globs` are replaced by `is_git_metadata` plus the Sniff calls.
+
+#### Host presentation
+
+- **R35. Split the preparation.** `HostPreparation::run` installs the verified
+  hosts with `presentation: Pending`. `InstalledHosts::presentation` becomes
+  `Pending | Ready(Arc<RegisteredHosts>) | Failed`. Every install path queues a
+  presentation because `after_message` asks the overlay for installed,
+  non-empty, `Pending` scopes. An install that keeps the version
+  (`same_effect`) keeps the existing presentation state.
+- **R36. Third lane.** `RegistryQueue` gains a lowest-priority presentation lane,
+  one pending job per `HostsKey`, newest wins. Priority: documents, startup,
+  workspace, presentation. No request or diagnostic ever waits for it. It is not
+  counted in `RegistryJobsOutstanding`.
+- **R37. Install.** A result installs only if the scope's installed `version`
+  equals the job's. It bumps a global presentation revision and does not change
+  `version`, `hosts_generation()`, or any validation key. An error or panic in the
+  projection stores `Failed`, keeps the ordinary view, and is not retried for that
+  version.
+- **R38. Cached fallbacks.** `CachedSchema`, YAML contract entries, the
+  `unframed_hosts` cache, and YAML-kind host views record the presentation
+  revision they were built with and keep the retained read texts and selections
+  they were assembled from. A read that finds an older revision recomputes only
+  the projected view (`HostView`, `bundle.presentation`, contract presentation)
+  under those retained reads; it never reruns validation assembly, contract
+  preparation, provider diagnostics, or a bundle load.
+- **R39. Test seams.** `StartupHooks::presentation_gate`; events
+  `PresentationPreparing`, `PresentationPrepared { installed }`, and
+  `PresentationJobsOutstanding(usize)`; counter `host_presentations`.
+  `LspFixture::wait_for_registry_jobs` also waits for zero presentation jobs
+  unless the fixture holds the presentation gate, so existing projected-hover
+  tests keep their meaning.
+
+### Wave 1
+
+- [ ] Remove debounce
+    - Apply R5 and R6.
+    - Update `darkmatter/dmls/README.md`, `dmls/docs/diagnostics.md` (both
+      debounce passages), `dmls/docs/features.md`, and
+      `darkmatter/docs/lsp/configuration.md` (`[diagnostics]`); check
+      `docs/use-skills/use-dmls/configuration.md` and
+      `.claude/skills/darkmatter/dmls.md` with `git grep -n debounce`.
+    - Add the tests in the Input Robustness Matrix below.
+- [ ] Work counters
+    - Apply R7. Pre-requisite: none. Risk: `refresh_batches` has a temporary
+      meaning until Phase 3; Phase 3 moves its record site into the flush.
+- [ ] Index stage
+    - Apply the Phase 1 half of R8 (message path).
+    - Extend `router/logging_tests.rs`: a `didChange` line carries `index_ms`; a
+      request line does not.
+
+### Input Robustness Matrix
+
+The change retires a key read by two loaders: the `.dmls.toml` file loader
+(`config/mod.rs` `load_file`) and the editor-settings overlay (initialization
+options and `didChangeConfiguration`, merged in `recompute`). Test in process
+through the public configuration-state API; one existing session test already
+proves the wiring.
+
+**Default outcome for every cell:** the retired content is ignored, no
+configuration notice is raised, and the control setting
+`schema.slow_validation_ms = 450` in the same input takes effect.
+
+Field shapes (one retired field, run through both loaders; shapes a loader cannot
+express are omitted):
+
+| Shape | TOML file | Editor settings |
+| ----- | --------- | --------------- |
+| key absent | default | default |
+| `debounce_ms = 150` | default | default |
+| wrong type (string, boolean, negative, array, table) | default | default |
+| explicit null | not expressible | default |
+| `diagnostics` empty table or object | default | default |
+| `diagnostics` itself a string, number, or array | default | default |
+| `diagnostics` null | not expressible | default |
+
+Document shapes (once, TOML file loader):
+
+| Shape | Outcome |
+| ----- | ------- |
+| `debounce_ms` written twice | **exception:** TOML parse error, reported as any duplicate key is today |
+| invalid trailing content | **exception:** the existing configuration error |
+
+Control rows: `schema.slow_validation_ms = "x"` beside the retired key still
+reports the existing configuration error in the file layer and in the editor
+layer, and `test_config_state_invalid_overlay_keeps_file_layer` keeps proving
+that an invalid overlay keeps the file layer.
+
+### Validation checkpoint
+
+- `git grep -n 'debounce_ms'` shows only the retired-key tests and their
+  fixtures.
+- `just test` and `just lint` from `darkmatter/`.
+
+## Phase 2: Read-ahead inbox
+
+Transport behavior changes here; publication timing does not.
+
+### Wave 1
+
+- [ ] Inbox module
+    - Implement R9 and R10 with in-module tests over `Connection::memory()`:
+      capacity bound (a producer blocks), order preserved, stop joins while the
+      send is blocked, disconnect propagates, and the pump ends after `exit`.
+    - Complexity: `Connection::memory()` is unbounded, so assert the bound through
+      the inbox channel and `admitted` length, not the transport.
+
+### Wave 2
+
+- [ ] Router loop
+    - Depends on Inbox module.
+    - Replace the `connection.receiver` arm in `Router::run` with the inbox
+      receiver plus `admitted`; process `admitted` first, and keep servicing
+      internal events, slot expiry, and host reload timers so a busy queue cannot
+      starve them (check them between messages with `try_recv` and due-time
+      tests).
+    - Implement R11 and stop and join on every return path, including errors and
+      caught panics.
+- [ ] Visible cancellation
+    - Depends on Router loop. Implement R12.
+- [ ] Test messages
+    - Depends on Router loop. Implement R17 in `lib.rs` (`StartupHooks`,
+      `StartupEvent`) and R18's `barrier()` plus a
+      `LspFixture::start_with_inbox_gate` constructor with `release_inbox_hold`
+      and `wait_for_admitted(method)`. Until Phase 3 the barrier only runs
+      `after_message` and acknowledges.
+
+### Wave 3
+
+- [ ] Inbox tests
+    - Cancel before dispatch: hold, send hover, send its cancel, wait for both
+      admissions, release; expect one `RequestCanceled`, no overlay build, no
+      provider run, and a following request with a new id succeeds.
+    - Cancel before prerequisites: same with a request that would park on the
+      index build; the index gate is never needed.
+    - A cancel visible before a parked request resumes is honored once.
+    - `tests/l1/stdio_subprocess.rs` / `standalone_stdio.rs`: shutdown then exit;
+      exit queued behind a burst; closing stdin mid-burst; each process ends with
+      the expected status and no hang.
+    - Shutdown with parked requests still answers them as today.
+
+### Validation checkpoint
+
+- `just test` and `just lint`. Every pre-existing test passes unchanged.
+
+## Phase 3: Coalescing and publication
+
+### Wave 1
+
+- [ ] Commit point
+    - Implement R13 in `dispatch_notification`/`apply_change` and the loop.
+    - Risk: a handler that reads the index with unindexed text gives positions
+      that do not match. Route every entry (`handle`, `handle_internal`, timer
+      branches, response handling, `proceed`) through `commit_edits`.
+    - Finish R8: batch completion event.
+- [ ] Pending refresh
+    - Implement R14–R16 and move the `refresh_batches` record into the flush.
+    - Every present `refresh_all_diagnostics` call site sets `all` for now; Phase 4
+      narrows them. `didClose` publishes closed diagnostics immediately.
+    - Complete the barrier's flush step (R17).
+
+### Wave 2
+
+- [ ] Migrate fixtures
+    - Depends on Wave 1. Apply R18. The spec records ten tests failing under
+      coalescing (in `yaml_document_session`, `schema_slots_editor`, and
+      `workspace_file_list` among others); each moves its publication proof to
+      `barrier()` or a direct publication or worker-event wait. Do not add sleeps
+      and do not weaken assertions.
+- [ ] Ordering tests
+    - New `tests/l1/coalescing.rs`, registered in `tests/l1/main.rs`:
+        - `change(v2), hover, change(v3)` held together: hover answers for v2 text;
+          publication shows v3.
+        - 20 staged changes: `refresh_batches` delta at most 2; last publish has
+          version 20's number.
+        - A request parked on a registry gate whose document changes before it
+          resumes answers against the current text.
+        - A stale barrier token never satisfies a later barrier.
+        - Close then reopen of one URI with a refresh pending: no publish for the
+          old instance after the close's closed-file publish.
+        - Maximum wait on `ManualClock` (use `spawn_with_clock` with the inbox
+          gate): queue `hold, change v2, change v3, hold, change v4`; release the
+          first, advance 500 ms while the second hold blocks, release: v3
+          publishes before v4 is processed, then v4 publishes at idle. A burst
+          released without advancing the clock publishes exactly once.
+    - Stdio: shutdown with a refresh pending publishes nothing after the shutdown
+      response.
+
+### Validation checkpoint
+
+- `just test` and `just lint`.
+
+## Phase 4: Affected-document refresh
+
+### Wave 1
+
+Independent of one another.
+
+- [ ] Graph facts
+    - Implement R21 in `graph/facts.rs` with unit tests per input: heading broken
+      and restored, second wiki candidate, target retargeted, transitive include
+      content change, cycle appearing and clearing, sibling include unaffected,
+      identical snapshots equal.
+    - Risk: closure walks must be cycle-safe.
+- [ ] Input invalidation
+    - Implement R22 in `overlay/mod.rs`, `overlay/yaml_contract.rs`, and the
+      standalone cache; add the per-URI input epoch to `schema_for` and
+      `standalone_named_types` keys; replace `invalidate_trigger_inputs`' contract
+      step so it returns owners and registry staleness
+      (`overlay/registry.rs`: `set_buffer` and `invalidate_paths` return `bool`).
+    - Unit tests: disk report of a probed location stamped present is stale;
+      unchanged read file is not; failed contract stays conservative; unrelated
+      path returns no owners.
+- [ ] Slot owners
+    - Implement R23 in `slot_jobs.rs`, updating its tests.
+
+### Wave 2
+
+- [ ] Affected set
+    - Depends on Wave 1. Implement R19, R20, R24, R25, and R26 in the router.
+    - Apply per site:
+
+      | Site | Refresh |
+      | ---- | ------- |
+      | `didOpen`, committed edit, `didClose` | affected set; R25 if registry stale or no file on disk |
+      | watched changes (`apply_watched_changes`) | affected set per coalesced batch; R25 for config, ignore, existence, context drop, registry stale |
+      | `didSave`, client-watched YAML | affected set for the path; R25 if registry stale |
+      | `didSave`, rescan or save fallback | all |
+      | `SlotPrepared`, slot expiry | owners |
+      | `finish_registry_job` | its pending documents, as today |
+      | configuration, startup, host reload, commands | all |
+
+    - Capture facts and records **before** anything clears them (`overlay.forget`,
+      `close_buffer`, `slots().forget`).
+    - `invalidate_contexts` still receives every path until Phase 6, and a drop
+      sets `all`. So in this phase a watched change under a repository can still
+      refresh all; the unrelated-watched-update assertion lands in Phase 6.
+
+### Wave 3
+
+- [ ] Refresh tests
+    - New `tests/l1/affected_refresh.rs`.
+    - Narrowed cases, each with an unrelated open control document that must
+      receive no publish: broken then restored heading; a second wiki candidate
+      opened as a buffer over an existing file; transitive inclusion and a cycle
+      that clears; unsaved schema edit then close; slot read of an unsaved Markdown
+      buffer (`schema_slots_editor::unsaved_buffers::markdown` must pass); sequence
+      finding cleared by its owner's edit and by its close; an in-flight slot
+      result whose read changed refreshes its owner only.
+    - Refresh-all cases (R25), asserting the dependent document's new findings
+      with no control assertion: saved Markdown trigger; unsaved YAML kind
+      definition; a watched creation of a second wiki candidate; a watched
+      creation of a missing link target.
+    - One body edit with an unrelated document open: one overlay build, one
+      publish. Pre-requisite: settled registry and frozen inputs.
+
+### Validation checkpoint
+
+- `just test` and `just lint`.
+
+## Phase 5: Analysis reuse
+
+### Wave 1
+
+- [ ] Install stamp
+    - Add `OverlayState::installed_stamp` and the install counters (R28), with a
+      unit test that each install kind changes it and a lookup does not.
+- [ ] State counter
+    - Implement R27 at the single dispatch choke points from Phase 3.
+
+### Wave 2
+
+- [ ] Analysis memo
+    - Depends on Wave 1. New `router/analysis_memo.rs`; route `with_document_over`,
+      `refresh_one_document`, `hover`, and `code_action` through it (R28, R29).
+    - Complexity: closures that borrow the overlay take it from the `Arc`;
+      request-only overlay variants that differ from the refresh build (different
+      graph snapshot after `prepare_target`) must key on the graph for diagnostics
+      only.
+    - Risk: `registration_file_diagnostics` and listing gates mutate the published
+      list; clone before applying them so the memo stays provider-only.
+
+### Wave 3
+
+- [ ] Reuse tests
+    - Five requests (hover, completion, semantic tokens, document symbols, code
+      action) after a barrier: zero `overlay_builds` and
+      `provider_diagnostic_runs`.
+    - A request that parses a referenced target: diagnostics recompute, overlay
+      reused.
+    - Registry worker installed but its completion not yet processed (registry
+      gate and observer): the next request does not serve the old entry.
+    - Close and reopen gives a fresh entry; `executeCommand` invalidates.
+    - Update `router/logging_tests.rs`: build the fresh-analysis line by holding
+      `change, hover` together (hover carries `index_ms`, `overlay_build_ms`,
+      `schema_assembly_ms`); a later hover carries neither overlay nor schema
+      stage.
+    - Update
+      `recursive_schema_editor::completion_and_hover_open_only_the_definitions_on_the_cursor_path`:
+      count each request after an edit that invalidates the entry, and assert a
+      repeat opens nothing.
+
+### Validation checkpoint
+
+- `just test` and `just lint`.
+
+## Phase 6: Discovery-input contexts
+
+### Wave 1
+
+- [ ] Sniff inputs
+    - Implement R30 and R31. Move `has_workspace_marker`'s list to a module
+      constant.
+    - Test that every name in `PACKAGE_MANIFEST_FILE_NAMES`, `NESTED_MARKERS`, the
+      workspace-marker list, and the Bazel, Pants, and Buck2 lists is in
+      `DISCOVERY_INPUT_FILE_NAMES`; test skip-directory and outside-root cases and
+      that `discovery_inputs` agrees with `is_discovery_input`.
+    - Update `sniff/docs/` and the `sniff` skill with the new API.
+
+### Wave 2
+
+- [ ] Context drop
+    - Depends on Sniff inputs. Implement R32 and R34 in `context.rs` and
+      `apply_watched_changes`; `invalidate_contexts` relinks only when something
+      dropped.
+    - Risk: contexts outside any repository keep only the `.git` rule.
+- [ ] Watches and rescan
+    - Depends on Sniff inputs. Implement R33 in `workspace/watch.rs` and the
+      router, including the watch-response bookkeeping used by
+      `consume_watch_response` (a rejection of the new registration switches to
+      the save-time comparison).
+
+### Wave 3
+
+- [ ] Context tests
+    - Watched ordinary Markdown and schema updates leave `context_build_count`
+      unchanged; the unrelated watched Markdown update gives no context builds,
+      overlay builds, or publishes.
+    - `pnpm-workspace.yaml` fixture and `go.work` fixture: changing membership
+      changes `^` resolution or package context, once through a watch event and
+      once through server rescan; the `go.work` case opens a Go module
+      subdirectory as the workspace and asserts the outside-root registration.
+    - `.git/HEAD` and `.git` file changes still rebuild (existing
+      `repository_contexts` tests).
+    - Both `generation_reads` closer-match tests pass; add Markdown and YAML cases
+      that delete the winning closer file and fall back, each asserting a stable
+      context generation and matching hover, definition, and link facts.
+
+### Validation checkpoint
+
+- `just test` and `just lint` from `darkmatter/` and from `sniff/`.
+
+## Phase 7: Deferred host presentation
+
+### Wave 1
+
+- [ ] Split preparation
+    - Implement R35 and R37 in `overlay/hosts.rs`, adding `host_presentations`.
+- [ ] Presentation lane
+    - Implement R36 and R39 in `registry_jobs.rs`, `lib.rs`, and the registry
+      worker. `Drop`/`shut_down` clear the lane. Add queue-priority unit tests.
+
+### Wave 2
+
+- [ ] Cached views
+    - Depends on Wave 1. Implement R38 in `overlay/mod.rs`, `yaml_contract.rs`,
+      `yaml_document.rs`, and the host view selectors; add the presentation
+      revision to the overlay half of R28's stamp only.
+    - Risk: a projection assembled from fresh disk reads could describe different
+      bytes than diagnostics judged; use the retained reads only.
+- [ ] Fixture waits
+    - Depends on Presentation lane. Add `start_with_presentation_gate` and R39's
+      wait.
+
+### Wave 3
+
+- [ ] Presentation tests
+    - In `tests/l1/` beside the registered-host tests, for a Markdown schema
+      document, a frontmatter-less document, and a whole-YAML kind: with the gate
+      held, first diagnostics publish and hover shows the ordinary view; release;
+      hover and completion show the projection with zero further publishes,
+      `provider_diagnostic_runs`, or host loads.
+    - Supersede a held job with a newer registered release; release both; only the
+      newer projection shows.
+    - A request needing a registry preempts a queued presentation job.
+    - Reload with an unchanged effect prepares no second presentation.
+
+### Validation checkpoint
+
+- `just test` and `just lint`.
+
+## Phase 8: Verification and documentation
+
+### Wave 1
+
+- [ ] Counter table
+    - New `tests/l1/work_amount.rs` holding the four rows of the spec's table as
+      four tests over frozen inputs and a settled registry, each asserting after a
+      matching barrier. These stay even where earlier phases cover pieces.
+- [ ] Editor docs
+    - Update `darkmatter/docs/lsp/` (publication timing and the 500 ms limit,
+      cancellation, which documents refresh, analysis reuse and its unwatched-edit
+      trade-off, discovery inputs, host presentation arriving after diagnostics),
+      `darkmatter/dmls/docs/diagnostics.md`, and other `dmls/docs/` pages that
+      describe refresh-all or context drops. Write for a newcomer, use a Mermaid
+      diagram for the message-to-publish flow, and name no fix or feature.
+- [ ] Skill updates
+    - Update `.claude/skills/darkmatter/dmls.md` (inbox, commit point, pending
+      refresh, affected rule, memo keys, presentation lane, test barrier),
+      `.claude/skills/darkmatter/testing.md` for the fixture methods, and
+      `docs/use-skills/use-dmls/` (configuration and behavior).
+    - Add to the `os` skill any OS-specific fact learned while implementing.
+
+### Wave 2
+
+- [ ] Publish skills
+    - Depends on Skill updates. Run `just publish-skills` from `darkmatter/` and check the
+      published text.
+- [ ] Final validation
+    - Run `just test`, `just test-l2`, and `just lint` from `darkmatter/`, and
+      `just test` and `just lint` from `sniff/`. L2 runs must not take window
+      focus.
+    - Walk requirements 1–8 and the Definition of Done, naming the passing test for
+      each in the implementation log (`./implementation-log.md`), and record there
+      every departure from the spec: existence changes refresh all open documents
+      (R25).
+    - A timing sample with `measure/latency-driver.py` is not part of acceptance
+      and is not run by this plan.
