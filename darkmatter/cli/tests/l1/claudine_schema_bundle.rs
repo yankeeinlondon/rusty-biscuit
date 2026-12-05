@@ -648,10 +648,9 @@ fn recursive_lifecycle_corpus_gets_the_agreed_verdicts_and_positions() {
     assert_eq!((problem["line"].as_u64(), problem["column"].as_u64()), (Some(line), Some(column)), "{problem}");
 }
 
-/// The CLI validates the depth-four controls under the installed trigger layers
-/// and locates each innermost event defect at its action key.
+/// Depth-four sequence controls pass beside located start and cancelled defects.
 #[test]
-fn depth_four_container_controls_validate_and_their_innermost_defects_are_located() {
+fn depth_four_sequence_controls_and_defects_are_located() {
     let process = CliProcessFixture::new();
     // Read here rather than in a helper, so an edit to one of these files
     // schedules this test alone.
@@ -675,47 +674,92 @@ fn depth_four_container_controls_validate_and_their_innermost_defects_are_locate
         ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
     ];
     let seq_seq = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/containers-depth4-seq-seq.yaml");
-    let group_group = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/containers-depth4-group-group.yaml");
     let edit = |text: &str, from: &str, to: &str| {
         assert!(text.contains(from), "the control still holds `{from}`");
         text.replacen(from, to, 1)
     };
     let misspelled_verb = edit(seq_seq, "        start:\n        - info: start", "        start:\n        - sya: start");
     let cancelled_retry = edit(seq_seq, "        cancelled:\n        - stop", "        cancelled:\n        - retry: 3");
-    let initialize_shell = edit(group_group, "                initialize:\n                - info: initialize", "                initialize:\n                - shell: ls");
     let documents = repository(
         &process,
         &bundle,
         &[
             ("containers-depth4-seq-seq.yaml", seq_seq),
             ("containers-depth4-seq-group.yaml", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/containers-depth4-seq-group.yaml")),
-            ("containers-depth4-group-seq.yaml", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/containers-depth4-group-seq.yaml")),
-            ("containers-depth4-group-group.yaml", group_group),
             ("seq-seq-misspelled-verb.yaml", &misspelled_verb),
             ("seq-seq-cancelled-retry.yaml", &cancelled_retry),
-            ("group-group-initialize-shell.yaml", &initialize_shell),
         ],
     );
 
     let (code, records) = validate(&process, &documents);
     assert_eq!(code, Some(1), "{records:?}");
+    assert_eq!(records.len(), 4, "{records:?}");
     let sequence = &records["containers-depth4-seq-seq"];
     assert_eq!(sequence["layers"]["document"]["form"], "definition");
-    for name in ["containers-depth4-seq-seq", "containers-depth4-seq-group", "containers-depth4-group-seq", "containers-depth4-group-group"] {
+    for name in ["containers-depth4-seq-seq", "containers-depth4-seq-group"] {
         assert_record(&records, name, true, &[]);
     }
     let seq_leaf = "/sequence/0/sequence/0/sequence/0/sequence/0";
-    let group_leaf = "/sequence/0/group/tasks/0/group/tasks/0/group/tasks/0/group";
     for (name, pointer, source, verb, action) in [
         ("seq-seq-misspelled-verb", format!("{seq_leaf}/start/0"), &misspelled_verb, "sya", "sya: start"),
         ("seq-seq-cancelled-retry", format!("{seq_leaf}/cancelled/0"), &cancelled_retry, "retry", "retry: 3"),
-        ("group-group-initialize-shell", format!("{group_leaf}/initialize/0"), &initialize_shell, "shell", "shell: ls"),
     ] {
         assert_record(&records, name, false, &[(&pointer, verb)]);
         let problem = problem_at(&records, name, &pointer);
         let (line, column) = source_position(source, action);
         assert_eq!((problem["line"].as_u64(), problem["column"].as_u64()), (Some(line), Some(column)), "{problem}");
     }
+}
+
+/// Depth-four group controls pass beside a located initialize defect.
+#[test]
+fn depth_four_group_controls_and_defects_are_located() {
+    let process = CliProcessFixture::new();
+    let bundle = [
+        ("action.yaml", include_str!("../../../../claudine/registration/action.yaml")),
+        ("lifecycle-events.yaml", include_str!("../../../../claudine/registration/lifecycle-events.yaml")),
+        ("linking.yaml", include_str!("../../../../claudine/registration/linking.yaml")),
+        ("composition.yaml", include_str!("../../../../claudine/registration/composition.yaml")),
+        ("document.yaml", include_str!("../../../../claudine/registration/document.yaml")),
+        ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
+        ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
+        ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
+        ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
+        ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
+        ("sequence.yaml", include_str!("../../../../claudine/registration/sequence.yaml")),
+        ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../../claudine/registration/markdown-sequence-state.yaml")),
+        ("formal-sequence-file.yaml", include_str!("../../../../claudine/registration/formal-sequence-file.yaml")),
+        ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
+        ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
+    ];
+    let group_group = include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/containers-depth4-group-group.yaml");
+    let before = "                initialize:\n                - info: initialize";
+    assert!(group_group.contains(before), "the control still holds `{before}`");
+    let initialize_shell = group_group.replacen(before, "                initialize:\n                - shell: ls", 1);
+    let documents = repository(
+        &process,
+        &bundle,
+        &[
+            ("containers-depth4-group-seq.yaml", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/containers-depth4-group-seq.yaml")),
+            ("containers-depth4-group-group.yaml", group_group),
+            ("group-group-initialize-shell.yaml", &initialize_shell),
+        ],
+    );
+
+    let (code, records) = validate(&process, &documents);
+    assert_eq!(code, Some(1), "{records:?}");
+    assert_eq!(records.len(), 3, "{records:?}");
+    for name in ["containers-depth4-group-seq", "containers-depth4-group-group"] {
+        assert_record(&records, name, true, &[]);
+    }
+    let name = "group-group-initialize-shell";
+    let pointer = "/sequence/0/group/tasks/0/group/tasks/0/group/tasks/0/group/initialize/0";
+    assert_record(&records, name, false, &[(pointer, "shell")]);
+    let problem = problem_at(&records, name, pointer);
+    let (line, column) = source_position(&initialize_shell, "shell: ls");
+    assert_eq!((problem["line"].as_u64(), problem["column"].as_u64()), (Some(line), Some(column)), "{problem}");
 }
 
 /// A generated verb's runtime registration decides its literal operands at

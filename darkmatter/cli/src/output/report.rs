@@ -16,7 +16,7 @@ use std::time::Duration;
 use biscuit_terminal::output::{OutputError, OutputTarget, render_output};
 use color_eyre::eyre::{Report, Result};
 use darkmatter::markdown::compose::expression::{Diagnostic, Severity};
-use darkmatter::findings::{FindingSink, Subject, SubjectId};
+use darkmatter::findings::{FindingId, FindingSink, Subject, SubjectId};
 use darkmatter::markdown::compose::report_diagnostics::{
     error_diagnostics, reference_issue_diagnostics, warning_diagnostics, with_document_fallback,
 };
@@ -25,6 +25,7 @@ use darkmatter::markdown::output::command::{
     DocumentEnvelope, LifecycleOutputEntry, Outcome, PerfData, PerfStage, ReferenceSummary,
 };
 use darkmatter::markdown::reference::validate::{ReferenceSeverity, ReferenceValidationReport};
+use darkmatter::user_events::catalog::EventAttachment;
 use renderable::OutputOptions;
 
 use super::{OPEN_FAILED_CODE, ResolvedOutput, SERIALIZATION_CODE, output_diagnostic, stdout_text, width_warning_diagnostic};
@@ -91,11 +92,16 @@ impl ReportSink {
     }
 
     /// Records one batch of `records` through the run's [`FindingSink`].
-    fn push_batch(&self, mut records: Vec<Diagnostic>) {
+    fn push_batch(&self, records: Vec<Diagnostic>) {
+        self.record_batch(records, |_, _| ());
+    }
+
+    fn record_batch<T>(&self, mut records: Vec<Diagnostic>, read: impl FnOnce(&FindingSink, Vec<FindingId>) -> T) -> T {
         darkmatter::findings::number_rendered(records.iter_mut());
         let mut held = self.diagnostics.lock().expect("sink lock");
         let (sink, subject) = &mut *held;
-        sink.push_all(*subject, records);
+        let ids = sink.push_all(*subject, records);
+        read(sink, ids)
     }
 
     /// Reports the read set of `runtime`, the command's one shared `load_data`
@@ -152,11 +158,12 @@ impl ReportSink {
     }
 
     /// Records a failure's diagnostics as one batch: a policy stop repeats
-    /// the warnings it was given, which the sink already holds.
-    pub fn failure(&self, error: &Report) {
+    /// the warnings it was given, which the sink already holds. A lifecycle
+    /// handler can reuse the selected occurrence retained by the sink.
+    pub fn failure(&self, error: &Report) -> Option<EventAttachment> {
         let (records, located) = failure_records(error);
         let records = if located { records } else { self.in_document(records) };
-        self.push_batch(records);
+        self.record_batch(records, |sink, ids| failure_event(error, ids.iter().filter_map(|id| sink.get(*id))))
     }
 
     /// Holds the document for a successful result.
@@ -213,7 +220,7 @@ impl ReportSink {
                 Some(exit) if exit.0 == INTERRUPTED => return Err(error),
                 Some(exit) => Some(exit.0),
                 None => {
-                    self.failure(&error);
+                    let _ = self.failure(&error);
                     Some(1)
                 }
             },
@@ -434,6 +441,29 @@ pub fn failure_diagnostics(error: &Report) -> Vec<Diagnostic> {
     failure_records(error).0
 }
 
+/// Select from the placed records this host reports. A CLI-classified batch
+/// may wrap preparatory findings, so it prefers its first attached error.
+pub(crate) fn failure_event<'a>(
+    error: &Report,
+    records: impl Iterator<Item = &'a Diagnostic> + Clone,
+) -> Option<EventAttachment> {
+    failure_record(error, records).map(|record| record.event.clone())
+}
+
+/// The stopping record among the diagnostics produced for `error`.
+pub(crate) fn failure_record<'a>(
+    error: &Report,
+    records: impl Iterator<Item = &'a Diagnostic> + Clone,
+) -> Option<&'a Diagnostic> {
+    let mut attached = records.filter(|record| record.event.occurrence().is_some());
+    let classified = error.chain().any(|cause| cause.downcast_ref::<ClassifiedFailure>().is_some());
+    if classified {
+        attached.clone().find(|record| record.severity == Severity::Error).or_else(|| attached.next())
+    } else {
+        attached.next()
+    }
+}
+
 /// [`failure_diagnostics`], and whether their sources are final (see
 /// [`ClassifiedFailure::located`]); otherwise a caller names the run's
 /// document on a record that names no file.
@@ -464,10 +494,9 @@ pub(crate) fn failure_records(error: &Report) -> (Vec<Diagnostic>, bool) {
 /// Admits the failures [`failure_records`] classifies (a document
 /// [`ClassifiedFailure`], a [`CollectionFailure`], a [`DocumentArgumentError`])
 /// and the typed document failures, including a CLI input read or parse.
-/// A classified failure with no records is report context (an already printed
-/// reference report's sentinel), so it is `None` too. A record that names no
-/// file takes `document`, unless its classification says its sources are
-/// final.
+/// A record that names no file takes `document`, unless its classification
+/// says its sources are final. Local expression file misses can offer nearby
+/// candidates in this terminal view.
 ///
 /// [`CollectionFailure`]: crate::collection_failure::CollectionFailure
 /// [`DocumentArgumentError`]: crate::io::DocumentArgumentError
@@ -519,6 +548,7 @@ pub fn document_failure_records(error: &Report, document: Option<&std::path::Pat
             *record = record.clone().with_display_note(reason);
         }
     }
+    darkmatter::markdown::compose::report_diagnostics::add_terminal_file_suggestions(&mut records, error.as_ref());
     Some(records)
 }
 
@@ -627,7 +657,7 @@ mod tests {
         let sink = sink(OutputTarget::Json, false);
         sink.document("body".to_string());
         sink.diagnostics(vec![output_diagnostic("dm.test.first", Severity::Warning, "first")]);
-        sink.failure(&eyre!("broken"));
+        let _ = sink.failure(&eyre!("broken"));
         let envelope = sink.into_envelope(false);
         assert_eq!(envelope.outcome, Outcome::Failure);
         assert_eq!(envelope.document, None);

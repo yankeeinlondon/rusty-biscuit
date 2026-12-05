@@ -79,6 +79,7 @@ pub(super) const EMBEDDED_TEMPLATES: &[(&str, &str)] = &[
     ("link/malformed-url", include_str!("../../../user-events/link/malformed-url/event.md")),
     ("link/missing-anchor", include_str!("../../../user-events/link/missing-anchor/event.md")),
     ("link/missing-file", include_str!("../../../user-events/link/missing-file/event.md")),
+    ("link/not-portable", include_str!("../../../user-events/link/not-portable/event.md")),
     ("list/cycle", include_str!("../../../user-events/list/cycle/event.md")),
     ("list/empty", include_str!("../../../user-events/list/empty/event.md")),
     ("list/invalid-type", include_str!("../../../user-events/list/invalid-type/event.md")),

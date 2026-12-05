@@ -95,6 +95,32 @@ fn runtime_shell_exit_shares_occurrence_with_report_and_retains_internal_context
 }
 
 #[test]
+fn lifecycle_edit_keeps_known_file_io_as_its_immediate_cause() {
+    use darkmatter::editor::EditError;
+    use darkmatter::lifecycle::executor::LifecycleRunFailure;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("target.md");
+    for (operation, code) in [("create", "system/file/not-writable"), ("inspect", "system/file/not-readable")] {
+        let failure = LifecycleRunFailure::EditFailed {
+            source_path: dir.path().join("doc.md"),
+            property: "composed[0].edit".into(),
+            target: path.clone(),
+            error: Box::new(EditError::Io { operation, path: path.clone(), source: std::io::Error::other("fixture I/O failure") }),
+        };
+        let mut info = LifecycleErrorInfo::from_action_failure_with(&md_host::MdDiagnostics, "edit", "could not edit");
+        execution::attach_run_failure(&failure, &mut info);
+        let report = serde_json::to_value(&lifecycle_failure_diagnostics(&info)[0]).unwrap();
+        assert_eq!(report, info.to_value());
+        assert_eq!(report["code"], "lifecycle/failed", "{report}");
+        assert_eq!(report["cause"]["code"], code, "{report}");
+        assert_eq!(report["cause"]["detail"]["operation"], operation, "{report}");
+        assert_eq!(report["cause"]["detail"]["file"], biscuit_file::to_forward_slash_string(&path), "{report}");
+        assert!(report["cause"].get("cause").is_none());
+    }
+}
+
+#[test]
 fn typed_runtime_expression_uses_document_verdict_instead_of_lifecycle_wrapper() {
     use darkmatter::lifecycle::error::LifecycleExprError;
     use darkmatter::markdown::compose::expression::ExpressionError;
@@ -156,9 +182,14 @@ fn unclassified_warning_preserves_legacy_warning_grade_and_occurrence() {
     assert_eq!(first.user_event().unwrap().facts().classification.as_str(), "internal/bug");
     assert_eq!(first.user_event().unwrap().severity(), EventSeverity::Warn);
     assert!(Arc::ptr_eq(&first.user_event().unwrap(), &second.user_event().unwrap()));
-    let mut routine = ComposeWarning::new("glob", "skipped a symlink");
-    routine.code = Some(ComposeWarning::GLOB_SKIPPED_SYMLINK_CODE.into());
-    assert!(warning_diagnostic(&routine).user_event().is_none());
+
+    let mut labeled = ComposeWarning::new("glob", "a warning that only reuses the symlink notice code");
+    labeled.code = Some(ComposeWarning::GLOB_SKIPPED_SYMLINK_CODE.into());
+    let record = warning_diagnostic(&labeled);
+    assert_eq!(record.code, ComposeWarning::GLOB_SKIPPED_SYMLINK_CODE);
+    let occurrence = record.user_event().unwrap();
+    assert_eq!(occurrence.facts().classification.as_str(), "internal/bug");
+    assert_eq!(occurrence.severity(), EventSeverity::Warn);
 }
 
 #[test]

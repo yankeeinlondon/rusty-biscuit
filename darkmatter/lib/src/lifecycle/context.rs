@@ -173,12 +173,22 @@ impl LifecycleErrorInfo {
         verb: impl Into<String>,
         error: &(dyn StdError + 'static),
     ) -> Self {
+        Self::from_reported_error_with(catalog, verb, error, crate::user_events::execution::error_attachment(error))
+    }
+
+    /// Carry the occurrence the host already selected from its report,
+    /// keeping the catalog's snapshot from the original error chain.
+    pub fn from_reported_error_with(
+        catalog: &dyn DiagnosticCatalog,
+        verb: impl Into<String>,
+        error: &(dyn StdError + 'static),
+        event: crate::user_events::catalog::EventAttachment,
+    ) -> Self {
         let variant = verb.into();
         let mut info = match catalog.select(error) {
             Some(snapshot) => Self::from_snapshot("LifecycleAction", variant, snapshot),
             None => Self::from_action_failure_with(catalog, variant, error.to_string()),
         };
-        let event = crate::user_events::execution::error_attachment(error);
         if event.occurrence().is_some() {
             info.event = event;
             return info;

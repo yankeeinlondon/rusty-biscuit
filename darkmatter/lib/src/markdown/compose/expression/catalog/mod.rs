@@ -915,7 +915,7 @@ pub const EXPRESSION_FUNCTION_PAGES: &[ExpressionFunctionPage] = &[
             (
                 "Data contracts",
                 "../cli/data-contracts.md",
-                "the `dm.data.*` diagnostic codes, `data_location`, and the read set",
+                "the `data/*` classifications, `detail.data_location`, and the read set",
             ),
         ],
     },

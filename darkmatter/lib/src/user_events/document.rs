@@ -98,9 +98,16 @@ pub fn refresh(record: &mut Diagnostic) {
     }
     let related = retained_related;
     let mut evidence = evidence(record);
-    if location != proposed { evidence = occurrence.evidence().clone(); }
+    if location != proposed {
+        let descriptions = evidence.descriptions;
+        evidence = occurrence.evidence().clone();
+        for description in descriptions {
+            if !evidence.descriptions.contains(&description) { evidence.descriptions.push(description); }
+        }
+    }
     if occurrence.facts().location == location && occurrence.facts().trail == trail && occurrence.facts().related == related
         && occurrence.evidence().excerpt == evidence.excerpt && occurrence.evidence().source == evidence.source && occurrence.evidence().notes == evidence.notes
+        && occurrence.evidence().descriptions == evidence.descriptions
         && occurrence.evidence().reference_details == evidence.reference_details && occurrence.evidence().data_location == evidence.data_location
         && occurrence.evidence().inserted == evidence.inserted
     { return; }

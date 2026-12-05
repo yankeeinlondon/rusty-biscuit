@@ -91,8 +91,6 @@ $schema:
         certain: boolean
         expired: boolean
         value: any
-        context: any
-        problems: any[]
         reference_details:
             $constraints: {closed: true}
             reason: string
@@ -103,6 +101,7 @@ $schema:
             resolved: string
             searched: string[]
             suggestions: string[]
+        native_line: string
 example:
     code: agent/not-installed
     origin: provider

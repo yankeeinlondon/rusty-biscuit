@@ -109,8 +109,10 @@ pub(super) fn prove_excluded_body<'a>(
 pub(super) fn warn_unknown_options(region: &page_blocks::PageBlockRegion, report: &mut ComposeReport) {
     for unknown in &region.options.unknown_options {
         report.add_warning(
-            ComposeWarning::new(
+            ComposeWarning::unknown_directive_option(
                 "page_blocks",
+                "block",
+                unknown,
                 format!("Unknown page block option: '{}'", unknown),
             )
             .at_line(region.start_line),

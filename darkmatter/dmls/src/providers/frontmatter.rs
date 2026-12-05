@@ -1624,13 +1624,14 @@ fn expression_completion(ctx: &DocumentContext, offset: usize) -> Option<Vec<Com
         if let Some(items) = error_code_completions(ctx, &site, offset) {
             return Some(items);
         }
+        if let Some(items) = event_member_completions(ctx, &site) {
+            return Some(items);
+        }
         let token = site.token();
         let Some(typed) = site.typed.clone().filter(|typed| typed.end == offset && ctx.text.get(typed.clone()) == Some(token)) else {
             return Some(Vec::new());
         };
-        let mut items = detail_field_completions(ctx, &site, (typed.start, offset, token));
-        items.extend(expression_candidates(ctx, (typed.start, offset, token), site.event.as_ref(), (&site.text, site.at)));
-        return Some(dedup_completions(items));
+        return Some(expression_candidates(ctx, (typed.start, offset, token), site.event.as_ref(), (&site.text, site.at)));
     }
     if ctx.overlay.is_some_and(|overlay| overlay.yaml_document.is_some()) {
         return None;
@@ -1696,73 +1697,59 @@ fn error_code_completions(
     )
 }
 
-/// `err.detail.<field>` (or `err.cause.detail.<field>`) candidates for a
-/// `token` starting with that root in a stack
-/// ([`crate::overlay::error_codes`]): where a guard proves the subject's
-/// classification, the fields common to its reachable templates. Without a
-/// proof the built-in event detail stays open without class-specific suggestions.
-/// Empty outside a stack.
-fn detail_field_completions(
+/// Complete the active member using the same event declaration and occurrence
+/// proofs used in diagnostics. The probe changes only the current member so a
+/// half-typed chain can still appear inside a guard or another expression.
+fn event_member_completions(
     ctx: &DocumentContext,
     site: &cursor_expression::CursorExpression,
-    (token_start, offset, token): (usize, usize, &str),
-) -> Vec<CompletionItem> {
+) -> Option<Vec<CompletionItem>> {
     use crate::overlay::error_codes;
-    let (Some(codes), Some(ast)) = (site.event.as_ref().map(|event| event.error_codes()), overlay_ast(ctx)) else {
-        return Vec::new();
-    };
-    let Some((subject, member)) = [error_codes::Subject::Cause, error_codes::Subject::Error]
-        .into_iter()
-        .find_map(|subject| Some((subject, token.strip_prefix(subject.detail_root())?.strip_prefix('.')?)))
-    else {
-        return Vec::new();
-    };
-    let outer = error_codes::guard_codes(ast, site.index);
-    // The read being typed is replaced by `null` so the expression around it
-    // parses, and the codes proven at its position are read from that.
-    let at = site.at - token.len();
-    let probe = format!("{}null{}", &site.text[..at], &site.text[site.at..]);
-    let proofs = match expressions::parse(&probe) {
-        Ok(parsed) => error_codes::codes_at(&parsed, at, &outer),
-        Err(_) => outer,
-    };
-    let proven = error_codes::codes_for(&proofs, subject);
-    let narrowed = codes.narrowed_detail(&proven);
-    let mut fields: Vec<(&error_codes::DetailField, Option<&str>)> = Vec::new();
-    if proven.is_empty() {
-        for field in codes.unguarded_fields() {
-            if !fields.iter().any(|(known, _)| known.name == field.name) {
-                fields.push((field, None));
-            }
-        }
+    const MARKER: &str = "__dmls_event_member__";
+    let (member, authored) = site.event_member.as_ref()?;
+    let codes = site.event.as_ref()?.error_codes();
+    let outer = error_codes::guard_codes(overlay_ast(ctx)?, site.index);
+    let probe = member.probe(&site.text, MARKER);
+    let parsed = expressions::parse(&probe).ok()?;
+    let reads = error_codes::event_reads(&parsed, &outer);
+    let (read, index) = reads.iter().find_map(|read| {
+        read.steps.iter().position(|step| {
+            step.key() == Some(MARKER) && step.span.contains(&member.content.start)
+        }).map(|index| (read, index))
+    })?;
+    let path = &read.steps[..index];
+    if path.len() < 2 {
+        return None;
     }
-    for field in narrowed.as_deref().into_iter().flatten() {
-        fields.push((field, proven.first().map(|selection| selection.value.as_str())));
+    let declared = codes.members(path, &read.proofs);
+    let selection = error_codes::detail_proofs(path, &read.proofs);
+    let partial = &site.text[member.content.start..site.at];
+    let closing = member.closing();
+    let parent = error_codes::spelling(&site.text, path);
+    Some(declared.fields.into_iter().filter(|field| field.name.starts_with(partial)).filter_map(|field| {
+        let of = match selection.as_deref() {
+            Some([code, ..]) => format!("detail of `{}`", code.value),
+            Some([]) => "detail of a registered error".to_string(),
+            None => "lifecycle global member".to_string(),
+        };
+        let candidate = expressions::ExprCompletion {
+            label: member.label(&parent, &field.name),
+            insert_text: format!("{}{closing}", field.name),
+            kind: expressions::ExprCompletionKind::ContextVariable,
+            detail: Some(event_member_type(&field).map_or_else(|| of.clone(), |kind| format!("{kind} · {of}"))),
+            documentation: None,
+        };
+        expr_completion_item(ctx, authored.start, authored.end, candidate)
+    }).collect())
+}
+
+fn event_member_type(field: &crate::overlay::error_codes::DetailField) -> Option<String> {
+    let kind = field.kind.as_ref()?;
+    if !field.optional {
+        return Some(kind.clone());
     }
-    fields
-        .into_iter()
-        .filter(|(field, _)| field.name.starts_with(member))
-        .filter_map(|(field, code)| {
-            let label = format!("{}.{}", subject.detail_root(), field.name);
-            let of = match code {
-                Some(code) => format!("detail of `{code}`"),
-                None if field.optional => "detail of a registered error".to_string(),
-                None => "detail of a `dm.list` error".to_string(),
-            };
-            let candidate = expressions::ExprCompletion {
-                label: label.clone(),
-                insert_text: label,
-                kind: expressions::ExprCompletionKind::ContextVariable,
-                detail: Some(match field.kind.as_deref() {
-                    Some(kind) if field.optional => format!("{kind} | null · {of}"),
-                    Some(kind) => format!("{kind} · {of}"),
-                    None => of,
-                }),
-                documentation: None,
-            };
-            expr_completion_item(ctx, token_start, offset, candidate)
-        })
-        .collect()
+    let null = simplified_schema::SimplifiedType::Null.as_keyword();
+    Some(if kind.split(" | ").any(|arm| arm == null) { kind.clone() } else { format!("{kind} | {null}") })
 }
 
 /// Completion of a `when` guard in `event`'s lifecycle stack that no current
@@ -1988,10 +1975,12 @@ pub(crate) fn expression_values<'c>(ctx: &DocumentContext<'c>) -> Vec<Expression
 
 /// The shared expression hover ([`expressions::hover_markdown`]) for the
 /// frontmatter expression `site`, over its located range. The expression's
-/// own ternary and `&&`/`||` facts narrow it; no enclosing lifecycle or task
-/// `when` does. Inside a lifecycle stack, the event's globals shadow
-/// frontmatter keys ([`expressions::hover_markdown_in_event`]).
+/// own ternary and logical facts narrow it. Event members also use enclosing
+/// guards, and the event's globals shadow frontmatter keys.
 fn expression_hover(ctx: &DocumentContext, site: &cursor_expression::CursorExpression) -> Option<Hover> {
+    if let Some(value) = event_member_hover(ctx, site) {
+        return markup_hover(ctx, site.reach.clone(), value);
+    }
     let host = crate::providers::dsl::host_catalogs(ctx);
     let markdown = crate::providers::dsl::with_site_scope(ctx, None, |scope| {
         let scalar = |name: &str| frontmatter_scalar(ctx, name);
@@ -2003,6 +1992,23 @@ fn expression_hover(ctx: &DocumentContext, site: &cursor_expression::CursorExpre
         }
     });
     markup_hover(ctx, site.reach.clone(), markdown)
+}
+
+fn event_member_hover(ctx: &DocumentContext, site: &cursor_expression::CursorExpression) -> Option<String> {
+    use crate::overlay::error_codes;
+    let event = site.event.as_ref()?;
+    let outer = error_codes::guard_codes(overlay_ast(ctx)?, site.index);
+    let parsed = expressions::parse(&site.text).ok()?;
+    error_codes::event_reads(&parsed, &outer).iter().find_map(|read| {
+        let (index, step) = read.steps.iter().enumerate().skip(2)
+            .find(|(_, step)| (step.span.start..=step.span.end).contains(&site.at))?;
+        let name = step.key()?;
+        let fields = event.error_codes().members(&read.steps[..index], &read.proofs).fields;
+        let field = fields.iter().find(|field| field.name == name)?;
+        let kind = event_member_type(field)?;
+        let spelling = error_codes::spelling(&site.text, &read.steps[..=index]);
+        Some(format!("**`{spelling}`** — {kind}"))
+    })
 }
 
 /// The static scalar value of a top-level frontmatter key, for expression hover.

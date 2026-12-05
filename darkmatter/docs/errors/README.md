@@ -44,7 +44,10 @@ From top to bottom, an entry shows:
    reference as written (`::file ./gone.md`), where it resolved
    (`resolved to gone.md`), the failure class (`failure: no-match`, see
    [File reference failures](./file-reference-failures.md)), `did you mean:
-   …` suggestions, and who supplied a value the document did not write.
+   …` suggestions, authored descriptions for schema problems, and who supplied a
+   value the document did not write. A local file miss in an expression may
+   scan nearby names when preparing terminal output. JSON output and editor
+   diagnostics skip that scan.
 4. **The location**, `path:line:column`, with the path relative to the
    directory `md` was run in. On a terminal that supports OSC 8 links, the
    location is a link to the file. Below it, when the position is proven

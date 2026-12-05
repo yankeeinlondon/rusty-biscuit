@@ -567,6 +567,7 @@ fn a_missing_list_state_schema_keeps_its_reference_in_the_finished_message() {
 #[test]
 fn aggregate_parameter_entries_keep_all_typed_problems_and_the_selected_primary() {
     use darkmatter::findings::{Diagnostic, Severity};
+    use darkmatter::user_events::document_schema::{ValidationProblemSite, validation_problems};
     use simplified_schema::{ValidationProblem, ValidationProblemCode};
     let problems = [
         ValidationProblem { code: ValidationProblemCode::TypeMismatch, message: "\"bad\" is not a boolean".into(), ..simplified_schema::yaml_documents::locating_problem(&["mode".into()]) },
@@ -577,19 +578,24 @@ fn aggregate_parameter_entries_keep_all_typed_problems_and_the_selected_primary(
     darkmatter::user_events::document_schema::validation_problem(&mut record, &problems[0], false);
     let original = record.event.occurrence().unwrap().clone();
     let observed = original.finished();
-    darkmatter::user_events::document_schema::validation_problems(&mut record, &problems, false);
+    validation_problems(&mut record, problems.iter().map(|problem| (problem, ValidationProblemSite::default())), false);
     let event = record.user_event().unwrap();
     assert_eq!(event.facts().classification.as_str(), "parameters/invalid-type");
     assert_eq!(event.facts().at, observed.facts().at);
     for expected in ["/mode", "/sequence/0/group/tasks", "less than 2 items"] { assert!(event.message().contains(expected), "{}", event.message()); }
     assert!(!event.message().contains("displaced.md"));
-    assert_eq!(event.facts().detail()["context"]["problems"], json!(["/mode", "/sequence/0/group/tasks"]));
+    assert!(event.facts().detail().get("context").is_none());
+    let summaries = event.facts().detail()["validation_problems"].as_array().unwrap();
+    assert_eq!(summaries.len(), 2);
+    assert_eq!(summaries[0]["property"], "/mode");
+    assert_eq!(summaries[1]["property"], "/sequence/0/group/tasks");
     assert!(original.claim_terminal_delivery());
     assert!(!record.event.occurrence().unwrap().claim_terminal_delivery());
     let mut narrowed = Diagnostic::projected("composition.schema_validation", Severity::Error, "old aggregate", None);
-    darkmatter::user_events::document_schema::validation_problems(&mut narrowed, [&problems[1]], false);
+    validation_problems(&mut narrowed, [(&problems[1], ValidationProblemSite::default())], false);
     let event = narrowed.user_event().unwrap();
     assert_eq!(event.facts().classification.as_str(), "parameters/invalid-value");
     assert!(event.message().contains("/sequence/0/group/tasks"));
     assert!(!event.message().contains("/mode"));
+    assert!(event.facts().detail().get("validation_problems").is_none());
 }

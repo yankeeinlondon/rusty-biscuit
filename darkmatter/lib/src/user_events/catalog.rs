@@ -92,6 +92,7 @@ pub const ACTIVE_CLASSIFICATIONS: &[&str] = &[
     "link/malformed-url",
     "link/missing-anchor",
     "link/missing-file",
+    "link/not-portable",
     "list/cycle",
     "list/empty",
     "list/invalid-type",
@@ -544,8 +545,8 @@ impl EventOccurrence {
     }
 
     /// Placement may improve after a wrapper adds an authored iteration site.
-    /// Preserve the observed verdict, time, and immediate cause; only a changed
-    /// placement invalidates a previously prepared view.
+    /// Preserve the observed verdict, time, and immediate cause. New display
+    /// evidence does not invalidate a prepared template with unchanged facts.
     pub(crate) fn with_placement(
         &self,
         location: Option<super::EventLocation>,
@@ -560,6 +561,7 @@ impl EventOccurrence {
         let same_facts = self.inner.facts.location == location && self.inner.facts.trail == trail && self.inner.facts.related == related;
         if same_facts
             && self.inner.evidence.excerpt == evidence.excerpt && self.inner.evidence.source == evidence.source && self.inner.evidence.notes == evidence.notes
+            && self.inner.evidence.descriptions == evidence.descriptions
             && self.inner.evidence.reference_details == evidence.reference_details && self.inner.evidence.data_location == evidence.data_location
             && self.inner.evidence.trail == evidence.trail && self.inner.evidence.inserted == evidence.inserted
         {
@@ -650,6 +652,12 @@ pub struct EventAttachment {
 impl EventAttachment {
     #[allow(missing_docs)]
     pub fn occurrence(&self) -> Option<&EventOccurrence> { self.occurrence.get() }
+
+    /// Whether these attachments share the same capture, even before its
+    /// occurrence or message is prepared.
+    pub fn shares_capture_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.occurrence, &other.occurrence)
+    }
 
     /// Capture once at the producer boundary, including across candidate clones.
     pub fn get_or_init(&self, capture: impl FnOnce() -> EventOccurrence) -> &EventOccurrence {

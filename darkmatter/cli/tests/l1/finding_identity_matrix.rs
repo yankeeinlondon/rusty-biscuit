@@ -166,8 +166,13 @@ macro_rules! matrix {
             }
 
             #[test]
-            fn lifecycle_and_human_reports() {
-                assert_matrix(stringify!($name), $construct, &[Route::Lifecycle, Route::Human]);
+            fn lifecycle_reports() {
+                assert_matrix(stringify!($name), $construct, &[Route::Lifecycle]);
+            }
+
+            #[test]
+            fn human_reports() {
+                assert_matrix(stringify!($name), $construct, &[Route::Human]);
             }
         }
     )+};

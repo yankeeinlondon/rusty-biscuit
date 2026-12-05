@@ -173,8 +173,9 @@ a returned value it has not observed. Optional or absence-handled reads keep
 the existing warning selection rules.
 
 DMLS attaches the same classified shape under diagnostic `data.user_event`.
-Its public code and message use the finished event, while ranges and fixes
-retain their original identity. Directive
+The published diagnostic uses the event's code. Read
+`data.user_event.message` for its prepared Markdown. Protocol ranges,
+messages, and fixes keep the editor diagnostic's own representation. Directive
 predicates are checked for missing roots as well as missing members and
 invalid calls. Repeated publications of one frontmatter analysis snapshot
 reuse the same occurrence and observation time. Passive predictions use `certain: false`, omit a recovery consequence, and keep any
@@ -199,10 +200,25 @@ Classification follows the checker that established the problem. For example:
 | `port: nope` against a number declaration | `parameters/invalid-type` | property pointer and schema declaration |
 | A malformed schema declaration | `schema/malformed` | declaration property and source |
 | `[Guide](./gone.md)` | `link/missing-file` | exact reference and checked candidates |
+| A valid link that can only keep its absolute destination | `link/not-portable` | unchanged destination and portability limitation |
 | `![Logo](./gone.png)` | `image/missing-file` | exact image target |
 | `::file ./gone.md` | `transclude/missing-file` | inclusion location and supplier |
+| `::file ./child.md mystery=true` | `directive/invalid-option` | directive and ignored option |
+| `::file {{ optional_target }}` with a null target | `transclude/missing` | skipped directive and target expression |
+| `::file-links ./none-*.md` with no matches in permissive mode | `transclude/missing` | skipped directive and search pattern |
 | A list row without its required name | `list/missing` | row, key, and list property pointer |
 | Multiple H1 headings | `heading/conflict` | heading and source line |
+
+An unknown directive option normally leaves the directive in effect. To stop
+on that warning, run `md compose page.md --deny directive/invalid-option`.
+The `failed` handler can check the classification and read the ignored option.
+
+```yaml
+failed:
+    - when: "err.code == 'directive/invalid-option'"
+      then:
+          - info: "Check the option {{ err.detail.option }}."
+```
 
 One validation problem produces one event, in the validator's existing order.
 `detail.via` retains a proven `frontmatter`, `with`, `setter`, `parent`, `state`,
@@ -228,9 +244,17 @@ typed immediate cause, such as `frontmatter/malformed`, instead of trying to
 recover a classification from its displayed error text. Context-availability
 and disabled remote-check notices keep their existing routine contract.
 
+The producer decides whether a warning raises an event. Partial context
+captures, skipped out-of-tree symlinks, and volatile shell-cache notices retain
+their existing warning records. They can still be selected by `--deny all`
+where the command checks those warnings.
+
 DMLS attaches document events as `data.user_event` while preserving each
 published diagnostic's protocol severity, source range, related positions,
-and code-action payload. Its code and message come from the finished event. Passive checks set `detail.certain: false`; an
+and code-action payload. The published code comes from the finished event.
+Read `data.user_event.message` for the prepared Markdown. Hover uses that
+prepared message when showing the classified diagnostic. Passive checks
+set `detail.certain: false`. An
 observed worker result retains the certainty of the check that ran. Reusing
 one analysis snapshot reuses its captured occurrences. A host retaining a more
 precise checker-proven source can call `EventOccurrence::pin_location()` before
@@ -259,11 +283,26 @@ means an account usage window. Only a typed billing-exhaustion signal produces
 `agent/exited`. A known reset and delay produce the later usable `retry_at`;
 invalid timing inputs do not invent a retry time.
 
+Live Claudine task, prep, and loop wrappers carry the original observation.
+A native diagnostic snapshot can restore an event when it retains a specific
+verdict, such as a plan cap with a weekly window. A broad saved filesystem
+error without a known operation preserves its native record. A restored event
+uses the restoration time and can retain its immediate typed cause.
+
 Generic I/O retains the limits of the evidence: `system/network/failed` does
 not claim a timeout, HTTP response, or failed connection, and
 `system/file/not-allowed` does not claim an unproved read or write operation.
 An established operation uses `system/file/not-readable` or
 `system/file/not-writable`. Unavailable provider identities remain omitted.
+
+For example, `set_frontmatter` on a missing file reports a read failure with
+`detail.operation: read`, `detail.failure: NotFound`, and the file path.
+`append_line` on a directory reports a write failure. If an editor cannot
+create a file, its lifecycle failure carries the write error in `err.cause`.
+If a schema read cannot be approved because its prompt fails, the
+`schema/not-approved` event has a cause with `detail.stream` set to `stdin`
+for an answer read or `stderr` for a prompt write. Its cause identifies the
+stream without assigning the failure to a file.
 
 `user_events::migration::CROSSWALK` lists exact selector expansions from the
 legacy inventories. For example, the retired undeclared-property selector expands
@@ -291,6 +330,10 @@ Claudine uses `failure` for the same event record. A connection refusal uses
 `system/network/failed`. Timeout and connection events have transient disposition.
 A retry handler still decides whether retrying is appropriate and honors
 `err.retry_at` when the source supplied it.
+
+An `http_post` failure identifies `post` in `detail.operation`. A rejected
+HTTP response retains its status and URL. An unsupported scheme such as
+`ftp` produces `command/malformed-url` with `detail.scheme: ftp`.
 
 ## Render an entry for each reader
 
@@ -487,3 +530,37 @@ belong in `trail` and display evidence instead: adding an undeclared detail
 field makes template validation fail. A collected parameter verdict uses
 `document_schema::validation_problems` to keep every remaining problem while
 the first typed problem selects the classification and primary property.
+
+Claudine's launch failures declare separate `interactive_origin`,
+`timeout_origin`, and `provider_origin` fields where applicable. An origin
+either identifies the authored key with `file`, `key`, `line`, and `column`,
+or names a caller or environment `supplier`. For an invalid forwarded option,
+`detail.argument` contains its redacted spelling and `detail.failure` gives
+the mismatch kind. A native provider failure can retain its redacted
+`detail.native_line` even when presentation already showed that line. A
+completion failure lists its property findings as `detail.problems` with a
+typed `property`, `message`, and `kind` per item.
+
+When an unresolved reference retains the resolver's probe, `detail.resolution`
+records the authored and effective reference kinds, the available directory
+anchors, and the ordered candidate paths with their provenance and outcome.
+
+When two or more validation problems contribute to a verdict,
+`detail.validation_problems` lists them in validator order after the host
+removes duplicates already reported elsewhere. Each item gives its own
+`code`, JSON Pointer `property`, and `reason`. Read `schema_path` and fields
+such as `minimum` when the validator established a constraint. `location`
+points to the item's own source. When established, `via` identifies the
+supply operation and `origin` identifies who supplied the value. A
+caller-supplied value has no authored line in the document. Where the report
+prints one row per problem, the first row carries the ordered list and is
+the same occurrence the failure handler receives.
+
+For a report that lists a type mismatch in `count` and then a minimum
+violation in `limit`, this Claudine handler reads the secondary problem.
+
+```yaml
+failure:
+        - when: "err.code == 'parameters/invalid-type' && err.detail.validation_problems != null && err.detail.validation_problems[1].property == '/limit' && err.detail.validation_problems[1].minimum == 1"
+          warn: "Set limit to 1 or greater."
+```

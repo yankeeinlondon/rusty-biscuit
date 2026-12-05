@@ -649,8 +649,8 @@ fn validate_one(
     let findings = api.discovery_findings().to_vec();
     let checked = |outcome, timings| CheckedFile { outcome, timings: Some(timings), findings: findings.clone() };
     // The reads the document's templates name are asked about once, before
-    // anything resolves. A handler that cannot answer leaves them
-    // undecided, which the resolution reports as approval-required.
+    // anything resolves. Resolution reports a failed prompt on the reads
+    // that reached it.
     if let Err(error) = api.approve_slot_reads(&md) {
         tracing::warn!(%error, "the schema slot reads could not be approved");
     }
@@ -875,8 +875,7 @@ fn resolve_schema_file(api: &DarkmatterSchemas, path: &Path, text: &str) -> Resu
         Ok(Some(document)) if document.envelope != simplified_schema::StandaloneSchemaEnvelope::NamespaceSchema => {}
         _ => return Ok(()),
     }
-    // A handler that cannot answer leaves the reads undecided, which the
-    // resolution reports as approval-required.
+    // Resolution reports a failed prompt on the reads that reached it.
     if let Err(error) = api.approve_template_reads(&api.schema_file_templates(path, text)) {
         tracing::warn!(%error, "the schema slot reads could not be approved");
     }
@@ -1545,6 +1544,24 @@ mod tests {
         asked: AtomicUsize,
     }
 
+    #[derive(Default)]
+    struct BrokenApproval(AtomicUsize);
+
+    impl ShellApprovalHandler for BrokenApproval {
+        fn approve(&self, _: ShellApprovalRequest) -> Result<ShellApprovalDecision, ShellExpansionError> {
+            unreachable!("schema reads use the slot approval path")
+        }
+
+        fn approve_slot_reads(&self, _: &[SlotGrantRequest]) -> Result<Vec<SlotGrantDecision>, ShellExpansionError> {
+            use darkmatter::markdown::compose::shell_expansion::PolicyIoTarget;
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(ShellExpansionError::PolicyIo {
+                target: PolicyIoTarget::ApprovalOutput,
+                source: std::io::Error::other("prompt write failed"),
+            })
+        }
+    }
+
     impl ShellApprovalHandler for Scripted {
         fn approve(&self, _request: ShellApprovalRequest) -> Result<ShellApprovalDecision, ShellExpansionError> {
             Ok(ShellApprovalDecision::Deny)
@@ -1569,7 +1586,7 @@ mod tests {
     /// `schema.yaml` and its `status.yaml` type in a temp folder outside any
     /// repository, with no configuration pre-approving a read, resolved by
     /// the CLI's function under `handler`.
-    fn resolve_under(handler: Arc<Scripted>) -> Result<(), SchemaError> {
+    fn resolve_under(handler: Arc<dyn ShellApprovalHandler>) -> Result<(), SchemaError> {
         let temp = tempfile::tempdir().expect("temp dir");
         let root = biscuit_file::canonicalize_simplified(temp.path()).expect("canonical temp dir");
         std::fs::write(root.join("status.yaml"), "type: enum(draft, published)\n").expect("write");
@@ -1596,5 +1613,42 @@ mod tests {
             .expect("a slot failure has slot records");
         let codes: Vec<&str> = diagnostics.iter().map(|diagnostic| diagnostic.code.as_str()).collect();
         assert_eq!(codes, ["dm.schema.slot_denied"], "{error}");
+    }
+
+    fn assert_approval_failure(diagnostics: &[darkmatter::findings::Diagnostic]) {
+        assert_eq!(diagnostics.len(), 1);
+        let event = serde_json::to_value(&diagnostics[0]).unwrap();
+        assert_eq!(event["code"], "schema/not-approved", "{event}");
+        assert_eq!(event["cause"]["code"], "system/file/not-writable", "{event}");
+        assert_eq!(event["cause"]["detail"]["stream"], "stderr", "{event}");
+        assert!(event["cause"].get("location").is_none(), "{event}");
+    }
+
+    #[test]
+    fn yaml_schema_validation_retains_a_failed_approval_batch() {
+        let handler = Arc::new(BrokenApproval::default());
+        let error = resolve_under(handler.clone()).expect_err("a failed approval prevents validation");
+        assert_eq!(handler.0.load(Ordering::Relaxed), 1, "a failed batch is not asked again");
+        let records = darkmatter::markdown::compose::report_diagnostics::template_diagnostics(&error, Path::new("schema.yaml")).unwrap();
+        assert_approval_failure(&records);
+    }
+
+    #[test]
+    fn markdown_schema_validation_retains_a_failed_approval_batch() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(temp.path()).unwrap();
+        let document = root.join("doc.md");
+        std::fs::write(&document, "---\n$schema: ./schema.yaml\nstatus: draft\n---\nBody.\n").unwrap();
+        std::fs::write(root.join("schema.yaml"), SCHEMA).unwrap();
+        std::fs::write(root.join("status.yaml"), "type: enum(draft, published)\n").unwrap();
+        let request = MdRequest::new(darkmatter::markdown::compose::RequestSnapshot::new(&root));
+        let opened = open_argument(&document, &request).unwrap();
+        let handler = Arc::new(BrokenApproval::default());
+        let session = SlotSession::new(DataRuntime::new()).with_handler(handler.clone());
+        let api = DarkmatterSchemas::new(FileResolutionContext::new(&root)).with_slot_session(Arc::new(session));
+        let checked = validate_one(&api, &Baseline::None, &opened, &[], true, &request);
+        assert_eq!(handler.0.load(Ordering::Relaxed), 1, "a failed batch is not asked again");
+        let FileOutcome::Slots { diagnostics, .. } = checked.outcome else { panic!("a failed approval prevents validation") };
+        assert_approval_failure(&diagnostics);
     }
 }

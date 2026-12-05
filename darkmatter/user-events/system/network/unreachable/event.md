@@ -91,8 +91,6 @@ $schema:
         certain: boolean
         expired: boolean
         value: any
-        context: any
-        problems: any[]
         position: string | number
         row: number
         id: string

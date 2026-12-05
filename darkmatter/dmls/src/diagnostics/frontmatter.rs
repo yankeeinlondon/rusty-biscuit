@@ -1197,8 +1197,9 @@ fn expression_diagnostics(
                     }
                     // A lifecycle stack's value gets call findings only.
                     None => {
-                        let found = if lifecycle.stack_event(&path).is_some() {
-                            calls.check_stack(&parsed, expression)
+                        let found = if let Some(event) = lifecycle.stack_event(&path) {
+                            let proofs = crate::overlay::error_codes::guard_codes(ast, value.index);
+                            calls.check_stack(&parsed, expression, &event, &proofs)
                         } else {
                             calls.check(&parsed, expression)
                         };
@@ -1336,7 +1337,8 @@ fn stack_expression_diagnostics<'a>(
                 }
             }
             None => {
-                for found in calls.check_stack(&parsed, &expression.text) {
+                let proofs = crate::overlay::error_codes::guard_codes(ast, expression.index);
+                for found in calls.check_stack(&parsed, &expression.text, &expression.event, &proofs) {
                     let doc_span = expression.range(found.span.clone());
                     calls.push(ctx, doc_span, found, out);
                 }
@@ -1397,10 +1399,8 @@ type StackWalk<'a> = std::cell::OnceCell<Vec<crate::overlay::event_views::StackE
 /// ([`crate::overlay::error_codes`]): a string compared with `err.code` (or
 /// `err.cause.code`) that is no known code, where the set checks it (any code
 /// for a host publishing its codes, only a `dm.list` code otherwise), is
-/// `dm.expression.unknown_error_code`, and an `err.detail.<field>` (or
-/// `err.cause.detail.<field>`) read where a guard proves that subject's code,
-/// of a field no known proven code declares, is
-/// `dm.expression.undeclared_member`. Both are warnings ranged on the
+/// `dm.expression.unknown_error_code`. An event member outside its shared
+/// or guarded detail declaration is `dm.expression.undeclared_member`. Both are warnings ranged on the
 /// string's text or the field (a bracket key with its quotes). Every stack
 /// expression is read, schema-typed or not; one that does not parse and a
 /// stale tree report nothing.
@@ -1436,24 +1436,24 @@ fn error_code_diagnostics<'a>(
             }
         }
         let outer = error_codes::guard_codes(ast, expression.index);
-        for read in error_codes::detail_reads(&parsed, &outer) {
-            let Some(declared) = codes.narrowed_detail(&read.codes) else { continue };
-            if declared.iter().any(|field| field.name == read.field) { continue; }
-            let proven = read.codes.iter().map(|code| format!("`{code}`")).collect::<Vec<_>>().join(", ");
-            let fields: Vec<&str> = declared.iter().map(|field| field.name.as_str()).collect();
-            let spelling = read.spelling();
-            let message = match fields.as_slice() {
-                [] => format!("`{spelling}` is not declared by {proven}, which carries no detail, so it reads `null`"),
-                _ => format!(
-                    "`{spelling}` is not declared by {proven}, so it reads `null`; its detail is {}",
-                    fields.iter().map(|field| format!("`{field}`")).collect::<Vec<_>>().join(", ")
-                ),
-            };
-            if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(read.span.clone())) {
-                let found = diagnostic(range, DiagnosticSeverity::WARNING, source::FRONTMATTER, code::EXPRESSION_UNDECLARED_MEMBER, message);
-                out.push(document_events::attach(ctx, found, "expression/unknown", serde_json::json!({
-                    "reason": "the guarded error detail does not declare this member", "name": spelling, "what": "member",
-                })));
+        for read in error_codes::event_reads(&parsed, &outer) {
+            for (index, field) in read.steps.iter().enumerate().skip(1) {
+                let Some(name) = field.key() else { continue };
+                let declared = codes.members(&read.steps[..index], &read.proofs);
+                if declared.open || declared.fields.iter().any(|field| field.name == name) { continue; }
+                let steps = &read.steps[..=index];
+                let spelling = error_codes::spelling(&expression.text, steps);
+                let context = error_codes::detail_proofs(steps, &read.proofs).filter(|codes| !codes.is_empty())
+                    .map(|codes| codes.iter().map(|code| format!("`{code}`")).collect::<Vec<_>>().join(", "))
+                    .unwrap_or_else(|| "the event schema".to_string());
+                let message = format!("`{spelling}` is not declared by {context}, so it reads `null`");
+                if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(field.span.clone())) {
+                    let found = diagnostic(range, DiagnosticSeverity::WARNING, source::FRONTMATTER, code::EXPRESSION_UNDECLARED_MEMBER, message);
+                    out.push(document_events::attach(ctx, found, "expression/unknown", serde_json::json!({
+                        "reason": "the event schema does not declare this member", "name": spelling, "what": "member",
+                    })));
+                }
+                break;
             }
         }
     }
@@ -1480,11 +1480,12 @@ impl GuardedStackCalls {
         if let Some(bundle) = ctx.overlay.and_then(|overlay| overlay.bundle())
             && let Ok(lifecycle) = host.parse_lifecycle(&bundle.frontmatter_json, ctx.path)
         {
-            let found = darkmatter::lifecycle::lifecycle_call_checks(
+            let found = darkmatter::lifecycle::lifecycle_call_checks_with_event_types(
                 &bundle.frontmatter_json,
                 &lifecycle,
                 host.registry(),
                 Some(&bundle.effective),
+                host.template_types(),
             );
             for surface in found {
                 surfaces.insert(surface.location.clone(), surface);
@@ -1632,8 +1633,18 @@ impl<'d> FrontmatterCalls<'d> {
         &self,
         expr: &darkmatter::markdown::compose::expression::SpannedExpr,
         text: &str,
+        event: &crate::overlay::event_views::StackEvent,
+        proofs: &[crate::overlay::error_codes::Proof],
     ) -> Vec<crate::diagnostics::call_check::CallDiagnostic> {
-        crate::diagnostics::call_check::stack_call_diagnostics(expr, text, &self.site, self.strict)
+        use darkmatter::markdown::compose::expression::{Polarity, TypeScope};
+        let Some(types) = event.error_codes().template_types() else {
+            return crate::diagnostics::call_check::stack_call_diagnostics(expr, text, &self.site, self.strict);
+        };
+        let declared = self.site.declared().with_event_types(types).with_binding_view(event.globals());
+        let site = proofs.iter().fold(TypeScope::unguarded(&declared), |scope, proof| {
+            scope.assume(&proof.guard(), Polarity::True)
+        });
+        crate::diagnostics::call_check::stack_call_diagnostics(expr, text, &site, self.strict)
     }
 
     /// Unknown-`current`-member findings alone, for a stack surface whose

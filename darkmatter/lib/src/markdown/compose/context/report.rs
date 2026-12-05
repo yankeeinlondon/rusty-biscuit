@@ -696,6 +696,9 @@ pub struct ComposeWarning {
     /// Shared classified observation; never changes warning equality or identity.
     pub event: crate::user_events::catalog::EventAttachment,
 
+    /// The producer reports a notice without raising a user event.
+    pub(crate) routine: bool,
+
     /// The finding owns human presentation. Producers with an existing
     /// terminal message can attach a diagnostic for data output alone.
     pub(crate) use_finding_presentation: bool,
@@ -906,7 +909,37 @@ impl ComposeWarning {
             location: None,
             display: Default::default(),
             event: Default::default(),
+            routine: false,
         }
+    }
+
+    /// Report a routine notice with the ordinary warning envelope.
+    pub(crate) fn routine_notice(stage: impl Into<String>, message: impl Into<String>) -> Self {
+        Self { routine: true, ..Self::new(stage, message) }
+    }
+
+    /// Capture a producer's verdict before the pipeline places the warning.
+    pub(crate) fn with_event_facts(
+        self,
+        classification: crate::user_events::Classification,
+        detail: serde_json::Value,
+    ) -> Self {
+        let facts = crate::user_events::EventFacts::new(
+            classification, detail, crate::user_events::EventSeverity::Warn, chrono::Utc::now(),
+        ).expect("typed warning detail serializes");
+        self.event.defer(facts);
+        self
+    }
+
+    /// A directive remains valid when it ignores an unrecognized option.
+    pub(crate) fn unknown_directive_option(
+        stage: &str, directive: &str, option: &str, message: String,
+    ) -> Self {
+        use crate::user_events::{Classification, classification::Directive};
+        let detail = serde_json::json!({
+            "reason": message, "directive": directive, "option": option, "consequence": "ignored",
+        });
+        Self::new(stage, message).with_event_facts(Classification::Directive(Directive::InvalidOption), detail)
     }
 
     /// A warning whose human and data output use the same finding.
@@ -1007,9 +1040,6 @@ impl ComposeWarning {
         let path = biscuit_file::canonicalize_simplified(advisory.path())
             .unwrap_or_else(|_| advisory.path().to_path_buf());
         Self {
-            stage: "schema_validation".to_string(),
-            message: advisory.message(),
-            line_number: None,
             source: Some(advisory.source().to_string()),
             code: Some(advisory.code().to_string()),
             identity: Some(WarningIdentity {
@@ -1018,14 +1048,7 @@ impl ComposeWarning {
             document: Some(path.clone()),
             path: Some(path),
             consumer: Some(consumer.into()),
-            resolution_failure: None,
-            recovered_inclusion: None,
-            failure: None,
-            diagnostic: None,
-            use_finding_presentation: false,
-            location: None,
-            display: Default::default(),
-            event: Default::default(),
+            ..Self::new("schema_validation", advisory.message())
         }
     }
 
@@ -1088,23 +1111,14 @@ impl ComposeWarning {
         crate::user_events::document_schema::trigger_finding(&mut diagnostic, finding, true);
         let event = diagnostic.event.clone();
         Self {
-            stage: "schema_validation".to_string(),
-            message,
-            line_number: None,
             source: Some(finding.source_family().to_string()),
             code: Some(finding.code().to_string()),
             identity: Some(WarningIdentity { subject }),
             path,
             consumer: Some(consumer.into()),
-            resolution_failure: None,
-            recovered_inclusion: None,
-            failure: None,
             diagnostic: Some(Box::new(diagnostic)),
-            use_finding_presentation: false,
-            document: None,
-            location: None,
-            display: Default::default(),
             event,
+            ..Self::new("schema_validation", message)
         }
     }
 
@@ -1324,7 +1338,7 @@ impl ComposeWarning {
                 subject: WarningSubject::Path(entry.link.clone()),
             }),
             path: Some(entry.link.clone()),
-            ..Self::new(
+            ..Self::routine_notice(
                 stage,
                 format!("skipped `{link}`: it links to `{target}`, which is outside the file tree"),
             )
@@ -1523,28 +1537,14 @@ mod tests {
     #[test]
     fn schema_advisory_identity_is_source_code_and_path() {
         let advisory = |consumer: &str, message: &str| ComposeWarning {
-            message: message.to_string(),
-            ..ComposeWarning {
-                stage: "schema_validation".to_string(),
-                message: String::new(),
-                line_number: None,
-                source: Some(SchemaAdvisory::SOURCE.to_string()),
-                code: Some("dm.schema.missing_simplified_envelope".to_string()),
-                path: Some(PathBuf::from("schema.yaml")),
-                consumer: Some(PathBuf::from(consumer)),
-                resolution_failure: None,
-                recovered_inclusion: None,
-            failure: None,
-                identity: Some(WarningIdentity {
-                    subject: WarningSubject::Path(PathBuf::from("schema.yaml")),
-                }),
-                diagnostic: None,
-                use_finding_presentation: false,
-                document: None,
-                location: None,
-                display: Default::default(),
-                event: Default::default(),
-            }
+            source: Some(SchemaAdvisory::SOURCE.to_string()),
+            code: Some("dm.schema.missing_simplified_envelope".to_string()),
+            path: Some(PathBuf::from("schema.yaml")),
+            consumer: Some(PathBuf::from(consumer)),
+            identity: Some(WarningIdentity {
+                subject: WarningSubject::Path(PathBuf::from("schema.yaml")),
+            }),
+            ..ComposeWarning::new("schema_validation", message)
         };
         let mut report = ComposeReport::new();
         report.add_warning(advisory("root.md", "first"));

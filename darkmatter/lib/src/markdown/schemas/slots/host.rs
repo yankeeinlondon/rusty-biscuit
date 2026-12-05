@@ -235,6 +235,7 @@ pub(crate) fn refusal_code(refusal: &GateRefusal) -> &'static str {
     match refusal {
         GateRefusal::Denied => SLOT_DENIED_CODE,
         GateRefusal::ApprovalRequired { .. } => SLOT_APPROVAL_REQUIRED_CODE,
+        GateRefusal::ApprovalFailed { .. } => SLOT_FAILED_CODE,
         GateRefusal::InvalidPermissions(error) => error.code(),
         GateRefusal::NetworkDenied => SLOT_NETWORK_DENIED_CODE,
     }

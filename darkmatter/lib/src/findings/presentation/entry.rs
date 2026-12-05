@@ -45,6 +45,7 @@ pub struct DiagnosticEntry {
     title: String,
     message: Vec<String>,
     evidence: Vec<String>,
+    descriptions: Vec<String>,
     location: Option<EntryLocation>,
     excerpt: Option<PreparedExcerpt>,
     related: Vec<String>,
@@ -118,6 +119,7 @@ impl DiagnosticEntry {
             title: format!("{} ({})", severity_label(diagnostic.severity), diagnostic.code),
             message: visible_rows(&diagnostic.message),
             evidence: evidence.iter().flat_map(|line| visible_rows(line)).collect(),
+            descriptions: diagnostic.display.descriptions.iter().flat_map(|text| visible_rows(text)).collect(),
             location: primary,
             excerpt,
             related: related.iter().flat_map(|line: &String| visible_rows(line)).collect(),
@@ -158,6 +160,18 @@ impl DiagnosticEntry {
         if !self.evidence.is_empty() {
             blocks.push(rows_block(&self.evidence));
         }
+        if !self.descriptions.is_empty() {
+            let mut descriptions = rows_block(&self.descriptions);
+            descriptions.attrs.set_style(&renderable::style::Style {
+                emphasis: renderable::style::TextEmphasis {
+                    dim: true,
+                    italic: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            blocks.push(descriptions);
+        }
         if self.location.is_some() || self.excerpt.is_some() {
             let mut children = Vec::new();
             if let Some(location) = &self.location {
@@ -168,7 +182,14 @@ impl DiagnosticEntry {
                     if !children.is_empty() {
                         children.push(RenderNode::hard_break());
                     }
-                    children.push(RenderNode::text(row));
+                    let (number, text) = row.split_once('│').expect("excerpt row has a numbered or blank gutter");
+                    let mut gutter = RenderNode::span(Vec::new(), vec![RenderNode::text(format!("{number}│"))]);
+                    gutter.attrs.set_style(&renderable::style::Style {
+                        emphasis: renderable::style::TextEmphasis { dim: true, ..Default::default() },
+                        ..Default::default()
+                    });
+                    children.push(gutter);
+                    children.push(RenderNode::text(text));
                 }
             }
             blocks.push(RenderNode::paragraph(children));

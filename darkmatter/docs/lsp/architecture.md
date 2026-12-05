@@ -391,7 +391,7 @@ the automatic, persisted, and in-memory grants decide every read, and
 anything else becomes `schema/not-approved/non-interactive`. Each slot gets
 `DMLS_SLOT_LIMITS`, a quarter of a command's work allowance (25,000 item
 visits, 4 MiB of expansion), so a runaway slot fails with the ordinary
-`dm.iteration.*` code in tens of milliseconds instead of occupying the
+`expression/runaway` code in tens of milliseconds instead of occupying the
 worker. A slot that calls `package()`, `package_area()`, `ipv4()`, `ipv6()`,
 or `has_agentic_cli()` has the observation it reads captured on the worker,
 from the document's context, when that slot first runs; a template with no

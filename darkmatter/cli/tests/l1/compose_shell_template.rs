@@ -197,7 +197,9 @@ fn a_string_template_cannot_authorize_a_builtin_blacklisted_fill() {
     let assert = recorder.compose(&["sub=reset", "junk=a;b"]).failure();
 
     let stderr = stderr_of(&assert);
-    assert!(mentions(&stderr, "Blocked command"), "{stderr}");
+    assert!(mentions(&stderr, "shell/not-approved/rejected"), "{stderr}");
+    assert!(mentions(&stderr, "dangerous operation"), "{stderr}");
+    assert!(mentions(&stderr, "the built-in blacklist cannot be overridden"), "{stderr}");
     assert!(mentions(&stderr, "git {{ sub }} {{ junk }}"), "{stderr}");
 }
 

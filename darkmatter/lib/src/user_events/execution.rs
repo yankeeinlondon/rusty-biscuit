@@ -98,26 +98,38 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
             }
             if let Some(effect) = error.downcast_ref::<crate::effects::EffectError>() {
                 use crate::effects::EffectError;
-                let code = match effect {
-                    EffectError::InvalidFilePath(_) => "parameters/malformed-path",
-                    EffectError::InvalidKey(_) => "parameters/invalid-value",
-                    EffectError::OutsideMutationRoot { .. } => "system/file/not-allowed",
-                    EffectError::HostNotAllowed(_) => "transclude/not-approved/rejected",
-                    EffectError::InvalidUrl(_) => "transclude/malformed-url",
-                    EffectError::Network(_) => "system/network/failed",
-                    EffectError::PropertyType { .. } => "parameters/invalid-type",
-                    EffectError::Io { .. } => "system/file/not-allowed",
-                    EffectError::Markdown(_) => "frontmatter/malformed",
-                };
-                let mut detail = json!({"reason": effect.to_string()});
-                match effect {
-                    EffectError::Io { path, .. } | EffectError::OutsideMutationRoot { path, .. } => detail["file"] = biscuit_file::to_forward_slash_string(path).into(),
-                    EffectError::PropertyType { op, prop } => { detail["property"] = prop.clone().into(); detail["operation"] = (*op).into(); }
-                    EffectError::HostNotAllowed(host) => detail["host"] = host.clone().into(),
+                if let EffectError::Markdown { path, source } = effect {
+                    record.source.get_or_insert_with(|| DiagnosticSource::file_only(Some(path.clone())));
+                    current = Some(source.as_ref());
+                    continue;
+                }
+                effect_error(record, effect);
+                break;
+            }
+            if let Some(edit) = error.downcast_ref::<crate::editor::EditError>()
+                .or_else(|| error.downcast_ref::<Box<crate::editor::EditError>>().map(AsRef::as_ref))
+            {
+                use crate::editor::EditError;
+                match edit {
+                    EditError::Io { operation, path, source } => {
+                        let code = match *operation {
+                            "create" => "system/file/not-writable",
+                            "inspect" | "resolve" => "system/file/not-readable",
+                            _ => "system/file/not-allowed",
+                        };
+                        attach_file_io(record, code, operation, path, source);
+                        break;
+                    }
+                    EditError::Containment(effect) => {
+                        effect_error(record, effect);
+                        break;
+                    }
+                    EditError::Editor(editor) => {
+                        current = Some(editor);
+                        continue;
+                    }
                     _ => {}
                 }
-                attach(record, code, detail);
-                break;
             }
             if let Some(markdown) = error.downcast_ref::<crate::markdown::MarkdownError>()
                 .or_else(|| error.downcast_ref::<Box<crate::markdown::MarkdownError>>().map(AsRef::as_ref))
@@ -155,12 +167,8 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
                         break;
                     }
                     MarkdownError::UrlFetch(error) => {
-                        let code = if error.is_timeout() { "system/network/slow" }
-                            else if error.status().is_some() { "system/network/error-response" }
-                            else if error.is_connect() { "system/network/unreachable" }
-                            else { "system/network/failed" };
                         let mut detail = json!({"reason": error.to_string(), "operation": "fetch"});
-                        if let Some(status) = error.status() { detail["status_code"] = status.as_u16().into(); }
+                        let code = request_failure(error, &mut detail);
                         attach(record, code, detail);
                         break;
                     }
@@ -183,6 +191,100 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
             current = error.source();
         }
     }
+}
+
+fn attach_file_io(record: &mut Diagnostic, code: &str, operation: &str, path: &Path, source: &std::io::Error) {
+    record.source.get_or_insert_with(|| DiagnosticSource::file_only(Some(path.to_path_buf())));
+    attach(record, code, json!({
+        "reason": record.message, "operation": operation,
+        "file": biscuit_file::to_forward_slash_string(path), "failure": format!("{:?}", source.kind()),
+    }));
+}
+
+fn effect_error(record: &mut Diagnostic, error: &crate::effects::EffectError) {
+    use crate::effects::EffectError;
+    let mut detail = json!({"reason": error.to_string()});
+    let code = match error {
+        EffectError::InvalidFilePath(_) => "parameters/malformed-path",
+        EffectError::InvalidKey(key) => {
+            detail["property"] = key.clone().into();
+            "parameters/invalid-value"
+        }
+        EffectError::OutsideMutationRoot { path, .. } => {
+            detail["file"] = biscuit_file::to_forward_slash_string(path).into();
+            "system/file/not-allowed"
+        }
+        EffectError::HostNotAllowed(host) => {
+            detail["host"] = host.clone().into();
+            "transclude/not-approved/rejected"
+        }
+        EffectError::InvalidUrl(_) => {
+            detail["operation"] = "post".into();
+            "command/malformed-url"
+        }
+        EffectError::Network { url, source } => {
+            detail["url"] = url.clone().into();
+            detail["operation"] = "post".into();
+            post_failure(source, &mut detail)
+        }
+        EffectError::PropertyType { op, prop } => {
+            detail["property"] = prop.clone().into();
+            detail["operation"] = (*op).into();
+            "parameters/invalid-type"
+        }
+        EffectError::Read { path, source } => {
+            attach_file_io(record, "system/file/not-readable", "read", path, source);
+            return;
+        }
+        EffectError::Write { path, source } => {
+            attach_file_io(record, "system/file/not-writable", "write", path, source);
+            return;
+        }
+        EffectError::SerializeJson(_) => "internal/bug",
+        EffectError::Markdown { .. } => return,
+    };
+    attach(record, code, detail);
+}
+
+fn post_failure(error: &biscuit_file::FetchError, detail: &mut Value) -> &'static str {
+    use biscuit_file::FetchError;
+    let (code, failure) = match error {
+        FetchError::UnsupportedScheme(scheme) => {
+            detail["scheme"] = scheme.clone().into();
+            ("command/malformed-url", "unsupported-scheme")
+        }
+        FetchError::HttpError { status, .. } => {
+            detail["status_code"] = (*status).into();
+            ("system/network/error-response", "http-status")
+        }
+        FetchError::RedirectBlocked { status, location } => {
+            detail["status_code"] = (*status).into();
+            detail["reference"] = location.clone().into();
+            ("system/network/error-response", "redirect-blocked")
+        }
+        FetchError::RequestFailed(error) => (request_failure(error, detail), "request"),
+        FetchError::BodyReadFailed(error) => (request_failure(error, detail), "read-body"),
+        FetchError::ClientBuild(_) => ("system/network/failed", "client-build"),
+        FetchError::InvalidHeader { header, .. } => {
+            detail["property"] = header.clone().into();
+            ("system/network/error-response", "invalid-header")
+        }
+        FetchError::PolicyDenied { host } => {
+            detail["host"] = host.clone().into();
+            ("transclude/not-approved/rejected", "host-not-allowed")
+        }
+    };
+    detail["failure"] = failure.into();
+    code
+}
+
+fn request_failure(error: &reqwest::Error, detail: &mut Value) -> &'static str {
+    let status = error.status();
+    if let Some(status) = status { detail["status_code"] = status.as_u16().into(); }
+    if error.is_timeout() { "system/network/slow" }
+    else if status.is_some() { "system/network/error-response" }
+    else if error.is_connect() { "system/network/unreachable" }
+    else { "system/network/failed" }
 }
 
 fn attach(record: &mut Diagnostic, code: &str, detail: Value) {
@@ -235,7 +337,8 @@ pub fn shell_error(record: &mut Diagnostic, error: &ShellExpansionError) {
         },
         ShellExpansionError::Timeout { .. } => "shell/timed-out",
         ShellExpansionError::Config(error) => { config_error(record, error); return; }
-        ShellExpansionError::PolicyIo { .. } => "system/file/not-allowed",
+        ShellExpansionError::PolicyIo { target, .. } if target.operation() == "read" => "system/file/not-readable",
+        ShellExpansionError::PolicyIo { .. } => "system/file/not-writable",
         ShellExpansionError::Preflight(error) => {
             document_events::attach_error(error.as_ref(), std::slice::from_mut(record));
             attach_error(error.as_ref(), std::slice::from_mut(record));
@@ -266,8 +369,11 @@ pub fn shell_error(record: &mut Diagnostic, error: &ShellExpansionError) {
             detail["name"] = placeholder.to_string().into();
             detail["expected_type"] = declared_type.to_string().into();
         }
-        ShellExpansionError::PolicyIo { path, .. } => {
-            detail["file"] = biscuit_file::to_forward_slash_string(path).into();
+        ShellExpansionError::PolicyIo { target, source } => {
+            detail["operation"] = target.operation().into();
+            detail["failure"] = format!("{:?}", source.kind()).into();
+            if let Some(path) = target.file() { detail["file"] = biscuit_file::to_forward_slash_string(path).into(); }
+            if let Some(stream) = target.stream() { detail["stream"] = stream.into(); }
         }
         _ => {}
     }
@@ -398,16 +504,19 @@ pub fn attach_run_failure(failure: &LifecycleRunFailure, info: &mut LifecycleErr
     if let Some(property) = property { detail["property"] = property.into(); }
     let mut record = record(info.msg.clone(), file);
     attach(&mut record, code, detail);
+    if let EditFailed { error, .. } = failure
+        && let Some(cause) = error_attachment(error.as_ref()).occurrence()
+        && let Some(occurrence) = record.event.occurrence()
+    {
+        record.event = occurrence.clone().with_cause(cause.clone()).into();
+    }
     info.event = record.event;
 }
 
-/// An unclassified producer is an invariant failure; routine notices keep their
-/// contracts. Classification never depends on the notice's message.
+/// Classify a warning whose producer raises an event. An unclassified producer
+/// at this boundary is an invariant failure.
 pub fn attach_warning(warning: &crate::markdown::compose::ComposeWarning, record: &mut Diagnostic) {
-    if warning.code.as_deref().and_then(super::migration::replacement).is_some_and(|replacement| replacement.routine.is_some()) {
-        return;
-    }
-    if warning.code.is_none() && matches!(warning.stage.as_str(), "context" | "shell_expansion") { return; }
+    if warning.routine { return; }
     let code = match warning.code.as_deref() {
         Some(crate::config::load::CONFIG_NOT_SAVED_CODE) => "system/file/not-writable",
         Some(crate::markdown::compose::remote_fetch::RemoteFetchStats::CACHE_WARNING_CODE) => "system/file/not-writable",

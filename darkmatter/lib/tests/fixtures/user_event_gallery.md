@@ -5486,6 +5486,76 @@ The `err` view is the classified record shared by public handlers and machine re
 }
 ````
 
+## Catalog: link/not-portable
+
+### Terminal
+
+````text
+■ Warning: Link Has No Portable Destination (link/not-portable)          02:34:00 -07:00
+┃ No portable reference reaches this destination, so the absolute path was preserved.
+┃
+┃ To make the link portable, choose a destination under a repository, home, or portable
+┃ environment anchor. If the original destination is intentional, keep the link as it
+┃ is.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Link Has No Portable Destination (link/not-portable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>No portable reference reaches this destination, so the absolute path was preserved.</p><p>To make the link portable, choose a destination under a repository, home, or portable environment anchor. If the original destination is intentional, keep the link as it is.</p></blockquote></div>
+````
+
+### JSON
+
+````json
+{
+  "code": "link/not-portable",
+  "type": "link",
+  "subtype": "not-portable",
+  "severity": "warn",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "No portable reference reaches this destination, so the absolute path was preserved.",
+    "reference": "/external/guide.md",
+    "failure": "no-portable-anchor",
+    "consequence": "preserved"
+  },
+  "title": "Link Has No Portable Destination",
+  "message": "No portable reference reaches this destination, so the absolute path was preserved.\n\nTo make the link portable, choose a destination under a repository, home, or portable environment anchor. If the original destination is intentional, keep the link as it is."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "link/not-portable",
+    "type": "link",
+    "subtype": "not-portable",
+    "severity": "warn",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "No portable reference reaches this destination, so the absolute path was preserved.",
+      "reference": "/external/guide.md",
+      "failure": "no-portable-anchor",
+      "consequence": "preserved"
+    },
+    "title": "Link Has No Portable Destination",
+    "message": "No portable reference reaches this destination, so the absolute path was preserved.\n\nTo make the link portable, choose a destination under a repository, home, or portable environment anchor. If the original destination is intentional, keep the link as it is."
+  }
+}
+````
+
 ## Catalog: list/cycle
 
 ### Terminal
@@ -10894,7 +10964,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Undefined Variable: nmae (interpolate/undefined-untyped) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>While substituting values into the document, Darkmatter found a variable with no value at run time and no type in the document's schema.</p><ul><li>Check the spelling.</li><li>If the variable is optional, declare it in the document's <code>$schema</code> so Darkmatter knows an empty value is allowed.</li></ul><p>doc.md:1:10<br>1 │ Hello {{ nmae }}<br>  │          ^</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>While substituting values into the document, Darkmatter found a variable with no value at run time and no type in the document's schema.</p><ul><li>Check the spelling.</li><li>If the variable is optional, declare it in the document's <code>$schema</code> so Darkmatter knows an empty value is allowed.</li></ul><p>doc.md:1:10<br><span style="opacity:0.6">1 │</span> Hello {{ nmae }}<br><span style="opacity:0.6">  │</span>          ^</p></blockquote></div>
 ````
 
 ### JSON
@@ -10979,7 +11049,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Undefined Variable: nmae (interpolate/undefined-untyped) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>While substituting values into the document, Darkmatter found a variable with no value at run time and no type in the document's schema.</p><ul><li>Check the spelling.</li><li>If the variable is optional, declare it in the document's <code>$schema</code> so Darkmatter knows an empty value is allowed.</li></ul><p>doc.md:1:10<br>1 │ Hello {{ nmae }}<br>  │          ^</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>While substituting values into the document, Darkmatter found a variable with no value at run time and no type in the document's schema.</p><ul><li>Check the spelling.</li><li>If the variable is optional, declare it in the document's <code>$schema</code> so Darkmatter knows an empty value is allowed.</li></ul><p>doc.md:1:10<br><span style="opacity:0.6">1 │</span> Hello {{ nmae }}<br><span style="opacity:0.6">  │</span>          ^</p></blockquote></div>
 ````
 
 ### JSON

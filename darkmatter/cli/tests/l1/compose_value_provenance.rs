@@ -151,8 +151,9 @@ fn set_value_shell_command_requires_approval_when_non_interactive() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "Approval required for 'echo INJECTED'.",
+            "Shell Command Is Not Approved (shell/not-approved/non-interactive)",
         ))
+        .stderr(predicate::str::contains("Approval required for 'echo INJECTED' at frontmatter.note"))
         .stdout(predicate::str::contains("INJECTED").not());
 }
 

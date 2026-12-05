@@ -98,7 +98,7 @@ for the full list, an example, and the lifecycle.
 Every Markdown document is analyzed as exactly one **host**: the program
 whose frontmatter keys, lifecycle events, globals, and functions it uses. The
 frontmatter checks of lifecycle stacks, host function typing, host-global
-completion and hover, and the `dm.host.*` and `dm.lifecycle.*` warnings all
+completion and hover, and the registration and lifecycle warnings all
 read that one choice. DMLS makes it when it prepares the document's schema,
 in this order:
 
@@ -106,7 +106,7 @@ in this order:
 flowchart TD
     D[document with frontmatter] --> R{how many registered hosts<br/>identify it?}
     R -- one --> H[that host: its schemas, globals,<br/>functions, and lifecycle]
-    R -- several, or a host whose<br/>two manifests disagree --> A[md, with a dm.host.* warning]
+    R -- several, or a host whose<br/>two manifests disagree --> A[md, with a registration warning]
     R -- none --> M[md]
 ```
 
@@ -171,34 +171,19 @@ open / change / save / config-reload
 
 ## Sources and codes
 
-Every diagnostic carries a stable **`source`** (a namespace) and **`code`**
-(a specific problem). These strings are a user-facing contract — editors key
-suppression config on them, so they do not get renamed. They are organized by
-feature layer.
+The LSP `source` identifies the feature that found a problem, such as
+`darkmatter.schema`. For a classified diagnostic, use `code` to match
+the condition and `data.user_event` to read the finished event with its
+title, Markdown message, and typed detail. The protocol retains the
+diagnostic's severity, message, range, and any metadata needed by editor
+features. For example, `parameters/invalid-type` can have different
+severity in an editor and during composition. Check `detail.certain` for
+the certainty of the reported occurrence.
 
-### `dm.*` registry rules
-
-- **Ownership.** `dm.*` is Darkmatter's product diagnostic namespace, not a DMLS
-  one. A code names a *condition*, and every surface that detects that
-  condition — the editor, `md compose` warnings — reports it under the same
-  string. [`codes.rs`](../src/diagnostics/codes.rs) is the registry, and this
-  page documents every code.
-- **One condition, one code.** Never mint a second code for a condition another
-  surface already reports, and never reuse a code for a different condition.
-- **Severity is per surface.** Each surface picks the severity that fits its
-  moment, but the same condition should not contradict itself without reason.
-  `condition/undefined-untyped` or `interpolate/undefined-untyped` and `condition/undefined-untyped` or `interpolate/undefined-untyped`
-  are **Warnings** both here and in `md compose`. `expression/malformed` is a Warning squiggle while you type,
-  while compose fails outright on the same expression.
-- **Shared codes come from the library.** A code that composition also
-  reports (the frontmatter YAML parse error, the `dm.schema.*` codes, and the
-  expression call codes such as `expression/arguments/ambiguous` or `expression/arguments/invalid-type` or `expression/arguments/missing` or `expression/arguments/too-many`) is defined
-  once in the `darkmatter` library, and `codes.rs` re-exports it. So
-  `md compose`, `md compose --output json`, and the editor always spell
-  it the same way.
-- **Adding a code.** Add a documented constant to `codes.rs` and a row to the
-  layer table below. When composition reports the same condition, define the
-  string in the library and have `codes.rs` read it from there.
+The public classification is defined once in the shared user-event registry.
+Internal constants in [`codes.rs`](../src/diagnostics/codes.rs) still
+identify producers and code actions. Routine diagnostics such as
+`dm.context.build_failure` keep their own codes and metadata.
 
 ### File-resolution context (`source: darkmatter.context`)
 
@@ -339,7 +324,7 @@ that description (for example, the guidance Claudine's schema gives on
 content_policy:
   - TimeSensitive
   - rule: TimeSensitive
-    action: delete   # dm.schema.constraint, data: {"instance_path": "/content_policy/1/action"}
+    action: delete   # parameters/invalid-value, data: {"instance_path": "/content_policy/1/action"}
   - action: archive  # data: {"instance_path": "/content_policy/2"}
 ```
 
@@ -470,8 +455,8 @@ problems and grows without renaming the codes above.
 
 ## Severity
 
-Most schema value problems (`type_mismatch`, `constraint`,
-`invalid_file_reference`, `invalid_schema_shape`, `prepare`) and `yaml_parse`
+Most schema value problems (`parameters/invalid-type`, `parameters/invalid-value`, and
+`schema/malformed`) and `yaml_parse`
 are **errors**. Two codes vary with `schema.strict`:
 
 | Code | Non-strict (default) | Strict |
@@ -482,7 +467,7 @@ are **errors**. Two codes vary with `schema.strict`:
 In a whole YAML document both are **errors** in either mode: nothing is
 injected into it later, and `md schema validate` fails on both.
 
-`missing_required` is suppressed by default because `required` is a compose-time
+`parameters/missing` is suppressed by default because `required` is a compose-time
 contract (the value is injected via CLI / seed / interactive prompt), so a
 statically-absent required key is not an editor error. Turn on strict mode when
 you want edit-time enforcement of required keys.
@@ -542,24 +527,40 @@ untyped_var: 1              # not in $schema, so its type is unknown
 | Category | Call above | Non-strict (default) | Strict |
 |----------|------------|----------------------|--------|
 | 1, always binds | `min(size, 5)` | *not emitted* | *not emitted* |
-| 2, fits but may be `null` | `min(maybe, 5)` | *not emitted* | Warning (`uncertain_call`) |
-| 3, might not bind | `min(count, 5)`: text converts to a number only when it is numeric | Warning (`uncertain_call`) | Warning (`uncertain_call`) |
-| 4, type unknown | `min(untyped_var, 5)` | *not emitted* | Warning (`uncertain_call`) |
-| 5, never binds | `min(flag, 5)`: no boolean is a number | Error (`incompatible_call`) | Error (`incompatible_call`) |
+| 2, fits but may be `null` | `min(maybe, 5)` | *not emitted* | Warning (`expression/arguments/invalid-type`) |
+| 3, might not bind | `min(count, 5)`: text converts to a number only when it is numeric | Warning (`expression/arguments/invalid-type`) | Warning (`expression/arguments/invalid-type`) |
+| 4, type unknown | `min(untyped_var, 5)` | *not emitted* | Warning (`expression/arguments/invalid-type`) |
+| 5, never binds | `min(flag, 5)`: no boolean is a number | Error (`expression/arguments/invalid-type`) | Error (`expression/arguments/invalid-type`) |
 
-Each call diagnostic's code, severity, and message come from the Darkmatter
-library, which `md compose` reports the same finding from, and its `data`
-carries the parameter's declared type and the argument's design-time type:
+Each call diagnostic comes from Darkmatter's argument checker. Its editor
+metadata and finished event both carry the declared parameter type and
+design-time argument type when known. The example shows those fields:
 
 ```json
-{ "code": "dm.expression.uncertain_call", "severity": 2,
-  "message": "min: argument 1 (`a`) is string | null, expected number (category 3: …)",
-  "data": { "expected_type": "number", "actual_type": "string | null" } }
+{
+  "code": "expression/arguments/invalid-type",
+  "severity": 2,
+  "data": {
+    "expected_type": "number",
+    "actual_type": "string | null",
+    "user_event": {
+      "code": "expression/arguments/invalid-type",
+      "severity": "warn",
+      "detail": {
+        "name": "min",
+        "expected_type": "number",
+        "actual_type": "string | null",
+        "certain": false
+      }
+    }
+  }
+}
 ```
 
-`data` is `{ "expected_type": null, "actual_type": null }` for a finding about
-the whole call (a wrong argument count), an always-false call, or incomplete
-analysis.
+The editor metadata has null types for a finding about the whole call
+rather than an argument. The classified `user_event.detail` omits unknown
+optional types. The incomplete-analysis advisory keeps its own routine
+record.
 
 Category 5 is always an error and category 1 is always silent. Strict mode
 (`expressions.strict`, see [Configuration](#configuration)) adds warnings for
@@ -568,10 +569,10 @@ the benefit of the doubt, and an optional value is not flagged for being
 optional, since nearly every typed property is. As soon as a declared type
 might not fit, DMLS warns.
 
-**An error is proven; a warning is possible.** An `incompatible_call` error
+**An error is proven; a warning is possible.** A proven argument error
 means no value of the argument's type can ever bind, so the call fails on
 every run. Wrong argument counts (`min(1)`) and calls that match more than one
-signature are errors too. An `uncertain_call` warning means the call works for
+signature are errors too. An argument warning means the call works for
 some values and fails for others; the document still composes, and the value
 is checked when the call runs. Silence means "not proven wrong", not "proven
 right": a silent call can still fail at runtime, for example when a value
@@ -597,7 +598,7 @@ library, from the same design-time [call check](../../docs/inline/call-check.md)
 that `md compose` runs before it evaluates anything. DMLS has no type,
 conversion, or category rule of its own; it only maps a category to a
 severity. That is why the editor and composition agree: an
-`incompatible_call` error appears on exactly the calls that make `md compose`
+argument error appears on exactly the calls that make `md compose`
 reject the document, and composition rejects nothing the editor shows as a
 warning or leaves silent. How each type converts to another is described in
 [Type Coercion](../../../simplified-schema/docs/topics/conversion.md#type-coercion).
@@ -647,7 +648,7 @@ data-specific errors. Each one is proven from literal arguments alone, and
 
 An unknown option key, a value of the wrong type (`{header: [1]}`), or a
 format name the catalog does not declare (`{format: "CSV"}`) is an
-`incompatible_call` error on the options argument. Anything computed defers
+`expression/arguments/invalid-type` error on the options argument. Anything computed defers
 the check to composition: a variable or call as the options value, a computed
 `format` (which might change the format the extension implies), or a
 computed `file` with no literal `format`. So
@@ -687,7 +688,7 @@ simply not be created yet.
 **Where the problem is in the data.** When the property's value is one
 `load_data` call's result, unchanged (written directly, in parentheses, or
 selected by a `? :` conditional), a failure also says where the failing
-value sits in the data file. `data.data_location` is the record compose
+value sits in the data file. `data.user_event.detail.data_location` is the location compose
 reports (see
 [Data location](../../docs/cli/data-contracts.md#data-location)), and, for a
 local file, `relatedInformation` points at the same spot as a zero-width
@@ -700,7 +701,7 @@ where Grace's `age` on line 4 of `people.yaml` is `"old"`:
 {
   "range": { "start": { "line": 3, "character": 9 }, "end": { "line": 3, "character": 39 } },
   "severity": 1,
-  "code": "dm.schema.type_mismatch",
+  "code": "parameters/invalid-type",
   "source": "darkmatter.schema",
   "message": "…",
   "relatedInformation": [
@@ -714,7 +715,15 @@ where Grace's `age` on line 4 of `people.yaml` is `"old"`:
   ],
   "data": {
     "instance_path": "/people/1/age",
-    "data_location": { "file": "/work/people.yaml", "pointer": "/1/age", "line": 4, "column": 8 }
+    "data_location": { "file": "/work/people.yaml", "pointer": "/1/age", "line": 4, "column": 8 },
+    "user_event": {
+      "code": "parameters/invalid-type",
+      "detail": {
+        "property": "/people/1/age",
+        "certain": true,
+        "data_location": { "file": "/work/people.yaml", "pointer": "/1/age", "line": 4, "column": 8 }
+      }
+    }
   }
 }
 ```
@@ -760,8 +769,8 @@ for the CLI's source-selection and fallback rules.
 Ranges come from the concrete syntax tree, never from parsing the message text:
 
 - Value problems (type, constraint, file-reference) range the **value** node.
-- `unknown_key` ranges the **offending key**.
-- `missing_required` has no node to point at, so it ranges the **parent mapping**
+- `parameters/unknown` ranges the **offending key**.
+- `parameters/missing` has no node to point at, so it ranges the **parent mapping**
   (a visible, non-zero-width range). A required property with a resolved
   `default(...)` is never missing: the default answers it.
 - A refused default (`n: number(required; min(5); default(3))` with `n`
@@ -900,7 +909,7 @@ overrides the built-in defaults. A change to either takes effect without a
 restart. [DMLS Configuration](../../docs/lsp/configuration.md) lists every
 key; these change diagnostics:
 
-- **`schema.strict`** — when `true`, `unknown_key` and `missing_required` become
+- **`schema.strict`** — when `true`, `parameters/unknown` and `parameters/missing` become
   errors (see [Severity](#severity)).
 - **`expressions.strict`** — when `true`, call arguments that may be `null`
   (category 2) or whose type is unknown (category 4) also warn (see

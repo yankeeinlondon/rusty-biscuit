@@ -3,9 +3,11 @@
 use std::error::Error;
 
 use serde_json::{Value, json};
-use simplified_schema::{SchemaError, ValidationProblem, ValidationProblemCode};
+use simplified_schema::{SchemaError, ValidationEvidence, ValidationProblem, ValidationProblemCode};
 
 use crate::findings::{Diagnostic, DiagnosticSource};
+use crate::markdown::compose::{Supplier, SupplySite};
+use crate::markdown::compose::expression::SchemaDefaultOrigin;
 use crate::markdown::lists::{ListError, ListErrorCode, ListReason};
 use crate::markdown::normalize::{NormalizationError, StructureIssueKind};
 
@@ -17,30 +19,150 @@ pub fn validation_problem(record: &mut Diagnostic, problem: &ValidationProblem, 
     validation_problem_with_supplier(record, problem, None, certain);
 }
 
-/// An aggregate report keeps every retained problem in its message. The first
-/// problem supplies its classification and primary property; the host decides
-/// which problems remain after reconciling duplicate reports.
-pub fn validation_problems<'a>(record: &mut Diagnostic, problems: impl IntoIterator<Item = &'a ValidationProblem>, certain: bool) {
+/// A validator problem's evidence from the host that checked the input.
+#[derive(Debug, Clone, Default)]
+pub struct ValidationProblemSite {
+    /// The independently proved source for this problem.
+    pub source: Option<DiagnosticSource>,
+    /// The operation that supplied the value when known.
+    pub supply: Option<SupplySite>,
+    /// Who supplied it, independently of the operation.
+    pub origin: Option<super::EventOrigin>,
+}
+
+impl ValidationProblemSite {
+    pub(crate) fn from_supplier(source: Option<DiagnosticSource>, supplier: Option<&Supplier>) -> Self {
+        let written = supplier.and_then(Supplier::at).map(|(file, span)| {
+            DiagnosticSource::at(Some(file.to_path_buf()), span.line(), span.column())
+        });
+        Self { source: written.or(source), supply: supplier.map(Supplier::site), origin: supplier.map(Supplier::origin) }
+    }
+}
+
+/// Project the host's retained problems in order. The first supplies the
+/// aggregate's classification, primary property, and source. One surviving
+/// problem already has its own record and needs no aggregate list.
+pub fn validation_problems<'a>(
+    record: &mut Diagnostic,
+    problems: impl IntoIterator<Item = (&'a ValidationProblem, ValidationProblemSite)>,
+    certain: bool,
+) {
     let problems: Vec<_> = problems.into_iter().collect();
-    let Some(first) = problems.first() else { return };
-    validation_problem(record, first, certain);
-    let reason = problems.iter().map(|problem| {
+    let Some((first, site)) = problems.first() else { return };
+    // Keep the aggregate's existing human explanation even when filtering
+    // left one problem in the row.
+    let reason = problems.iter().map(|(problem, _)| {
         let property = property_pointer(problem);
         if property.is_empty() { problem.message.clone() } else { format!("{property}: {}", problem.message) }
     }).collect::<Vec<_>>().join("; ");
-    let mut fields = json!({"reason":reason}).as_object().expect("typed aggregate reason").clone();
-    if let Some(context) = &record.detail { fields.insert("context".into(), context.clone()); }
-    record.event = record.event.occurrence().expect("a retained validator problem was attached").with_detail_fields(fields).into();
+    let mut aggregate = serde_json::Map::from_iter([("reason".into(), reason.into())]);
+    if problems.len() > 1 {
+        aggregate.insert("validation_problems".into(), Value::Array(validation_summaries(&problems)));
+    }
+    if let Some(event) = record.event.occurrence() {
+        record.event = event.with_detail_fields(aggregate).into();
+        return;
+    }
+    record.source.clone_from(&site.source);
+    record.schema_default = first.default.as_ref().map(Into::into);
+    let (code, mut detail) = validation_detail(first, site.supply);
+    detail.as_object_mut().expect("typed validation object").extend(aggregate);
+    super::document::attach_with_origin(record, code, detail, certain, site.origin);
+}
+
+/// Keep a report's independently selected event and add the cohort it
+/// represents to the lifecycle reader. The other reports retain their own
+/// classification and source.
+pub fn retain_validation_problems(
+    record: &mut Diagnostic,
+    problems: &[(&ValidationProblem, ValidationProblemSite)],
+) {
+    let Some(event) = record.event.occurrence() else { return };
+    if problems.len() < 2 || event.facts().detail().get("validation_problems").is_some() {
+        return;
+    }
+    let fields = serde_json::Map::from_iter([(
+        "validation_problems".into(), Value::Array(validation_summaries(problems)),
+    )]);
+    record.event = event.with_detail_fields(fields).into();
+}
+
+fn validation_summaries(problems: &[(&ValidationProblem, ValidationProblemSite)]) -> Vec<Value> {
+    problems.iter().map(|(problem, site)| {
+        let (code, mut detail) = validation_detail(problem, site.supply);
+        detail["code"] = code.into();
+        if let Some(origin) = site.origin { detail["origin"] = json!(origin); }
+        if let Some(mut location) = site.source.as_ref().and_then(super::document::location) {
+            if problem.default.is_some() || problem.caller_file.is_some() {
+                location.line = None;
+                location.column = None;
+                location.section = None;
+            }
+            detail["location"] = json!(location);
+        }
+        if let Some(hint) = &problem.hint { detail["hint"] = hint.clone().into(); }
+        if let Some(arm) = problem.arm_index { detail["arm_index"] = arm.into(); }
+        if !problem.offending_properties.is_empty() {
+            detail["offending_properties"] = json!(problem.offending_properties);
+        }
+        if let Some(default) = &problem.default {
+            let origin = SchemaDefaultOrigin::from(default);
+            let mut schema_default = json!({"path": origin.path, "schema_location": origin.schema_location});
+            if let Some(file) = origin.schema_file {
+                schema_default["schema_file"] = biscuit_file::to_forward_slash_string(&file).into();
+            }
+            detail["schema_default"] = schema_default;
+        }
+        match &problem.evidence {
+            Some(ValidationEvidence::MinimumItems(limit)) => detail["minimum_items"] = (*limit).into(),
+            Some(ValidationEvidence::MinimumNumber(limit)) => detail["minimum"] = limit.clone(),
+            Some(ValidationEvidence::Pattern(pattern)) => detail["pattern"] = pattern.clone().into(),
+            Some(ValidationEvidence::UnionMissingRequired(name)) => detail["missing_key"] = name.clone().into(),
+            Some(ValidationEvidence::UnionTypeMismatch) => detail["union_type_mismatch"] = true.into(),
+            Some(ValidationEvidence::UnionScalarRejections(arms)) => {
+                use simplified_schema::validation::ScalarRejection;
+                let rules = arms.iter().enumerate().flat_map(|(arm, rules)| rules.iter().map(move |rule| match rule {
+                    ScalarRejection::Type(expected) => json!({"arm":arm,"kind":"type","expected_type":expected}),
+                    ScalarRejection::MinimumNumber(limit) => json!({"arm":arm,"kind":"minimum","minimum":limit}),
+                    ScalarRejection::Pattern(pattern) => json!({"arm":arm,"kind":"pattern","pattern":pattern}),
+                }));
+                detail["union_rules"] = Value::Array(rules.collect());
+            }
+            _ => {}
+        }
+        detail
+    }).collect()
 }
 
 /// A supplied value carries the operation and authored location its producer proved.
+/// A declared property description stays with the diagnostic it explains.
 pub fn validation_problem_with_supplier(
     record: &mut Diagnostic,
     problem: &ValidationProblem,
-    supplier: Option<&crate::markdown::compose::Supplier>,
+    supplier: Option<&Supplier>,
     certain: bool,
 ) {
-    let default_failure = matches!(problem.evidence, Some(simplified_schema::ValidationEvidence::DefaultPreparationFailed));
+    let site = ValidationProblemSite::from_supplier(record.source.clone(), supplier);
+    let (code, detail) = validation_detail(problem, site.supply);
+    if let Some(description) = &problem.description
+        && !description.trim().is_empty() && !record.display.descriptions.contains(description)
+    {
+        record.display.descriptions.push(description.clone());
+    }
+    if record.schema_default.is_none() {
+        record.schema_default = problem.default.as_ref().map(Into::into);
+    }
+    let mut placed = record.clone();
+    placed.source = site.source;
+    if placed.source != record.source { placed.display.excerpt = None; }
+    super::document::attach_with_origin(&mut placed, code, detail, certain, site.origin);
+    record.event = if supplier.and_then(Supplier::at).is_some() {
+        placed.event.occurrence().expect("the supplier's typed event").pin_location().into()
+    } else { placed.event };
+}
+
+fn validation_detail(problem: &ValidationProblem, supply: Option<SupplySite>) -> (&'static str, Value) {
+    let default_failure = matches!(problem.evidence, Some(ValidationEvidence::DefaultPreparationFailed));
     let code = if default_failure { "schema/malformed" } else { match problem.code {
         ValidationProblemCode::MissingRequired => "parameters/missing",
         ValidationProblemCode::TypeMismatch => "parameters/invalid-type",
@@ -62,7 +184,7 @@ pub fn validation_problem_with_supplier(
         },
     } };
     let mut detail = json!({ "reason": problem.message, "property": property_pointer(problem) });
-    if let Some(supplier) = supplier { detail["via"] = supplier.site().as_str().into(); }
+    if let Some(supplier) = supply { detail["via"] = supplier.as_str().into(); }
     else if problem.default.is_some() || default_failure { detail["via"] = "schema-default".into(); }
     else if problem.caller_file.is_some() { detail["via"] = "caller".into(); }
     else if problem.line.is_some() || problem.code == ValidationProblemCode::MissingRequired { detail["via"] = "frontmatter".into(); }
@@ -79,18 +201,7 @@ pub fn validation_problem_with_supplier(
         detail["reference"] = raw.clone().into();
         detail["failure"] = crate::markdown::errors::resolution_failure_name(reference.resolution_failure()).into();
     }
-    if record.schema_default.is_none() {
-        record.schema_default = problem.default.as_ref().map(Into::into);
-    }
-    let mut placed = record.clone();
-    if let Some((file, span)) = supplier.and_then(crate::markdown::compose::Supplier::at) {
-        placed.source = Some(DiagnosticSource::at(Some(file.to_path_buf()), span.line(), span.column()));
-    }
-    if placed.source != record.source { placed.display.excerpt = None; }
-    super::document::attach_with_origin(&mut placed, code, detail, certain, supplier.map(crate::markdown::compose::Supplier::origin));
-    record.event = if supplier.and_then(crate::markdown::compose::Supplier::at).is_some() {
-        placed.event.occurrence().expect("the supplier's typed event").pin_location().into()
-    } else { placed.event };
+    (code, detail)
 }
 
 pub(crate) fn property_pointer(problem: &ValidationProblem) -> String {

@@ -22,6 +22,7 @@ use super::file_value_hover::file_value_is_static;
 use super::{DocumentContext, cursor_scalar, expression_value, scalar_typing, still_placed};
 use crate::overlay::references::decoded_string;
 use crate::overlay::event_views::{LifecycleHost, StackEvent, scalar_stack_expressions};
+use crate::overlay::error_codes::{self, MemberCursor};
 use crate::overlay::expressions;
 
 /// The frontmatter expression under a cursor.
@@ -40,6 +41,8 @@ pub(super) struct CursorExpression {
     /// (`text[token..at]`), when a map locates it; a completion edits only
     /// this range.
     pub(super) typed: Option<SourceSpan>,
+    /// A member under the cursor and the authored range of its name.
+    pub(super) event_member: Option<(MemberCursor, SourceSpan)>,
     /// The frontmatter entry whose scalar holds the expression.
     pub(super) index: usize,
     /// When the cursor is inside a string compared with `err.code`
@@ -59,8 +62,12 @@ impl CursorExpression {
     ) -> Self {
         let token = darkmatter::markdown::compose::expression::identifier_prefix_start(&text[..at]);
         let typed = locate(token..at);
-        let code_literal = crate::overlay::error_codes::code_literal_start(&text, at).map(|start| (start, locate(start..at)));
-        Self { text, at, event, reach, typed, index, code_literal }
+        let code_literal = error_codes::code_literal_start(&text, at).map(|start| (start, locate(start..at)));
+        let event_member = event.as_ref().and_then(|_| MemberCursor::at(&text, at)).and_then(|member| {
+            let span = locate(member.content.clone())?;
+            Some((member, span))
+        });
+        Self { text, at, event, reach, typed, index, code_literal, event_member }
     }
 
     /// The identifier typed before the cursor.

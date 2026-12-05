@@ -65,7 +65,7 @@ const UNGUARDED: &[Unguarded] = &[
     },
     Unguarded {
         path: "lifecycle/validate.rs",
-        item: "lifecycle_call_checks",
+        item: "lifecycle_call_checks_with_event_types",
         count: 1,
         reason: "each lifecycle event's call check starts from its declarations alone; `walk_stack_scoped` adds its guards",
     },
@@ -215,7 +215,7 @@ fn baseline() -> Vec<(&'static str, String)> {
         ),
         (
             "lifecycle/validate.rs",
-            "pub fn lifecycle_call_checks() { let site = TypeScope::unguarded(&event); }".to_string(),
+            "pub fn lifecycle_call_checks_with_event_types() { let site = TypeScope::unguarded(&event); }".to_string(),
         ),
         (
             "markdown/schemas/slots/session.rs",

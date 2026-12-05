@@ -1335,7 +1335,7 @@ pub fn event_global_hover(name: &str, event: &StackEvent) -> Option<String> {
     if let Some(member) = member
         && let Some(def) = GlobalCatalog::darkmatter()
             .global(root)
-            .and_then(|declaration| declaration.member(member.split('.').next().unwrap_or(member)))
+            .and_then(|declaration| declaration.member(member))
     {
         block.push_str(&format!("\n\n**`{root}.{member}`** — {}", member_summary(def)));
     }

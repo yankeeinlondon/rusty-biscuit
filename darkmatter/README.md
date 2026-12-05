@@ -112,14 +112,14 @@ host OS input and take focus.
     - [What is Composition?](./docs/topics/what-is-composition.md)
     - [Transclusion](./docs/topics/transclusion.md)
     - [Loading Data](./docs/topics/loading-data.md) — `load_data(file, as?, options?)`: formats, optional contracts and destination typing, read options (format, delimiter, CSV column names), CSV rows, optional files, and failures that point into the data file
-    - [List Documents](./docs/topics/list-documents.md) — `kind: list` files whose rows `load_data` renders: templates, generated fields, caller requirements, host list kinds, and typed `dm.list.*` failures
+    - [List Documents](./docs/topics/list-documents.md) — `kind: list` files whose rows `load_data` renders: templates, generated fields, caller requirements, host list kinds, and classified failures such as `list/invalid-type`
     - [Frontmatter](./docs/topics/frontmatter.md) and [Frontmatter and Recursion](./docs/topics/frontmatter-recursion.md) — parsing, key order, merges, and what a transcluded child inherits
     - [Editing Plain YAML Files](./docs/topics/yaml-editing.md) — the library's in-place, comment-preserving edits of a whole `.yaml` file
     - [Configuration Files](./docs/topics/configuration.md) — `~/.darkmatter.yaml` and the repository's `.darkmatter.yaml`: settings, schema defaults, and loading a `ConfigSnapshot`
     - [Permissions](./docs/topics/permissions.md) — the `file-read`, `shell-commands`, and `network` policies, how the user and repository scopes combine, and current-run approvals
     - [Host Registration](./docs/topics/host-registration.md) — how a host such as Claudine publishes a digest-checked format 3 or 4 `darkmatter-host` bundle (triggers, namespaces, expression catalogs with derived `.facts.json` companions, and its lifecycle artifact) so `md` and DMLS can type its documents, render its list kinds, and merge compatible trigger rules, including narrower list item types
     - [Writing Configuration Files Safely](./docs/topics/config-writes.md) — locked, validated, atomic configuration saves shared by every writer, and the receipts that let a migration finish its cleanup
-    - [Lifecycle Events](./docs/topics/lifecycle/index.md) and [Lifecycle Error Handling](./docs/topics/lifecycle/error-handling.md) — the frontmatter stacks `md compose` runs before and after composition, and how failures, cleanup, and Ctrl-C route
+    - [Lifecycle Events](./docs/topics/lifecycle/index.md) and [Lifecycle Error Handling](./docs/topics/lifecycle/error-handling.md) — the frontmatter stacks `md compose` runs, how failure and cancellation route, and the classified events shared by handlers and reports
     - [Rendering Output Formats](./docs/topics/output-formats.md)
     - [Delta Processing](./docs/topics/delta.md)
     - [Markdown Formatting Rules](./docs/topics/markdown-formatting.md) — what `md clean` and DMLS formatting change, the `style.markdown` keys, and why cleanup never changes meaning

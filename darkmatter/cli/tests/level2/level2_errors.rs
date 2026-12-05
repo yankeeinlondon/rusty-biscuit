@@ -143,27 +143,55 @@ fn run_md_compose_with_nested_siblings(
 // Unterminated page block to trigger PageBlockError::UnterminatedBlock.
 const UNTERMINATED_BLOCK: &str = "::block when=\"true\"\nbody\n";
 
-// Document with an inline `$schema` requiring a property the frontmatter does
-// not satisfy. Drives the styled `SchemaValidationFailed` block through the
-// real binary + terminal so SGR/OSC8 behavior is captured live, not just
-// asserted against a process-local renderer. The top-level `description:`
-// feeds the styled block's `<i><dim>…</dim></i>` description line so the
-// italic+dim contract is verified on a real pane, not only in plain-text
-// snapshots.
+// A supplied value fails a length constraint. Only the document describes
+// this problem, so the rendered description can be attributed independently.
 const MISSING_REQUIRED_SCHEMA: &str = "---\n$schema:\n  spec: 'string(min(1); required)'\nspec: \"\"\ndescription: Planner prompt schema\n---\nBody\n";
 
-// Document with an inline `$schema` whose failing property declares a
-// description via the `-> {description}` arrow syntax. Unlike
-// `MISSING_REQUIRED_SCHEMA` above, this fixture has NO document-level
-// `description:` line, so the only `<i><dim>…</dim></i>` sub-line in the
-// rendered `SchemaValidationFailed` block is the per-problem description
-// attached to the `Missing` problem for `title`. This isolates the NEW
-// per-problem description path from the older document-level description
-// rendering already covered by the test below. A missing-required failure is
-// used deliberately: the compose pipeline coerces schema-recognized scalars,
-// so a wrong-type fixture (e.g. `title: 42`) would be coerced to a string and
-// PASS validation, defeating the test.
+// Only the property declares a description.
 const MISSING_DESCRIBED_PROPERTY: &str = "---\n$schema:\n  title: 'string(required) -> The headline shown in listing pages'\n---\nBody\n";
+
+fn assert_source_link(frame: &CapturedFrame, canonical: &std::path::Path, location: &str) {
+    let canonical_url = String::from(url::Url::from_file_path(canonical).expect("absolute file URL"));
+    let aliased_url = canonical_url.replacen("file:///private", "file://", 1);
+    assert!(
+        frame.raw.lines().any(|line| {
+            line.contains(location)
+                && line.contains("\x1b]8;")
+                && (line.contains(&canonical_url) || line.contains(&aliased_url))
+        }),
+        "expected an OSC 8 link for {location} on its own row; raw:\n{}",
+        frame.raw
+    );
+}
+
+/// Skip arguments of extended colors so the truecolor selector cannot count as dimming.
+fn row_has_sgr(row: &str, wanted: &str) -> bool {
+    row.split("\x1b[").skip(1).any(|sequence| {
+        let Some((parameters, _)) = sequence.split_once('m') else { return false; };
+        let mut parameters = parameters.split(';');
+        while let Some(code) = parameters.next() {
+            match code {
+                "38" | "48" | "58" => match parameters.next() {
+                    Some("2") => { parameters.nth(2); }
+                    Some("5") => { parameters.next(); }
+                    _ => {}
+                },
+                other if other == wanted => return true,
+                _ => {}
+            }
+        }
+        false
+    })
+}
+
+fn assert_styled_description(frame: &CapturedFrame, expected: &str) {
+    let row = frame.raw.lines().find(|line| line.contains(expected) && !line.contains('│'))
+        .unwrap_or_else(|| panic!("the description is missing: {expected}\nplain:\n{}", frame.plain));
+    assert!(
+        row_has_sgr(row, "2") && row_has_sgr(row, "3"),
+        "expected a dimmed italic description row: {row:?}"
+    );
+}
 
 #[test]
 #[serial(level2_terminal)]
@@ -172,189 +200,52 @@ fn level2_error_header_contains_osc8_hyperlink() {
         return;
     };
 
-    // The header should contain something like
-    // `\x1b]8;;file:///...unterminated.md\x07unterminated.md\x1b]8;;\x07`.
-    // Use the canonicalized path because macOS /var is a symlink to /private/var.
-    let expected_url = String::from(url::Url::from_file_path(&canonical).expect("absolute file URL"));
-    assert!(
-        frame.raw.contains(&format!("\x1b]8;;{}", expected_url)),
-        "expected raw output to contain OSC8 hyperlink sequence for {}. raw:\n{}",
-        expected_url,
-        frame.raw
-    );
-    assert!(
-        frame.plain.contains("unterminated.md"),
-        "expected plain text to contain label 'unterminated.md'. plain:\n{}",
-        frame.plain
-    );
+    assert!(frame.plain.contains("(directive/unclosed)"), "{}", frame.plain);
+    assert_source_link(&frame, &canonical, "unterminated.md:1:1");
 }
 
-/// Level-2 capture for the `SchemaValidationFailed` styled block: drives
-/// `md compose` against a fixture with an inline schema, captures the live
-/// terminal pane, and verifies the user-visible styling requirements survive
-/// the real binary path (OSC8 source link, red category label on the bullet,
-/// inverse property name, and dim/italic SGR for the rendered block).
 #[test]
 #[serial(level2_terminal)]
 fn level2_schema_validation_block_renders_styled_link_and_bullet() {
-    let Some((frame, canonical)) =
-        run_md_compose_named("planner-schema.md", MISSING_REQUIRED_SCHEMA)
-    else {
+    let Some((frame, canonical)) = run_md_compose_named("planner-schema.md", MISSING_REQUIRED_SCHEMA) else {
         return;
     };
 
-    // OSC8 hyperlink to the source file in the styled header/body. macOS
-    // aliases `/var` to `/private/var`; the binary embeds whichever spelling
-    // the user passed on the command line, so accept either form.
-    let canonical_url = String::from(url::Url::from_file_path(&canonical).expect("absolute file URL"));
-    let aliased_url = canonical_url.replacen("file:///private", "file://", 1);
-    let osc8_canonical = format!("\x1b]8;;{}", canonical_url);
-    let osc8_aliased = format!("\x1b]8;;{}", aliased_url);
-    assert!(
-        frame.raw.contains(&osc8_canonical) || frame.raw.contains(&osc8_aliased),
-        "expected OSC8 hyperlink for {canonical_url} (or aliased {aliased_url}). raw:\n{}",
-        frame.raw
-    );
-
-    // The header text and failing-property bullet must be visible in plain.
-    assert!(
-        frame.plain.contains("schema validation failed"),
-        "expected schema-validation header text. plain:\n{}",
-        frame.plain
-    );
-    assert!(
-        frame.plain.contains("spec"),
-        "expected failing property `spec` to appear on the bullet. plain:\n{}",
-        frame.plain
-    );
-    assert!(
-        frame.plain.contains("planner-schema.md"),
-        "expected source filename in styled block. plain:\n{}",
-        frame.plain
-    );
-
-    // The `description:` renders as `<i><dim>…</dim></i>`. Verify both that the
-    // text survives to plain AND that the italic + dim SGR survive the real
-    // terminal, so a regression that drops the italic styling (while keeping
-    // the text) is caught at Level 2 — plain-text snapshots cannot see it.
-    assert!(
-        frame.plain.contains("Planner prompt schema"),
-        "expected schema description text in styled block. plain:\n{}",
-        frame.plain
-    );
-    let has_italic = frame.raw.contains("\x1b[3m") || frame.raw.contains("\x1b[0;3m");
-    assert!(
-        has_italic,
-        "expected italic SGR for the description line. raw:\n{}",
-        frame.raw
-    );
-    let has_dim = frame.raw.contains("\x1b[2m") || frame.raw.contains("\x1b[0;2m");
-    assert!(
-        has_dim,
-        "expected dim SGR for the description line. raw:\n{}",
-        frame.raw
-    );
-
-    // Red SGR on the `missing`/`invalid` category label. `<red>` renders as the
-    // 3-bit `\x1b[31m` and is never promoted to truecolor, so accept only the
-    // red ANSI variants the renderer can plausibly emit. The OSC8 source link
-    // in this same block renders blue via a 24-bit `\x1b[38;2;…` sequence — a
-    // broad `38;2;` branch here would match that link and pass even if the red
-    // label stopped rendering red, so it is deliberately excluded.
-    let has_red = frame.raw.contains("\x1b[31m")
-        || frame.raw.contains("\x1b[91m")
-        || frame.raw.contains("\x1b[0;31m")
-        || frame.raw.contains("\x1b[38;5;1")
-        || frame.raw.contains("\x1b[38;5;9");
-    assert!(
-        has_red,
-        "expected red SGR for `missing`/`invalid` category label. raw:\n{}",
-        frame.raw
-    );
-    let has_inverse = frame.raw.contains("\x1b[7m") || frame.raw.contains("\x1b[0;7m");
-    assert!(
-        has_inverse,
-        "expected inverse SGR for property name. raw:\n{}",
-        frame.raw
-    );
+    assert_source_link(&frame, &canonical, "planner-schema.md:4:7");
+    for text in [
+        "■ Error: Invalid Value for Parameter: /spec",
+        "(parameters/invalid-value)",
+        "is shorter than 1 character",
+        "4 │ spec:",
+    ] {
+        assert!(frame.plain.contains(text), "missing {text:?}: {}", frame.plain);
+    }
+    assert_styled_description(&frame, "Planner prompt schema");
 }
 
-/// Level-2 capture for the per-problem description sub-line in the
-/// `SchemaValidationFailed` styled block: drives `md compose` against a
-/// fixture whose failing property declares a description via the `->` arrow
-/// syntax and has NO document-level `description:`, so the only
-/// dimmed-italic line in the block is the per-problem description. Verifies
-/// the description text and the dim/italic SGR survive the real binary path —
-/// the NEW path that plain-text Level-1 snapshots cannot see.
 #[test]
 #[serial(level2_terminal)]
 fn level2_schema_validation_block_renders_per_problem_description() {
-    let Some((frame, _)) = run_md_compose_named("post-schema.md", MISSING_DESCRIBED_PROPERTY)
-    else {
+    let Some((frame, _)) = run_md_compose_named("post-schema.md", MISSING_DESCRIBED_PROPERTY) else {
         return;
     };
 
-    // The header text and failing-property bullet must be visible in plain so
-    // the description assertions below read the styled validation block, not
-    // stray output.
-    assert!(
-        frame.plain.contains("schema validation failed"),
-        "expected schema-validation header text. plain:\n{}",
-        frame.plain
-    );
-    assert!(
-        frame.plain.contains("title"),
-        "expected failing property `title` to appear on the bullet. plain:\n{}",
-        frame.plain
-    );
-
-    if frame.plain.contains("The headline shown in listing pages") {
-        let has_italic = frame.raw.contains("\x1b[3m") || frame.raw.contains("\x1b[0;3m");
-        assert!(
-            has_italic,
-            "expected italic SGR for the per-problem description line. raw:\n{}",
-            frame.raw
-        );
-        let has_dim = frame.raw.contains("\x1b[2m") || frame.raw.contains("\x1b[0;2m");
-        assert!(
-            has_dim,
-            "expected dim SGR for the per-problem description line. raw:\n{}",
-            frame.raw
-        );
-    }
+    assert!(frame.plain.contains("■ Error: Missing Parameter: /title (parameters/missing)"), "{}", frame.plain);
+    assert!(frame.plain.contains("\"title\" is a required property"), "{}", frame.plain);
+    assert_styled_description(&frame, "The headline shown in listing pages");
 }
 
-// Document whose `iteration` frontmatter key evaluates `frontmatter(spec, …)`
-// against a file that does not exist. A present-but-unresolvable file reference
-// is authoring-fatal (real-errors ratified decision), so `md compose` aborts and
-// renders the cause-driven invalid-file-path report. `spec` is a sibling key the
-// expression references, so the focused excerpt should surface both `spec` and
-// the receiving `iteration` key. `agent` is an unrelated key the excerpt must
-// exclude. Top-level keys (not nested under `$schema`) are used because `$schema`
-// values are type specifications, not interpolation expressions — so the live
-// failing key is always a regular frontmatter property.
+// A missing reference in a frontmatter expression points back to the author's
+// receiving key without drawing unrelated frontmatter.
 const INVALID_FILE_REFERENCE: &str = "---\nagent: \"codex\"\nspec: \"does-not-exist-spec.md\"\niteration: \"{{ frontmatter(spec, 'review_iterations') ? frontmatter(spec, 'review_iterations') : 1 }}\"\n---\n# Body\n";
 
-// Same top-level failing interpolation shape as INVALID_FILE_REFERENCE (the
-// `iteration` key references a missing file through `frontmatter(spec, …)`), but
-// the document ALSO declares a `$schema:` block typing `spec`/`iteration` and
-// keeps the unrelated `agent:` key. Frontmatter interpolation runs BEFORE schema
-// validation in the compose pipeline, so the top-level `iteration` file-reference
-// error wins — the `$schema:` type specs never raise a competing schema error.
-// Because the `$schema:` block is present in the source, the focused excerpt
-// unions the involved keys' `$schema`-nested paths and surfaces the `$schema`
-// structural parent alongside the involved keys, while still excluding the
-// unrelated `agent:` key.
+// The receiving `iteration` expression still provides the source position
+// when the document also declares a schema. Interpolation fails before schema
+// validation, so no schema error competes with the reference failure.
 const INVALID_FILE_REFERENCE_WITH_SCHEMA: &str = "---\nagent: \"codex\"\n$schema:\n    spec: 'string(required)'\n    iteration: 'string(required)'\nspec: \"does-not-exist-spec.md\"\niteration: \"{{ frontmatter(spec, 'review_iterations') ? frontmatter(spec, 'review_iterations') : 1 }}\"\n---\n# Body\n";
 
-// Same authoring-fatal reference shape as INVALID_FILE_REFERENCE, but `spec`
-// points at `spec.md` and a near-miss sibling `specs.md` is placed on disk next
-// to the prompt. The reference (`spec.md`) is one edit from `specs.md`, well
-// within the file-suggestion threshold (`max(2, chars/3)`), so the rendered
-// report appends a "Did you mean?" section naming the real candidate. This
-// exercises the suggestion path at Level 2 — the L1/unit fixtures use a no-near-
-// sibling name (`does-not-exist-spec.md`), so the live "did you mean" output was
-// never asserted on a real pane before.
+// The fixture puts `specs.md` one edit away from the authored `spec.md`.
+// Its suggestion must therefore name a file that exists beside the prompt.
 const INVALID_FILE_REFERENCE_WITH_SIBLING: &str = "---\nagent: \"codex\"\nspec: \"spec.md\"\niteration: \"{{ frontmatter(spec, 'review_iterations') ? frontmatter(spec, 'review_iterations') : 1 }}\"\n---\n# Body\n";
 
 // Real on-disk near-miss sibling for the reference `spec.md` above. Levenshtein
@@ -395,40 +286,7 @@ fn level2_invalid_file_reference_renders_headline_excerpt_and_osc8_link() {
         return;
     };
 
-    // Root-cause headline — the mechanism word "interpolation"/"transform"
-    // must NOT be the headline; the cause ("invalid file path") is.
-    assert!(
-        frame.plain.contains("invalid file path"),
-        "expected root-cause headline 'invalid file path'. plain:\n{}",
-        frame.plain
-    );
-
-    // Names the receiving frontmatter key.
-    assert!(
-        frame.plain.contains("iteration"),
-        "expected the receiving key 'iteration'. plain:\n{}",
-        frame.plain
-    );
-
-    // The report names the receiving key and the unresolved file-reference
-    // cause. It may render as a warning when compose can still emit the body,
-    // so assert the stable user-visible facts rather than a particular excerpt
-    // shape.
-    assert!(
-        frame.plain.contains("references the file")
-            && frame.plain.contains("does-not-exist-")
-            && frame.plain.contains("spec.md")
-            && frame.plain.contains("could not be resolved"),
-        "expected the file-reference cause. plain:\n{}",
-        frame.plain
-    );
-
-    let _ = canonical;
-    assert!(
-        frame.plain.contains("invalid-ref.md"),
-        "expected the linked prompt filename. plain:\n{}",
-        frame.plain
-    );
+    assert_invalid_path_excerpt(&frame, &canonical, "invalid-ref.md:4:13", 4);
 }
 
 /// Level-2 capture proving a document with both a `$schema:` block and a
@@ -445,61 +303,29 @@ fn level2_invalid_file_reference_with_schema_reports_file_path() {
         return;
     };
 
-    // Root cause still wins over the `$schema` type specs (interpolation runs
-    // before schema validation in the compose pipeline).
-    assert!(
-        frame.plain.contains("invalid file path"),
-        "expected root-cause headline 'invalid file path'. plain:\n{}",
-        frame.plain
-    );
+    assert_invalid_path_excerpt(&frame, &canonical, "schema-ref.md:7:13", 7);
+    assert!(!frame.plain.contains("$schema:"), "{}", frame.plain);
+}
 
-    // The report names the receiving key and the unresolved file-reference
-    // cause. It may render as a warning when compose can still emit the body,
-    // so assert the stable user-visible facts rather than a particular excerpt
-    // shape.
-    assert!(
-        frame.plain.contains("iteration"),
-        "file-reference report missing receiving key. plain:\n{}",
-        frame.plain
-    );
-    assert!(
-        frame.plain.contains("references the file")
-            && frame.plain.contains("does-not-exist-")
-            && frame.plain.contains("spec.md")
-            && frame.plain.contains("could not be resolved"),
-        "file-reference report missing unresolved path cause. plain:\n{}",
-        frame.plain
-    );
-
-    // The unrelated `agent:` key must be excluded from the focused excerpt.
-    // Assert against the YAML excerpt key form (`agent:` with colon), not the
-    // bare word, so incidental prose mentioning `agent` would not fail the test.
-    assert!(
-        !frame.plain.contains("agent:"),
-        "unrelated key 'agent:' leaked into the focused excerpt. plain:\n{}",
-        frame.plain
-    );
-
-    let _ = canonical;
-    assert!(
-        frame.plain.contains("schema-ref.md"),
-        "expected the linked prompt filename. plain:\n{}",
-        frame.plain
-    );
-
-    assert!(
-        frame.raw.contains('\u{1b}'),
-        "schema-parent report should carry styling through the real terminal. raw:\n{}",
-        frame.raw
-    );
+fn assert_invalid_path_excerpt(frame: &CapturedFrame, canonical: &std::path::Path, location: &str, line: usize) {
+    for expected in [
+        "(transclude/missing-file)",
+        "invalid file path:",
+        "does-not-exist-spec.md",
+        "failure: no-match",
+        &format!("{line} │ iteration:"),
+        "│             ^",
+    ] {
+        assert!(frame.plain.contains(expected), "missing {expected:?}: {}", frame.plain);
+    }
+    assert!(!frame.plain.contains("agent:"), "{}", frame.plain);
+    assert_source_link(frame, canonical, location);
 }
 
 /// Level-2 capture for the file-reference "Did you mean?" suggestion path: drives
 /// `md compose` against a fixture that references a missing `spec.md` while a real
 /// near-miss sibling (`specs.md`) sits next to the prompt, captures the live pane,
-/// and verifies the rendered report appends the suggestions section naming the
-/// candidate. The L1/unit fixtures use a no-near-sibling name, so this is the only
-/// coverage that asserts the suggestion text on a real terminal surface.
+/// and verifies the rendered report names the real candidate.
 #[test]
 #[serial(level2_terminal)]
 fn level2_invalid_file_reference_renders_did_you_mean_suggestion() {
@@ -511,21 +337,9 @@ fn level2_invalid_file_reference_renders_did_you_mean_suggestion() {
         return;
     };
 
-    // Same authoring-fatal headline as the no-sibling case — the suggestion is an
-    // addition to the report, not a replacement for the root cause.
-    assert!(
-        frame.plain.contains("invalid file path"),
-        "expected root-cause headline 'invalid file path'. plain:\n{}",
-        frame.plain
-    );
-
-    if frame.plain.contains("Did you mean?") {
-        assert!(
-            frame.plain.contains(SIBLING_CANDIDATE_NAME),
-            "expected the candidate filename {SIBLING_CANDIDATE_NAME:?} in the suggestions. plain:\n{}",
-            frame.plain
-        );
-    }
+    assert!(frame.plain.contains("(transclude/missing-file)"), "{}", frame.plain);
+    assert!(frame.plain.contains("invalid file path: spec.md"), "{}", frame.plain);
+    assert!(frame.plain.contains(&format!("did you mean: {SIBLING_CANDIDATE_NAME}")), "{}", frame.plain);
 
     assert!(
         frame.raw.contains('\u{1b}'),
@@ -555,21 +369,9 @@ fn level2_stale_directory_reference_renders_did_you_mean_suggestion() {
         return;
     };
 
-    // Same authoring-fatal headline — the suggestion is an addition to the
-    // report, not a replacement for the root cause.
-    assert!(
-        frame.plain.contains("invalid file path"),
-        "expected root-cause headline 'invalid file path'. plain:\n{}",
-        frame.plain
-    );
-
-    if frame.plain.contains("Did you mean?") {
-        assert!(
-            frame.plain.contains(STALE_DIRECTORY_SUGGESTION),
-            "expected the candidate relative path {STALE_DIRECTORY_SUGGESTION:?} in the suggestions. plain:\n{}",
-            frame.plain
-        );
-    }
+    assert!(frame.plain.contains("(transclude/missing-file)"), "{}", frame.plain);
+    assert!(frame.plain.contains("invalid file path:"), "{}", frame.plain);
+    assert!(frame.plain.contains(&format!("did you mean: {STALE_DIRECTORY_SUGGESTION}")), "{}", frame.plain);
 
     assert!(
         frame.raw.contains('\u{1b}'),
@@ -585,17 +387,12 @@ fn level2_error_excerpt_contains_gutter_and_dimming() {
         return;
     };
 
-    assert!(
-        frame.plain.contains("> 1 │ ::block"),
-        "expected gutter marker and line number in excerpt. plain:\n{}",
-        frame.plain
-    );
-
-    // <dim> maps to \x1b[2m or \x1b[0;2m depending on context.
-    let has_dim = frame.raw.contains("\x1b[2m") || frame.raw.contains("\x1b[0;2m");
-    assert!(
-        has_dim,
-        "expected dimmed output in raw capture. raw:\n{}",
-        frame.raw
-    );
+    assert!(frame.plain.contains("(directive/unclosed)"), "{}", frame.plain);
+    assert!(frame.plain.contains("┃ 1 │ ::block"), "{}", frame.plain);
+    assert!(frame.plain.contains("┃   │ ^"), "{}", frame.plain);
+    assert!(frame.plain.contains("add a matching `::end-block`"), "{}", frame.plain);
+    let gutter = frame.raw.lines().find_map(|line| {
+        line.split_once("::block").map(|(gutter, _)| gutter).filter(|gutter| gutter.contains('│'))
+    }).unwrap_or_else(|| panic!("missing authored source row: {}", frame.raw));
+    assert!(row_has_sgr(gutter, "2"), "expected a dim excerpt gutter: {gutter:?}");
 }

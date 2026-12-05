@@ -222,7 +222,7 @@ mod windows {
         assert!(reference_paths(&finding).iter().all(|path| !path.contains('\\')), "{finding:#?}");
         let shown = human(finding, &root);
         assert!(shown.contains("resolved to sub/x.md"), "{shown}");
-        assert!(shown.contains("hint: create sub/x.md before a real run"), "{shown}");
+        assert!(shown.contains("create sub/x.md before a real run, or correct the `prompt:` reference"), "{shown}");
     }
 
     #[test]

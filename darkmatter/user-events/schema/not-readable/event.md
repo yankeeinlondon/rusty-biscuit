@@ -6,7 +6,6 @@ $schema:
         $constraints: {closed: true}
         hint: string
         notes: string[]
-        context: any
         reason: string(required)
         name: string
         property: string
@@ -69,6 +68,10 @@ $schema:
             resolved: string
             searched: string[]
             suggestions: string[]
+        resolution: >-
+            { kind: string, effective_kind: string, base_dir: string, repository_root: string,
+            candidates: { path: string(required), provenance: string(required), disposition: string(required) }[], resolved: string }
+        event: string
 example:
     code: schema/not-readable
     origin: author

@@ -74,6 +74,10 @@ impl LifecycleHost {
         &self.registry
     }
 
+    pub fn template_types(&self) -> Option<&darkmatter::user_events::inspection::EventTypeCatalog> {
+        self.error_codes.template_types()
+    }
+
     /// Parses and statically validates the document's lifecycle under this
     /// host's parse options, as the host does before anything runs.
     ///

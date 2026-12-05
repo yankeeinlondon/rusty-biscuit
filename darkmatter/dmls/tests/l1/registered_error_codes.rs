@@ -90,6 +90,22 @@ fn a_guarded_detail_read_completes_the_codes_declared_fields() {
     assert!(labels.iter().any(|label| label == "err.detail.name"), "{labels:?}");
 }
 
+#[test]
+fn a_guarded_native_failure_completes_the_declared_provider_line() {
+    let workspace = LspWorkspace::new();
+    let mut session = Session::start(&workspace);
+    let text = handler("err.code == 'agent/exited'", "err.detail.native_line + err.detail.context");
+    let (document, diagnostics) = session.open("native-line.md", &text);
+    let expected = range_of(&text, "context");
+    assert_eq!(ranges(&diagnostics, UNDECLARED), [expected], "{diagnostics:#?}");
+    let at = text.find("err.detail.").unwrap() + "err.detail.".len();
+    let completion = request(&mut session.lsp, "textDocument/completion", &document, at);
+    let items = completion.get("items").unwrap_or(&completion).as_array().unwrap();
+    assert!(items.iter().any(|item| item["label"] == "err.detail.native_line"), "{items:?}");
+    assert!(!items.iter().any(|item| item["label"] == "err.detail.context"), "{items:?}");
+    session.lsp.shutdown();
+}
+
 /// Another registered code completes its own fields, not `path`.
 #[test]
 fn another_codes_guard_completes_its_own_fields() {
@@ -379,4 +395,187 @@ fn routine_cancellation_completes_and_narrows_without_inventing_classification_f
     let types = session.labels("cancel-types.md", &handler("err.type == 'composition'", "err.message"), "'composition");
     session.lsp.shutdown();
     assert!(!types.iter().any(|value| value == "composition.cancelled"), "{types:?}");
+}
+
+mod nested_event_fields {
+    use super::*;
+
+    fn check_fields(
+        session: &mut Session<'_>, name: &str, guard: &str, parent: &str, members: &[&str],
+    ) {
+        let parent = format!("{parent}.");
+        let valid = members.iter().map(|member| format!("{parent}{member} == null")).collect::<Vec<_>>();
+        let read = format!("{} && {parent}nested_typo == null", valid.join(" && "));
+        let text = handler(guard, &read);
+        let (document, diagnostics) = session.open(name, &text);
+        assert_eq!(ranges(&diagnostics, UNDECLARED), [range_of(&text, "nested_typo")], "{diagnostics:#?}");
+
+        let at = text.find(&parent).unwrap() + parent.len();
+        let result = request(&mut session.lsp, "textDocument/completion", &document, at);
+        let items = result.get("items").unwrap_or(&result).as_array().unwrap();
+        let mut labels: Vec<_> = items.iter().filter_map(|item| item["label"].as_str())
+            .filter_map(|label| label.strip_prefix(&parent)).collect();
+        labels.sort_unstable();
+        let mut expected = members.to_vec();
+        expected.sort_unstable();
+        assert_eq!(labels, expected, "completion at {parent}: {items:#?}");
+    }
+
+    #[test]
+    fn nested_reference_fields_follow_independent_event_and_cause_guards() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let members = ["reason", "construct", "reference", "failure", "base", "resolved", "searched", "suggestions"];
+        let guard = "err.code == 'link/missing-file' && err.cause.code == 'image/missing-file'";
+        check_fields(&mut session, "nested-reference.md", guard, "err.detail.reference_details", &members);
+        check_fields(&mut session, "nested-cause-reference.md", guard, "err.cause.detail.reference_details", &members);
+        session.lsp.shutdown();
+    }
+
+    #[test]
+    fn nested_document_evidence_and_slot_grant_members_are_declared() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let guard = "err.code == 'data/malformed'";
+        check_fields(&mut session, "data-location.md", guard, "err.detail.data_location",
+            &["file", "pointer", "line", "column", "byte_offset"]);
+        check_fields(&mut session, "default-location.md", guard, "err.detail.schema_default",
+            &["path", "schema_location", "schema_file"]);
+        check_fields(&mut session, "read-grant.md", guard, "err.detail.grants_needed[0]",
+            &["kind", "target", "scope"]);
+        session.lsp.shutdown();
+    }
+
+    #[test]
+    fn shell_rule_alternatives_and_exclusions_have_nested_members() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let guard = "err.code == 'shell/not-approved/rejected'";
+        check_fields(&mut session, "shell-exclusion.md", guard, "err.detail.exclusion",
+            &["file", "revision", "entry"]);
+        check_fields(&mut session, "shell-alternative.md", guard, "err.detail.suggested_rules[0]",
+            &["rules"]);
+        session.lsp.shutdown();
+    }
+
+    #[test]
+    fn partial_classification_guards_retain_required_members_of_parent_templates() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        check_fields(&mut session, "partial-exclusion.md", "err.type == 'shell' && err.subtype == 'not-approved'",
+            "err.detail.exclusion", &["file", "revision", "entry"]);
+        check_fields(&mut session, "partial-cause-rules.md", "err.cause.type == 'shell' && err.cause.subtype == 'not-approved'",
+            "err.cause.detail.suggested_rules[0]", &["rules"]);
+        session.lsp.shutdown();
+    }
+
+    #[test]
+    fn event_and_cause_locations_follow_the_shared_schema_without_guards() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let members = ["file", "line", "column", "section"];
+        check_fields(&mut session, "event-location.md", "true", "err.location", &members);
+        check_fields(&mut session, "cause-location.md", "true", "err.cause.location", &members);
+        session.lsp.shutdown();
+    }
+
+    #[test]
+    fn shared_lists_keep_their_item_fields_and_cause_stops_after_one_level() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let related = ["file", "line", "column", "section", "note"];
+        check_fields(&mut session, "event-related.md", "true", "err.related[0]", &related);
+        check_fields(&mut session, "cause-related.md", "true", "err.cause.related[-1]", &related);
+        let trail = ["frame", "file", "line", "column", "section", "collection", "label", "property"];
+        check_fields(&mut session, "event-trail.md", "true", "err.trail[0]", &trail);
+        check_fields(&mut session, "cause-trail.md", "true", "err.cause.trail[0]", &trail);
+        let text = handler("true", "err.cause.cause");
+        let (_, diagnostics) = session.open("second-cause.md", &text);
+        let offset = text.find(".cause.cause").unwrap() + ".cause.".len();
+        assert_eq!(ranges(&diagnostics, UNDECLARED), [(position(&text, offset), position(&text, offset + "cause".len()))]);
+        let fields = session.labels("cause-members.md", &handler("true", "err.cause.code"), "err.cause.");
+        assert!(fields.iter().any(|field| field == "err.cause.code"), "{fields:?}");
+        assert!(!fields.iter().any(|field| field == "err.cause.cause"), "{fields:?}");
+        session.lsp.shutdown();
+    }
+
+    #[test]
+    fn literal_bracket_members_are_typed_and_computed_object_keys_stay_open() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let guard = "err.code == 'link/missing-file'";
+        let text = handler(guard, "err['detail']['reference_details']['searched'] == null && err.detail.reference_details['quoted_typo'] == null && err.detail[env.KEY].permitted_anywhere == null");
+        let (document, diagnostics) = session.open("bracket-members.md", &text);
+        assert_eq!(ranges(&diagnostics, UNDECLARED), [range_of(&text, "'quoted_typo'")], "{diagnostics:#?}");
+        let end = text.find("['searched']").unwrap() + "['sea".len();
+        let result = request(&mut session.lsp, "textDocument/completion", &document, end);
+        let items = result.get("items").unwrap_or(&result).as_array().unwrap();
+        assert!(items.iter().any(|item| {
+            item["label"].as_str().is_some_and(|label| label.ends_with("['searched']"))
+                && item["textEdit"]["newText"] == "searched"
+        }), "{items:#?}");
+        let computed = handler(guard, "err.detail[env.KEY].permitted_anywhere");
+        let labels = session.labels("computed-bracket-member.md", &computed, "err.detail[env.KEY].");
+        assert!(!labels.iter().any(|label| label.starts_with("err.detail[env.KEY].")), "{labels:?}");
+        let invalid = handler("true", "err.unknown_parent.second_typo");
+        let (_, diagnostics) = session.open("missing-parent.md", &invalid);
+        assert_eq!(ranges(&diagnostics, UNDECLARED), [range_of(&invalid, "unknown_parent")], "{diagnostics:#?}");
+        session.lsp.shutdown();
+    }
+
+    #[test]
+    fn wrapper_and_aggregate_facts_reach_nested_lifecycle_fields() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        check_fields(&mut session, "aggregate-facts.md", "err.code == 'parameters/invalid-type'",
+            "err.detail.validation_problems[0]",
+            &["code", "property", "reason", "schema_path", "via", "origin", "location", "hint", "arm_index",
+                "offending_properties", "suggestions", "reference", "failure", "minimum_items", "minimum", "pattern",
+                "missing_key", "union_type_mismatch", "union_rules", "schema_default"]);
+        check_fields(&mut session, "aggregate-location.md", "err.code == 'parameters/invalid-type'",
+            "err.detail.validation_problems[0].location", &["file", "line", "column", "section"]);
+        check_fields(&mut session, "setting-origin.md", "err.code == 'session/conflict'",
+            "err.detail.timeout_origin", &["file", "key", "line", "column", "supplier"]);
+        check_fields(&mut session, "resolution-candidate.md", "err.code == 'parameters/missing-file'",
+            "err.detail.resolution.candidates[0]", &["path", "provenance", "disposition"]);
+        session.lsp.shutdown();
+    }
+
+    #[test]
+    fn a_guarded_nested_number_uses_the_shared_passive_call_check() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let expression = "keys(err.detail.data_location.column) + keys(err.detail.data_location) + lower(err.detail.data_location.file) + keys(err.cause.detail.data_location.column)";
+        let guarded = handler("err.code == 'data/malformed' && err.detail.data_location.column != null", expression);
+        let (_, diagnostics) = session.open("nested-checked-call.md", &guarded);
+        let found: Vec<_> = diagnostics.iter().filter(|row| row["data"]["user_event"]["code"] == "expression/arguments/invalid-type").collect();
+        assert_eq!(found.len(), 1, "{diagnostics:#?}");
+        let start = guarded.find("keys(err.detail.data_location.column)").unwrap() + "keys(".len();
+        let end = position(&guarded, start + "err.detail.data_location.column".len());
+        let start = position(&guarded, start);
+        assert_eq!(found[0]["range"]["start"], start, "{found:#?}");
+        assert_eq!(found[0]["range"]["end"], end, "{found:#?}");
+        assert_eq!(found[0]["data"]["user_event"]["detail"]["actual_type"], "number");
+        session.lsp.shutdown();
+    }
+
+    #[test]
+    fn hover_and_completion_describe_the_same_optional_nested_type() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let field = "err.detail.reference_details.searched";
+        let text = handler("err.code == 'link/missing-file'", field);
+        let (document, diagnostics) = session.open("nested-hover.md", &text);
+        assert!(ranges(&diagnostics, UNDECLARED).is_empty(), "{diagnostics:#?}");
+        let offset = text.find("searched").unwrap();
+        let hover = request(&mut session.lsp, "textDocument/hover", &document, offset + 1);
+        let value = hover["contents"]["value"].as_str().unwrap_or_default();
+        assert!(value.contains(field) && value.contains("string[]") && value.contains("null"), "{hover:#?}");
+        let result = request(&mut session.lsp, "textDocument/completion", &document, offset);
+        let items = result.get("items").unwrap_or(&result).as_array().unwrap();
+        assert!(items.iter().any(|item| {
+            item["label"] == field && item["detail"].as_str().is_some_and(|detail| detail.contains("string[]") && detail.contains("null"))
+        }), "{items:#?}");
+        session.lsp.shutdown();
+    }
 }

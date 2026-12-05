@@ -340,6 +340,48 @@
     {
       "range": {
         "start": {
+          "line": 133,
+          "character": 150
+        },
+        "end": {
+          "line": 133,
+          "character": 153
+        }
+      },
+      "severity": 2,
+      "code": "dm.expression.undeclared_member",
+      "source": "darkmatter.frontmatter",
+      "message": "`err.msg` is not declared by the event schema, so it reads `null`",
+      "data": {
+        "user_event": {
+          "code": "expression/unknown",
+          "type": "expression",
+          "subtype": "unknown",
+          "severity": "warn",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 134,
+            "column": 151
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "the event schema does not declare this member",
+            "name": "err.msg",
+            "what": "member",
+            "certain": false
+          },
+          "title": "Unknown Expression: err.msg",
+          "message": "the event schema does not declare this member\n\nCorrect the expression at the indicated position using the available values and functions."
+        }
+      }
+    },
+    {
+      "range": {
+        "start": {
           "line": 166,
           "character": 7
         },

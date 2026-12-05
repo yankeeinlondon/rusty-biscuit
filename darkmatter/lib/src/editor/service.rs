@@ -277,11 +277,32 @@ impl ProcessEditorService {
 
 fn creation_error(error: EffectError) -> EditError {
     match error {
-        EffectError::Io { path, source } => EditError::Io {
+        EffectError::Write { path, source } => EditError::Io {
             operation: "create",
             path,
             source,
         },
         other => EditError::Containment(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_exclusive_create_preserves_its_parent_and_write_operation() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("occupied");
+        std::fs::write(&parent, "keep").unwrap();
+        let error = create_new_guarded(dir.path(), &parent.join("child")).map_err(creation_error).unwrap_err();
+        let EditError::Io { operation, path, .. } = &error else { panic!("{error:?}") };
+        assert_eq!(*operation, "create");
+        assert_eq!(path, &parent);
+        let event = crate::user_events::execution::error_attachment(&error).finished().unwrap();
+        assert_eq!(event.facts().classification.as_str(), "system/file/not-writable");
+        assert_eq!(event.facts().detail()["operation"], "create");
+        assert_eq!(event.facts().detail()["file"], biscuit_file::to_forward_slash_string(&parent));
+        assert_eq!(std::fs::read_to_string(parent).unwrap(), "keep");
     }
 }

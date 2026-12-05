@@ -980,7 +980,12 @@ fn without_workspace(value: &Value, workspace: &LspWorkspace) -> Value {
     let text = serde_json::to_string(value).unwrap();
     let uri = url::Url::from_directory_path(workspace.path()).unwrap().to_string();
     let path = serde_json::to_string(&workspace.path().display().to_string()).unwrap();
-    let mut normalized: Value = serde_json::from_str(&text.replace(&uri, "<workspace>/").replace(path.trim_matches('"'), "<workspace>")).unwrap();
+    let portable = serde_json::to_string(&biscuit_file::to_forward_slash_string(workspace.path())).unwrap();
+    let mut normalized: Value = serde_json::from_str(
+        &text.replace(&uri, "<workspace>/")
+            .replace(path.trim_matches('"'), "<workspace>")
+            .replace(portable.trim_matches('"'), "<workspace>"),
+    ).unwrap();
     if let Some(diagnostics) = normalized.as_array_mut() {
         for diagnostic in diagnostics {
             for pointer in ["/data/user_event/at", "/data/user_event/cause/at"] {

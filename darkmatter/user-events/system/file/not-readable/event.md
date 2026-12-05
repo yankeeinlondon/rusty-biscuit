@@ -1,5 +1,5 @@
 ---
-title: File Could Not Be Read
+title: '{{ detail.stream ? "Approval Input Could Not Be Read" : "File Could Not Be Read" }}'
 severity: error
 $schema:
     detail:
@@ -91,14 +91,22 @@ $schema:
         certain: boolean
         expired: boolean
         value: any
-        context: any
-        problems: any[]
         position: string | number
         row: number
         id: string
         document: string
         trail: string[]
         schema_path: string
+        validation_problems: >-
+            { code: string(required), property: string(required), reason: string(required),
+            schema_path: string, via: string, origin: enum(author, caller, provider, environment, internal),
+            location: { file: string(required), line: number, column: number, section: string },
+            hint: string, arm_index: number, offending_properties: string[], suggestions: string[],
+            reference: string, failure: string, minimum_items: number, minimum: number, pattern: string,
+            missing_key: string, union_type_mismatch: boolean,
+            union_rules: { arm: number(required), kind: enum(type, minimum, pattern; required),
+            expected_type: string, minimum: number, pattern: string }[],
+            schema_default: { path: string(required), schema_location: string(required), schema_file: string } }[]
         directive: string
         site: string
         would_become: number
@@ -125,6 +133,9 @@ $schema:
             resolved: string
             searched: string[]
             suggestions: string[]
+        resolution: >-
+            { kind: string, effective_kind: string, base_dir: string, repository_root: string,
+            candidates: { path: string(required), provenance: string(required), disposition: string(required) }[], resolved: string }
 example:
     code: system/file/not-readable
     origin: environment
@@ -134,8 +145,8 @@ example:
         reason: The operation reported this problem.
 ---
 
-A file could not be read for the requested operation.
+{{ detail.stream ? "The approval prompt could not read an answer from " + detail.stream + "." : "A file could not be read for the requested operation." }}
 
 {{ detail.reason ? detail.reason : "" }}
 
-Check that the file exists and that its permissions allow the operation.
+{{ detail.stream ? "Check that the terminal can supply an answer before retrying." : "Check that the file exists and that its permissions allow the operation." }}

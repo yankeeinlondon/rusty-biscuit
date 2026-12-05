@@ -295,7 +295,7 @@ A schema can take values from data with a `{{ … }}` [slot](../topics/schemas/s
 | resolved | ordinary schema diagnostics against the loaded values | the loaded values |
 | refreshing after an input changed | the last verdict, plus one `dm.schema.slot_pending` (information) | the last values, marked stale |
 | a read needs approval | `schema/not-approved/non-interactive` (warning) at the slot, with quick fixes | the template's literal parts, marked pending |
-| a slot failed | the slot's own code (`dm.schema.slot_*`, `dm.data.*`, `dm.iteration.*`) as an error | the template's literal parts, marked pending |
+| a slot failed | the slot's classification, such as `schema/invalid-type`, `data/malformed`, or `expression/runaway`, as an error | the template's literal parts, marked pending |
 
 "Marked" means each completion item's `detail` ends with the note
 (*Schema slots stale: refreshing; shown from their last resolution.* or
@@ -325,7 +325,7 @@ A top-level frontmatter property whose whole value is one `{{ … }}` calling `l
 
 | Capability | What the observed value adds |
 |---|---|
-| Diagnostics | the property is judged against the schema as `md compose` judges it; a failure is an error at the `{{ … }}`, with `relatedInformation` and `data.data_location` pointing into the data file for a direct load; an unrecovered load of a missing file is a `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown` warning |
+| Diagnostics | the property is judged against the schema as `md compose` judges it; a failure is an error at the `{{ … }}`, with `relatedInformation` and `data.user_event.detail.data_location` point into the data file for a direct load. A missing local data file reports a `transclude/missing-file` warning. |
 | Completion | members from the loaded data, for example after `i.` in `{{ map(load_data('people.yaml'), i => i.) }}` |
 | Hover | a bounded preview of the observed value after the declared type |
 

@@ -102,6 +102,14 @@ pub fn expression(record: &mut Diagnostic, error: &ExpressionError, certain: boo
         return;
     }
     if let Some(placement) = expression_placement(error, record) { placement.apply(record, certain); }
+    if let ExpressionError::SlotReadRefused {
+        refusal: crate::markdown::compose::expression::read_gate::GateRefusal::ApprovalFailed { event, .. }, ..
+    } = error.without_callbacks()
+        && let Some(cause) = event.occurrence()
+        && let Some(occurrence) = record.event.occurrence()
+    {
+        record.event = occurrence.clone().with_cause(cause.clone()).into();
+    }
 }
 
 /// A call's typed arity, argument, or overload verdict, also used by the editor.
@@ -189,7 +197,12 @@ fn expression_placement(error: &ExpressionError, record: &Diagnostic) -> Option<
         ExpressionError::Data(data) | ExpressionError::NestedData(data) => data_placement(data, record)?,
         ExpressionError::SlotReadRefused { target, refusal } => {
             use crate::markdown::compose::expression::read_gate::GateRefusal;
-            let code = match refusal { GateRefusal::Denied | GateRefusal::NetworkDenied => "schema/not-approved/rejected", GateRefusal::ApprovalRequired { .. } => "schema/not-approved/non-interactive", GateRefusal::InvalidPermissions(_) => return None };
+            let code = match refusal {
+                GateRefusal::Denied | GateRefusal::NetworkDenied => "schema/not-approved/rejected",
+                GateRefusal::ApprovalRequired { .. } => "schema/not-approved/non-interactive",
+                GateRefusal::ApprovalFailed { .. } => "schema/not-approved",
+                GateRefusal::InvalidPermissions(_) => return None,
+            };
             Placement::new(code, refusal).field("name", target.function.clone()).field("reference", target.location.to_string())
         }
         ExpressionError::ContextProjectionInvariant { .. } => Placement::new("internal/bug", error),

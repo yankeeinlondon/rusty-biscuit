@@ -1,5 +1,5 @@
 ---
-title: Malformed Command URL
+title: '{{ detail.scheme ? "Unsupported URL Scheme" : "Malformed Command URL" }}'
 severity: error
 $schema:
     detail:
@@ -42,6 +42,7 @@ $schema:
         stage: string
         what: string
         url: string
+        scheme: string
         executable: string
         authored: string
         expression: string
@@ -91,8 +92,6 @@ $schema:
         certain: boolean
         expired: boolean
         value: any
-        context: any
-        problems: any[]
         reference_details:
             $constraints: {closed: true}
             reason: string
@@ -112,8 +111,8 @@ example:
         reason: The operation reported this problem.
 ---
 
-The command supplied a URL that could not be parsed.
+{{ detail.scheme ? "The HTTP operation does not support the " + detail.scheme + " URL scheme." : "The command supplied a URL that could not be parsed." }}
 
 {{ detail.reason ? detail.reason : "" }}
 
-Correct the URL syntax and run the command again.
+{{ detail.scheme ? "Use an HTTP or HTTPS URL." : "Correct the URL syntax and run the command again." }}

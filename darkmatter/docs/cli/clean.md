@@ -430,7 +430,7 @@ separate `run_diagnostics` field. A clean success has neither `outcome` nor
 "outcome": "success",
 "run_diagnostics": [
   {
-    "code": "command/invalid-value",
+    "code": "dm.output.fractional_width",
     "severity": "warning",
     "message": "--width takes a whole number of columns; using 72 for 72.9",
     "source": null, "expected_type": null, "actual_type": null,

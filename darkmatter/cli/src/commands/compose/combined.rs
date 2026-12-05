@@ -1,7 +1,7 @@
 //! The combined report of an `md compose` run that a reference failure
 //! stopped.
 //!
-//! A reference failure stops `md compose` before anything runs. Before this
+//! A reference failure stops `md compose` before the body runs. Before this
 //! report existed, the run said only that; a document with a broken
 //! reference *and* a wrong call, a schema violation, or a body that would
 //! compose to nothing needed one run per problem. After a reference stop the
@@ -47,11 +47,12 @@ use darkmatter::markdown::reference::validate::{
     ReferenceIssue, ReferenceSeverity, ReferenceValidationReport,
 };
 use darkmatter::markdown::{Markdown, MarkdownError};
+use darkmatter::user_events::catalog::EventAttachment;
 
 use super::Initialized;
 use crate::args::policy::ResolvedPolicy;
-use crate::output::report::ReportSink;
-use crate::output::stderr_report;
+use crate::output::report::{ReportSink, failure_diagnostics, failure_event, failure_record};
+use crate::output::{stderr_report, timestamps_enabled};
 
 /// The checks a call refusal leaves unchecked.
 const AFTER_CALL_REFUSAL: &[&str] = &["schema", "empty body"];
@@ -62,13 +63,16 @@ const AFTER_PREPARATION: &[&str] = &["empty body"];
 pub(crate) struct CombinedReport {
     report: FindingReport,
     label: String,
+    selected: Option<EventAttachment>,
 }
 
 impl CombinedReport {
     /// The findings for stderr, with the closing tally, ending in a newline.
     pub(crate) fn render(&self, launch_dir: &Path) -> String {
-        let presentation =
-            self.report.presentation().with_launch_dir(launch_dir).with_summary(tally(&self.label, self.report.counts()));
+        let presentation = self.report.presentation()
+            .with_launch_dir(launch_dir)
+            .with_summary(tally(&self.label, self.report.counts()))
+            .with_timestamps(timestamps_enabled());
         let mut rendered = stderr_report(&presentation);
         if !rendered.ends_with('\n') {
             rendered.push('\n');
@@ -83,6 +87,11 @@ impl CombinedReport {
             Some(sink) => sink.document_diagnostics(self.report.diagnostics().into_iter().cloned().collect()),
             None => eprint!("{}", self.render(launch_dir)),
         }
+    }
+
+    /// The primary failure of the check that stopped, independent of display order.
+    pub(super) fn selected_failure(&self) -> Option<EventAttachment> {
+        self.selected.clone()
     }
 }
 
@@ -111,7 +120,7 @@ pub(crate) fn after_refusal(
     let mut collector = Collector::new(md, launch_dir);
     collector.references(reported_issues(report));
     collector.passive_checks(md, state.request());
-    collector.finish()
+    collector.finish(None)
 }
 
 /// The combined report after the condition-blind pre-flight walk stopped at
@@ -131,7 +140,7 @@ pub(crate) fn after_inclusion_stop(
     launch_dir: &Path,
     warnings_delivered: bool,
 ) -> Option<CombinedReport> {
-    let records = crate::output::report::failure_diagnostics(error);
+    let records = failure_diagnostics(error);
     let pending_section = records.iter().any(|record| record.code == PENDING_SECTION_TARGET_CODE);
     if !pending_section && !records.iter().any(|record| record.code.starts_with("dm.reference.")) {
         return None;
@@ -152,12 +161,17 @@ pub(crate) fn after_inclusion_stop(
         .filter(|issue| refuses(issue) || (!warnings_delivered && issue.is_reported_warning()))
         .collect();
     let mut references: Vec<Diagnostic> = listed.iter().copied().map(reference_issue_row).collect();
-    if pending_section || !listed.iter().any(|issue| refuses(issue)) {
+    let stopped = failure_record(error, records.iter());
+    let repeated = stopped.and_then(|record| record.identity.key()).and_then(|key| {
+        references.iter().find(|record| record.identity.key() == Some(key))
+    });
+    let selected = repeated.or(stopped).map(|record| record.event.clone());
+    if pending_section || repeated.is_none() {
         references.extend(records);
     }
     collector.references(references);
     collector.passive_checks(md, state.request());
-    collector.finish()
+    collector.finish(selected)
 }
 
 /// The combined report after the call check or the schema verdict stopped
@@ -180,18 +194,20 @@ pub(crate) fn after_check_failure(
         }
     });
     let report = match super::check_references(md, &retry, policy) {
-        Ok(super::ReferenceCheck::Refused(report)) => report,
+        Ok(super::ReferenceCheck::Refused { report, .. }) => report,
         _ => return None,
     };
     let mut collector = Collector::new(md, launch_dir);
     collector.references(reported_issues(&report));
-    let first = collector.push_all(crate::output::report::failure_diagnostics(error));
+    let records = failure_diagnostics(error);
+    let selected = failure_event(error, records.iter());
+    let first = collector.push_all(records);
     let unchecked = match stop {
         Stop::Call => AFTER_CALL_REFUSAL,
         Stop::Schema => AFTER_PREPARATION,
     };
     collector.not_checked(unchecked, stop.reason(), first);
-    collector.finish()
+    collector.finish(selected)
 }
 
 /// What stopped a check before the body was known.
@@ -333,8 +349,8 @@ impl Collector {
         }
     }
 
-    fn finish(self) -> Option<CombinedReport> {
-        self.contributed.then(|| CombinedReport { report: self.sink.finish(), label: self.label })
+    fn finish(self, selected: Option<EventAttachment>) -> Option<CombinedReport> {
+        self.contributed.then(|| CombinedReport { report: self.sink.finish(), label: self.label, selected })
     }
 }
 

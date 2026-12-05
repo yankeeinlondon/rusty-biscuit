@@ -338,16 +338,17 @@ tracked by its resolved file:
 - a chain of more than eight lists rendering inside one another fails with
   `list/runaway` before the ninth renders (its file has already been read, so it appears in the read set).
 
-Both errors are reported by the innermost list whose template made the
-read: `source` is that list, `property` and `key` name the template field
-(`/template/back`), and `trail` lists every list file from the outermost
-read to the attempted one. Each list and each row also counts against the
+Both errors keep the outer `load_data` call in `location`.
+`detail.data_location.file` names the list whose template made the read,
+`detail.property` and `detail.key` identify the template field (such as
+`/template/back`), and `detail.trail` records the nested list files through
+the attempted read. Each list and each row also counts against the
 expression iteration budget, so a wide fan of nested lists stops too.
 
 ## Handling a list failure
 
 A list that cannot be rendered fails the `load_data` call with one of the
-typed list, expression, or schema classification. The full table is
+typed list, expression, or schema classifications. The full table is
 in [List errors](./loading-data.md#list-errors).
 
 | Code | Typical cause |
@@ -413,12 +414,12 @@ well.
 
 A list failure points at two places:
 
-- `source` is the `load_data` call in the calling document, as for any
+- `location` is the `load_data` call in the calling document, as for any
   expression failure;
 - `detail.data_location` is the list file and the
   [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) of the authored
   value at fault, with a `line` and `column` when the pointer names a value
-  written in that file. A row failure adds the note `row N of the list`.
+  written in that file. A row failure can add `row N of the list` to `detail.notes`.
 
 | Problem | `detail.data_location.pointer` |
 | --- | --- |

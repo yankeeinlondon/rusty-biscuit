@@ -471,7 +471,7 @@ three facts (path, heading, line and column) in the form it supports:
 | `terminal` without them, and `plain` | the text `broken.md:3:5`; with `-v`, the report's title and each group heading also give the document's URI, as `broken.md <file:///work/broken.md>` |
 | `markdown`, `markdown-plus` | `[broken.md:3:5](/work/broken.md#broken '{ qp: { line: 3, column: 5 } }')` |
 | `html` | `<a href="/work/broken.md?heading=broken&line=3&column=5">` |
-| a data output | the diagnostic's `source` fields |
+| a data output | the diagnostic's `location` fields |
 
 Lines and columns are one-based, and a column counts characters, not bytes. Displayed
 relative paths use `/` on every OS.

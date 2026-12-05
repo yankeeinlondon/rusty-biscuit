@@ -242,6 +242,7 @@ macro_rules! classification_table {
                     MalformedUrl => "malformed-url",
                     MissingAnchor => "missing-anchor",
                     MissingFile => "missing-file",
+                    NotPortable => "not-portable",
                 }
                 optional {
                 }

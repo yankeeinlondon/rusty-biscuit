@@ -177,4 +177,4 @@ load_data(null, "string[]")
 
 - [Loading data](../topics/loading-data.md): each format, the input rules for tabular cells, the optional-file pattern, and typing limits
 - [Container types](../topics/schemas/definition.md#container-types): which `as` contracts describe a container
-- [Data contracts](../cli/data-contracts.md): the `dm.data.*` diagnostic codes, `data_location`, and the read set
+- [Data contracts](../cli/data-contracts.md): the `data/*` classifications, `detail.data_location`, and the read set

@@ -124,8 +124,8 @@ DMLS checks everything in this layer without running any of it.
   `boolean`. A call that might fail is a warning; set
   `[expressions] strict = true` to warn more.
 - **`::map` / `::filter`** get source, option, and callback completion, hover
-  on the local variables, and the same `dm.collection.*` problems that
-  `md compose` reports.
+  on the local variables, and collection, directive, and expression classifications shared with
+  `md compose`.
 - **Triple-brace literals** (three braces on each side) are recognized as
   inert. Hover shows the text
   they compose to.

@@ -415,6 +415,8 @@ pub struct DiagnosticDisplay {
     pub source: Option<DiagnosticSource>,
     /// Evidence a terminal shows after the record's own notes.
     pub notes: Vec<String>,
+    /// Authored descriptions shown beside the problem they explain.
+    pub descriptions: Vec<String>,
     /// Structured evidence retained when a classified record replaces its adapter.
     pub reference_details: Option<ReferenceDetails>,
     /// The data source is separate from the authored call location.

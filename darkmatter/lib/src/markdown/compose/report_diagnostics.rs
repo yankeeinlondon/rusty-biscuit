@@ -56,6 +56,7 @@ use crate::markdown::errors::resolution_failure_name;
 use crate::markdown::reference::ReferenceError;
 use crate::markdown::reference::validate::{ReferenceIssue, ReferenceIssueCode, ReferenceSeverity};
 use crate::markdown::types::{MarkdownError, SourceRef};
+use crate::user_events::document_schema::{ValidationProblemSite, property_pointer, retain_validation_problems, validation_problem_with_supplier};
 
 /// The frontmatter YAML could not be parsed, or its fence is malformed.
 pub const FRONTMATTER_PARSE_CODE: &str = "dm.frontmatter.yaml_parse";
@@ -640,7 +641,7 @@ fn config_problem_source(problem: &crate::config::load::ConfigProblem) -> Diagno
 
 /// The diagnostics of a failed lifecycle event: its Darkmatter cause's
 /// ([`error_diagnostics`]) when it has one, otherwise one
-/// [`LIFECYCLE_FAILURE_CODE`] record carrying the failure's complete `err.msg`.
+/// [`LIFECYCLE_FAILURE_CODE`] record carrying the failure's complete reason.
 /// Its selected occurrence is shared with the handler, including for typed causes.
 pub fn lifecycle_failure_diagnostics(failure: &crate::lifecycle::LifecycleErrorInfo) -> Vec<Diagnostic> {
     match &failure.cause {
@@ -766,20 +767,57 @@ fn with_schema_property(record: Diagnostic, problem: &simplified_schema::Validat
     record.with_display_note(format!("property: {}", property.join("/")))
 }
 
+/// Adds nearby file candidates to terminal delivery of a local expression
+/// reference miss. Data reports and passive consumers do not perform this
+/// directory scan. Existing candidates remain authoritative.
+pub fn add_terminal_file_suggestions(records: &mut [Diagnostic], error: &(dyn Error + 'static)) {
+    use biscuit_file::{FileReference, FileResolutionContext, ResolutionFailure};
+    use super::expression::file_suggestions::{DEFAULT_MAX_SUGGESTIONS, suggest_sibling_files};
+
+    let Some(miss) = expression_cause(error).and_then(ExpressionError::file_reference_diagnostic)
+        .filter(|diagnostic| diagnostic.kind == FileRefFailure::NotFound
+            && diagnostic.resolution_failure() == ResolutionFailure::NoMatch)
+    else { return; };
+    let matching = |record: &&mut Diagnostic| {
+        record.reference_details.as_ref().is_some_and(|details| {
+            details.reference.as_deref() == Some(miss.reference.as_str()) && details.suggestions.is_none()
+        })
+    };
+    let mut matches = records.iter_mut().filter(matching).peekable();
+    if matches.peek().is_none() { return; }
+
+    // This display-only plan uses the captured authoring directory without consulting the host.
+    let context = FileResolutionContext::from_snapshot(miss.cwd.clone(), None, std::collections::HashMap::new());
+    let Some(plan) = FileReference::new(&miss.reference).ok().and_then(|reference| reference.candidate_plan(&context).ok())
+    else { return; };
+    let Some(expected) = plan.first() else { return; };
+    let suggestions = suggest_sibling_files(expected.path(), DEFAULT_MAX_SUGGESTIONS);
+    if suggestions.is_empty() { return; }
+    for record in matches {
+        if let Some(details) = &mut record.reference_details {
+            details.suggestions = Some(suggestions.clone());
+        }
+        crate::user_events::document::refresh(record);
+    }
+}
+
 /// The records of `leaf`, the deepest Darkmatter error of a failure.
 ///
 /// A schema problem on a property one whole-value `{{ … }}` produced is
 /// placed at that expression ([`ExpressionProjector`]), and a direct load's
-/// problem also names its data file position.
+/// problem also names its data file position. The first problem carries the
+/// ordered set for a lifecycle handler and the document description for display.
+/// Each problem retains its own report row.
 fn failure_diagnostics(leaf: &MarkdownError) -> Vec<Diagnostic> {
     match leaf {
-        MarkdownError::SchemaValidationFailed { path, problems, expression_origins, .. } if !problems.is_empty() => {
+        MarkdownError::SchemaValidationFailed { path, problems, expression_origins, description, .. } if !problems.is_empty() => {
             let mut projector = ExpressionProjector::new(&expression_origins.expressions);
             let text = expression_origins.located_in.as_deref();
             let lines = text.map(biscuit_file::SourcePositions::new);
-            problems
+            let mut records: Vec<_> = problems
                 .iter()
-                .map(|problem| {
+                .enumerate()
+                .map(|(index, problem)| {
                     let expression = projector.project(problem);
                     let authored = expression.as_ref().and_then(|expression| expression.span.as_ref());
                     let mut excerpt = None;
@@ -831,11 +869,22 @@ fn failure_diagnostics(leaf: &MarkdownError) -> Vec<Diagnostic> {
                     }
                     .with_excerpt(excerpt);
                     let mut record = with_schema_property(record, problem);
-                    let supplier = expression_origins.suppliers.get(&crate::user_events::document_schema::property_pointer(problem));
-                    crate::user_events::document_schema::validation_problem_with_supplier(&mut record, problem, supplier, true);
+                    if index == 0 && let Some(description) = description.as_deref().filter(|text| !text.trim().is_empty()) {
+                        record.display.descriptions.push(description.to_string());
+                    }
+                    let supplier = expression_origins.suppliers.get(&property_pointer(problem));
+                    validation_problem_with_supplier(&mut record, problem, supplier, true);
                     record
                 })
-                .collect()
+                .collect();
+            if records.len() > 1 {
+                let sites = problems.iter().zip(&records).map(|(problem, record)| {
+                    let supplier = expression_origins.suppliers.get(&property_pointer(problem));
+                    (problem, ValidationProblemSite::from_supplier(record.source.clone(), supplier))
+                }).collect::<Vec<_>>();
+                retain_validation_problems(&mut records[0], &sites);
+            }
+            records
         }
         MarkdownError::Normalization(error) => {
             crate::user_events::document_schema::normalization_records(error, &leaf_diagnostic(leaf))
@@ -1708,8 +1757,8 @@ fn condition_source(
 /// or shell-block origin counts lines in the current body, so it names only the
 /// file, and a command with no file of its own keeps its enclosing block's.
 fn shell_source(error: &ShellExpansionError, span: &mut Option<std::ops::Range<usize>>) -> Option<DiagnosticSource> {
-    if let ShellExpansionError::PolicyIo { path, .. } = error {
-        return file_only(named(path));
+    if let ShellExpansionError::PolicyIo { target, .. } = error {
+        return file_only(target.file().and_then(named));
     }
     let file = context_file(error.context()?)?;
     let line = match error.origin() {
@@ -1970,7 +2019,26 @@ fn shell_record(code: &str, error: &ShellExpansionError) -> Diagnostic {
             .chain([text.len()]).nth(column.saturating_sub(1)));
         Some(DiagnosticExcerpt::of_line(context_file(ctx), text, line, source.column, caret))
     });
-    with_remedy(Diagnostic { source, span, ..unlocated(code, Severity::Error, error.to_string()) }, error.remedy()).with_excerpt(excerpt)
+    let mut record = with_remedy(
+        Diagnostic { source, span, ..unlocated(code, Severity::Error, error.to_string()) }, error.remedy(),
+    ).with_excerpt(excerpt);
+    match error {
+        ShellExpansionError::ApprovalRequired { exclusion: Some(exclusion), .. } => {
+            record = record.with_display_note(format!("The command is excluded by '{}' in {}.", exclusion.entry, exclusion.file.display()));
+        }
+        ShellExpansionError::ApprovalRequired { suggested_rules, save_target, .. } if !suggested_rules.is_empty() => {
+            let target = save_target.as_ref().map_or_else(|| "your `~/.darkmatter.yaml`".to_string(), |path| path.display().to_string());
+            record = record.with_display_note(format!(
+                "To allow in non-interactive mode, add one of these to `permissions.shell-commands` in {target}:\n{}",
+                suggested_rules.render(),
+            ));
+        }
+        ShellExpansionError::ExecutionFailed { stderr, .. } if !stderr.trim().is_empty() => {
+            record = record.with_display_note(stderr.trim());
+        }
+        _ => {}
+    }
+    record
 }
 
 fn expression_code(cause: &ExpressionError) -> &'static str {

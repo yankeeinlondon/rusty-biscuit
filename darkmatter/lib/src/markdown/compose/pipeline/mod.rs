@@ -870,7 +870,7 @@ impl Markdown {
                 }
                 context::ContextMergeDiagnostic::UserCtxMerged { colliding_keys } => {
                     let keys_list = colliding_keys.join(", ");
-                    ComposeWarning::new(
+                    ComposeWarning::routine_notice(
                         "context",
                         format!(
                             "the <blue>{source_display}</blue> document <i>defines</i> a <inverse>ctx</inverse> property and keys [<dim>{keys_list}</dim>] in the <inverse>ctx</inverse> dictionary conflict with those provided by Darkmatter's normal context dictionary!"
@@ -879,7 +879,7 @@ impl Markdown {
                 }
                 context::ContextMergeDiagnostic::InvalidUserCtxReplaced => ctx_override_warning(),
                 context::ContextMergeDiagnostic::PartialRuntimeCapture { area, detail } => {
-                    ComposeWarning::new(
+                    ComposeWarning::routine_notice(
                         "context",
                         format!("Partial runtime capture for {area}: {detail}"),
                     )

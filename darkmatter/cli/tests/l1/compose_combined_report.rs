@@ -81,6 +81,15 @@ fn normalize_path_text(text: &str, spellings: &[String]) -> String {
     for spelling in spellings { normalized = normalized.replace(spelling, "<WS>"); }
     // JSON messages contain Markdown escapes; only the fixture's path separators change.
     normalized.replace("<WS>\\cwd\\", "<WS>/cwd/")
+        .replace("<WS>\\cwd/", "<WS>/cwd/")
+        .replace("<WS>/cwd\\", "<WS>/cwd/")
+}
+
+#[test]
+fn snapshot_normalizes_mixed_fixture_separators_without_changing_message_escapes() {
+    let workspace = [r"C:\workspace".to_owned()];
+    let text = r"C:\workspace\cwd/notes.md; C:\workspace/cwd\notes.md; leave \`draft\` quoted";
+    assert_eq!(normalize_path_text(text, &workspace), r"<WS>/cwd/notes.md; <WS>/cwd/notes.md; leave \`draft\` quoted");
 }
 
 /// `notes.md` with `draft` set to `value`.

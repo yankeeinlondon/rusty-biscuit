@@ -8,7 +8,7 @@
 
 use crate::common;
 
-use biscuit_test_harness::{TerminalHarness, shell_path};
+use biscuit_test_harness::{CLEAR_SCREEN, TerminalHarness, shell_path};
 use biscuit_test_harness::tmux::TmuxHarness;
 use biscuit_test_harness::wezterm::WezTermHarness;
 use common::level2::{SHARED_HARNESS, TTY_COLOR_ENV, md_shim_word, run_with_sentinel, run_with_sentinel_env};
@@ -252,17 +252,17 @@ fn row_with<'rows>(rows: &'rows [ScreenRow], needle: &str) -> &'rows ScreenRow {
 }
 
 /// The rows of the entry whose body holds `needle`: its `■` header, then
-/// every `┃` row. A header wider than the pane wraps onto a row of its own,
-/// so the header is looked for on the two rows above the body.
+/// every `┃` row. A narrow header can wrap across several rows before the body starts.
 fn entry_around<'rows>(rows: &'rows [ScreenRow], needle: &str) -> (&'rows ScreenRow, &'rows [ScreenRow]) {
     let at = rows.iter().position(|row| row.text().contains(needle)).unwrap_or_else(|| panic!("no row holds {needle:?}:\n{}", shown(rows)));
     let in_body = |row: &ScreenRow| row.text().trim_start().starts_with('┃');
     let first = (0..=at).rev().take_while(|&index| in_body(&rows[index])).last().unwrap_or_else(|| panic!("{needle:?} is outside an entry:\n{}", shown(rows)));
     let last = (at..rows.len()).take_while(|&index| in_body(&rows[index])).last().unwrap_or(at);
-    let header = rows[first.saturating_sub(2)..first]
+    let header = rows[..first]
         .iter()
         .rev()
-        .find(|row| row.text().contains('■'))
+        .take_while(|row| !in_body(row))
+        .find(|row| row.text().trim_start().starts_with('■'))
         .unwrap_or_else(|| panic!("the entry of {needle:?} has no header:\n{}", shown(rows)));
     (header, &rows[first..=last])
 }
@@ -305,12 +305,12 @@ fn assert_styled_report(rows: &[ScreenRow]) {
     let order = [
         "Broken references in root.md",
         "docs/root.md",
-        "Missing local target: ./gone.md",
+        "hyperlink ./gone.md",
         "docs/root.md:3:1",
-        "Missing local target: ./image.png",
+        "image ./image.png",
         "docs/root.md:7:1",
         "docs/child.md (transcluded at root.md:5)",
-        "Missing local target: ./child-gone.md",
+        "hyperlink ./child-gone.md",
         "docs/child.md:3:1",
         "Checked 4 references across 2 documents: 1 ok, 3 broken",
     ];
@@ -321,9 +321,9 @@ fn assert_styled_report(rows: &[ScreenRow]) {
     }
 
     for (location, code, line) in [
-        ("docs/root.md:3:1", "Error (dm.reference.missing_hyperlink)", "[gone](./gone.md)"),
-        ("docs/root.md:7:1", "Error (dm.reference.missing_image)", "![image](./image.png)"),
-        ("docs/child.md:3:1", "Error (dm.reference.missing_hyperlink)", "[gone](./child-gone.md)"),
+        ("docs/root.md:3:1", "Error: Missing File for Link: hyperlink (link/missing-file)", "[gone](./gone.md)"),
+        ("docs/root.md:7:1", "Error: Missing File for Image: image (image/missing-file)", "![image](./image.png)"),
+        ("docs/child.md:3:1", "Error: Missing File for Link: hyperlink (link/missing-file)", "[gone](./child-gone.md)"),
     ] {
         let (header, body) = entry_around(rows, location);
         assert!(header.text().contains(code), "the entry at {location} is not {code}:\n{text}");
@@ -371,7 +371,7 @@ fn assert_narrow_report(rows: &[ScreenRow], columns: u32) {
     for (location, excerpt) in [("docs/root.md:3:1", "[gone]"), ("docs/root.md:7:1", "![image]"), ("docs/child.md:3:1", "[gone]")] {
         assert_located_excerpt(rows, location, excerpt);
         let (header, _) = entry_around(rows, location);
-        assert!(header.text().contains("■ Error ("), "{text}");
+        assert!(header.text().contains("■ Error: Missing File"), "{text}");
         assert_entry_color(rows, location, Foreground::is_red);
     }
     for needle in ["docs/root.md", "docs/child.md", "(transcluded at", "root.md:5)", "./gone.md", "./image.png", "./child-gone.md"] {
@@ -422,16 +422,16 @@ fn level2_entry_color_follows_severity_and_a_hint_wraps_between_words() {
     let rows = pane.md("validate refs severities.md");
     let text = shown(&rows);
 
-    assert!(entry_around(&rows, "severities.md:4:5").0.text().contains("Warning ("), "{text}");
-    assert!(entry_around(&rows, "severities.md:6:1").0.text().contains("Info ("), "{text}");
-    assert!(entry_around(&rows, "severities.md:8:1").0.text().contains("Error ("), "{text}");
+    assert!(entry_around(&rows, "severities.md:4:5").0.text().contains("■ Warning: Missing File for Link: hyperlink (link/missing-file)"), "{text}");
+    assert!(entry_around(&rows, "severities.md:6:1").0.text().contains("■ Info: Malformed URL for Link: hyperlink (link/malformed-url)"), "{text}");
+    assert!(entry_around(&rows, "severities.md:8:1").0.text().contains("■ Error: Missing File for Link: hyperlink (link/missing-file)"), "{text}");
     assert_entry_color(&rows, "severities.md:4:5", Foreground::is_orange);
     assert_entry_color(&rows, "severities.md:6:1", Foreground::is_blue);
     assert_entry_color(&rows, "severities.md:8:1", Foreground::is_red);
     assert_entries_aligned(&rows);
 
     let hint = row_with(&rows, "are literal in a file reference");
-    assert!(hint.text().trim_start().starts_with("┃ hint: `*`"), "{text}");
+    assert!(hint.text().trim_start().starts_with("┃ `*`"), "{text}");
     assert!(rows.iter().filter(|row| row.text().contains('┃')).all(|row| row.text().trim_end().chars().count() <= COLUMNS as usize), "{text}");
     assert!(text.contains("`::file-links`"), "the hint's token is split:\n{text}");
     assert!(row_with(&rows, "1 warning").styles_of("1 warning").iter().all(|style| style.dim), "{text}");
@@ -486,7 +486,7 @@ fn level2_no_color_request_keeps_the_reference_report_plain() {
 
     let rows = pane.run(&format!("{} validate refs docs/root.md", md_shim_word()));
 
-    assert!(entry_around(&rows, "docs/root.md:3:1").0.text().contains("■ Error (dm.reference.missing_hyperlink)"), "{}", shown(&rows));
+    assert!(entry_around(&rows, "docs/root.md:3:1").0.text().contains("■ Error: Missing File for Link: hyperlink (link/missing-file)"), "{}", shown(&rows));
     assert_located_excerpt(&rows, "docs/root.md:3:1", "[gone](./gone.md)");
     row_with(&rows, "Checked 4 references across 2 documents: 1 ok, 3 broken");
     assert!(rows.iter().flat_map(|row| &row.cells).all(|(_, style)| *style == CellStyle::default()), "{}", shown(&rows));
@@ -501,8 +501,9 @@ fn level2_location_reaches_the_terminal_as_a_hyperlink() {
     let mut guard = SHARED_HARNESS.get_or_init(|| WezTermHarness::shared_or_spawn().expect("attach/spawn WezTerm"));
     let harness = guard.as_mut().expect("WezTerm harness present");
 
-    run_with_sentinel(harness, &format!("cd {}; clear", shell_path(fixture.path())));
-    let frame = run_with_sentinel_env(harness, &format!("{} validate refs docs/root.md", md_shim_word()), TTY_COLOR_ENV);
+    run_with_sentinel(harness, &format!("cd {}; {CLEAR_SCREEN}", shell_path(fixture.path())));
+    run_with_sentinel_env(harness, &format!("{} validate refs docs/root.md", md_shim_word()), TTY_COLOR_ENV);
+    let frame = harness.capture_scrollback(SCROLLBACK_ROWS).expect("capture the full classified report");
 
     let root_row = frame
         .raw
@@ -525,5 +526,7 @@ fn level2_location_reaches_the_terminal_as_a_hyperlink() {
         .flatten()
         .min()
         .map_or("", |start| &after[start..]);
-    assert!(label.starts_with("docs/root.md:3:1\x1b]8;;"), "the link is not around the location: {root_row:?}");
+    // WezTerm can omit the closing OSC 8 when the linked cells end the row.
+    let label = label.split_once("\x1b]8;;").map_or(label, |(label, _)| label);
+    assert_eq!(label, "docs/root.md:3:1", "the link must cover exactly the location: {root_row:?}");
 }

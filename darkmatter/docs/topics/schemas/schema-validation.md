@@ -45,8 +45,8 @@ md schema validate provider.md
 ```
 
 When the template cannot be resolved (a read nobody approved, a denied read,
-a slot that failed), the document gets the slot's `dm.schema.slot_*`
-diagnostics instead of a verdict, and `md schema validate` exits `1` with the
+a slot that failed), the document gets the slot's classified diagnostics, such as
+`schema/not-approved/non-interactive`, instead of a verdict, and `md schema validate` exits `1` with the
 file's check unavailable (`error: slots`). A schema missing its loaded values
 never makes a document look valid.
 

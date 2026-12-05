@@ -36,6 +36,7 @@
 //! widened. The gate checks scheme, port, path, and query before the fetch,
 //! because a fetch policy matches hosts only.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -51,7 +52,7 @@ use crate::markdown::compose::ComposeWarning;
 use crate::markdown::compose::expression::functions::ReadKind;
 use crate::markdown::compose::expression::read_gate::{GateRefusal, ReadGate, ReadLocation, ReadTarget};
 use crate::markdown::compose::remote_fetch::RemoteFetchRuntime;
-use crate::markdown::compose::shell_expansion::ShellApprovalHandler;
+use crate::markdown::compose::shell_expansion::{ShellApprovalHandler, ShellExpansionError};
 use crate::markdown::schemas::slots::evaluator::SlotGates;
 
 /// The stage a slot's `dm.config.not_saved` warning reports under.
@@ -86,6 +87,7 @@ pub(crate) type NotSavedWarnings = Arc<Mutex<Vec<ComposeWarning>>>;
 /// The approvals and permissions one run decides slot reads by.
 pub(crate) struct SlotGrants {
     book: Mutex<GrantBook>,
+    failed_approvals: Mutex<HashMap<(ReadKind, ReadLocation), GateRefusal>>,
     permissions: SlotPermissions,
     handler: Option<Arc<dyn ShellApprovalHandler>>,
     not_saved: NotSavedWarnings,
@@ -111,7 +113,7 @@ impl SlotGrants {
         handler: Option<Arc<dyn ShellApprovalHandler>>,
         not_saved: NotSavedWarnings,
     ) -> Self {
-        Self { book: Mutex::new(book), permissions, handler, not_saved }
+        Self { book: Mutex::new(book), failed_approvals: Mutex::default(), permissions, handler, not_saved }
     }
 
     /// A copy of the approvals in force now.
@@ -271,7 +273,7 @@ impl SlotGrants {
                         continue;
                     }
                     let asked = SlotGrantRequest::for_target(&canonical(target), slot.slot.origin.as_deref(), self.can_persist());
-                    if asked.choices.is_empty() {
+                    if asked.choices.is_empty() || self.failed_approval(&asked).is_some() {
                         continue;
                     }
                     if !requests.iter().any(|(known, _)| known.kind == asked.kind && known.location == asked.location) {
@@ -288,6 +290,30 @@ impl SlotGrants {
         for ((asked, reading), decision) in requests.iter().zip(decisions) {
             self.apply(asked, decision, reading);
         }
+    }
+
+    /// Preserve a failed batch for each requested read. Resolution can report
+    /// the original approval failure without prompting again.
+    pub(crate) fn ask_requests(
+        &self,
+        handler: &dyn ShellApprovalHandler,
+        requests: &[SlotGrantRequest],
+    ) -> Result<Vec<SlotGrantDecision>, ShellExpansionError> {
+        handler.approve_slot_reads(requests).inspect_err(|error| {
+            let failure = GateRefusal::ApprovalFailed {
+                reason: error.to_string(),
+                event: crate::user_events::execution::error_attachment(error),
+            };
+            let mut failed = self.failed_approvals.lock().unwrap_or_else(PoisonError::into_inner);
+            for request in requests {
+                failed.entry((request.kind, request.location.clone())).or_insert_with(|| failure.clone());
+            }
+        })
+    }
+
+    fn failed_approval(&self, request: &SlotGrantRequest) -> Option<GateRefusal> {
+        self.failed_approvals.lock().unwrap_or_else(PoisonError::into_inner)
+            .get(&(request.kind, request.location.clone())).cloned()
     }
 
     /// The fetch policy the slots' remote runtime uses: the network
@@ -329,11 +355,14 @@ impl SlotGrants {
     /// there is no handler or the answer decided nothing.
     fn ask(&self, request: &SlotGrantRequest, reading: &FileResolutionContext) -> Option<Result<(), GateRefusal>> {
         let handler = self.handler.as_ref()?;
-        let decision = handler
-            .approve_slot_reads(std::slice::from_ref(request))
-            .ok()
-            .and_then(|mut decisions| decisions.drain(..).next())
-            .unwrap_or(SlotGrantDecision::Unanswered);
+        if let Some(failure) = self.failed_approval(request) {
+            return Some(Err(failure));
+        }
+        let decisions = match self.ask_requests(handler.as_ref(), std::slice::from_ref(request)) {
+            Ok(decisions) => decisions,
+            Err(_) => return Some(Err(self.failed_approval(request).expect("the failed prompt was recorded"))),
+        };
+        let decision = decisions.into_iter().next().unwrap_or(SlotGrantDecision::Unanswered);
         self.apply(request, &decision, reading);
         match self.book.lock().unwrap_or_else(PoisonError::into_inner).decide(&request.location) {
             Some(GrantDecision::Allow) => Some(Ok(())),

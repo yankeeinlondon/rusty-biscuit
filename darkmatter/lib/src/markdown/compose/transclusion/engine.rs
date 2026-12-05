@@ -20,6 +20,7 @@ use crate::markdown::compose::{
 use crate::markdown::normalize::HeadingLevel;
 use crate::markdown::span::{line_at_offset, newline_offset_table};
 use crate::markdown::types::MarkdownResult;
+use crate::user_events::{Classification, classification::Transclude};
 use pulldown_cmark::{Event, HeadingLevel as PulldownHeadingLevel, Parser, Tag, TagEnd};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -660,8 +661,10 @@ impl<'a> TransclusionEngine<'a> {
             };
             for unknown in &directive.options.unknown_options {
                 report.add_warning(
-                    ComposeWarning::new(
+                    ComposeWarning::unknown_directive_option(
                         "transclusion",
+                        directive.kind.as_str(),
+                        unknown,
                         format!(
                             "Unknown option '{}' on ::{} directive; ignoring",
                             unknown,
@@ -1804,7 +1807,18 @@ impl<'a> TransclusionEngine<'a> {
                     let site = self.directive_site(&span);
                     let message =
                         format!("No matching files for ::file-links directive{}", self.line_phrase(&site, directive.line));
-                    report.add_warning(placed(ComposeWarning::new("file_links", message).at_line(directive.line), &site));
+                    let reference = match &directive.mode {
+                        file_links::FileLinksMode::Glob(pattern) => pattern,
+                        file_links::FileLinksMode::Dir { path, .. } => path,
+                    };
+                    let detail = serde_json::json!({
+                        "reason": message, "directive": "file-links",
+                        "reference": reference, "failure": "no-matches", "consequence": "skipped",
+                    });
+                    let warning = ComposeWarning::new("file_links", message)
+                        .with_event_facts(Classification::Transclude(Transclude::Missing), detail)
+                        .at_line(directive.line);
+                    report.add_warning(placed(warning, &site));
                     return skipped_replace(String::new(), report);
                 }
             },

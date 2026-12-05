@@ -251,17 +251,16 @@ list:
   A registered host kind (Claudine's `kind: sequence`, rows under
   `sequence:`) renders the same way when its host's registration is
   installed in format 4.
-- Failures are typed `dm.list.*` codes (`invalid_root`,
-  `invalid_declaration`, `invalid_row`, `invalid_name`, `reserved_field`,
-  `requirement`, `state`, `template_shell`, `template_expression`, `cycle`,
-  `depth`), located at the call and at the list file's pointer
-  (`data_location`). `try` recovers only a row failure (`invalid_row`,
-  `invalid_name`, `state`, a reserved key in a row). A `failed` handler
-  reads them:
+- Failures carry the classification of the problem, such as
+  `list/invalid-type`, `list/not-allowed`, or `list/cycle`. `location` points
+  to the call and `detail.data_location` holds the list file and pointer.
+  `try` can recover a bad row, an invalid row name, a row state failure,
+  or a reserved key in a row. A `failed` handler can match the code and
+  check that the detail it needs is present:
 
   ```yaml
   failed:
-      - when: "(err.code == 'list/invalid-type' || err.code == 'list/invalid-value')"
+      - when: "(err.code == 'list/invalid-type' || err.code == 'list/invalid-value') && err.detail.key != null"
         then:
             - warn: "the list needs `{{ err.detail.key }}`"
   ```

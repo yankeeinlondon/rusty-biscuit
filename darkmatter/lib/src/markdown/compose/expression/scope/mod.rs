@@ -264,7 +264,10 @@ impl<'d> TypeScope<'d> {
     /// layers, anything else from the declared layer.
     fn projected(&self, subject: &Subject) -> (DeclaredType, Shape) {
         let BindingId::Local(id) = subject.binding() else {
-            return self.declared.projected(subject);
+            let (declared, shape) = self.declared.projected(subject);
+            let available = !matches!(declared, DeclaredType::Host(crate::markdown::compose::expression::Availability::Unavailable(_)));
+            let shape = if available { self.event_member_shape(subject).unwrap_or(shape) } else { shape };
+            return (declared, shape);
         };
         let Some((base, covered)) = self.lexical.as_ref().and_then(|layer| layer.shape_below(*id, subject.path())) else {
             return (DeclaredType::NoProjection, Shape::Unknown { non_null: false });
@@ -274,6 +277,52 @@ impl<'d> TypeScope<'d> {
             Some(def) => (DeclaredType::Property(def), shape),
             None => (DeclaredType::NoProjection, shape),
         }
+    }
+
+    /// The same passive member view as the editor. Facts about an error's
+    /// classification apply only to its detail, and a cause has its own facts.
+    fn event_member_shape(&self, subject: &Subject) -> Option<Shape> {
+        use crate::lifecycle::registry::ERROR_GLOBAL;
+        use crate::markdown::schemas::catalog::GlobalCatalog;
+        use crate::user_events::inspection::{schema_members, selected_type};
+        use serde_json::Value;
+        use simplified_schema::completion::PathStep;
+
+        let catalog = self.declared.event_types?;
+        let BindingId::Global(root) = subject.binding() else { return None };
+        if root != ERROR_GLOBAL { return None; }
+        let path = subject.path();
+        if path.len() < 2 { return None; }
+        fn typed_path(path: &[Member]) -> Vec<PathStep<'_>> {
+            path.iter().map(|segment| match segment {
+                Member::Field(name) => PathStep::Key(name),
+                Member::Index(_) => PathStep::Index(0),
+            }).collect()
+        }
+        let detail = match path {
+            [Member::Field(cause), Member::Field(detail), rest @ ..] if cause == "cause" && detail == "detail" => Some((&path[..1], rest)),
+            [Member::Field(detail), rest @ ..] if detail == "detail" => Some((&path[..0], rest)),
+            _ => None,
+        };
+        let member = if let Some((prefix, detail)) = detail {
+            let mut pinned = Vec::new();
+            for name in ["code", "type", "subtype", "kind"] {
+                let ty = self.type_of(&subject.global_member(prefix, name));
+                if ty.is_refined()
+                    && let Some(values) = ty.shape().finite_values()
+                    && let [Value::String(value)] = values.as_slice()
+                {
+                    pinned.push((name, value.clone()));
+                }
+            }
+            let selectors: Vec<_> = pinned.iter().map(|(member, value)| (*member, value.as_str())).collect();
+            selected_type(&typed_path(detail), |parent| catalog.members(parent, &selectors))?
+        } else {
+            let global = GlobalCatalog::darkmatter().global(ERROR_GLOBAL)?;
+            selected_type(&typed_path(path), |parent| schema_members(&[global.definition()], global.definitions(), parent, false))?
+        };
+        let shape = Shape::of_type(&simplified_schema::PropertyDef::Union(member.arms));
+        Some(if member.optional { shape.union(&Shape::of_literal(&Value::Null)) } else { shape })
     }
 
     /// Every subject a guard proves present at this site, in no particular

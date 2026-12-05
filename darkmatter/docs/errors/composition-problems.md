@@ -193,9 +193,9 @@ nothing turns the failure into a warning:
 - **Every surface passes it on.** A failure inside a callback (`map(items, i => load_data(…))`),
   a `::map` or `::filter` body, frontmatter interpolation, a `::block` condition,
   or nested composition (`as_markdown(…)`) stops the command with its own
-  `dm.data.*` code, located at the start of the `{{ … }}` interpolation that
+  `data/*` classification, located at the start of the `{{ … }}` interpolation that
   holds the call (a condition's failure at its directive). A failure inside a repeated body also carries its
-  [`iteration_path`](../cli/data-contracts.md#failures-inside-map-and-filter-bodies).
+  [iteration frame in `trail`](../cli/data-contracts.md#failures-inside-map-and-filter-bodies).
 
 ### What an explicit `try` reports
 
@@ -222,8 +222,8 @@ reports follows from that:
   naming its code with [`--deny`](../cli/policy.md) still stops the run.
 - **A failing fallback is reported normally.** `try` does not catch its own
   fallback's failure. That failure keeps its own code, is located at the start
-  of the `{{ … }}` interpolation that holds it, and keeps its `iteration_path`
-  when it happens inside a callback. The recovered cause leaves no trace in the
+  of the `{{ … }}` interpolation that holds it, and keeps any iteration frame in `trail`
+  when it happens inside a repeated directive body. The recovered cause leaves no trace in the
   record.
 
 ### It can stop the run in the reference check
@@ -273,7 +273,7 @@ as its `location`:
 }
 ```
 
-The check proves every `dm.data.*` failure, a missing or unreadable data file,
+The check proves every local `data/*` failure, a missing or unreadable data file,
 and a contract that names a missing import or an unknown type. It leaves two
 cases to composition, which reports them in the same way:
 
@@ -290,7 +290,7 @@ A `load_data` call without `as` succeeds on any well-formed file, and the
 schema of the frontmatter property that stores the result judges the value
 afterward. A mismatch there is a **schema** problem, not a data failure: it
 follows the schema family's stopping rule (every problem in the document is
-collected), keeps a `dm.schema.*` code, and `try` around the call does not
+collected), uses a `parameters/*` classification, and `try` around the call does not
 recover it, because the call itself succeeded.
 
 Such a problem has two locations when the value came straight from the file:
@@ -397,11 +397,10 @@ broken `::code` target on line 9, and `types.md` pulled it in on line 8:
 | `location.line`, `location.column` | The authored position. Both are 1-based and count the complete file, frontmatter included. For a reference, the column counts characters rather than bytes, and CRLF line endings do not change either number. A `prologue:` or `epilogue:` reference reports its own value, so each entry of a list has its own position: in `prologue: [./a.md, ./b.md]`, `./b.md` is at column 20, and an entry on a later line of a multi-line list is on that line. Omitted when no position is proven: the document has no authored positions (built in memory or fetched from a URL), or the producer knows only the file. Never a placeholder. |
 | display-only inserted-source evidence | `true` when an expression, a shell step, or a `replace:` value wrote the reference. It has no authored text of its own, so `line` and `column` name the construct that wrote it: the `{{ … }}`, the `$( … )`, or the replaced key. |
 | `location.section` | The composed anchor slug of the innermost heading at or before the problem. `# Intro {{ title }}` with `title: Root` gives `intro-root`, the anchor that exists in the composed document. |
-| `reason`, `construct`, `reference`, `failure` | Reference problems, and an expression whose read-side function could not read its file (`frontmatter("missing.md")`, or a URL whose host is not allowed): the report's phrase (such as `file not found` or `remote check disabled`), the construct (for a function, its name and `()`, such as `frontmatter()`), the reference as written, and the [failure class](./file-reference-failures.md). The expression keeps the code `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown`. |
-| `included_via` | Reference problems only: the directives that pulled the document in, outermost first, each with its `file` and authored `line`. Empty for the named document. |
+| `detail.reference_details` | Resolver evidence for a reference problem or file-reading expression, including the resolver's `reason`, `construct`, `reference`, and [failure class](./file-reference-failures.md) where available. For a missing file read by `frontmatter()`, the code is `transclude/missing-file` and the resolver's failure class is `no-match`. |
+| `trail` | Ordered context from the outside in. An inclusion frame can carry the including `file` and its authored `line`. A repeated body adds an iteration frame with its collection and original item label. |
 
-When a problem's position cannot be proven, `location` still names the file, with a
-`null` line and column. A line counted in text a stage rewrote is never published as
+When a problem's position cannot be proven, `location` still names the file, when known and omits unproven coordinates. A line counted in text a stage rewrote is never published as
 authored. A command `md compose` refuses before anything runs (its pre-flight approval
 check) is one such case: its message names the line the command was written on, but
 `location` names the file alone, because that check reports every document it walks

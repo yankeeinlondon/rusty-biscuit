@@ -137,6 +137,13 @@ pub enum GateRefusal {
     ApprovalRequired {
         needed: Vec<crate::markdown::schemas::slots::grants::Grant>,
     },
+    /// The handler failed while asking about the read.
+    ApprovalFailed {
+        /// The handler's failure message.
+        reason: String,
+        /// The handler's typed cause, when it supplied one.
+        event: crate::user_events::catalog::EventAttachment,
+    },
     /// The configuration's `permissions` block is invalid, so no read is
     /// decided; the error carries its own `dm.config.*` code.
     InvalidPermissions(crate::config::load::ConfigError),
@@ -157,6 +164,7 @@ impl fmt::Display for GateRefusal {
         match self {
             Self::Denied => f.write_str("the read is denied for this run"),
             Self::ApprovalRequired { .. } => f.write_str("the read needs approval"),
+            Self::ApprovalFailed { reason, .. } => write!(f, "the read approval could not be completed: {reason}"),
             Self::InvalidPermissions(error) => write!(f, "the configured permissions are invalid: {error}"),
             Self::NetworkDenied => {
                 write!(f, "`permissions.network` is `deny`; {}", crate::config::network::network_remedy().when_denied())

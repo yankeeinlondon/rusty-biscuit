@@ -112,7 +112,7 @@ flowchart LR
     Q -->|no| R["raw parsed value<br/>(CSV cells are text)"]
     C --> E["the rest of the expression<br/>(callbacks, spreads, conditionals)"]
     R --> E
-    E --> V["frontmatter validation against<br/>the property's declared type<br/>(dm.schema.*)"]
+    E --> V["frontmatter validation against<br/>the property's declared type<br/>(parameters/*)"]
     V --> B["composed frontmatter and body<br/>see the converted value"]
 ```
 
@@ -840,15 +840,15 @@ trigger, and imported types):
 ### Where a destination failure points
 
 Change Grace's age on line 4 to `"old"` and all three properties fail, each
-with a `dm.schema.*` code such as `parameters/invalid-type`. A schema code,
-not `data/invalid-type`, marks a failure of the destination's type
-rather than of a contract the call was given.
+with `parameters/invalid-type`. A destination failure is a parameter
+validation problem. A mismatch against the call's explicit `as` contract
+uses `data/invalid-type`.
 
 Every such failure is placed at the `{{ … }}` expression that produced the
 property. When the failing value came straight from the file, it also
-carries a `data_location` pointing into the data file:
+carries `detail.data_location` pointing into the data file:
 
-| The property's expression | `source` | `data_location` |
+| The property's expression | `location` | `detail.data_location` |
 | --- | --- | --- |
 | a `load_data` call: `{{ load_data('data.yaml') }}` | the expression | `data.yaml`, line 4, column 8, pointer `/1/age` |
 | the call in parentheses: `{{ (load_data('data.yaml')) }}` | the expression | the same |
@@ -859,7 +859,7 @@ The position follows the loader's rules: a missing member is placed at its
 parent row, an unexpected member at its value, a CSV cell at its original
 cell (through a camelCase or explicit key), and a wrapped scalar's element at
 the file's root. A problem whose value a schema default supplied has no
-`data_location`, because the file never held it. A property completed after a
+`detail.data_location`, because the file never held it. A property completed after a
 frontmatter `$( … )` command is placed the same way.
 
 The human-readable report shows both places. The problem's ` at L:C` names
@@ -1076,7 +1076,7 @@ What matters for the call itself:
   and URLs the call itself may read; every read lands in the
   [read set](#the-read-set), even when rendering fails.
 - **`as` converts the rendered rows.** A mismatch is
-  `data/invalid-type` and its `data_location` points at what
+  `data/invalid-type` and its `detail.data_location` points at what
   produced the value: the row field as written (`/list/0/url`), the
   template key (`/template/slug`), or the row for a generated field. A
   destination schema failure is located the same way. An inline object in
@@ -1155,7 +1155,7 @@ Each problem has its own code:
 | `data/invalid-type` | the parsed data does not fit `as` |
 
 A value that fits the call but not the property it is stored in is not a
-`dm.data.*` problem: frontmatter validation reports it with a `dm.schema.*`
+`data/*` problem: frontmatter validation reports it with a `parameters/*`
 code (see [Where a destination failure points](#where-a-destination-failure-points)).
 
 A `data/invalid-option` message names the key and the fix, for example
@@ -1165,83 +1165,64 @@ options are literal, the call check reports it before anything runs, located
 at the options argument; DMLS underlines the same range. When a computed
 value is wrong, the call fails when it runs, located at the whole call,
 because a running call keeps no position for each argument. Either way no
-file is read, and the record has no `data_location`.
+file is read, and the record omits `detail.data_location`.
 
-An unknown key, a value of the wrong type, or a format name that is not in
-the list is an argument of the wrong type, reported before anything runs as
-`expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` at the options argument.
+An unknown key, a value of the wrong type, or an unrecognized format in a
+literal options object reports `expression/arguments/invalid-type` at that
+argument before composition.
 
-A file that cannot be found or read, or a URL that cannot be fetched, keeps
-the general code `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown`. When the file is
-missing or unreadable, a contract import is missing, or a URL's host is not
-allowed, its record in a data output carries the same fields as a reference
-failure: `construct`
-(`load_data()`), `reference` (the argument as written), `failure` (the
-resolution class, such as `no-match`), and, where a reference phrase
-applies, `reason` (`file not found`). Every read-side function fills them.
-A fetch that fails after its host was allowed, including a response that is
-not valid UTF-8, reports only its message.
+File and URL failures use the classification of the failed operation. A
+missing local data file is `transclude/missing-file`. A missing type import
+in `as` is `schema/missing-file`. Read `detail.reference_details` for
+available resolver evidence, such as `construct: load_data()`, the
+reference as written, and the resolver's failure class (`no-match` for a
+missing file).
 
-A data diagnostic points at two places. `source` is the call in the
-Markdown document. `data_location` points into the data file: its `file`,
-the JSON Pointer of the offending value (`/0/port`), and a `line` and
-`column`. A contract mismatch lists every violating location, in file order,
-up to 20 records, then one record counting the rest. A destination schema
-failure on a directly loaded value carries the same `data_location`. The record fields are
-on [Data Contracts](../cli/data-contracts.md#data-errors) and
-[Data location](../cli/data-contracts.md#data-location).
+A data diagnostic has `location` at the call in the Markdown document.
+When a data value or parser position is known, `detail.data_location` holds
+the data file, the JSON Pointer of the offending value (such as `/0/port`),
+and any proven line and column. A contract mismatch lists up to 20
+violations in file order and adds one record counting the rest when needed.
+A destination schema failure on a directly loaded value carries the same
+data location. See [Data Contracts](../cli/data-contracts.md#data-errors)
+and [Data location](../cli/data-contracts.md#data-location).
 
 ### List errors
 
 A [list](#lists) that cannot be rendered fails the call with one of these
 codes. `md compose --deny` accepts each code (they are always errors), and
-a lifecycle `failed` handler (`blocked` under Claudine) reads a list
-failure's code and detail; see
+a lifecycle handler reads a list failure's code and detail; see
 [Handling a list failure](./list-documents.md#handling-a-list-failure). The
-record's `source` is the `load_data` call; its `data_location` names the
-list file and the `property` pointer, with a line and column when the
+record's `location` is the `load_data` call. Its `detail.data_location` names
+the list file and pointer, with a line and column when the
 pointer names a value written in that file, and a note gives the row
 number of a row failure. A failure inside a schema file the list's `$state`
 or `$schema` names is located in that file instead, with the list's
 reference as a `related` location (see
 [Where a failure points](./list-documents.md#where-a-failure-points)).
 
-| Code | What it identifies | `err.detail` fields |
-| --- | --- | --- |
-| `list/invalid-type`, `list/missing`, `list/unknown` | an unknown root key, or a missing, null, or wrong-shaped rows property | `source`, `property`, `key`, `reason` |
-| `list/malformed`, `schema/cycle`, `schema/malformed`, `schema/missing-file`, `schema/unknown` | a malformed `template` or schema declaration, or a schema reference that does not resolve | `source`, `property`, `key`, `reason` |
-| `list/invalid-type` | a row of the wrong type | `source`, `property`, `row`, `id`, `key`, `reason` |
-| `list/empty`, `list/invalid-type`, `list/missing` | a missing, blank, or non-string row `name` | `source`, `property`, `row`, `id`, `key`, `reason` |
-| `list/not-allowed` | a reserved key written in a row or `template` | `source`, `property`, `row`, `id`, `key`, `reason` |
-| `list/invalid-type`, `list/invalid-value` | a caller value that does not satisfy the list's `$schema` | `source`, `property`, `document`, `key`, `reason` |
-| `list/invalid-type`, `list/invalid-value` | a finished row that does not satisfy `$state` | `source`, `property`, `row`, `id`, `key`, `reason` |
-| `list/not-allowed` | shell expansion (`$( … )`) written in a string template | `source`, `property`, `key`, `reason` |
-| `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/unknown` | a template expression that failed | `source`, `property`, `row`, `id`, `key`, `reason` |
-| `list/cycle` | a list that reads itself, directly or through other lists | `source`, `property`, `key`, `trail` |
-| `list/runaway` | nested list reads deeper than the nesting limit | `source`, `property`, `key`, `trail`, `limit` |
+The [list failure table](./list-documents.md#handling-a-list-failure)
+lists the classifications by cause. For a list event, `err.detail` supplies
+these facts when known:
 
-What each field holds:
+- `file` is the list or schema file and `property` is the JSON Pointer of
+  the authored value (for example, `/list/1/name` or `/template/slug`).
+- `row` is the one-based written row number, `id` its generated ID,
+  `key` the affected field, and `document` the caller whose value a list
+  requirement judged.
+- `reason` describes the refusal, such as `wrong_type`, `wrong_rows_key`,
+  or `execution_only`. `position` can identify the `requirements` or
+  `state` check. A failure classified under another construct has that
+  code's own detail schema.
+- For a cycle or nesting limit, `detail.trail` lists the files from the
+  outermost read to the attempted one. `limit` is the allowed depth.
 
-- `source` is the list file; `property` the
-  [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) of the authored
-  value (`/list/1/name`, `/template/slug`).
-- `row` is the one-based row number as written, and `id` the row's
-  generated ID once it has one.
-- `key` is the field the problem is about, and `reason` why it was
-  refused: `missing`, `null`, `wrong_type`, `blank`, `unknown_key`,
-  `reserved`, `generated`, `execution_only`, `unresolved`, `invalid`, or
-  `wrong_rows_key` (a host list's rows written under `list:`).
-- `document` is the calling document whose values a requirement judged.
-- `trail` lists the list files from the outermost read to the one
-  attempted, and `limit` is the nesting limit.
-
-Every field a code lists is always present; one that is not known is
-`null` (`trail` is then `[]`). A handler can therefore test a field without
-checking that it exists:
+Unknown optional fields are omitted. Match the classification, then check
+an optional detail value before using it:
 
 ```yaml
 failed:
-    - when: "(err.code == 'list/invalid-type' || err.code == 'list/invalid-value')"
+    - when: "(err.code == 'list/invalid-type' || err.code == 'list/invalid-value') && err.detail.key != null"
       then:
           - warn: "the roster needs `{{ err.detail.key }}`; set it before composing"
 ```
@@ -1324,7 +1305,7 @@ The call works as everywhere else, with these differences:
   Outside a slot, in a document's own `load_data`, the same contract fails as
   unresolved.
 
-A failure inside a slot keeps its `dm.data.*` code and `data_location`, and
+A failure inside a slot keeps its `data/*` code and `detail.data_location`, and
 is reported at the slot. The full rules are in
 [Schema Slots in Darkmatter](./schemas/schema-slots.md).
 
@@ -1340,8 +1321,8 @@ is reported at the slot. The full rules are in
   definitions `as` accepts
 - [Schema Validation](../inline/schema-validation.md): the frontmatter stage
   that judges and converts a result loaded without `as`
-- [Data Contracts](../cli/data-contracts.md#data-errors): the `dm.data.*`
-  records, `data_location`, and `read_set`
+- [Data Contracts](../cli/data-contracts.md#data-errors): the `data/*`
+  records, `detail.data_location`, and `read_set`
 - [Caching](./caching.md#the-load_data-memo) and
   [Compose Requests](./compose-requests.md#one-data-runtime-per-command): the
   memo and the command-wide runtime

@@ -91,8 +91,7 @@ $schema:
         certain: boolean
         expired: boolean
         value: any
-        context: any
-        problems: any[]
+        problems: "{ property: string(required), message: string(required), kind: enum(missing, invalid; required) }[]"
         reference_details:
             $constraints: {closed: true}
             reason: string

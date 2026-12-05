@@ -583,11 +583,19 @@ impl ResolvedPolicy {
     /// Whether the recovery `id` applies: allowed by name, or by `all`
     /// unless denied by name.
     pub fn recovers(&self, id: &str) -> bool {
-        let denied_code = entry(id).is_some_and(|entry| entry.codes.iter().any(|legacy| {
+        self.recovers_if(id, entry(id).is_some_and(|entry| entry.codes.iter().any(|legacy| {
             darkmatter::user_events::migration::replacement(legacy).is_some_and(|replacement| {
                 replacement.classifications.iter().any(|code| self.denied_codes.contains(code))
             })
-        }));
+        })))
+    }
+
+    /// Whether the named recovery applies to this producer verdict.
+    pub fn recovers_classified(&self, id: &str, classification: Option<&str>) -> bool {
+        self.recovers_if(id, classification.is_some_and(|code| self.denied_codes.contains(code)))
+    }
+
+    fn recovers_if(&self, id: &str, denied_code: bool) -> bool {
         self.allowed.contains(id) || (self.allow_all && !self.denied.contains(id) && !denied_code)
     }
 

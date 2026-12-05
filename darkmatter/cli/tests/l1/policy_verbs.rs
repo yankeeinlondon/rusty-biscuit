@@ -485,6 +485,52 @@ fn an_empty_link_target_warns_with_the_link_and_blocks_only_when_denied() {
 }
 
 #[test]
+fn exact_reference_denials_distinguish_empty_and_missing_targets() {
+    assert_exact_reference_denials("link", "See [Guide]().\n", "See [Guide](./guide.md).\n", "missing-hyperlinks");
+}
+
+#[test]
+fn exact_image_denials_distinguish_empty_and_missing_targets() {
+    assert_exact_reference_denials("image", "![Diagram]()\n", "![Diagram](./diagram.png)\n", "missing-image-refs");
+}
+
+fn assert_exact_reference_denials(kind: &str, empty: &str, missing: &str, recovery: &str) {
+    let fixture = CliProcessFixture::named("exact_reference_denial");
+    let missing_code = format!("{kind}/missing-file");
+    let empty_code = format!("{kind}/empty");
+    let empty_doc = fixture.write_file("cwd/empty.md", empty);
+    let missing_doc = fixture.write_file("cwd/missing.md", missing);
+    let inserted_doc = fixture.write_file("cwd/inserted.md", &format!("---\nreference: \"{}\"\n---\n{{{{ reference }}}}\n", missing.trim_end()));
+    let normalized = missing.trim_end().replace("(./", "(");
+    fixture.command().args(["compose", "--deny", &missing_code]).arg(&empty_doc).assert()
+        .success().stderr(predicate::str::contains(format!("({empty_code})")));
+    fixture.command().args(["compose", "--allow", "all", "--deny", &empty_code]).arg(&missing_doc).assert()
+        .success().stdout(predicate::str::contains(&normalized))
+        .stderr(predicate::str::contains("■ Error:").and(predicate::str::contains(format!("({missing_code})"))));
+    fixture.command().args(["compose", "--allow", "all", "--deny", &empty_code]).arg(&inserted_doc).assert()
+        .success().stdout(predicate::str::contains(&normalized).or(predicate::str::contains(missing.trim_end())))
+        .stderr(predicate::str::contains("■ Warning:").and(predicate::str::contains(format!("({missing_code})"))));
+    fixture.command().args(["compose", "--allow", "all", "--deny", &missing_code]).arg(&missing_doc).assert()
+        .code(1).stderr(predicate::str::contains(format!("({missing_code})")));
+    fixture.command().args(["compose", "--deny", "all", "--allow", recovery]).arg(&empty_doc).assert()
+        .success();
+    fixture.command().args(["compose", "--deny", "all", "--allow", recovery]).arg(&missing_doc).assert()
+        .success();
+}
+
+#[test]
+fn an_empty_transclusion_denial_preserves_missing_file_recovery() {
+    let fixture = CliProcessFixture::named("exact_transclusion_denial");
+    let file = fixture.write_file("cwd/doc.md", "# Root\n\n::file ./missing.md\n");
+    fixture.command().args(["compose", "--allow", "all", "--deny", "transclude/missing"])
+        .arg(&file).assert().success().stdout(predicate::str::contains("# Root"))
+        .stderr(predicate::str::contains("(transclude/missing-file)"));
+    fixture.command().args(["compose", "--allow", "all", "--deny", "transclude/missing-file"])
+        .arg(&file).assert().code(1).stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("(transclude/missing-file)"));
+}
+
+#[test]
 fn deny_style_and_deny_all_block_a_style_issue_on_every_render_path() {
     let fixture = CliProcessFixture::named("policy_style");
     let document = fixture.write_file("cwd/doc.md", "---\nstyle:\n  page:\n    bogus-key: 1\n---\n# Doc\n");
@@ -497,6 +543,16 @@ fn deny_style_and_deny_all_block_a_style_issue_on_every_render_path() {
     }
     fixture.command().args(["render", "--deny", "style", "--output", "html"]).arg(&document).assert().failure();
     fixture.command().args(["compose", "--deny", "style", "--output", "html"]).arg(&document).assert().failure();
+}
+
+#[test]
+fn render_denies_the_selected_style_verdict_only() {
+    let fixture = CliProcessFixture::named("exact_style_denial");
+    let document = fixture.write_file("cwd/doc.md", "---\nstyle:\n  page:\n    bogus-key: 1\n---\n# Doc\n");
+    fixture.command().args(["render", "--deny", "style/deprecated", "--output", "html"]).arg(&document)
+        .assert().success().stderr(predicate::str::contains("(style/unknown)"));
+    fixture.command().args(["render", "--deny", "style/unknown", "--output", "html"]).arg(&document)
+        .assert().code(1).stdout(predicate::str::is_empty()).stderr(predicate::str::contains("(style/unknown)"));
 }
 
 // ── Help and completions ───────────────────────────────────────────────

@@ -6,7 +6,6 @@ $schema:
         $constraints: {closed: true}
         hint: string
         notes: string[]
-        context: any
         name: string(required)
         host: string(required)
         reason: string(required)

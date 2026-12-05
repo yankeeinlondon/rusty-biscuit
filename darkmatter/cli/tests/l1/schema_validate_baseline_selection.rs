@@ -283,7 +283,9 @@ fn a_broken_baseline_is_one_coded_entry_on_stderr() {
     assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
     assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
     assert!(stderr.lines().next().is_some_and(|line| line.starts_with("■ Error: ") && line.ends_with("(schema/malformed)")), "{stderr}");
-    assert!(common::unwrapped(&stderr).contains("it has no `$schema` property"), "{stderr}");
+    let explanation: String = "it has no `$schema` property".split_whitespace().collect();
+    let text: String = common::unwrapped(&stderr).split_whitespace().collect();
+    assert!(text.contains(&explanation), "{stderr}");
 }
 
 #[test]

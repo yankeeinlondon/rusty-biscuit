@@ -457,3 +457,5 @@ mod document_data_events;
 mod execution_user_events;
 
 mod user_event_migration;
+
+mod schema_aggregate_events;

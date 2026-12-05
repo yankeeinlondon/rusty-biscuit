@@ -1057,7 +1057,7 @@ Markdown, and each copy's YAML kinds stay available.
 ## Diagnostics
 
 Every diagnostic but `dm.host.foreign_document` (a notice, below) and
-`integration/conflict` (an error, below) is a warning. It names the entry (the declaring file and
+`schema/conflict` (a trigger-layering error, below) is a warning. It names the entry (the declaring file and
 its index in `register`), the failing manifest field when one failed
 (`lifecycle`, `files[1]`; a facts companion is reported under its catalog's
 `files` entry), and the file, line, and column of the problem when known:
@@ -1231,7 +1231,7 @@ also report the selection warnings of the documents they judge.
 | `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` | a manifest or member is missing, invalid, or remote; a member does not match its digest; a member has an unsupported `kind` or imports outside the bundle; a namespace is reserved or declared twice; two files share a `name`; a manifest of another format version is read; an expression catalog's companion is missing, has no digest, or describes incomplete functions; a `kind: mutation-schema` member is listed; two of a host's catalogs claim one function name or alias; an artifact is refused; the host name differs from the lifecycle artifact's; or two manifests claim one host with different content (reported for each run, and again for a document such a host identifies) |
 | `integration/always-true` | a registered trigger could match on keys `md` owns alone |
 | `integration/ambiguous` | two or more hosts' triggers match the same document; it is analyzed as an `md` document |
-| `integration/conflict` | an error on the document: two of the host's triggers that match it declare a property, or the root rules, in ways that cannot be layered as one (see [When two triggers declare one property](#when-two-triggers-declare-one-property)); it names the host, the property or "the root rules", and both trigger files, each with its display name when it declares one |
+| `schema/conflict` | an error on the document: two of the host's triggers that match it declare a property, or the root rules, in ways that cannot be layered as one (see [When two triggers declare one property](#when-two-triggers-declare-one-property)); it names the host, the property or "the root rules", and both trigger files, each with its display name when it declares one |
 | `dm.host.foreign_document` | `md compose` composes a document a registered host identifies; an `info` notice, once per run, naming the host's own command (see [below](#md-compose-of-a-hosts-document)) |
 | `lifecycle/unknown` | DMLS only: a root key of a document no registered host identifies is a lifecycle event only a registered host has (see [below](#in-the-editor-dmls)) |
 
@@ -1936,7 +1936,7 @@ sequenceDiagram
     Note over S: 300 ms with no change
     S->>W: reload this configuration's registrations
     W-->>S: completed view (or a refusal)
-    S->>S: install the latest completed view for<br/>open Markdown and YAML documents;<br/>publish or clear dm.host.* warnings
+    S->>S: install the latest completed view for<br/>open Markdown and YAML documents;<br/>publish or clear registration diagnostics
 ```
 
 Ordinary editing is never held: a document edit, a schema file a document

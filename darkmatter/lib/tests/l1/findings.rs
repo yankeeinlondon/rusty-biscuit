@@ -712,10 +712,9 @@ mod reported_codes {
     /// written with `/`, so a snapshot is the same on every OS.
     fn portable(text: &str, root: &Path) -> String {
         let mut text = text.to_string();
-        for spelling in [root.to_string_lossy().into_owned(), biscuit_file::to_forward_slash_string(root)] {
-            for spelling in [spelling.clone(), spelling.replace('\\', "\\\\")] {
-                text = text.replace(&spelling, "[ROOT]");
-            }
+        let native = root.to_string_lossy();
+        for spelling in [native.replace(r"\.", r"\\."), native.into_owned(), biscuit_file::to_forward_slash_string(root)] {
+            text = text.replace(&spelling, "[ROOT]");
         }
         let mut out = String::with_capacity(text.len());
         let mut rest = text.as_str();
@@ -728,6 +727,25 @@ mod reported_codes {
         }
         out.push_str(rest);
         out
+    }
+
+    fn portable_json(value: &mut serde_json::Value, root: &Path) {
+        use serde_json::Value;
+        match value {
+            Value::String(text) => *text = portable(text, root),
+            Value::Array(items) => items.iter_mut().for_each(|item| portable_json(item, root)),
+            Value::Object(fields) => fields.values_mut().for_each(|field| portable_json(field, root)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn portable_snapshot_keeps_line_breaks_after_escaped_windows_paths() {
+        let root = Path::new(r"C:\Temp\.tmp");
+        let message = "C:\\Temp\\\\.tmp\\work\\doc.md:3:1\n\nInspect the reference.";
+        let mut value = serde_json::json!({"message": message});
+        portable_json(&mut value, root);
+        assert_eq!(value["message"], "[ROOT]/work/doc.md:3:1\n\nInspect the reference.");
     }
 
     fn snapshot_name(code: &str) -> String {
@@ -760,8 +778,9 @@ mod reported_codes {
                 *at = "<at>".into();
             }
         }
+        portable_json(&mut value, &root);
         let json = serde_json::to_string_pretty(&value).unwrap();
-        insta::assert_snapshot!(format!("reported_{}_json", snapshot_name(code)), portable(&json, &root));
+        insta::assert_snapshot!(format!("reported_{}_json", snapshot_name(code)), json);
     }
 
     macro_rules! reported {

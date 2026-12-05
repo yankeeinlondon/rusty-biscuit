@@ -95,23 +95,13 @@ g.md
 Checked 1 reference across 1 document: 0 ok, 1 broken
 ```
 
-Host registration conflicts in `diagnostics` include `related` entries with
-the other declaration's `message` and `source`. Read
-`.related[]?.source` to extract those positions from a data report.
-
-Every record in `diagnostics` (from `md`, DMLS, or Claudine's `--dry-run
---json`) has `code`, `severity` (`error`, `warning`, `info`), `message`, and
-`source` (`file`, one-based `line` and `column`, `null` when no authored
-position is proven). Optional fields, omitted when empty: `hint` (the next
-step), `related` (other locations, as `message` + `source`), `notes`
-(supporting lines with no location), and `trail` (how the problem was
-reached, outermost first: transclusions, `::map`/`::filter` items, and host
-constructs; `md compose` and Claudine write it, while `md validate refs`,
-`md graph`, and other commands keep their older records without it). `iteration_path` and
-`included_via` are kept for compatibility and are projections of the same
-trail. Match on `code`, never on `message` text. A `--deny` or `--allow`
-changes whether a run fails, not a record's `severity` (except that a
-`style` key `--deny` made blocking on `md render` is reported as `error`).
+Classified entries in `diagnostics` have a slash-separated `code`, derived
+`type` and `subtype`, optional `kind`, `title`, `message`, UTC `at`, and a
+`severity` of `error`, `warn`, `info`, or `debug`. Read `location` for the
+authored file and any proven coordinates. A record's `trail` and `related`
+are always arrays. A related item has a `file`, any proven coordinates, and
+a `note`. Read classification-specific facts in `detail`. Routine notices
+and native validator rows use their command's own record shape.
 
 | Exit | Meaning |
 |---|---|
@@ -122,48 +112,56 @@ changes whether a run fails, not a record's `severity` (except that a
 
 ```sh
 if out=$(md compose doc.md --output json); then
-  jq -r .document <<<"$out"
+  printf '%s\n' "$out" | jq -r .document
 elif [ $? -eq 2 ]; then
   echo "bad command line" >&2
 else
-  jq -r '.diagnostics[] | "\(.code) \(.source.file):\(.source.line) \(.message)"' <<<"$out"
+  printf '%s\n' "$out" | jq -r '.diagnostics[] |
+    [.code, (.location | [.file, .line, .column] | map(select(. != null) | tostring) | join(":")), .message]
+    | join(" ")'
 fi
 ```
 
 ### The compose/render envelope
 
+For example, the diagnostic in a failed compose of `[Guide](./gone.md)`
+contains the following fields:
+
 ```json
 {
-  "file": "doc.md", "outcome": "success|failure",
-  "document": "…composed markdown… or null",
-  "diagnostics": [ { "code": "link/missing-file", "severity": "error",
-                     "message": "…", "source": { "file": "…", "line": 3, "column": 5,
-                     "section": "slug", "inserted": false }, "span": {"start":14,"end":39},
-                     "reason": "…", "construct": "hyperlink", "reference": "./x.md",
-                     "failure": "no-match", "included_via": [] } ],
-  "summary": { "references": 3, "documents": 1, "ok": 3, "broken": 0 },
-  "lifecycle_output": [], "read_set": [], "perf": { … only with --perf … }
+  "code": "link/missing-file",
+  "type": "link",
+  "subtype": "missing-file",
+  "severity": "error",
+  "location": { "file": "/work/doc.md", "line": 3, "column": 1 },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "property": "hyperlink",
+    "reference": "./gone.md",
+    "failure": "no-match"
+  }
 }
 ```
 
-- `code` is a stable `dm.<family>.<kind>` identifier. DMLS (the editor
-  language server) uses the same codes. Match on `code`, never on `message`.
-- `severity` describes the problem and `outcome` describes the run. A
-  problem recovered with `--allow` keeps `severity: "error"` while the run
-  succeeds.
-- `source.line` and `source.column` are 1-based positions in the **authored**
-  file, including transcluded children. Either can be `null` when no position
-  is known, for example for a setter value given on the command line.
-- A `load_data` failure on a malformed file, an `as` mismatch, or a list
-  also carries `data_location`
-  (`{ file, pointer, line, column }`) inside the data file. For a list
-  document (`kind: list`) the code is `dm.list.*`, the pointer names the
-  row, field, or template default at fault (`/list/1`, `/template/slug`),
-  and a row failure adds the note `row N of the list`. A failure inside a
-  schema file the list's `$state` or `$schema` names points into that file
-  (`/$schema/name`), with the list's reference under `related`. `md schema validate`
-  on a list file reports the same codes, with `code` and `detail` on each
-  problem.
+- The envelope carries `file`, `outcome`, `document`, `diagnostics`,
+  `summary`, `lifecycle_output`, and `read_set`. A failed run has a null
+  `document`. `--perf` adds `perf`.
+- Match on `code`. `severity` describes the event and `outcome` describes
+  the run. For an exact `--deny style/unknown`, a refused render still
+  reports `warn`. The `style` group and `--deny all` make an unknown style
+  key an `error` during style preparation.
+- `location.line` and `location.column` are 1-based authored positions and
+  appear when proven. A caller setter with no authored position can point
+  to the receiving file alone.
+- A malformed data file, data contract mismatch, or list problem can also
+  carry `detail.data_location`. On a list event, that pointer identifies
+  the row, field, or template default at fault (`/list/1` or
+  `/template/slug`). A row failure can carry `detail.row` and
+  `detail.notes`. When a failure occurs inside a schema file named by a
+  list, `detail.data_location` points there and `related` names the list's
+  reference. `md schema validate` reports native list problem codes such as
+  `dm.list.invalid_row` with their own `detail` shape.
 - `md get` and `md schema detect` use a bare shape,
   `{ outcome, diagnostics, value }`.
 - Each command's JSON Schema is in `darkmatter/cli/schemas/output/<cmd>.yaml`.

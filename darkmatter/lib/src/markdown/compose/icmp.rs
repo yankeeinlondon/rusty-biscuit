@@ -211,12 +211,17 @@ impl IcmpAuthority {
             return Ok(None);
         }
         if !granted {
-            lock(&self.warnings).push(ComposeWarning::new(
-                STAGE,
-                format!(
+            use crate::user_events::{Classification, classification::Expression};
+            let target = target.to_string();
+            let message = format!(
                     "<inverse>{function}()</inverse> did not probe <blue>{target}</blue>: no <dim>--allow host=…</dim> entry grants ICMP to that address"
-                ),
-            ));
+            );
+            let detail = serde_json::json!({
+                "reason": format!("{function}() did not probe {target}: no --allow host=… entry grants ICMP to that address"),
+                "name": function, "reference": target, "permission": "icmp", "consequence": "null",
+            });
+            lock(&self.warnings).push(ComposeWarning::new(STAGE, message)
+                .with_event_facts(Classification::Expression(Expression::NotAllowed), detail));
             return Ok(None);
         }
         let report = match &self.transport {

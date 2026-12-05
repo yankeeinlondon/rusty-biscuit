@@ -142,10 +142,8 @@ positioned very near the **right** viewport edge can have its panel's right edge
 overflow. This is an **accepted, documented v1 limitation, not a defect**: a
 portable pure-CSS edge-flip is not achievable without CSS anchor positioning or
 JavaScript, and JavaScript is out of v1 scope (the popover is CSS-only). A future
-vendored or JS-enhanced path could close the gap. The spec's
-[Popover Feature](../../features/2026-07-09-features/spec.md) section records the
-same supported-engine contract. Treat the manual checklist below as unverified
-guidance for those engines, not an automated support claim:
+vendored or JS-enhanced path could close the gap. The checklist below
+covers manual checks for Firefox and WebKit.
 
 1. Render a doc with a `'{ prompt: "…" }'` structured link to HTML
    (`md compose … | md render - --output html`, or `Markdown::as_html`).

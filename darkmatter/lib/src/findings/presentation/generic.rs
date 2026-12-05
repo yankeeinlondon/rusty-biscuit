@@ -24,13 +24,14 @@ pub struct FindingPresentation<'a> {
     report: &'a FindingReport,
     launch_dir: Option<PathBuf>,
     summary: Option<String>,
+    timestamps: bool,
 }
 
 impl FindingReport {
     /// The report's generic presentation, with paths as recorded until
     /// [`FindingPresentation::with_launch_dir`] gives them a base.
     pub fn presentation(&self) -> FindingPresentation<'_> {
-        FindingPresentation { report: self, launch_dir: None, summary: None }
+        FindingPresentation { report: self, launch_dir: None, summary: None, timestamps: false }
     }
 }
 
@@ -52,6 +53,13 @@ impl FindingPresentation<'_> {
         self
     }
 
+    /// Show observation times on classified terminal entries when enabled.
+    #[must_use]
+    pub fn with_timestamps(mut self, enabled: bool) -> Self {
+        self.timestamps = enabled;
+        self
+    }
+
     /// The Markdown and browser document.
     pub fn as_prose(&self) -> Document {
         self.document(LinkStyle::Portable)
@@ -63,7 +71,7 @@ impl FindingPresentation<'_> {
     pub fn render_terminal(&self, options: &OutputOptions) -> Option<String> {
         let term = Terminal::from_output_options(options);
         let layout = HumanLayout { width: options.width.as_columns(), launch_dir: self.launch_dir.clone() };
-        let mut rendered = self.report.render_human(&term, &layout);
+        let mut rendered = self.report.render_human_with_timestamps(&term, &layout, self.timestamps);
         if let Some(summary) = &self.summary {
             if !rendered.is_empty() {
                 rendered.push_str("\n\n");

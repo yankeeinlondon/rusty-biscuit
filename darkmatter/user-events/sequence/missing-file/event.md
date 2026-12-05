@@ -91,8 +91,6 @@ $schema:
         certain: boolean
         expired: boolean
         value: any
-        context: any
-        problems: any[]
         reference_details:
             $constraints: {closed: true}
             reason: string
@@ -103,6 +101,9 @@ $schema:
             resolved: string
             searched: string[]
             suggestions: string[]
+        resolution: >-
+            { kind: string, effective_kind: string, base_dir: string, repository_root: string,
+            candidates: { path: string(required), provenance: string(required), disposition: string(required) }[], resolved: string }
 example:
     code: sequence/missing-file
     origin: author

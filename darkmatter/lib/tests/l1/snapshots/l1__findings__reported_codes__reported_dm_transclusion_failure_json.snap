@@ -26,7 +26,7 @@ expression: "portable(&json, &root)"
         "hint": "include a Markdown file (`.md` or `.markdown`) with `::file`, or include [ROOT]/work/data.bin as text with `::code`"
       },
       "title": "Invalid Option for Transclusion",
-      "message": "[ROOT]/work/doc.md:3:1: Unsupported file type for transclusion: [ROOT]/work/data.bin/n/nCheck the reference and inclusion options at the indicated source."
+      "message": "[ROOT]/work/doc.md:3:1: Unsupported file type for transclusion: [ROOT]/work/data.bin\n\nCheck the reference and inclusion options at the indicated source."
     }
   ],
   "counts": {

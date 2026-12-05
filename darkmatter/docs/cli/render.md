@@ -94,7 +94,7 @@ These are the render options; `md` with no subcommand takes the same ones.
 - `--output <terminal|plain|markdown|markdown-plus|html|browser|json|json5|yaml|toml>`: What to print (default: `terminal`). See [Output Behavior](#output-behavior).
 - `--show`: Write output to a temp file and open it with the system default app. See [Opening the Output](#opening-the-output).
 - `--indent <#>`: Enforce a nested-list indentation step of 2, 4, or 8 spaces per level. Default: 4. For an eight-space step, cleanup uses CommonMark-valid marker padding on parent items when needed to preserve the same list tree.
-- `--deny <ID>`: make the selected diagnostics blocking (repeatable): `style`, `style/unknown`, `style/deprecated`, a `dm.link.*` code, or `all`. See [Policy Flags](./policy.md#diagnostics---deny).
+- `--deny <ID>`: make the selected diagnostics blocking (repeatable): `style`, `style/unknown`, `style/deprecated`, `link/deprecated`, `link/malformed`, or `all`. See [Policy Flags](./policy.md#diagnostics-deny).
 - `--mermaid`: in terminal output, render Mermaid diagrams in automatic mode: an
   image where the terminal shows images, otherwise a text drawing when the
   diagram has one and it fits, otherwise the highlighted code block (see
@@ -267,7 +267,7 @@ every code).
 | Problem | In a setter | In a `--style` file | In the document's `style:` |
 |---|---|---|---|
 | an unknown key (`magin`, `table.border.glow`) | error, `parameters/unknown`, suggesting the nearest valid key (``did you mean `style.margin`?``) | left out with a `style/unknown` warning | `style/unknown` warning |
-| a wrong value (`max-width: abc`) | error, `dm.schema.*` | error, `dm.schema.*` | error in an output that builds a page; `markdown` and data outputs do not read it |
+| a wrong value (`max-width: abc`) | error, `parameters/invalid-value` | error, `parameters/invalid-value` | `style/invalid-value` in an output that builds a page; `markdown` and data outputs do not read it |
 | a `style=` value that is not a mapping (`style='{ margin: '`, `style=4`, `style=null`) | error, `parameters/invalid-type`, naming `style` | — | — |
 | nothing left once unknown keys and nulls are removed | — | error, `style/empty` | — |
 | a file that is missing, unreadable, malformed, or not a mapping | — | error, naming the file | — |
@@ -312,7 +312,7 @@ diagnostics:
 ```
 
 `--deny style` turns the warnings in that table into errors: see
-[Policy Flags](./policy.md#diagnostics---deny). A setter is judged by the
+[Policy Flags](./policy.md#diagnostics-deny). A setter is judged by the
 document's effective schema, so a document whose schema opens `style` with a
 pattern key (`"<string>": unknown`) accepts setters it declares; an admitted
 key that Darkmatter does not render is accepted and has no effect.

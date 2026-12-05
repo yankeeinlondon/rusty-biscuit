@@ -336,10 +336,15 @@ shell_variants! {
 #[test]
 fn a_policy_failure_names_the_policy_file() {
     let error = ShellExpansionError::PolicyIo {
-        path: work("whitelist"),
+        target: darkmatter::markdown::compose::shell_expansion::PolicyIoTarget::ReadFile(work("whitelist")),
         source: std::io::Error::other("denied"),
     };
-    assert_eq!(error_diagnostics(&error)[0].source, file_only(work("whitelist").as_path()));
+    let records = error_diagnostics(&error);
+    assert_eq!(records[0].source, file_only(work("whitelist").as_path()));
+    let event = records[0].user_event().unwrap();
+    assert_eq!(event.facts().classification.as_str(), "system/file/not-readable");
+    assert_eq!(event.facts().detail()["operation"], "read");
+    assert!(event.facts().detail().get("stream").is_none());
 }
 
 /// R1-F2.28: a frontmatter value's own context is named after its key; the key

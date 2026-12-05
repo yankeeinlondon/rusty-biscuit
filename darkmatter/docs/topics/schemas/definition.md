@@ -1421,7 +1421,7 @@ The `layers` object says which schema layers judged the document, so a consumer 
 
 The terminal output names the same layers; see [Behavior Without `$schema`](#behavior-without-schema).
 
-A file that could not be judged has a record with an `error` key (`"file_reference"`, `"frontmatter_parse"`, `"yaml_parse"`, `"schema"`, or `"slots"`), a `message`, and an empty `problems` array; a `slots` record (a [schema template](./schema-slots.md) whose slots did not resolve for the run) also has the slots' own records in `diagnostics` and, for a read nobody approved, the `grants_needed` that would allow it; a `yaml_parse` record also has the failure's `line` and `column`, a `schema` record for a registered host whose matched triggers conflict has `code` `integration/conflict` and `related`, the two trigger files (see [When two triggers declare one property](../host-registration.md#when-two-triggers-declare-one-property)), a `schema` record for a callable catalog that fails the catalog reader has `code` `schema/invalid-type`, the failing declaration's `line`, `column` (in characters), and byte `span`, and `related`, one `{"message", "file", "line", "column", "span"}` object for each other location the failure involves (a built-in function's declaration names `darkmatter/schemas/partials/functions.yaml`, with coordinates from the embedded catalog and a local file path when the checkout source matches), and a `file_reference` record has the [`failure` class](../../errors/file-reference-failures.md). A baseline that could not be loaded leaves `files` empty and reports a typed failure entry in `diagnostics`. A YAML file's problem from one of its kind's own checks has `kind` `"kind_check"` (see [YAML Documents on the Command Line](#yaml-documents-on-the-command-line)). A list document's structural finding also has `code` (`dm.list.*`) and `detail` (the record a `load_data` failure carries in `err.detail`), and its `path` is the finding's own pointer, so a missing value's `path` is that value's (`/list`), while its `line` and `column` still point at the mapping that lacks it.
+A file that could not be judged has a record with an `error` key (`"file_reference"`, `"frontmatter_parse"`, `"yaml_parse"`, `"schema"`, or `"slots"`), a `message`, and an empty `problems` array; a `slots` record (a [schema template](./schema-slots.md) whose slots did not resolve for the run) also has the slots' own records in `diagnostics` and, for a read nobody approved, the `grants_needed` that would allow it; a `yaml_parse` record also has the failure's `line` and `column`, a `schema` record for a registered host whose matched triggers conflict has its native per-file `code` `dm.host.trigger_conflict` and `related`, the two trigger files (see [When two triggers declare one property](../host-registration.md#when-two-triggers-declare-one-property)), a `schema` record for a callable catalog that fails the catalog reader has native `code` `dm.schema.callable_catalog`, the failing declaration's `line`, `column` (in characters), and byte `span`, and `related`, one `{"message", "file", "line", "column", "span"}` object for each other location the failure involves (a built-in function's declaration names `darkmatter/schemas/partials/functions.yaml`, with coordinates from the embedded catalog and a local file path when the checkout source matches), and a `file_reference` record has the [`failure` class](../../errors/file-reference-failures.md). A baseline that could not be loaded leaves `files` empty and reports a typed failure entry in `diagnostics`. A YAML file's problem from one of its kind's own checks has `kind` `"kind_check"` (see [YAML Documents on the Command Line](#yaml-documents-on-the-command-line)). A list document's structural finding also has `code` (`dm.list.*`) and native `detail` (including `source` for the list file). The native problem's `path` is the finding's pointer, such as `/list` for a missing value. Its `line` and `column` point at the mapping that lacks it. A classified `load_data` failure reports the evidence under `err.detail.data_location`.
 
 ### Problem Locations
 
@@ -1968,24 +1968,31 @@ for `md compose`; `--baseline-schema <path>` replaces it, and
 
 ### Error Rendering
 
-`MarkdownError::SchemaValidationFailed` implements `biscuit_terminal::errors::BlockError`. The rendered status block shows:
+`md compose` reports each schema validation problem in a classified log entry.
+For example, a missing `title` appears under `Missing Parameter` with the
+code `parameters/missing`. A wrong type uses `parameters/invalid-type`, and a
+failed constraint uses `parameters/invalid-value`. The message names the
+property, including its nested path when applicable, such as
+`/content_policy/1/action` for the second list item. The entry links to the
+[location](#problem-locations) when the terminal supports OSC 8.
 
-- **Header**: `Schema validation failed` plus an OSC8 link to the source file.
-- **Description line**: the document's `description:` frontmatter (if present), rendered dimmed and italic.
-- **One bullet per problem**: styled with the problem's instance path inverted and colour-coded by category:
-  - Missing required: `missing <inverse>path</inverse>: required but not provided`.
-  - Wrong type: `type <inverse>path</inverse>: <message>`.
-  - Constraint / format failure: `invalid <inverse>path</inverse>: <message>`.
-- The path is the problem's JSON Pointer without its leading `/`, the spelling `md schema validate` prints: `invalid content_policy/1/action: "delete" is not one of …` names the field of the second list item, not just `content_policy`. A missing property has no node of its own, so its name follows its parent's path (`missing content_policy/0/rule`); a missing top-level property is its bare name, and a problem on the whole document is `<root>`.
-- Each bullet ends with the problem's [location](#problem-locations) as `line:column` in the complete file, for example `invalid start: Additional properties are not allowed ('sya' was unexpected) at 5:9`.
-- **Per-problem description sub-line**: when the failing property declares a description (via `-> ...`, an inline-object per-property description, or a `description` keyword in a referenced JSON Schema), it renders as a sub-line beneath the bullet, reusing the same dimmed-italic treatment as the document-level `description:` line. The document-level and per-problem description lines coexist. Schema-preparation failures (empty problems list) render no per-problem description.
-- **Failure-class sub-line**: a `file` value that failed to resolve adds `failure: <class>` beneath its bullet, for example `failure: no-match` (no such file) or `failure: invalid-reference` (malformed, or a relative path that climbs out of the file tree). The class is the stable part to match on; the message is not. `md schema validate` prints the same sub-line.
-- Root-union failures include the arm index (e.g. `schema arm 2`).
-- For optional (nullable) properties, a failing non-null value whose problem sits **below** the property (e.g. `/config/name`) reports that typed arm's sub-path rather than a generic `anyOf` failure at the nullable wrapper. A same-path scalar failure (e.g. a bad `time` string) still reports the `anyOf` wrapper message.
+The document's `description:` appears once in the first validation entry.
+Each entry also shows the failing property's own description, whether written
+with `-> ...`, declared on an inline object, or defined in a referenced JSON
+Schema. Terminal entries render both descriptions in dimmed italics.
+`md schema validate` includes the property description in pretty and JSON
+output.
 
-The same `->` description now surfaces at the point of failure across all three surfaces — `md schema validate` (pretty and JSON) and the compose schema-failure block — so the author sees what the failing property is *for* without leaving the error.
+A failing `file` value adds a reference failure class such as `failure:
+no-match` for a missing file or `failure: invalid-reference` for a malformed
+path. `md schema validate` also reports that class. Root-union failures include
+the arm index, such as `schema arm 2`. A nested failure in an optional object
+names the typed arm's property path, such as `/config/name`. A same-path scalar
+failure, such as an invalid `time` string, reports the `anyOf` message.
 
-Schema-preparation errors (unparseable `$schema`, missing referenced file, etc.) produce a block with `schema could not be prepared: <detail>` and an empty problems list, distinguishing them from validation failures (`frontmatter did not satisfy the schema`).
+Errors that prevent schema preparation have their own codes. For example,
+`schema/malformed` identifies invalid `$schema` syntax and `schema/missing-file`
+identifies a missing schema file.
 
 ### Compose and Validate Defaults
 

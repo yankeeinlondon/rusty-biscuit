@@ -27,6 +27,87 @@ fn embedded_examples_and_active_classifications_are_verified() {
 }
 
 #[test]
+fn event_templates_reject_undeclared_tool_context() {
+    let catalog = embedded_catalog().unwrap();
+    let mut accepting = Vec::new();
+    for template in catalog.templates() {
+        template.validate_facts(template.example()).unwrap();
+        let mut example = template.example().clone();
+        example["detail"]["context"] = json!("untyped tool context");
+        if template.validate_facts(&example).is_ok() {
+            accepting.push(template.prefix());
+        }
+    }
+    assert!(accepting.is_empty(), "templates accepting untyped context: {accepting:?}");
+}
+
+#[test]
+fn event_templates_require_closed_completion_problem_items() {
+    let catalog = embedded_catalog().unwrap();
+    let mut accepting = Vec::new();
+    for template in catalog.templates() {
+        let mut bad = template.example().clone();
+        bad["detail"]["problems"] = json!(["untyped tool problem"]);
+        if template.validate_facts(&bad).is_ok() {
+            accepting.push(template.prefix());
+        }
+    }
+    assert!(accepting.is_empty(), "templates accepting untyped problems: {accepting:?}");
+    let completion = catalog.select("output/invalid-value".parse().unwrap()).unwrap();
+    let mut example = completion.example().clone();
+    example["detail"]["problems"] = json!([{
+        "property": "/status", "message": "Status is required.", "kind": "missing"
+    }]);
+    completion.validate_facts(&example).unwrap();
+    for invalid in [
+        json!(null),
+        json!({}),
+        json!([{"property": "/status", "message": "Status is required.", "kind": "missing"}, null]),
+        json!([{"property": "/status", "message": "Status is required."}]),
+        json!([{"property": "/status", "message": "Status is required.", "kind": "missing", "extra": true}]),
+    ] {
+        example["detail"]["problems"] = invalid;
+        assert!(completion.validate_facts(&example).is_err(), "{example}");
+    }
+    example["detail"]["problems"] = json!([]);
+    completion.validate_facts(&example).unwrap();
+}
+
+#[test]
+fn launch_setting_origins_admit_only_located_keys_or_named_suppliers() {
+    let catalog = embedded_catalog().unwrap();
+    for (code, field) in [
+        ("agent/unsupported", "interactive_origin"),
+        ("session/conflict", "interactive_origin"),
+        ("session/conflict", "timeout_origin"),
+        ("agent/missing", "provider_origin"),
+    ] {
+        let template = catalog.select(code.parse().unwrap()).unwrap();
+        let mut facts = template.example().clone();
+        for valid in [
+            json!({"file":"doc.md","key":"interactive","line":3,"column":1}),
+            json!({"supplier":"the command line"}),
+        ] {
+            facts["detail"][field] = valid;
+            template.validate_facts(&facts).unwrap();
+        }
+        for invalid in [
+            json!(null),
+            json!("the command line"),
+            json!({}),
+            json!({"file":"doc.md","key":"interactive","line":0,"column":1}),
+            json!({"file":"doc.md","key":"interactive","line":"3","column":1}),
+            json!({"file":"doc.md","key":"interactive","line":3,"column":1,"supplier":"the command line"}),
+            json!({"supplier":"the command line","line":1}),
+            json!({"supplier":42}),
+        ] {
+            facts["detail"][field] = invalid;
+            assert!(template.validate_facts(&facts).is_err(), "{code} {facts}");
+        }
+    }
+}
+
+#[test]
 fn execution_coverage_keeps_future_detectors_inactive() {
     for code in ["system/cpu/high", "system/cpu/critical", "system/cpu/unstable", "system/storage/low", "system/storage/full", "condition/always-true", "condition/always-false", "loop/never-runs", "shell/allowlist/missing-file", "integration/not-approved", "integration/not-approved/non-interactive", "integration/not-approved/rejected"] {
         assert!(code.parse::<Classification>().is_ok(), "future code is registered: {code}");
@@ -430,14 +511,14 @@ fn wrapper_detail_keeps_the_original_cause_observation_and_delivery_claim() {
         });
     let original = serde_json::to_value(occurrence.finished().as_ref()).unwrap();
     assert!(occurrence.claim_terminal_delivery());
-    let wrapped = occurrence.with_detail_fields(json!({"context":{"wrapper":{"iteration":1,"exit_code":1}}}).as_object().unwrap().clone());
+    let wrapped = occurrence.with_detail_fields(json!({"command":"prep","target":"child.md"}).as_object().unwrap().clone());
     let finished = wrapped.finished();
     let observed = serde_json::to_value(finished.as_ref()).unwrap();
     for field in ["code", "at", "origin", "disposition", "message", "cause"] {
         assert_eq!(observed[field], original[field], "{field}");
     }
-    assert_eq!(observed["detail"]["context"]["wrapper"]["iteration"], 1);
-    assert_eq!(observed["detail"]["context"]["wrapper"]["exit_code"], 1);
+    assert_eq!(observed["detail"]["command"], "prep");
+    assert_eq!(observed["detail"]["target"], "child.md");
     assert_eq!(wrapped.evidence().notes, ["Original evidence."]);
     assert!(!wrapped.claim_terminal_delivery());
     assert!(Arc::ptr_eq(&finished, &wrapped.finished()));

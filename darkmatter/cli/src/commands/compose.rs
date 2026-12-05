@@ -34,15 +34,17 @@ use renderable::Width;
 /// target refuses whatever is allowed.
 fn recovers_missing(policy: &ResolvedPolicy, issue: &darkmatter::markdown::reference::validate::ReferenceIssue) -> bool {
     use darkmatter::markdown::reference::types::ReferenceKind;
+    use darkmatter::user_events::document_reference::classification;
     if !issue.is_missing_target() {
         return false;
     }
-    match issue.kind {
-        ReferenceKind::Hyperlink => policy.recovers("missing-hyperlinks"),
-        ReferenceKind::Image => policy.recovers("missing-image-refs"),
-        ReferenceKind::Transclusion => policy.recovers("missing-transclusions"),
-        _ => false,
-    }
+    let recovery = match issue.kind {
+        ReferenceKind::Hyperlink => "missing-hyperlinks",
+        ReferenceKind::Image => "missing-image-refs",
+        ReferenceKind::Transclusion => "missing-transclusions",
+        _ => return false,
+    };
+    policy.recovers_classified(recovery, classification(issue))
 }
 
 // ── Compose positional classification ─────────────────────────────────
@@ -410,7 +412,7 @@ pub fn run_compose(
     // The check prepares the document, and a failed preparation fails the run,
     // so it must judge the document under the same recoveries as composition.
     options = options.with_allow_ctx_override(policy.recovers("ctx-override"));
-    options = options.with_allow_missing_transclusions(policy.recovers("missing-transclusions"));
+    options = options.with_allow_missing_transclusions(policy.recovers_classified("missing-transclusions", Some("transclude/missing-file")));
     options = options
         .with_allow_invalid_frontmatter_assignment(policy.recovers("invalid-frontmatter-assignment"));
     options = options
@@ -461,7 +463,7 @@ pub fn run_compose(
                 }
                 Some(report)
             }
-            ReferenceCheck::Refused(report) => {
+            ReferenceCheck::Refused { report, .. } => {
                 deliver_refused_check_warnings(&report, &mut pending_triggers, sink, entries);
                 let combined = combined::after_refusal(&md, check_request, &report, &launch_dir);
                 if let Some(sink) = sink {
@@ -865,9 +867,9 @@ pub(crate) enum ReferenceCheck {
     Clean(ReferenceSummary),
     /// Issues that never fail the run, reported after the content.
     Report(darkmatter::markdown::reference::validate::ReferenceValidationReport),
-    /// An error no recovery covers, or a reported issue the deny policy
-    /// selects.
-    Refused(darkmatter::markdown::reference::validate::ReferenceValidationReport),
+    /// `selected` indexes the issue that stopped composition in the report's
+    /// existing order, after applying recovery and denial policy.
+    Refused { report: ReferenceValidationReport, selected: usize },
 }
 
 /// Validates references with the same request composition will use, so
@@ -895,18 +897,18 @@ pub(crate) fn check_references(md: &Markdown, state: &Initialized, policy: &Reso
 
     let report = reference_report(md, state.request())?;
     let has_errors = report.issues.iter().any(|i| i.severity == ReferenceSeverity::Error);
-    if report
+    if let Some(selected) = report
         .issues
         .iter()
-        .any(|i| i.severity == ReferenceSeverity::Error && !recovers_missing(policy, i))
+        .position(|i| i.severity == ReferenceSeverity::Error && !recovers_missing(policy, i))
     {
-        return Ok(ReferenceCheck::Refused(report));
+        return Ok(ReferenceCheck::Refused { report, selected });
     }
     // Warnings (a missing link inside inserted data, a link with an empty
     // target) never fail the run unless denied; report them after the content.
     let has_warnings = report.issues.iter().any(|i| i.is_reported_warning());
     let blocking = policy.blocking_policy();
-    let blocked = report.issues.iter().any(|issue| {
+    let blocked = report.issues.iter().position(|issue| {
         let severity = match issue.severity {
             ReferenceSeverity::Error => Severity::Error,
             ReferenceSeverity::Warning if issue.is_reported_warning() => Severity::Warning,
@@ -916,10 +918,10 @@ pub(crate) fn check_references(md: &Markdown, state: &Initialized, policy: &Reso
         let code = matches!(issue.code, ReferenceIssueCode::MissingLocalTarget | ReferenceIssueCode::EmptyTarget)
             .then(|| missing_reference_code(issue.kind))
             .flatten();
-        blocking.blocks(code, severity)
+        blocking.blocks_classified(code, darkmatter::user_events::document_reference::classification(issue), severity)
     });
-    if blocked {
-        return Ok(ReferenceCheck::Refused(report));
+    if let Some(selected) = blocked {
+        return Ok(ReferenceCheck::Refused { report, selected });
     }
     if has_errors || has_warnings {
         return Ok(ReferenceCheck::Report(report));
@@ -1055,25 +1057,16 @@ pub(crate) fn add_recovered_reference_hints(report: &mut ReferenceValidationRepo
 
 /// Maps a composition failure to the report `md` prints.
 ///
-/// A shell failure is worded here, so it keeps the shared diagnostics of the
-/// typed error ([`ClassifiedFailure`]) for a data output.
+/// Shell refusals and failures retain the typed records shared by terminal,
+/// data, and lifecycle output. A configuration failure keeps its own report.
 pub(crate) fn compose_error(e: darkmatter::markdown::MarkdownError) -> color_eyre::eyre::Report {
     use darkmatter::markdown::compose::report_diagnostics::error_diagnostics;
     if let darkmatter::markdown::MarkdownError::ShellExpansion(inner) = &e {
         use darkmatter::markdown::compose::ShellExpansionError;
-        // A directive the author wrote wrong is the document's failure; a
-        // command that ran, was refused, or needs approval keeps the report
-        // worded below.
-        let authored = matches!(
-            **inner,
-            ShellExpansionError::ParseDirective { .. }
-                | ShellExpansionError::ExpressionEvaluation { .. }
-                | ShellExpansionError::MissingValue { .. }
-                | ShellExpansionError::TemplateGrammar { .. }
-        );
+        let document = !matches!(**inner, ShellExpansionError::Config(_));
         let diagnostics = error_diagnostics(&e);
         let failure = ClassifiedFailure::report(shell_compose_error(e), diagnostics);
-        return if authored { ClassifiedFailure::about_document(failure) } else { failure };
+        return if document { ClassifiedFailure::about_document(failure) } else { failure };
     }
     if let darkmatter::markdown::MarkdownError::Collection(inner) = e {
         return crate::collection_failure::CollectionFailure::new(*inner).into();
@@ -1655,12 +1648,7 @@ fn approval_required_report(
     )
 }
 
-/// Renders a pre-flight approval lifecycle error as a `color_eyre` report.
-///
-/// Mirrors the formatting the compose-error mapper applies to the
-/// in-stage `ShellExpansionError` so the user sees the same shape
-/// whether the failure was caught at pre-flight (this path) or
-/// surfaced by `compose_with(...)` (the existing path).
+/// Keeps the pre-flight approval verdict available to every compose reader.
 pub(crate) fn preflight_approval_error(
     err: darkmatter::markdown::compose::ShellExpansionError,
 ) -> color_eyre::eyre::Report {
@@ -1669,8 +1657,10 @@ pub(crate) fn preflight_approval_error(
     if matches!(err, ShellExpansionError::Preflight(_)) {
         return preflight_approval_message(err);
     }
+    let document = !matches!(err, ShellExpansionError::Config(_));
     let diagnostics = error_diagnostics(&err);
-    ClassifiedFailure::report(preflight_approval_message(err), diagnostics)
+    let failure = ClassifiedFailure::report(preflight_approval_message(err), diagnostics);
+    if document { ClassifiedFailure::about_document(failure) } else { failure }
 }
 
 fn preflight_approval_message(err: darkmatter::markdown::compose::ShellExpansionError) -> color_eyre::eyre::Report {

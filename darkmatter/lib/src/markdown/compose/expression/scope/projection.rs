@@ -51,6 +51,8 @@ pub struct DeclaredTypes<'s> {
     /// Declaration facts of `load_data` calls of lists, supplied by a caller
     /// that already holds them; each types a matching uncontracted call.
     list_facts: Option<&'s crate::markdown::lists::ListFacts>,
+    /// Classification-dependent declarations for passive lifecycle analysis.
+    pub(super) event_types: Option<&'s crate::user_events::inspection::EventTypeCatalog>,
 }
 
 /// The schema a [`DeclaredTypes`] projects on first read.
@@ -111,6 +113,12 @@ pub enum Member {
 }
 
 impl Subject {
+    pub(super) fn global_member(&self, prefix: &[Member], name: &str) -> Self {
+        let mut path = prefix.to_vec();
+        path.push(Member::Field(name.to_string()));
+        Self { binding: self.binding.clone(), path }
+    }
+
     /// A document property path, as a `set` destination names it: `a.b`
     /// is property `a`, member `b`.
     pub fn document_path(path: &str) -> Option<Self> {
@@ -239,6 +247,7 @@ impl<'s> DeclaredTypes<'s> {
             observed: None,
             observed_calls: None,
             list_facts: None,
+            event_types: None,
         }
     }
 
@@ -264,6 +273,12 @@ impl<'s> DeclaredTypes<'s> {
         let calls = self.observed_calls.filter(|calls| !calls.is_empty())?;
         let erased = call.erase();
         calls.iter().find(|(known, _)| *known == erased).map(|(_, shape)| shape)
+    }
+
+    /// Enable classification-dependent typing for lifecycle event members.
+    pub fn with_event_types(mut self, catalog: &'s crate::user_events::inspection::EventTypeCatalog) -> Self {
+        self.event_types = Some(catalog);
+        self
     }
 
     /// Types each uncontracted (`as` omitted or a literal `null`)

@@ -1,5 +1,5 @@
 ---
-title: File Could Not Be Written
+title: '{{ detail.stream ? "Approval Output Could Not Be Written" : "File Could Not Be Written" }}'
 severity: error
 $schema:
     detail:
@@ -91,8 +91,6 @@ $schema:
         certain: boolean
         expired: boolean
         value: any
-        context: any
-        problems: any[]
         reference_details:
             $constraints: {closed: true}
             reason: string
@@ -112,8 +110,8 @@ example:
         reason: The operation reported this problem.
 ---
 
-A file could not be written for the requested operation.
+{{ detail.stream ? "The approval prompt could not write to " + detail.stream + "." : "A file could not be written for the requested operation." }}
 
 {{ detail.reason ? detail.reason : "" }}
 
-Check the destination and its permissions before retrying.
+{{ detail.stream ? "Check that the terminal can display prompts before retrying." : "Check the destination and its permissions before retrying." }}

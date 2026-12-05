@@ -12,9 +12,13 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use darkmatter::lifecycle::registry::ERROR_GLOBAL;
-use darkmatter::markdown::compose::expression::{ComparisonOp, SpannedExpr, SpannedExprKind};
+use darkmatter::markdown::compose::expression::{ComparisonOp, Expr, SpannedExpr, SpannedExprKind};
 use darkmatter::markdown::lists::{LIST_CATEGORY, ListErrorCode};
+use darkmatter::markdown::schemas::catalog::GlobalCatalog;
 use darkmatter::markdown::span::SourceSpan;
+use simplified_schema::SimplifiedSchema;
+use darkmatter::user_events::inspection::{EventTypeCatalog, TypedEventField, TypedEventMembers, matches_selection, schema_members};
+use simplified_schema::completion::PathStep;
 
 use crate::overlay::FrontmatterAst;
 
@@ -34,6 +38,7 @@ pub struct DetailField {
 #[derive(Debug)]
 pub struct KnownCodes {
     codes: BTreeMap<String, Vec<DetailField>>,
+    templates: EventTypeCatalog,
     closed: bool,
     classified: bool,
     state_fields: Vec<DetailField>,
@@ -65,12 +70,20 @@ impl KnownCodes {
             return Self::open();
         }
         let mut codes = if builtin { BTreeMap::new() } else { list_codes() };
+        let mut templates = EventTypeCatalog::default();
         for (code, fields) in published {
             if codes.contains_key(code) {
                 continue;
             }
-            let fields = builtin.then(|| template_detail(code)).flatten().unwrap_or_else(|| fields.iter()
-                .map(|name| DetailField { name: name.clone(), kind: None, optional: true }).collect());
+            let schema = builtin.then(|| template_detail(code)).flatten();
+            if builtin { templates.insert(code.clone(), schema); }
+            let fields = if let Some(schema) = schema {
+                schema.properties().iter().map(|(name, declaration)| {
+                    TypedEventField::from_def(name, declaration.def(), declaration.definitions()).into()
+                }).collect()
+            } else {
+                fields.iter().map(|name| DetailField { name: name.clone(), kind: None, optional: true }).collect()
+            };
             codes.insert(code.clone(), fields);
         }
         let mut state_fields = BTreeMap::<String, DetailField>::new();
@@ -82,17 +95,18 @@ impl KnownCodes {
                         SequenceDetailType::Number => "number",
                     };
                     let field = DetailField { name: name.clone(), kind: Some(kind.to_string()), optional: declaration.optional };
-                    state_fields.entry(name.clone()).and_modify(|held| {
+                    state_fields.entry(name.to_string()).and_modify(|held| {
                         if held.kind != field.kind {
                             held.kind = None;
                         }
                     }).or_insert_with(|| DetailField { optional: true, ..field.clone() });
                     field
                 }).collect();
+                if builtin { templates.insert(code.clone(), None); }
                 codes.insert(code.clone(), fields);
             }
         }
-        Arc::new(Self { codes, closed: !published.is_empty(), classified: builtin, state_fields: state_fields.into_values().collect() })
+        Arc::new(Self { codes, templates, closed: !published.is_empty(), classified: builtin, state_fields: state_fields.into_values().collect() })
     }
 
     pub(crate) fn builtin_with_states(
@@ -110,7 +124,7 @@ impl KnownCodes {
     /// The external-host fallback when no error metadata was published.
     pub fn open() -> Arc<Self> {
         static OPEN: OnceLock<Arc<KnownCodes>> = OnceLock::new();
-        Arc::clone(OPEN.get_or_init(|| Arc::new(Self { codes: list_codes(), closed: false, classified: false, state_fields: Vec::new() })))
+        Arc::clone(OPEN.get_or_init(|| Arc::new(Self { codes: list_codes(), templates: EventTypeCatalog::default(), closed: false, classified: false, state_fields: Vec::new() })))
     }
 
     /// The detail `code` declares, when it is known.
@@ -121,27 +135,61 @@ impl KnownCodes {
     /// Whether code segments have the shared classification semantics.
     pub fn uses_classifications(&self) -> bool { self.classified }
 
+    /// Codes reachable under every supplied guard. External metadata only
+    /// defines identity by exact code.
+    fn reachable(&self, selectors: &[ClassificationComparison]) -> impl Iterator<Item = (&str, &[DetailField])> {
+        self.iter().filter(|(code, _)| !selectors.is_empty() && selectors.iter().all(|selector| {
+            (self.classified || selector.member == "code") && matches_selection(code, selector.member, &selector.value)
+        }))
+    }
+
     /// Common detail fields of every code reachable under all supplied guards.
     pub fn narrowed_detail(&self, selectors: &[ClassificationComparison]) -> Option<Vec<DetailField>> {
-        if selectors.is_empty() || (!self.classified && selectors.iter().any(|selection| selection.member != "code")) {
-            return None;
-        }
-        let mut reachable = self.codes.iter().filter(|(code, _)| selectors.iter().all(|selector| {
-            if selector.member == "code" { return *code == &selector.value; }
-            if code.parse::<darkmatter::user_events::Classification>().is_err() { return false; }
-            let mut parts = code.split('/');
-            let part = match selector.member { "type" => parts.next(), "subtype" => parts.nth(1), "kind" => parts.nth(2), _ => None };
-            part == Some(selector.value.as_str())
-        }));
+        let mut reachable = self.reachable(selectors);
         let (_, first) = reachable.next()?;
-        let mut fields = first.clone();
+        let mut fields = first.to_vec();
         for (_, detail) in reachable {
-            fields.retain(|field| detail.iter().any(|other| field.name == other.name && field.kind == other.kind));
-            for field in &mut fields {
-                field.optional |= detail.iter().find(|other| field.name == other.name).is_some_and(|other| other.optional);
-            }
+            intersect(&mut fields, detail);
         }
         Some(fields)
+    }
+
+    /// Members at an authored event path. Shared fields come from the global
+    /// schema. Detail replaces that view only for its own subject's guard.
+    pub fn members(&self, steps: &[Step<'_>], proofs: &[Proof]) -> Members {
+        let Some((subject, tail)) = subject_of(steps) else { return Members::open() };
+        if let [detail, tail @ ..] = tail
+            && detail.key() == Some("detail")
+        {
+            let selectors = codes_for(proofs, subject);
+            return self.detail_members(tail, &selectors);
+        }
+        if !self.classified {
+            return Members::open();
+        }
+        let Some(global) = GlobalCatalog::darkmatter().global(ERROR_GLOBAL) else {
+            return Members::open();
+        };
+        let path: Vec<_> = steps[1..].iter().map(Step::path).collect();
+        schema_members(&[global.definition()], global.definitions(), &path, false).into()
+    }
+
+    fn detail_members(&self, tail: &[Step<'_>], selectors: &[ClassificationComparison]) -> Members {
+        if tail.is_empty() {
+            return match self.narrowed_detail(selectors) {
+                Some(fields) => Members { fields, open: false },
+                None if selectors.is_empty() => Members { fields: self.unguarded_fields().cloned().collect(), open: true },
+                None => Members::open(),
+            };
+        }
+        let path: Vec<_> = tail.iter().map(Step::path).collect();
+        let selections: Vec<_> = selectors.iter().map(|selection| (selection.member, selection.value.as_str())).collect();
+        self.templates.members(&path, &selections).into()
+    }
+
+    /// Prepared template types for passive expression call checking.
+    pub fn template_types(&self) -> Option<&EventTypeCatalog> {
+        self.classified.then_some(&self.templates)
     }
 
     /// Every known code with its detail, sorted by code.
@@ -182,24 +230,46 @@ impl KnownCodes {
     }
 }
 
-fn template_detail(code: &str) -> Option<Vec<DetailField>> {
+fn template_detail(code: &str) -> Option<&'static SimplifiedSchema> {
     let classification = code.parse().ok()?;
-    let template = darkmatter::user_events::catalog::embedded_catalog().ok()?.select(classification)?;
-    template.detail_declaration().as_object()?.keys().filter(|name| !name.starts_with('$')).map(|name| {
-        let declaration = template.detail_schema().property(name)?;
-        let atoms: &[simplified_schema::PropertyAtom] = match declaration.def() {
-            simplified_schema::PropertyDef::Single(atom) => std::slice::from_ref(atom),
-            simplified_schema::PropertyDef::Union(atoms) => atoms,
+    Some(darkmatter::user_events::catalog::embedded_catalog().ok()?.select(classification)?.detail_schema())
+}
+
+fn intersect(fields: &mut Vec<DetailField>, other: &[DetailField]) {
+    fields.retain_mut(|field| {
+        let Some(matching) = other.iter().find(|other| field.name == other.name && field.kind == other.kind) else {
+            return false;
         };
-        let kinds: Vec<String> = atoms.iter().map(|atom| {
-            let kind = match &atom.ty {
-                simplified_schema::TypeExpr::Primitive(kind) => kind.as_keyword(),
-                _ => "object",
-            };
-            if atom.is_array { format!("{kind}[]") } else { kind.to_string() }
-        }).collect();
-        Some(DetailField { name: name.clone(), kind: Some(kinds.join(" | ")), optional: !declaration.is_required() })
-    }).collect()
+        field.optional |= matching.optional;
+        true
+    });
+}
+
+impl From<TypedEventField> for DetailField {
+    fn from(field: TypedEventField) -> Self {
+        let kind = Some(field.kind());
+        Self { name: field.name, kind, optional: field.optional }
+    }
+}
+
+/// Named fields of a passive schema view. An open arm may allow other names
+/// even when its siblings supply useful completion candidates.
+#[derive(Default)]
+pub struct Members {
+    pub fields: Vec<DetailField>,
+    pub open: bool,
+}
+
+impl Members {
+    fn open() -> Self {
+        Self { fields: Vec::new(), open: true }
+    }
+}
+
+impl From<TypedEventMembers> for Members {
+    fn from(members: TypedEventMembers) -> Self {
+        Self { fields: members.fields.into_iter().map(Into::into).collect(), open: members.open }
+    }
 }
 
 /// The shared `dm.list.*` codes, from Darkmatter's catalog.
@@ -220,12 +290,17 @@ pub enum Subject {
     Cause,
 }
 
-impl Subject {
-    /// The dotted root of this subject's detail object.
-    pub fn detail_root(self) -> &'static str {
-        match self {
-            Self::Error => "err.detail",
-            Self::Cause => "err.cause.detail",
+impl Proof {
+    /// A guard for the fallback call checker when there is no typed stack walk.
+    pub fn guard(&self) -> Expr {
+        let root = match self.subject {
+            Subject::Error => ERROR_GLOBAL,
+            Subject::Cause => "err.cause",
+        };
+        Expr::Comparison {
+            left: Box::new(Expr::Variable(format!("{root}.{}", self.selection.member))),
+            op: ComparisonOp::Equal,
+            right: Box::new(Expr::StringLiteral(self.selection.value.clone())),
         }
     }
 }
@@ -261,16 +336,37 @@ pub fn codes_for(proofs: &[Proof], subject: Subject) -> Vec<ClassificationCompar
     proofs.iter().filter(|proof| proof.subject == subject).map(|proof| proof.selection.clone()).collect()
 }
 
-/// One constant step of a member chain and its span in the expression text
-/// (a bracket key's span includes its quotes).
-struct Step<'e> {
-    name: &'e str,
-    span: SourceSpan,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access<'e> {
+    Key(&'e str),
+    Index,
 }
 
-/// The constant member chain `expr` selects (`err.detail.path`,
-/// `err['detail']['path']`, `(err).detail`), step by step; `None` for any
-/// other node, a computed bracket key included.
+/// A constant member selection. The span of a bracket key includes its quotes.
+#[derive(Debug)]
+pub struct Step<'e> {
+    access: Access<'e>,
+    pub span: SourceSpan,
+}
+
+impl<'e> Step<'e> {
+    fn path(&self) -> PathStep<'e> {
+        match self.access {
+            Access::Key(key) => PathStep::Key(key),
+            Access::Index => PathStep::Index(0),
+        }
+    }
+
+    pub fn key(&self) -> Option<&'e str> {
+        match self.access {
+            Access::Key(key) => Some(key),
+            Access::Index => None,
+        }
+    }
+}
+
+/// The constant chain the expression selects. Computed keys end static lookup
+/// but their base and index expressions can still be checked independently.
 fn selected(expr: &SpannedExpr) -> Option<Vec<Step<'_>>> {
     match &expr.kind {
         SpannedExprKind::Variable(name) => Some(dotted(name, expr.span.start)),
@@ -280,9 +376,13 @@ fn selected(expr: &SpannedExpr) -> Option<Vec<Step<'_>>> {
             Some(steps)
         }
         SpannedExprKind::Index { base, index } => {
-            let SpannedExprKind::StringLiteral(key) = &index.kind else { return None };
+            let access = match &index.kind {
+                SpannedExprKind::StringLiteral(key) => Access::Key(key),
+                _ if integer_index(index) => Access::Index,
+                _ => return None,
+            };
             let mut steps = selected(base)?;
-            steps.push(Step { name: key, span: index.span.clone() });
+            steps.push(Step { access, span: index.span.clone() });
             Some(steps)
         }
         SpannedExprKind::Paren(inner) => selected(inner),
@@ -290,25 +390,35 @@ fn selected(expr: &SpannedExpr) -> Option<Vec<Step<'_>>> {
     }
 }
 
-/// The steps of a dotted `name` written from `start`.
-fn dotted(name: &str, start: usize) -> Vec<Step<'_>> {
-    let mut at = start;
-    name.split('.')
-        .map(|part| {
-            let step = Step { name: part, span: at..at + part.len() };
-            at += part.len() + 1;
-            step
-        })
-        .collect()
+fn integer_index(expr: &SpannedExpr) -> bool {
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    let number = match &expr.kind {
+        SpannedExprKind::Paren(inner) => return integer_index(inner),
+        SpannedExprKind::NumberLiteral(number) => *number,
+        SpannedExprKind::UnaryMinus(inner) => {
+            let SpannedExprKind::NumberLiteral(number) = &inner.kind else { return false };
+            -*number
+        }
+        _ => return false,
+    };
+    number.fract() == 0.0 && (-LIMIT..LIMIT).contains(&number)
 }
 
-/// The subject a chain under `err` reads, and the steps below it
-/// (`err.cause.detail.path` is [`Subject::Cause`] with `detail.path`).
+fn dotted(name: &str, start: usize) -> Vec<Step<'_>> {
+    let mut at = start;
+    name.split('.').map(|part| {
+        let step = Step { access: Access::Key(part), span: at..at + part.len() };
+        at += part.len() + 1;
+        step
+    }).collect()
+}
+
 fn subject_of<'s, 'e>(steps: &'s [Step<'e>]) -> Option<(Subject, &'s [Step<'e>])> {
-    match steps {
-        [root, cause, rest @ ..] if root.name == ERROR_GLOBAL && cause.name == "cause" => Some((Subject::Cause, rest)),
-        [root, rest @ ..] if root.name == ERROR_GLOBAL => Some((Subject::Error, rest)),
-        _ => None,
+    let (root, rest) = steps.split_first()?;
+    if root.key() != Some(ERROR_GLOBAL) { return None; }
+    match rest {
+        [cause, rest @ ..] if cause.key() == Some("cause") => Some((Subject::Cause, rest)),
+        _ => Some((Subject::Error, rest)),
     }
 }
 
@@ -316,7 +426,7 @@ fn subject_of<'s, 'e>(steps: &'s [Step<'e>]) -> Option<(Subject, &'s [Step<'e>])
 fn classification_subject(expr: &SpannedExpr) -> Option<(Subject, &str)> {
     let steps = selected(expr)?;
     match subject_of(&steps)? {
-        (subject, [field]) if matches!(field.name, "code" | "type" | "subtype" | "kind") => Some((subject, field.name)),
+        (subject, [field]) => field.key().filter(|name| matches!(*name, "code" | "type" | "subtype" | "kind")).map(|name| (subject, name)),
         _ => None,
     }
 }
@@ -374,55 +484,24 @@ pub fn compared_codes(expr: &SpannedExpr) -> Vec<(String, SourceSpan)> {
     found
 }
 
-/// One `err.detail.<field>` (or `err.cause.detail.<field>`) read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DetailRead {
-    /// Whose detail is read.
-    pub subject: Subject,
-    /// The field name.
-    pub field: String,
-    /// The field's span in the expression text: its name, or a bracket key
-    /// with its quotes.
-    pub span: SourceSpan,
-    /// The codes proven for [`subject`](Self::subject) where the read runs
-    /// (`outer` plus what the expression itself proves before it); empty
-    /// when none is.
-    pub codes: Vec<ClassificationComparison>,
+/// A constant event read and the proofs in effect at its occurrence.
+pub struct EventRead<'e> {
+    pub steps: Vec<Step<'e>>,
+    pub proofs: Vec<Proof>,
 }
 
-impl DetailRead {
-    /// The read as an author would write it dotted, or with a bracket key
-    /// when the field is no plain name.
-    pub fn spelling(&self) -> String {
-        let root = self.subject.detail_root();
-        if self.field.chars().all(|ch| ch.is_alphanumeric() || ch == '_') && !self.field.is_empty() {
-            format!("{root}.{}", self.field)
-        } else {
-            format!("{root}['{}']", self.field)
-        }
-    }
-}
-
-/// Every detail read in `expr`, each with the codes proven for its subject
-/// where it runs; `outer` are the proofs of the enclosing guards.
-pub fn detail_reads(expr: &SpannedExpr, outer: &[Proof]) -> Vec<DetailRead> {
+/// The exact event reads in `expr`, including the proofs of the enclosing
+/// guards and any facts established earlier in the expression.
+pub fn event_reads<'e>(expr: &'e SpannedExpr, outer: &[Proof]) -> Vec<EventRead<'e>> {
     let mut found = Vec::new();
     reads(expr, outer, &mut found);
     found
 }
 
-fn reads(expr: &SpannedExpr, proven: &[Proof], out: &mut Vec<DetailRead>) {
-    // A constant chain holds no further expression, so it is read whole.
+fn reads<'e>(expr: &'e SpannedExpr, proven: &[Proof], out: &mut Vec<EventRead<'e>>) {
     if let Some(steps) = selected(expr) {
-        if let Some((subject, [detail, field, ..])) = subject_of(&steps)
-            && detail.name == "detail"
-        {
-            out.push(DetailRead {
-                subject,
-                field: field.name.to_string(),
-                span: field.span.clone(),
-                codes: codes_for(proven, subject),
-            });
+        if subject_of(&steps).is_some() && steps.len() > 1 {
+            out.push(EventRead { steps, proofs: proven.to_vec() });
         }
         return;
     }
@@ -449,35 +528,80 @@ fn reads(expr: &SpannedExpr, proven: &[Proof], out: &mut Vec<DetailRead>) {
     }
 }
 
-/// The proofs at `offset` in `expr` (the guards around it and the conjuncts
-/// before it), starting from `outer`.
-pub fn codes_at(expr: &SpannedExpr, offset: usize, outer: &[Proof]) -> Vec<Proof> {
-    if !(expr.span.start..=expr.span.end).contains(&offset) {
-        return outer.to_vec();
-    }
-    match &expr.kind {
-        SpannedExprKind::FunctionCall { name, args } if name == "and" => {
-            let mut acc = outer.to_vec();
-            for arg in args {
-                if (arg.span.start..=arg.span.end).contains(&offset) {
-                    return codes_at(arg, offset, &acc);
-                }
-                acc.extend(proven_codes(arg));
-            }
-            acc
+/// The member whose name is under the cursor and its replaceable content.
+pub struct MemberCursor {
+    pub content: SourceSpan,
+    quote: Option<char>,
+    close: bool,
+}
+
+impl MemberCursor {
+    pub fn at(text: &str, at: usize) -> Option<Self> {
+        let prefix = text.get(..at)?;
+        if let Some((quote, start)) = open_quote(prefix) {
+            if !prefix[..start].trim_end().ends_with('[') { return None; }
+            let content = start + quote.len_utf8();
+            let end = closing_quote(text.get(content..)?, quote).map(|end| content + end);
+            let close = end.is_none();
+            return Some(Self { content: content..end.unwrap_or(at), quote: Some(quote), close });
         }
-        SpannedExprKind::Ternary { condition, then_branch, .. }
-            if (then_branch.span.start..=then_branch.span.end).contains(&offset) =>
-        {
-            let mut acc = outer.to_vec();
-            acc.extend(proven_codes(condition));
-            codes_at(then_branch, offset, &acc)
-        }
-        _ => children(expr)
-            .into_iter()
-            .find(|child| (child.span.start..=child.span.end).contains(&offset))
-            .map_or_else(|| outer.to_vec(), |child| codes_at(child, offset, outer)),
+        let identifier = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '-';
+        let start = prefix.char_indices().rev().find(|&(_, ch)| !identifier(ch)).map(|(at, ch)| at + ch.len_utf8())?;
+        if !prefix[..start].ends_with('.') { return None; }
+        let end = text[at..].find(|ch| !identifier(ch)).map_or(text.len(), |end| at + end);
+        Some(Self { content: start..end, quote: None, close: false })
     }
+
+    pub fn probe(&self, text: &str, marker: &str) -> String {
+        format!("{}{}{}{}", &text[..self.content.start], marker, self.closing(), &text[self.content.end..])
+    }
+
+    pub fn closing(&self) -> String {
+        match self.quote {
+            Some(quote) if self.close => format!("{quote}]"),
+            _ => String::new(),
+        }
+    }
+
+    pub fn label(&self, parent: &str, name: &str) -> String {
+        match self.quote {
+            Some(quote) => format!("{parent}[{quote}{name}{quote}]"),
+            None => format!("{parent}.{name}"),
+        }
+    }
+}
+
+fn closing_quote(text: &str, quote: char) -> Option<usize> {
+    let mut escaped = false;
+    for (at, ch) in text.char_indices() {
+        if escaped { escaped = false; }
+        else if ch == '\\' { escaped = true; }
+        else if ch == quote { return Some(at); }
+    }
+    None
+}
+
+/// A readable spelling for a selected chain, retaining literal bracket keys
+/// and indices while ignoring grouping whitespace.
+pub fn spelling(text: &str, steps: &[Step<'_>]) -> String {
+    let mut rendered = String::new();
+    for step in steps {
+        let as_written = &text[step.span.clone()];
+        if step.access == Access::Index || as_written.starts_with(['\'', '"']) {
+            rendered.push('[');
+            rendered.push_str(as_written);
+            rendered.push(']');
+        } else {
+            if !rendered.is_empty() { rendered.push('.'); }
+            rendered.push_str(as_written);
+        }
+    }
+    rendered
+}
+
+pub fn detail_proofs(steps: &[Step<'_>], proofs: &[Proof]) -> Option<Vec<ClassificationComparison>> {
+    let (subject, [detail, ..]) = subject_of(steps)? else { return None };
+    (detail.key() == Some("detail")).then(|| codes_for(proofs, subject))
 }
 
 /// The proofs of the `when` guards around the frontmatter entry `index`:
@@ -512,9 +636,17 @@ pub fn guard_codes(ast: &FrontmatterAst, index: usize) -> Vec<Proof> {
 /// `err.cause.code`, …) and `==` or `!=`. Reads the text, so an unterminated
 /// string being typed counts.
 pub fn code_literal_start(text: &str, offset: usize) -> Option<usize> {
+    let (_, quote) = open_quote(text.get(..offset)?)?;
+    let before = text[..quote].trim_end();
+    let before = before.strip_suffix("==").or_else(|| before.strip_suffix("!="))?.trim_end();
+    let operand = crate::overlay::expressions::parse(&before[chain_start(before)?..]).ok()?;
+    classification_subject(&operand).map(|_| quote + 1)
+}
+
+fn open_quote(text: &str) -> Option<(char, usize)> {
     let mut open: Option<(char, usize)> = None;
     let mut escaped = false;
-    for (at, ch) in text.get(..offset)?.char_indices() {
+    for (at, ch) in text.char_indices() {
         match open {
             Some(_) if escaped => escaped = false,
             Some(_) if ch == '\\' => escaped = true,
@@ -524,11 +656,7 @@ pub fn code_literal_start(text: &str, offset: usize) -> Option<usize> {
             None => {}
         }
     }
-    let (_, quote) = open?;
-    let before = text[..quote].trim_end();
-    let before = before.strip_suffix("==").or_else(|| before.strip_suffix("!="))?.trim_end();
-    let operand = crate::overlay::expressions::parse(&before[chain_start(before)?..]).ok()?;
-    classification_subject(&operand).map(|_| quote + 1)
+    open
 }
 
 /// The classification member on the left of the literal currently being edited.
@@ -653,7 +781,7 @@ mod tests {
                 DetailField { name: "weekly".into(), kind: Some("number".to_string()), optional: true },
             ]),
             ("agent/rate-limited".into(), vec![]),
-        ]), closed: true, classified: true, state_fields: Vec::new() };
+        ]), templates: EventTypeCatalog::default(), closed: true, classified: true, state_fields: Vec::new() };
         let proofs = proven_codes(&parsed("err.type == 'agent' && err.subtype == 'plan-capped' && err.cause.code == 'agent/rate-limited'"));
         let selected = codes_for(&proofs, Subject::Error);
         assert_eq!(codes.narrowed_detail(&selected).unwrap().iter().map(|field| field.name.as_str()).collect::<Vec<_>>(), ["common"]);
@@ -662,6 +790,41 @@ mod tests {
         assert!(codes.narrowed_detail(&codes_for(&exact, Subject::Error)).unwrap().iter().any(|field| field.name == "weekly"));
         assert!(codes.narrowed_detail(&[ClassificationComparison { member: "type", value: "agent".into() }]).unwrap().is_empty());
         assert!(proven_codes(&parsed("err.type != 'agent' || err.kind == 'weekly'")).is_empty());
+    }
+
+    #[test]
+    fn nested_partial_guards_keep_only_common_compatible_children() {
+        static REJECTED: OnceLock<SimplifiedSchema> = OnceLock::new();
+        static EXCLUDED: OnceLock<SimplifiedSchema> = OnceLock::new();
+        let mut types = EventTypeCatalog::default();
+        types.insert("shell/not-approved/rejected".to_string(), Some(REJECTED.get_or_init(|| {
+            SimplifiedSchema::try_from("$schema:\n  evidence: '{ common: string(required), limit: number(required), rules: string[] }(required)'\n").unwrap()
+        })));
+        types.insert("shell/not-approved/non-interactive".to_string(), Some(EXCLUDED.get_or_init(|| {
+            SimplifiedSchema::try_from("$schema:\n  evidence: '{ common: string(required), limit: string(required) }(required)'\n").unwrap()
+        })));
+        let path = [PathStep::Key("evidence")];
+        let partial = types.members(&path, &[("type", "shell"), ("subtype", "not-approved")]);
+        let fields: Vec<_> = partial.fields.iter().map(|field| (field.name.as_str(), field.kind(), field.optional)).collect();
+        assert_eq!(fields, [("common", "string".to_string(), false)]);
+        assert!(!partial.open);
+        let exact = types.members(&path, &[("code", "shell/not-approved/rejected")]);
+        let fields: Vec<_> = exact.fields.iter().map(|field| (field.name.as_str(), field.kind())).collect();
+        assert_eq!(fields, [("common", "string".to_string()), ("limit", "number".to_string()), ("rules", "string[]".to_string())]);
+    }
+
+    #[test]
+    fn scope_projects_the_guarded_detail_from_the_host_templates() {
+        use darkmatter::markdown::compose::expression::{DeclaredTypes, Polarity, TypeScope, check_expression_calls};
+        let codes = KnownCodes::builtin("claudine");
+        let declared = DeclaredTypes::new(None).with_host_globals(&["err"]).with_event_types(codes.template_types().unwrap());
+        let scope = TypeScope::unguarded(&declared)
+            .assume(&parsed("err.code == 'data/malformed' && err.detail.data_location.column != null").erase(), Polarity::True);
+        let code = scope.type_of_expr(&parsed("err.code").erase()).unwrap();
+        let column = scope.type_of_expr(&parsed("err.detail.data_location.column").erase()).unwrap();
+        let expr = parsed("keys(err.detail.data_location.column)");
+        let checks = check_expression_calls(&expr, &scope);
+        assert!(checks.iter().any(|check| check.rejection_diagnostic().is_some()), "{code:?} {column:?} {checks:?}");
     }
 
     #[test]
@@ -680,11 +843,13 @@ mod tests {
         assert_eq!(codes_for(&proven_codes(&parsed("(err.code == 'a') && x")), Subject::Error), [ClassificationComparison { member: "code", value: "a".into() }]);
         assert!(proven_codes(&parsed("err.code != 'a'")).is_empty());
         assert!(proven_codes(&parsed("err.code == 'a' || x")).is_empty());
-        let reads = detail_reads(&parsed("err.detail.p && err.code == 'a' && err.detail.q"), &[]);
-        let summary: Vec<_> = reads.iter().map(|read| (read.field.as_str(), read.codes.iter().map(|code| code.value.clone()).collect::<Vec<_>>())).collect();
+        let expression = parsed("err.detail.p && err.code == 'a' && err.detail.q");
+        let reads = event_reads(&expression, &[]);
+        let summary: Vec<_> = reads.iter().filter(|read| detail_proofs(&read.steps, &read.proofs).is_some()).map(|read| (read.steps.last().unwrap().key().unwrap(), read.proofs.iter().map(|proof| proof.selection.value.clone()).collect::<Vec<_>>())).collect();
         assert_eq!(summary, [("p", vec![]), ("q", vec!["a".to_string()])]);
-        let ternary = detail_reads(&parsed("err.code == 'a' ? err.detail.p : err.detail.q"), &[]);
-        assert_eq!(ternary.iter().map(|read| read.codes.len()).collect::<Vec<_>>(), [1, 0]);
+        let expression = parsed("err.code == 'a' ? err.detail.p : err.detail.q");
+        let ternary = event_reads(&expression, &[]);
+        assert_eq!(ternary.iter().filter(|read| detail_proofs(&read.steps, &read.proofs).is_some()).map(|read| read.proofs.len()).collect::<Vec<_>>(), [1, 0]);
     }
 
     #[test]
@@ -708,17 +873,22 @@ mod tests {
         assert_eq!(found.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert!(compared_codes(&parsed("err[k] == 'a'")).is_empty(), "a computed key selects nothing");
         let text = "err.code == 'a' ? err.detail['p'] + err['detail'].q + err.detail['a.b'] : ''";
-        let reads = detail_reads(&parsed(text), &[]);
-        let summary: Vec<_> = reads.iter().map(|read| (read.field.as_str(), &text[read.span.clone()], read.codes.len())).collect();
+        let expression = parsed(text);
+        let reads = event_reads(&expression, &[]);
+        let summary: Vec<_> = reads.iter().filter(|read| detail_proofs(&read.steps, &read.proofs).is_some()).map(|read| (read.steps.last().unwrap().key().unwrap(), &text[read.steps.last().unwrap().span.clone()], read.proofs.len())).collect();
         assert_eq!(summary, [("p", "'p'", 1), ("q", "q", 1), ("a.b", "'a.b'", 1)]);
-        assert_eq!(reads[2].spelling(), "err.detail['a.b']");
+        assert_eq!(spelling(text, &reads[3].steps), "err.detail['a.b']");
     }
 
     #[test]
     fn a_cause_comparison_proves_only_the_causes_code() {
         let text = "err.cause.code == 'c' && err.code == 'e' && err.cause.detail.p + err.detail.q";
-        let reads = detail_reads(&parsed(text), &[]);
-        let summary: Vec<_> = reads.iter().map(|read| (read.subject, read.field.as_str(), read.codes.iter().map(|code| code.value.clone()).collect::<Vec<_>>())).collect();
+        let expression = parsed(text);
+        let reads = event_reads(&expression, &[]);
+        let summary: Vec<_> = reads.iter().filter(|read| detail_proofs(&read.steps, &read.proofs).is_some()).map(|read| {
+            let (subject, _) = subject_of(&read.steps).unwrap();
+            (subject, read.steps.last().unwrap().key().unwrap(), codes_for(&read.proofs, subject).into_iter().map(|proof| proof.value).collect::<Vec<_>>())
+        }).collect();
         assert_eq!(
             summary,
             [(Subject::Cause, "p", vec!["c".to_string()]), (Subject::Error, "q", vec!["e".to_string()])]

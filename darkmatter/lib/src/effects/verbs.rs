@@ -29,12 +29,12 @@ impl EffectEngine {
     fn load(&self, raw: &str) -> Result<(PathBuf, Markdown), EffectError> {
         let path = self.resolve(raw)?;
         ensure_within(self.mutation_root(), &path)?;
-        let content = std::fs::read_to_string(&path).map_err(|source| EffectError::Io {
+        let content = std::fs::read_to_string(&path).map_err(|source| EffectError::Read {
             path: path.clone(),
             source,
         })?;
-        let md = Markdown::try_from_content(content)
-            .map_err(|e| EffectError::Markdown(e.to_string()))?;
+        let md = Markdown::try_from_named_content(content, &path)
+            .map_err(|source| EffectError::Markdown { path: path.clone(), source: Box::new(source) })?;
         Ok((path, md))
     }
 
@@ -52,7 +52,7 @@ impl EffectEngine {
         let has_hash = md.frontmatter().as_map().contains_key(&opts.property);
         let serialized = if self.auto_rehash() && has_hash {
             md.stamp_baseline_with_indentation(&serialized, &opts, chrono::Utc::now(), Change::Known, || indentation)
-                .map_err(|e| EffectError::Markdown(e.to_string()))?
+                .map_err(|source| EffectError::Markdown { path: path.clone(), source: Box::new(source) })?
                 .text
                 .unwrap_or(serialized)
         } else {
@@ -282,7 +282,7 @@ impl EffectEngine {
     pub fn ensure_dir(&self, dir: &str) -> Result<String, EffectError> {
         let path = self.resolve(dir)?;
         let cleaned = ensure_within(self.mutation_root(), &path)?;
-        std::fs::create_dir_all(&cleaned).map_err(|source| EffectError::Io {
+        std::fs::create_dir_all(&cleaned).map_err(|source| EffectError::Write {
             path: cleaned.clone(),
             source,
         })?;
@@ -301,7 +301,7 @@ impl EffectEngine {
 
     /// `append_jsonl(file, obj)` → absolute path.
     pub fn append_jsonl(&self, file: &str, obj: Value) -> Result<String, EffectError> {
-        let line = serde_json::to_string(&obj).map_err(|e| EffectError::Markdown(e.to_string()))?;
+        let line = serde_json::to_string(&obj).map_err(EffectError::SerializeJson)?;
         self.append_line(file, &line)
     }
 
@@ -309,14 +309,14 @@ impl EffectEngine {
     pub fn http_post(&self, url: &str, body: impl Into<Vec<u8>>) -> Result<Value, EffectError> {
         #[cfg(feature = "effects-instrumentation")]
         crate::effects::record_network_attempt();
-        let url = url::Url::parse(url).map_err(|e| EffectError::InvalidUrl(e.to_string()))?;
+        let url = url::Url::parse(url).map_err(EffectError::InvalidUrl)?;
         let mut policy = FetchPolicy::deny_all();
         for host in self.allowed_hosts() {
             policy = policy.allow(HostPattern::Exact(host.clone()));
         }
 
-        let client = biscuit_file::file_reference::fetch::PolicyClient::new()
-            .map_err(|e| EffectError::Network(e.to_string()))?;
+        let network_error = |source| EffectError::Network { url: url.to_string(), source };
+        let client = biscuit_file::file_reference::fetch::PolicyClient::new().map_err(network_error)?;
         let response = biscuit_file::file_reference::fetch::post_blocking(
             &client,
             &url,
@@ -325,7 +325,7 @@ impl EffectEngine {
         )
         .map_err(|e| match e {
             biscuit_file::FetchError::PolicyDenied { host } => EffectError::HostNotAllowed(host),
-            other => EffectError::Network(other.to_string()),
+            other => network_error(other),
         })?;
 
         let response_body = String::from_utf8_lossy(&response.body).to_string();
@@ -446,7 +446,8 @@ mod tests {
             .set_frontmatter("d.md", "status", json!("in-progress"))
             .unwrap_err();
 
-        assert!(matches!(error, crate::effects::EffectError::Markdown(_)), "{error:?}");
+        assert!(matches!(&error, crate::effects::EffectError::Markdown { source, .. }
+            if matches!(source.as_ref(), crate::markdown::MarkdownError::MalformedStoredHash { .. })), "{error:?}");
     }
 
     #[test]

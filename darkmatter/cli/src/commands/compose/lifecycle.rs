@@ -42,8 +42,9 @@ use darkmatter::lifecycle::run::ApprovalEpoch;
 use darkmatter::markdown::Markdown;
 use darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals;
 use darkmatter::markdown::compose::shell_expansion::{ShellApprovalHandler, ShellCommandEntry};
-use darkmatter::markdown::compose::report_diagnostics::lifecycle_failure_diagnostics;
+use darkmatter::markdown::compose::report_diagnostics::{lifecycle_failure_diagnostics, reference_issue_diagnostic};
 use darkmatter::markdown::compose::{ComposeOperation, ComposeReport, ComposeRequest, ComposeWarning};
+use darkmatter::user_events::catalog::EventAttachment;
 use serde_json::{Map, Value};
 
 use crate::args::policy::ResolvedPolicy;
@@ -54,7 +55,7 @@ use super::{
     open_output_artifact, preflight_approval_error, render_reference_report,
     report_compose_diagnostics, report_compose_failure, report_deferred_references, StderrEntries,
 };
-use crate::output::report::{ClassifiedFailure, ReportSink, ReportedExit};
+use crate::output::report::{ReportSink, ReportedExit, document_failure_records, failure_event};
 use crate::output::stderr_terminal;
 
 /// The root document's lifecycle under the `md` profile, or `None` when it
@@ -194,14 +195,13 @@ pub(super) fn run(mut compose: LifecycleCompose<'_>) -> Result<()> {
     // still delivers what the bootstrap found.
     host.pending_triggers.deliver(sink, None, &host.entries);
     if let Some(error) = &end.error
-        && host.reported.as_deref() != Some(error.msg.as_str())
+        && !host.reported.as_ref().is_some_and(|reported| reported.shares_capture_with(&error.event))
     {
         match sink {
-            // A failure with no typed cause is an authored message, not a
-            // problem in the document.
             Some(sink) if error.cause.is_some() => sink.document_diagnostics(lifecycle_failure_diagnostics(error)),
             Some(sink) => sink.diagnostics(lifecycle_failure_diagnostics(error)),
             None if error.cause.is_some() => host.entries.records(lifecycle_failure_diagnostics(error)),
+            None if error.event.occurrence().is_some() => host.entries.show(lifecycle_failure_diagnostics(error)),
             None => effects.status(StatusState::Error, error.msg.as_str()),
         }
     }
@@ -400,9 +400,19 @@ struct ComposeHost<'a> {
     stdin_is_input: bool,
     composed: Option<(Markdown, ComposeReport)>,
     deferred_report: Option<darkmatter::markdown::reference::validate::ReferenceValidationReport>,
-    /// The message of the failure already rendered in full, so the run's end
-    /// does not repeat it.
-    reported: Option<String>,
+    /// The preparation failure already delivered to the run's output.
+    reported: Option<EventAttachment>,
+}
+
+enum PrepareFailure {
+    Undelivered(&'static str, Report),
+    ReferenceReport { error: Report, selected: Option<EventAttachment> },
+}
+
+impl From<(&'static str, Report)> for PrepareFailure {
+    fn from((step, error): (&'static str, Report)) -> Self {
+        Self::Undelivered(step, error)
+    }
 }
 
 impl<'a> ComposeHost<'a> {
@@ -451,45 +461,44 @@ impl<'a> ComposeHost<'a> {
         }
     }
 
-    /// Renders `report` in full and returns the error the run selects: the
-    /// typed diagnostic `md` registers when one is in the report's chain (a
-    /// `dm.list.*` failure), else an action failure labeled `verb`.
-    ///
-    /// A formatted run shows a document failure as log entries; any other
-    /// failure, and the summary of references already reported, keep their
-    /// own rendering.
-    fn fail(&mut self, verb: &str, report: Report) -> LifecycleErrorInfo {
-        match self.document.sink {
+    /// Reports the failure and passes the rendered occurrence to the handler.
+    /// A formatted run shows document failures as log entries. Other reports
+    /// keep their own rendering and fall back to selecting from the chain.
+    fn fail(&self, verb: &str, report: Report) -> LifecycleErrorInfo {
+        let event = match self.document.sink {
             Some(sink) => sink.failure(&report),
-            None if self.entries.document_failure(&report) => {}
-            None => eprintln!("{}", render_report(&report)),
-        }
+            None => match document_failure_records(&report, self.entries.document.as_deref()) {
+                Some(records) => {
+                    let event = failure_event(&report, records.iter());
+                    self.entries.show(records);
+                    event
+                }
+                None => {
+                    eprintln!("{}", render_report(&report));
+                    None
+                }
+            },
+        };
         let chain: &(dyn std::error::Error + 'static) = report.as_ref();
-        let mut error = LifecycleErrorInfo::from_error_or_action_with(&md_host::MdDiagnostics, verb, chain);
-        if report.chain().any(|cause| cause.downcast_ref::<ClassifiedFailure>().is_some()) {
-            let records = crate::output::report::failure_diagnostics(&report);
-            let selected = records.iter().filter(|record| record.event.occurrence().is_some());
-            if let Some(record) = selected.clone().find(|record| record.severity == darkmatter::findings::Severity::Error).or_else(|| selected.into_iter().next()) {
-                error.event = record.event.clone();
-            }
+        match event {
+            Some(event) => LifecycleErrorInfo::from_reported_error_with(&md_host::MdDiagnostics, verb, chain, event),
+            None => LifecycleErrorInfo::from_error_or_action_with(&md_host::MdDiagnostics, verb, chain),
         }
-        self.reported = Some(error.msg.clone());
-        error
     }
 
     /// Every check and composition after `initialize`, all judging `state`,
     /// which [`Initialized::after_initialize`] formed once; the approvals and
     /// the slot session are added to it for composition and the later events.
-    fn try_prepare(&mut self, state: &mut Initialized) -> std::result::Result<(), (&'static str, Report)> {
+    fn try_prepare(&mut self, state: &mut Initialized) -> std::result::Result<(), PrepareFailure> {
         if let Some(allow) = self.check_references {
             let check = check_references(self.md, state, allow).map_err(|error| {
                 deliver_check_failure_warnings(&error, state.request(), &mut self.pending_triggers, self.document.sink, &self.entries);
                 match combined::after_check_failure(self.md, state, allow, &error, &self.launch_dir) {
                     Some(combined) => {
                         combined.deliver(self.document.sink, &self.launch_dir);
-                        ("references", unresolved_references())
+                        PrepareFailure::ReferenceReport { error, selected: combined.selected_failure() }
                     }
-                    None => ("references", error),
+                    None => PrepareFailure::Undelivered("references", error),
                 }
             })?;
             match check {
@@ -507,9 +516,10 @@ impl<'a> ComposeHost<'a> {
                     }
                     self.deferred_report = Some(report);
                 }
-                ReferenceCheck::Refused(report) => {
+                ReferenceCheck::Refused { report, selected } => {
                     deliver_refused_check_warnings(&report, &mut self.pending_triggers, self.document.sink, &self.entries);
                     let combined = combined::after_refusal(self.md, state, &report, &self.launch_dir);
+                    let selected = reference_issue_diagnostic(&report.issues[selected]).event;
                     match (self.document.sink, combined) {
                         (Some(sink), Some(combined)) => {
                             sink.summary(darkmatter::markdown::output::command::ReferenceSummary::from_report(&report));
@@ -522,7 +532,10 @@ impl<'a> ComposeHost<'a> {
                             self.entries.references(&report);
                         }
                     }
-                    return Err(("references", unresolved_references()));
+                    return Err(PrepareFailure::ReferenceReport {
+                        error: eyre!("the document has unresolved references"),
+                        selected: Some(selected),
+                    });
                 }
             }
         }
@@ -561,9 +574,9 @@ impl<'a> ComposeHost<'a> {
                                 eprint!("{}", render_reference_report(&report, &self.launch_dir));
                             }
                             combined.deliver(self.document.sink, &self.launch_dir);
-                            ("references", unresolved_references())
+                            PrepareFailure::ReferenceReport { error, selected: combined.selected_failure() }
                         }
-                        None => ("shell", error),
+                        None => PrepareFailure::Undelivered("shell", error),
                     }
                 })?;
             // A trigger only a child composition skips holds is reported by
@@ -684,7 +697,7 @@ impl MdRunHost for ComposeHost<'_> {
         self.initialized = Some(state);
         match prepared {
             Ok(()) => Ok(ApprovalEpoch(1)),
-            Err((verb, report)) => {
+            Err(failure) => {
                 // A preparation that stopped before composing (a lifecycle
                 // shell that cannot be stamped) delivers the bootstrap's
                 // findings ahead of its failure; refused references
@@ -693,7 +706,16 @@ impl MdRunHost for ComposeHost<'_> {
                 if self.document.sink.is_none() {
                     report_deferred_references(self.deferred_report.as_ref(), &self.entries);
                 }
-                Err(self.fail(verb, report))
+                let error = match failure {
+                    PrepareFailure::Undelivered(verb, report) => self.fail(verb, report),
+                    PrepareFailure::ReferenceReport { error, selected } => {
+                        LifecycleErrorInfo::from_reported_error_with(
+                            &md_host::MdDiagnostics, "references", error.as_ref(), selected.unwrap_or_default(),
+                        )
+                    }
+                };
+                self.reported = Some(error.event.clone());
+                Err(error)
             }
         }
     }
@@ -715,13 +737,6 @@ impl MdRunHost for ComposeHost<'_> {
     fn interrupted(&self) -> bool {
         self.interrupted.load(Ordering::SeqCst)
     }
-}
-
-/// The failure of a preparation whose reference findings are already
-/// reported: the sink holds each one's diagnostic, so this sentence only
-/// drives the `failed` stack.
-fn unresolved_references() -> Report {
-    ClassifiedFailure::report(eyre!("the document has unresolved references"), Vec::new())
 }
 
 /// `report` as `md` renders an error: the styled block of a Darkmatter error

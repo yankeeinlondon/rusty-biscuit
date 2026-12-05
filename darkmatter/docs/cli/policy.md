@@ -36,7 +36,7 @@ and repeating the same selection is harmless.
 | Command | `--allow` | `--deny` | `--disable` |
 |---|---|---|---|
 | `md compose` | every recovery, `host=HOST`, `all` | every recovery, `style`, a diagnostic code, `all` | `baseline-schema`, `schema-triggers`, `collection-blocks` |
-| `md render`, `md FILE` | — | `style`, `style/unknown`, `style/deprecated`, the `dm.link.*` codes, `all` | — |
+| `md render`, `md FILE` | — | `style`, `style/unknown`, `style/deprecated`, `link/deprecated` and `link/malformed`, `all` | — |
 | `md clean` | — | — | `baseline-schema`, `schema-triggers` |
 | `md schema validate` | — | — | `baseline-schema`, `schema-triggers` |
 
@@ -69,7 +69,7 @@ broken in any other way always fails the command, whatever is allowed:
 
 | Target | Reported as | With the matching `--allow` |
 |---|---|---|
-| `[Guide](./gone.md)`, `![Logo](./gone.png)`, `::file ./gone.md` | `dm.reference.missing_*`, `failure: no-match` | recovered |
+| `[Guide](./gone.md)`, `![Logo](./gone.png)`, `::file ./gone.md` | `link/missing-file`, `image/missing-file`, or `transclude/missing-file`, with `detail.reference_details.failure: no-match` | recovered |
 | `prologue: ./gone.md`, or `./gone.md` as one entry of an `epilogue` list | `transclude/missing`, `transclude/missing-file`, `failure: no-match` | recovered: the entry is left out and the other entries are still included |
 | `prologue: ./notes.txt` (the file exists but cannot be transcluded) | the typed cause classification | fails, status 1 |
 | `[Guide](@)`, `[Guide](<@>)`, `![Logo](@)`, the same in a `prologue` or `epilogue` | the typed cause classification, `failure: invalid-reference` | fails, status 1 |
@@ -187,14 +187,13 @@ the typed cause classification, the warning for a
 is one of those codes. Denied by name or through `--deny all`, it stops
 composition once the document's schemas are prepared, before any of its
 expressions, shell commands, or transcluded children run. The warning keeps
-its `warning` severity and names the trigger, never the document.
+its `warn` severity and names the trigger that failed.
 `md schema validate` and `md clean` report the same warning but take no
 `--deny`, so there it never blocks.
 
 The codes of a `::toc-linking` or `::file-links` failure that `md compose`
-tolerates as a warning (`dm.toc_linking.*`, `dm.file_links.*`, and
-the typed cause classification or the typed cause classification for a `--dir` that is missing
-or cannot be read) are among them too: denying one makes that failure stop the
+tolerates as a warning (such as `directive/invalid-option` for an invalid option
+or the file failure classification for a `--dir` it cannot use) are among them too: denying one makes that failure stop the
 run. See
 [Telling directive failures apart](../errors/composition-problems.md#telling-directive-failures-apart).
 
@@ -254,12 +253,17 @@ An allowance controls **recovery** only; a denial controls **blocking**. They
 combine: `--allow all --deny expression/arguments/ambiguous --deny expression/arguments/invalid-type --deny expression/arguments/missing --deny expression/arguments/too-many` recovers every
 recoverable problem and still fails on an uncertain call.
 
+An exact denial checks the reported classification. For example,
+`--deny link/missing-file` still lets you compose a document containing an empty
+link, and `--allow all --deny link/empty` still recovers a missing hyperlink
+target. `--deny missing-hyperlinks` selects both classifications.
+
 ## When a blocking diagnostic stops the command
 
-Denial changes a command's outcome, never a diagnostic: a blocked warning
-keeps its code, severity, and message. The one exception is a `style` key
-denied on `md render`, which is reported with severity `error` (see
-[Diagnostics](./data-contracts.md#diagnostics)). The command stops as soon as the
+An exact denial changes the run verdict while the event retains its code,
+severity, and message. On `md render`, the `style` group and `all` grade
+unknown style keys as `error` during preparation. See
+[Diagnostics](./data-contracts.md#diagnostics). The command stops as soon as the
 diagnostic is known, without reordering its steps or undoing work already
 done.
 
@@ -386,9 +390,8 @@ command rules either:
   `schema/not-approved/rejected` without asking, and only under
   `network: ask` is it asked about.) No other `--allow`,
   `--deny`, or `--disable` identifier governs a slot, and no
-  `dm.schema.slot_*` code is a recovery or one of the codes `--deny` takes, so
-  `--deny schema/not-approved/rejected` is a usage error and `--allow all` recovers
-  no slot failure.
+  recovery applies to a slot failure. A schema read refusal is already
+  blocking, and `--allow all` cannot grant a read.
 - **`permissions.file-read` pre-approves file reads.** A file it matches is
   read without asking; by default that is a file with a common data or text
   extension beside the schema, or anywhere in its repository. See

@@ -573,7 +573,7 @@ Within the session:
   step runs, the next use rehashes what the pinned resolution read. An
   unrelated write keeps the pin; a changed input drops it, and the template
   resolves again under the same permissions and answers. If that fails, the
-  failure (with its `dm.data.*` code) is reported; nothing is validated
+  failure keeps its original classification. Nothing is validated
   against a stale schema.
 - **A pass that must read nothing** (the reference check inside `md
   compose`, a pre-flight walk) uses only a schema already pinned, and
@@ -782,7 +782,7 @@ refreshes it.
 
 **Limits.** Each slot in the editor gets a quarter of a command's work
 allowance (25,000 visits, 4 MiB of expansion), so a runaway slot stops with
-the ordinary `dm.iteration.*` code at the slot in roughly 25 ms of work. A
+`expression/runaway` at the slot in roughly 25 ms of work. A
 realistic list (500 members) uses a small fraction of it. A failure caused by
 the smaller allowance is never reused by a command. A newer edit of the
 template cancels a resolution still running, and only the newest result is
@@ -1030,12 +1030,12 @@ The cause the expression failed with is kept:
 | --- | --- | --- |
 | the slot text is not an expression | `expression/malformed` | |
 | a refused binding or function | `expression/not-allowed`, `expression/not-allowed` | the refused read's position |
-| a read no approval covers, or one denied for this run | `schema/not-approved/non-interactive`, `schema/not-approved/rejected` | `grants_needed` (approval only): the approvals any one of which would allow the read |
+| a read no approval covers, or one denied for this run | `schema/not-approved/non-interactive`, `schema/not-approved/rejected` | `detail.grants_needed` (approval only): the approvals any one of which would allow the read |
 | a URL read under `permissions.network: deny` that no `--allow host` covers | `schema/not-approved/rejected` | |
 | the configuration's `permissions` failed to load | `config/invalid-value`, `config/malformed-path`, `config/missing-file`, `shell/allowlist/malformed`, `shell/allowlist/missing-file` | the configuration error's own fields |
-| a malformed data file, a contract mismatch | the `load_data` code (`data/malformed`, …) | `data_location`, the position inside the data file |
-| a missing or unreadable file | the typed cause classification | the reference fields (`construct`, `reference`, `failure`) |
-| an exhausted work budget | `expression/runaway`, `expression/runaway` | |
+| a malformed data file, a contract mismatch | the `load_data` code (`data/malformed`, …) | `detail.data_location`, the position inside the data file |
+| a missing or unreadable file | the typed cause classification | resolver evidence in `detail.reference_details` |
+| an exhausted work budget | `expression/runaway` | |
 | a value of the wrong shape, an empty list | `schema/invalid-type`, `schema/malformed`, `schema/empty` | |
 | a slot pattern the linear regex engine must not take | `schema/malformed` | |
 | a template type's value that is not a type definition (not a string or a list, or text the definition parser rejects) | `schema/malformed` | the parser's own error in the message |
@@ -1050,7 +1050,7 @@ The cause the expression failed with is kept:
 The full family of slot codes is `SLOT_DIAGNOSTIC_CODES` in
 `darkmatter::markdown::schemas::slots`.
 
-In a data output, an unapproved read's record names the approvals that
+In a data output, an unapproved read's `detail.grants_needed` names the approvals that
 would allow it, in the order the prompt offers them. Each has a `kind`
 (`file` or `url`), a `target` (the file's path or the exact URL), and a
 `scope`: `once` is "allow for this run", which only a prompt can give, and
@@ -1060,11 +1060,13 @@ file to `permissions.file-read` and running again:
 ```json
 {
   "code": "schema/not-approved/non-interactive",
-  "source": { "file": "/repo/claudine/docs/research/providers/sandboxing/providers/sandboxing.yaml", "line": 8, "column": 14, "inserted": false },
-  "grants_needed": [
-    { "kind": "file", "target": "/repo/claudine/docs/os.yaml", "scope": "once" },
-    { "kind": "file", "target": "/repo/claudine/docs/os.yaml", "scope": "persisted" }
-  ]
+  "location": { "file": "/work/options.md", "line": 3, "column": 19 },
+  "detail": {
+    "grants_needed": [
+      { "kind": "file", "target": "/work/secret.dat", "scope": "once" },
+      { "kind": "file", "target": "/work/secret.dat", "scope": "persisted" }
+    ]
+  }
 }
 ```
 

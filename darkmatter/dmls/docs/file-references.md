@@ -224,9 +224,9 @@ its `data`, so a client never has to parse the message:
 
 | Diagnostic | `data.resolution_failure` |
 |---|---|
-| `dm.links.broken_path` | `NoMatch`, or why the reference could not be planned (for example `MissingContext` for `&` outside a repository) |
-| `dm.transclusion.broken_path` | The class from resolving the target |
-| `dm.schema.invalid_file_reference` | The class from validating the value (`InvalidReference` for bad syntax, `MissingContext` or `Io` when it could not be checked). A well-formed reference to a missing file is not reported in the editor, eager or not; `md` still fails on a missing `file(eager)` target |
+| `link/missing-file` | `NoMatch`, or why the reference could not be planned (for example `MissingContext` for `&` outside a repository) |
+| `transclude/missing-file` | The class from resolving the target |
+| `parameters/malformed-path` or `system/file/not-readable` | The class from validating the value (`InvalidReference` for bad syntax, `MissingContext` or `Io` when it could not be checked). A well-formed reference to a missing file is not reported in the editor, eager or not; `md` still fails on a missing `file(eager)` target |
 | `dm.context.build_failure` | The build failure's class |
 
 The classes are biscuit-file's `ResolutionFailure` variants: `InvalidReference`,
@@ -268,7 +268,7 @@ workspace document (a Markdown file in the workspace file list, or an open
 buffer), it resolves there without touching the disk. Otherwise the graph
 asks the file resolver, so an existing file outside the list is still a
 target. For example, with only `repo/docs/` open, `[t](&target.md)` links to
-`repo/target.md`, go-to-definition opens it, and no `dm.links.broken_path` is
+`repo/target.md`, go-to-definition opens it, and no `link/missing-file` is
 reported. A later candidate that is an open, unsaved buffer counts at its own
 place in the order, as the file would once saved: with `@t.md` planning the
 repository root, a configured `conf/` root, then the home directory, an

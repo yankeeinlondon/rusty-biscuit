@@ -437,9 +437,8 @@ one. Otherwise it isn't validated.
 `kind: list` is a shipped kind: a YAML file of rows that `load_data`
 renders (see the `use-darkmatter` skill). DMLS completes its closed root
 (`kind`, `list`, `template`, `$state`, `$schema`, `title`, `description`,
-`tags`, `metadata`) and reports each structural problem as an error under
-the `dm.list.*` code a `load_data` call would fail with, at the token it is
-about:
+`tags`, `metadata`) and reports each structural problem as an error under its active classification with a range at the affected token or
+mapping:
 
 | Code | In the editor |
 |---|---|
@@ -450,9 +449,11 @@ about:
 | `list/not-allowed` | a row or `template` writing `id`, `index`, `count`, `is_first`, `is_last`, or a host-reserved key |
 | `list/not-allowed` | a template string that is `$(…)` shell expansion |
 
-Nothing a declaration names is read and no template runs, so
-`list/invalid-type`, `list/invalid-value` and `list/invalid-type`, `list/invalid-value` appear only when the list is
-composed. A registered host list kind (Claudine's `kind: sequence`, rows
+The structural check reads no template inputs and runs no templates.
+Composition also checks caller values against the list's `$schema` and
+rendered rows against `$state`. Both the editor and composition can report
+`list/invalid-type`, with details identifying the problem each found.
+A registered host list kind (Claudine's `kind: sequence`, rows
 under `sequence:`) gets the same checks beside its own definition's; where
 the definition marks a key `removed(…)`, its removal hint wins.
 

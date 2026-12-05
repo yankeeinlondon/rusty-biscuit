@@ -121,6 +121,7 @@ struct Advisory {
     order: Order,
     function: String,
     finding: ExpressionDiagnostic,
+    routine: bool,
     /// The frontmatter key path whose string leaf holds it, and that string;
     /// `None` for the body.
     leaf: Option<(Vec<Segment>, String)>,
@@ -181,11 +182,11 @@ impl Advisories {
     ) {
         for check in checks {
             for finding in check.diagnostics(false) {
-                self.push(&check.function, finding, rank, offset, leaf, key);
+                self.push(&check.function, finding, (rank, offset), leaf, key, false);
             }
         }
         for call in incomplete {
-            self.push(&call.function, call.diagnostic(), rank, offset, leaf, key);
+            self.push(&call.function, call.diagnostic(), (rank, offset), leaf, key, true);
         }
     }
 
@@ -225,16 +226,17 @@ impl Advisories {
         &mut self,
         function: &str,
         finding: ExpressionDiagnostic,
-        rank: usize,
-        offset: usize,
+        (rank, offset): Order,
         leaf: Option<(&[Segment], &str)>,
         key: Option<&str>,
+        routine: bool,
     ) {
         self.found.push(Advisory {
             order: (rank, offset + finding.span.start),
             function: function.to_string(),
             origin: offset + finding.span.start..offset + finding.span.end,
             finding,
+            routine,
             leaf: leaf.map(|(path, text)| (path.to_vec(), text.to_string())),
             key: key.map(str::to_string),
         });
@@ -500,6 +502,7 @@ fn advisory_warnings(markdown: &Markdown, options: &super::ComposeRequest, advis
                 path: document.clone(),
                 line_number: line,
                 diagnostic: Some(Box::new(diagnostic)),
+                routine: advisory.routine,
                 ..ComposeWarning::new("interpolation", message)
             };
             (order, warning)
@@ -1019,5 +1022,30 @@ fn collection_rejection(markdown: &Markdown, error: CollectionError) -> Markdown
     match located {
         Some(source) => error.with_source(source).into(),
         None => error.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markdown::compose::{ComposeOptions, ComposeRequest, RequestSnapshot, policy::BlockingPolicy, report_diagnostics::warning_diagnostic};
+
+    #[test]
+    fn incomplete_host_calls_keep_their_routine_warning_contract() {
+        let root = tempfile::tempdir().unwrap();
+        let options = ComposeOptions::new().with_source_file(root.path().join("doc.md"));
+        let request = ComposeRequest::prepare(options, &RequestSnapshot::new(root.path())).unwrap();
+        let markdown: Markdown = "{{ lookup() }}".into();
+        let mut advisories = Advisories::default();
+        advisories.record(&[], &[IncompleteHostCall {
+            function: "lookup".to_string(), span: 0..8, reason: "missing argument metadata".to_string(),
+        }], BODY_RANK, 3, None, None);
+        let warnings = advisory_warnings(&markdown, &request, advisories);
+        assert_eq!(warnings.len(), 1);
+        let record = warning_diagnostic(&warnings[0]);
+        assert_eq!(record.code, super::super::expression::INCOMPLETE_ANALYSIS_CODE);
+        assert_eq!(record.severity, crate::findings::Severity::Warning);
+        assert!(record.event.occurrence().is_none());
+        assert!(BlockingPolicy::default().deny_code(&record.code).blocks_warning(&warnings[0]));
     }
 }

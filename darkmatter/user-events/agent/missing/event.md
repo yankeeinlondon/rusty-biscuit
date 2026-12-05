@@ -91,8 +91,6 @@ $schema:
         certain: boolean
         expired: boolean
         value: any
-        context: any
-        problems: any[]
         reference_details:
             $constraints: {closed: true}
             reason: string
@@ -103,6 +101,9 @@ $schema:
             resolved: string
             searched: string[]
             suggestions: string[]
+        provider_origin:
+            - "{ file: string(required), key: string(required), line: number(integer; min(1); required), column: number(integer; min(1); required) }"
+            - "{ supplier: string(required) }"
 example:
     code: agent/missing
     origin: provider

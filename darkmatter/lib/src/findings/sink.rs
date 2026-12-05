@@ -135,7 +135,7 @@ impl FindingSink {
             held.span = finding.span;
             // The excerpt moves with the location it proves.
             held.display.excerpt = finding.display.excerpt;
-            fill_display_notes(held, finding.display.notes);
+            fill_display_text(held, finding.display.notes, finding.display.descriptions);
             if !held.identity.is_some() {
                 held.identity = finding.identity;
             }
@@ -287,7 +287,7 @@ fn fill(held: &mut Diagnostic, new: Diagnostic) {
             held.display.excerpt = incoming.display.excerpt;
         }
     }
-    fill_display_notes(held, display.notes);
+    fill_display_text(held, display.notes, display.descriptions);
     if held.hint.is_none() {
         held.hint = hint;
     }
@@ -309,7 +309,12 @@ fn fill(held: &mut Diagnostic, new: Diagnostic) {
 }
 
 /// Adds the terminal-only evidence `held` lacks.
-fn fill_display_notes(held: &mut Diagnostic, notes: Vec<String>) {
+fn fill_display_text(held: &mut Diagnostic, notes: Vec<String>, descriptions: Vec<String>) {
+    for description in descriptions {
+        if !held.display.descriptions.contains(&description) {
+            held.display.descriptions.push(description);
+        }
+    }
     for note in notes {
         if !held.display.notes.contains(&note) && !held.notes.contains(&note) {
             held.display.notes.push(note);

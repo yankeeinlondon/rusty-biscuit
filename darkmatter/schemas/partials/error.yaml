@@ -19,4 +19,4 @@ types:
         trail: event_trail_frame[](generated; required)@./user-event.yaml
         related: event_related[](generated; required)@./user-event.yaml
         detail: object(generated; required)
-        cause: object(generated)
+        cause: user_event_cause(generated)@./user-event.yaml

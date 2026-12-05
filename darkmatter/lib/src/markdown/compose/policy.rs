@@ -193,7 +193,7 @@ impl BlockingPolicy {
         !self.deny_all && self.denied.is_empty()
     }
 
-    /// Whether a diagnostic with `code` and `severity` blocks. An
+    /// Whether a diagnostic available only by `code` and `severity` blocks. An
     /// informational diagnostic never does; an uncoded one blocks only under
     /// [`Self::deny_all`].
     pub fn blocks(&self, code: Option<&str>, severity: Severity) -> bool {
@@ -208,20 +208,20 @@ impl BlockingPolicy {
         }
     }
 
+    /// Apply the exact observed classification and any producer code used by
+    /// named policies. A routine notice has no observed classification.
+    pub fn blocks_classified(&self, producer_code: Option<&str>, classification: Option<&str>, severity: Severity) -> bool {
+        if severity == Severity::Info { return false; }
+        let matches = |codes: &BTreeSet<String>| [producer_code, classification].into_iter().flatten().any(|code| codes.contains(code));
+        matches(&self.denied) || (self.deny_all && !matches(&self.exempt))
+    }
+
     /// Whether `warning` blocks: its shared diagnostic's severity when it
     /// carries one, else a warning.
     pub fn blocks_warning(&self, warning: &ComposeWarning) -> bool {
         let record = super::report_diagnostics::warning_diagnostic(warning);
-        let severity = record.severity;
-        if let Some(event) = record.event.occurrence() {
-            if severity == Severity::Info { return false; }
-            if self.denied.contains(event.facts().classification.as_str()) { return true; }
-            if warning.code.as_ref().is_some_and(|code| self.denied.contains(code)) { return true; }
-            if self.exempt.contains(event.facts().classification.as_str())
-                || warning.code.as_ref().is_some_and(|code| self.exempt.contains(code)) { return false; }
-            return self.deny_all;
-        }
-        self.blocks(warning.code.as_deref(), severity)
+        let classification = record.event.occurrence().map(|event| event.facts().classification.as_str());
+        self.blocks_classified(warning.code.as_deref(), classification, record.severity)
     }
 
     /// The warnings of `warnings` that block, in order.
@@ -263,6 +263,20 @@ mod tests {
         assert!(policy.is_empty());
         assert!(!policy.blocks(Some(SHELL_TIMEOUT_CODE), Severity::Error));
         assert!(policy.blocking(&[ComposeWarning::new("stage", "message")]).is_empty());
+    }
+
+    #[test]
+    fn a_raw_warning_cannot_borrow_a_routine_producers_identity() {
+        for mut warning in [
+            ComposeWarning::new("context", "unclassified warning"),
+            ComposeWarning::new("shell_expansion", "unclassified warning"),
+            ComposeWarning::new("other", "unclassified warning"),
+        ] {
+            if warning.stage == "other" { warning.code = Some(ComposeWarning::GLOB_SKIPPED_SYMLINK_CODE.into()); }
+            let record = super::super::report_diagnostics::warning_diagnostic(&warning);
+            assert_eq!(record.event.occurrence().unwrap().facts().classification.as_str(), "internal/bug");
+            assert!(BlockingPolicy::default().deny_code("internal/bug").blocks_warning(&warning));
+        }
     }
 
     #[test]

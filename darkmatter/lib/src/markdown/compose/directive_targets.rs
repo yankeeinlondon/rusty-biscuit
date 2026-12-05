@@ -21,6 +21,7 @@ use crate::markdown::compose::interpolation::{
 };
 use crate::markdown::schemas::EffectiveSchema;
 use crate::markdown::span::SourceSpan;
+use crate::user_events::{Classification, classification::Transclude};
 
 /// A normalized property path used by passive target and guard analysis.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -375,16 +376,24 @@ pub(crate) fn rewrite_directive_targets<L: EvaluationLookup>(
                 }
                 EvaluatedDirectiveTarget::Absent { reason, root } => {
                     let expression_name = root.as_deref().unwrap_or(location.expression.trim());
+                    let directive_name = evaluation.kind.keyword();
+                    let message = format!(
+                        "nullable target `{expression_name}` for {directive_name} evaluated to {}; directive skipped",
+                        reason.description(),
+                    );
+                    let failure = match reason {
+                        AbsentTargetReason::Null => "null-target",
+                        AbsentTargetReason::EmptyString => "empty-target",
+                    };
+                    let detail = serde_json::json!({
+                        "reason": message, "expression": expression_name,
+                        "directive": directive_name.trim_start_matches("::"),
+                        "failure": failure, "consequence": "skipped",
+                    });
                     warnings.push(
-                        ComposeWarning::new(
-                            "interpolation",
-                            format!(
-                                "nullable target `{expression_name}` for {} evaluated to {}; directive skipped",
-                                evaluation.kind.keyword(),
-                                reason.description(),
-                            ),
-                        )
-                        .at_line(directive.line + line_offset),
+                        ComposeWarning::new("interpolation", message)
+                            .with_event_facts(Classification::Transclude(Transclude::Missing), detail)
+                            .at_line(directive.line + line_offset),
                     );
                     let line = directive.span.start..line_end_including_terminator(source, directive.span.end);
                     output.replace_range(line.clone(), "");

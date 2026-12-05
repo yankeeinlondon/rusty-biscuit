@@ -91,7 +91,6 @@ $schema:
         certain: boolean
         expired: boolean
         value: any
-        context: any
         suggested_rules: "{ rules: string[](required) }[]"
         save_target: string
         exclusion:
@@ -99,7 +98,6 @@ $schema:
             file: string(required)
             revision: string(required)
             entry: string(required)
-        problems: any[]
         reference_details:
             $constraints: {closed: true}
             reason: string

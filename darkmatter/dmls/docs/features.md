@@ -112,7 +112,7 @@ Darkmatter's **SimplifiedSchema**:
   complete and validate as md's actions, and an action md does not provide
   passes without being offered. Expressions inside a stack are checked,
   hovered, and completed with that event's globals: reading `err` where the
-  event has no failure is `dm.expression.unavailable_global`. The globals of
+  event has no failure is `expression/not-allowed`. The globals of
   the document's registered host (Claudine's `seq`, `loop`, `group`) are
   always accepted. A registered host's
   [lifecycle artifact](../../docs/topics/lifecycle/host-artifact.md) has its
@@ -131,7 +131,7 @@ triggers, its own `$schema`, or an explicit `[schema.extensions.*]` mapping.
 Each document is analyzed as one host: the registered host one of whose
 triggers matches it (its manifest supplies the schemas, global types,
 functions, and lifecycle), else `md`; a document two hosts match is `md`
-with a `dm.host.ambiguous` warning. See [Host Registration](../../docs/topics/host-registration.md)
+with a `integration/ambiguous` warning. See [Host Registration](../../docs/topics/host-registration.md)
 and [The document's host is selected once](./diagnostics.md#the-documents-host-is-selected-once).
 Every file a registration reads (both configuration files, manifests,
 members, JSON artifacts, and the repository's `HEAD`) is watched, so a change
@@ -154,7 +154,7 @@ Intelligence for Darkmatter's composition DSL — all **read-only**:
 - **Directives** (`::file`, `::code`, `::shell`, `::block`, `::map`, `::filter`,
   disclosures, …) — `::`-prefix name completion, per-family option-key/enum
   completion, semantics and resolved-target hover, block/region/disclosure
-  folding, and `dm.directive.*` diagnostics (unknown directive, malformed
+  folding, and directive diagnostics such as `directive/unknown` (unknown directive, malformed
   option, invalid option value, unclosed block, malformed disclosure).
 - **`interpolate=` on `::file` / `::url`** — the key and its `true` / `false`
   values complete (`::code` has no such option and flags it as unknown);
@@ -174,7 +174,7 @@ Intelligence for Darkmatter's composition DSL — all **read-only**:
   ```
 - **Collections** (`::map` / `::filter`) — source, option, and callback
   completion; hover on the source, callbacks, and the locals they bind; and
-  the `dm.collection.*` diagnostics `md compose` reports, all read from
+  the classified collection and directive diagnostics `md compose` reports, all read from
   Darkmatter's shared region analysis (see [Autocomplete](./autocomplete.md#collection-regions),
   [Hover](./hover.md#collection-locals), and
   [Diagnostics](./diagnostics.md#collection-regions)).
@@ -224,7 +224,7 @@ Intelligence for Darkmatter's composition DSL — all **read-only**:
   an `exact` or `template` exclusion naming one of its programs leaves it
   unknown (the exclusion may match the value). Denied built-ins raise a
   `darkmatter.security.*` diagnostic. A `$()` value's suffixes complete, hover
-  with their meaning, and raise `dm.shell.invalid_suffix` when compose would
+  with their meaning, and raise `shell/malformed` when compose would
   reject them. A quoted `$()` value is recognized like an unquoted one. Nothing
   is ever executed.
 - **Fenced-code languages** — unknown fence languages are flagged with a

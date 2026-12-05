@@ -214,4 +214,4 @@ Claudine's guards are described in
   how a problem is located
 - [File reference failures](./file-reference-failures.md): the class every
   failed file reference carries
-- [Data contracts — Codes](../cli/data-contracts.md#codes): every `dm.*` code
+- [Data contracts — Codes](../cli/data-contracts.md#codes): all classified code families and routine notices

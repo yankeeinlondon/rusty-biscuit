@@ -228,7 +228,8 @@ impl Render<'_> {
 
     /// Whether the policy makes the style warning `record` an error.
     fn blocks(&self, record: &Diagnostic) -> bool {
-        self.deny_style || self.blocking.blocks(Some(&record.code), Severity::Warning)
+        let classification = record.event.occurrence().map(|event| event.facts().classification.as_str());
+        self.deny_style || self.blocking.blocks_classified(Some(&record.code), classification, record.severity)
     }
 
     /// Fails when the policy blocks a style warning: `--deny style` blocks the

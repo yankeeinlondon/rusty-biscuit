@@ -6,7 +6,6 @@ $schema:
         $constraints: {closed: true}
         hint: string
         notes: string[]
-        context: any
         reason: string(required)
         name: string
         property: string
@@ -30,6 +29,16 @@ $schema:
         document: string
         trail: string[]
         schema_path: string
+        validation_problems: >-
+            { code: string(required), property: string(required), reason: string(required),
+            schema_path: string, via: string, origin: enum(author, caller, provider, environment, internal),
+            location: { file: string(required), line: number, column: number, section: string },
+            hint: string, arm_index: number, offending_properties: string[], suggestions: string[],
+            reference: string, failure: string, minimum_items: number, minimum: number, pattern: string,
+            missing_key: string, union_type_mismatch: boolean,
+            union_rules: { arm: number(required), kind: enum(type, minimum, pattern; required),
+            expected_type: string, minimum: number, pattern: string }[],
+            schema_default: { path: string(required), schema_location: string(required), schema_file: string } }[]
         directive: string
         value: any
         host: string
@@ -69,6 +78,10 @@ $schema:
             resolved: string
             searched: string[]
             suggestions: string[]
+        resolution: >-
+            { kind: string, effective_kind: string, base_dir: string, repository_root: string,
+            candidates: { path: string(required), provenance: string(required), disposition: string(required) }[], resolved: string }
+        event: string
 example:
     code: parameters/missing-file
     origin: author

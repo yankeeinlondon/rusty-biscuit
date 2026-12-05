@@ -75,8 +75,9 @@ fn test_compose_stdin_unapproved_command_fails_with_guidance() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "Approval required for 'echo hello'.",
+            "Shell Command Is Not Approved (shell/not-approved/non-interactive)",
         ))
+        .stderr(predicate::str::contains("echo hello"))
         .stderr(predicate::str::contains(
             "To allow in non-interactive mode, add one of these to `permissions.shell-commands` in",
         ))
@@ -101,8 +102,9 @@ fn test_compose_file_unapproved_command_fails_with_guidance() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "Approval required for 'echo hello'.",
+            "Shell Command Is Not Approved (shell/not-approved/non-interactive)",
         ))
+        .stderr(predicate::str::contains("echo hello"))
         .stderr(predicate::str::contains(
             "To allow in non-interactive mode, add one of these to `permissions.shell-commands` in",
         ))

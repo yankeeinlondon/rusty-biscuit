@@ -241,7 +241,7 @@ result (see [Whole Values Keep Their Type](./fm-interpolation.md#whole-values-ke
 and [schema validation](./schema-validation.md) judges that result against
 the property's declared type, converting it where it can (`"1000"` against
 `number` becomes `1000`). A result that does not fit fails composition with
-the usual `dm.schema.*` code, placed at the expression rather than at the
+a parameter classification such as `parameters/invalid-type`, placed at the expression rather than at the
 key. When the value came straight from a `load_data` call, the failure also
 points into the data file:
 

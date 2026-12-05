@@ -552,13 +552,14 @@ impl Markdown {
     }
 
     /// [`Self::try_from_content`] for text read from somewhere that is not a
-    /// file (a fetched URL): a frontmatter error names `name` and keeps its
-    /// own code, and publishes no file, since `name` is not an absolute path.
-    pub(crate) fn try_from_named_content(content: impl Into<String>, name: &str) -> MarkdownResult<Self> {
+    /// file (a fetched URL) or bytes already read from a file. A frontmatter
+    /// error names its source and publishes a file for an absolute path.
+    pub(crate) fn try_from_named_content(content: impl Into<String>, name: impl AsRef<Path>) -> MarkdownResult<Self> {
         let content = content.into();
+        let name = name.as_ref();
         let ctx = biscuit_terminal::errors::SourceContext::new(
-            std::path::PathBuf::from(name),
-            std::path::PathBuf::from(name),
+            name.to_path_buf(),
+            name.to_path_buf(),
             content.as_str(),
         );
         let (frontmatter, remaining) = frontmatter::parse_frontmatter(&content, ctx)?;

@@ -526,7 +526,7 @@ impl SlotSession {
             return Ok(0);
         }
         let asked: Vec<_> = requests.iter().map(|(request, _)| request.clone()).collect();
-        let decisions = handler.approve_slot_reads(&asked)?;
+        let decisions = grants.ask_requests(handler.as_ref(), &asked)?;
         grants.apply_all(&requests, &decisions);
         Ok(requests.len())
     }

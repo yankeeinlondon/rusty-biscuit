@@ -17,25 +17,25 @@ pub(crate) fn atomic_write_guarded(
 ) -> Result<(), EffectError> {
     let normalized = normalize_within(root, target)?;
     if let Some(parent) = normalized.parent() {
-        std::fs::create_dir_all(parent).map_err(|source| EffectError::Io {
+        std::fs::create_dir_all(parent).map_err(|source| EffectError::Write {
             path: parent.to_path_buf(),
             source,
         })?;
     }
     let mut tmp =
         tempfile::NamedTempFile::new_in(normalized.parent().unwrap_or(root)).map_err(|source| {
-            EffectError::Io {
+            EffectError::Write {
                 path: normalized.clone(),
                 source,
             }
         })?;
     use std::io::Write;
-    tmp.write_all(bytes).map_err(|source| EffectError::Io {
+    tmp.write_all(bytes).map_err(|source| EffectError::Write {
         path: normalized.clone(),
         source,
     })?;
     crate::atomic_replace::persist(tmp, &normalized, std::thread::sleep).map_err(|source| {
-        EffectError::Io {
+        EffectError::Write {
             path: normalized.clone(),
             source,
         }
@@ -57,12 +57,12 @@ pub(crate) fn append_guarded(root: &Path, target: &Path, bytes: &[u8]) -> Result
 
     let normalized = normalize_within(root, target)?;
     if let Some(parent) = normalized.parent() {
-        std::fs::create_dir_all(parent).map_err(|source| EffectError::Io {
+        std::fs::create_dir_all(parent).map_err(|source| EffectError::Write {
             path: parent.to_path_buf(),
             source,
         })?;
     }
-    let io_error = |source| EffectError::Io {
+    let io_error = |source| EffectError::Write {
         path: normalized.clone(),
         source,
     };
@@ -100,7 +100,7 @@ pub(crate) enum CreateOutcome {
 pub(crate) fn create_new_guarded(root: &Path, target: &Path) -> Result<(PathBuf, CreateOutcome), EffectError> {
     let normalized = normalize_within(root, target)?;
     if let Some(parent) = normalized.parent() {
-        std::fs::create_dir_all(parent).map_err(|source| EffectError::Io {
+        std::fs::create_dir_all(parent).map_err(|source| EffectError::Write {
             path: parent.to_path_buf(),
             source,
         })?;
@@ -112,7 +112,7 @@ pub(crate) fn create_new_guarded(root: &Path, target: &Path) -> Result<(PathBuf,
         // denied" rather than "already exists"; any entry holding the name is
         // still `Existing`.
         Err(_) if std::fs::symlink_metadata(&normalized).is_ok() => Ok((normalized, CreateOutcome::Existing)),
-        Err(source) => Err(EffectError::Io { path: normalized, source }),
+        Err(source) => Err(EffectError::Write { path: normalized, source }),
     }
 }
 
@@ -211,6 +211,34 @@ mod tests {
             err,
             crate::effects::EffectError::OutsideMutationRoot { .. }
         ));
+    }
+
+    #[test]
+    fn a_failed_replacement_keeps_its_write_verdict_and_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("destination");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("existing"), "keep").unwrap();
+        let error = atomic_write_guarded(dir.path(), &target, b"new").unwrap_err();
+        let event = crate::user_events::execution::error_attachment(&error).finished().unwrap();
+        assert_eq!(event.facts().classification.as_str(), "system/file/not-writable");
+        assert_eq!(event.facts().detail()["operation"], "write");
+        assert_eq!(event.facts().detail()["file"], biscuit_file::to_forward_slash_string(&target));
+        assert_eq!(std::fs::read_to_string(target.join("existing")).unwrap(), "keep");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "temporary file cleaned up");
+    }
+
+    #[test]
+    fn exclusive_creation_reports_its_blocked_parent_as_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let occupied = dir.path().join("parent");
+        std::fs::write(&occupied, "keep").unwrap();
+        let error = create_new_guarded(dir.path(), &occupied.join("child")).unwrap_err();
+        let event = crate::user_events::execution::error_attachment(&error).finished().unwrap();
+        assert_eq!(event.facts().classification.as_str(), "system/file/not-writable");
+        assert_eq!(event.facts().detail()["operation"], "write");
+        assert_eq!(event.facts().detail()["file"], biscuit_file::to_forward_slash_string(&occupied));
+        assert_eq!(std::fs::read_to_string(&occupied).unwrap(), "keep");
     }
 
     /// A reader holding the document open while it is replaced (a parallel

@@ -174,5 +174,6 @@ mod schema_recursive;
 mod yaml_serializer_guard;
 mod schema_key_hints;
 mod user_event_occurrences;
+mod ordinary_warning_events;
 
 mod user_event_timestamps;

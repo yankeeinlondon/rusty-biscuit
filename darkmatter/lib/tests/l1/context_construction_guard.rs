@@ -24,6 +24,13 @@ const ALLOWLIST: &[Allowance] = &[
     ),
     allow(
         Gate::Construction,
+        "markdown/compose/report_diagnostics.rs",
+        "FileResolutionContext::from_snapshot",
+        1,
+        "terminal-only sibling suggestions use the failed reference's captured authoring directory, with no ambient discovery",
+    ),
+    allow(
+        Gate::Construction,
         "config/load.rs",
         "FileResolutionContext::from_snapshot",
         1,

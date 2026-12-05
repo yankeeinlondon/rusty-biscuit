@@ -248,8 +248,7 @@ impl CleanSchemaContext {
     /// construction.
     pub fn effective_schema(&self, source: &Markdown) -> Result<Option<EffectiveSchema>, SchemaError> {
         self.slot_reads_approved.call_once(|| {
-            // A handler that cannot answer leaves the reads undecided, which
-            // the resolution reports as `dm.schema.slot_approval_required`.
+            // Resolution reports a failed prompt on the reads that reached it.
             if let Err(error) = self.schemas.approve_slot_reads(source) {
                 tracing::warn!(%error, "the schema slot reads could not be approved");
             }

@@ -161,8 +161,21 @@ pub fn lifecycle_call_checks(
     registry: &super::registry::EventRegistry,
     schema: Option<&crate::markdown::schemas::EffectiveSchema>,
 ) -> Vec<LifecycleSurfaceCalls> {
+    lifecycle_call_checks_with_event_types(frontmatter, lifecycle, registry, schema, None)
+}
+
+/// The passive lifecycle call check with the editor's prepared event catalog.
+/// The runtime precheck uses [`lifecycle_call_checks`] for the declarations it owns.
+pub fn lifecycle_call_checks_with_event_types(
+    frontmatter: &serde_json::Value,
+    lifecycle: &LifecycleConfig,
+    registry: &super::registry::EventRegistry,
+    schema: Option<&crate::markdown::schemas::EffectiveSchema>,
+    event_types: Option<&crate::user_events::inspection::EventTypeCatalog>,
+) -> Vec<LifecycleSurfaceCalls> {
     let sources = LifecycleSourceMap::from_frontmatter_in(frontmatter, registry);
     let declared = super::shell_template::lifecycle_declared_types(schema, registry);
+    let declared = event_types.map_or(declared, |catalog| declared.with_event_types(catalog));
     let mut found = Vec::new();
     for signal in LifecycleSignal::ALL {
         let event = match registry.id_of(signal) {

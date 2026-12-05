@@ -173,7 +173,7 @@ fn execution_failed_includes_stderr() {
 #[test]
 fn policy_io_includes_path_and_kind() {
     let err = ShellExpansionError::PolicyIo {
-        path: PathBuf::from("/etc/shell.policy"),
+        target: darkmatter::markdown::compose::shell_expansion::PolicyIoTarget::ReadFile(PathBuf::from("/etc/shell.policy")),
         source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
     };
     let out = render(&err);
@@ -300,7 +300,7 @@ fn labeled_rows_render_on_their_own_lines() {
         ),
         (
             ShellExpansionError::PolicyIo {
-                path: PathBuf::from("/etc/shell.policy"),
+                target: darkmatter::markdown::compose::shell_expansion::PolicyIoTarget::ReadFile(PathBuf::from("/etc/shell.policy")),
                 source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
             },
             &["Path:", "Kind:", "denied"],

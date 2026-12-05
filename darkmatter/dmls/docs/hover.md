@@ -84,7 +84,7 @@ A definition with `default(...)` shows it under the `Required` line, so
 `Default: _3_`. The same line appears on the property's frontmatter key and on
 an expression that reads it (`{{ min(retries, 5) }}`). A required property
 with a default is treated as present: an expression may read it without a
-null guard, and strict mode reports no `missing_required` for it.
+null guard, and strict mode reports no `parameters/missing` for it.
 
 A local type named like a built-in, referenced as `shell@this`, hovers and
 goes to its local definition; the bare `shell` is the built-in.
@@ -434,7 +434,7 @@ pages:
 
 | Value | Hover |
 |---|---|
-| Not a valid file reference | ``` `@` is not a valid file reference: {reason} ``` (also a `dm.schema.invalid_file_reference` diagnostic) |
+| Not a valid file reference | ``` `@` is not a valid file reference: {reason} ``` (also a `parameters/malformed-path` diagnostic) |
 | The file exists | ``Resolves to [`docs/present.md`](…)``, with the label rules of the `$schema` hover |
 | Missing, property not `eager` | "This file reference is a valid file reference but the file does not exist yet in the filesystem. Because `notes` is not defined as being **eager** then the file reference is not required to exist even at run time." |
 | Missing, property `eager` | "This file reference is a valid file reference but the file does not exist yet in the filesystem. The `pages` is defined as being an **eager** file reference so that means the file reference must refer to a real file at runtime." |
@@ -595,9 +595,9 @@ frontmatter key of the same name, so the key's static value is not shown:
 ```yaml
 err: shadow                       # a frontmatter key
 composed:
-    - info: "{{ err.msg }}"       # hover: err is unavailable in composed, and why
+    - info: "{{ err.message }}"       # hover: err is unavailable in composed, and why
 failed:
-    - info: "{{ err.msg }}"       # hover: err is available in failed
+    - info: "{{ err.message }}"       # hover: err is available in failed
 ```
 
 Outside every stack, such as `{{ err }}` in the document body, `err` is the

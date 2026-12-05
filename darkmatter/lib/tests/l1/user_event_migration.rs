@@ -39,6 +39,27 @@ fn split_selectors_cover_both_value_sites_and_generic_io_keeps_unknown_evidence(
 }
 
 #[test]
+fn legacy_failure_selectors_include_narrower_operation_and_approval_verdicts() {
+    use darkmatter::markdown::compose::policy::BlockingPolicy;
+    use darkmatter::findings::Severity;
+
+    for (legacy, active) in [
+        ("dm.compose.failure", "command/malformed-url"),
+        ("dm.compose.failure", "system/file/not-allowed"),
+        ("dm.input.read_failure", "system/file/not-readable"),
+        ("dm.input.read_failure", "system/file/not-writable"),
+        ("dm.shell.failure", "system/file/not-readable"),
+        ("dm.shell.failure", "system/file/not-writable"),
+        ("dm.schema.slot_approval_required", "schema/not-approved"),
+        ("dm.schema.slot_failed", "schema/not-approved"),
+    ] {
+        let policy = BlockingPolicy::default().deny_code(active);
+        assert!(policy.blocks(Some(legacy), Severity::Warning), "{legacy}: {active}");
+        assert!(!policy.blocks(Some("dm.hash.diff"), Severity::Warning), "{legacy}: {active}");
+    }
+}
+
+#[test]
 fn setter_failures_keep_typed_value_and_ancestor_verdicts() {
     use darkmatter::markdown::compose::setters::{SetterPlan, TokenClass, classify_token};
     use darkmatter::markdown::compose::report_diagnostics::error_diagnostics;

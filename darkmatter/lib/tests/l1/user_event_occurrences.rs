@@ -203,6 +203,46 @@ fn a_finding_merge_takes_the_first_available_occurrence_even_when_upgrading_its_
 }
 
 #[test]
+fn a_finding_merge_adds_descriptions_without_replacing_a_prepared_event_or_its_location() {
+    use darkmatter::findings::{DiagnosticSource, FindingSink, Subject};
+
+    let dir = TempDir::new().unwrap();
+    let failure = compose(dir.path(), "---\n$schema:\n  count: 'number(required) -> Worker count'\n---\nBody\n", |options| options)
+        .expect_err("missing required count");
+    let records = error_diagnostics(&failure.error);
+    let [record] = records.as_slice() else { panic!("expected one schema problem: {records:?}"); };
+    let authored = record.event.occurrence().unwrap();
+    let event = authored.finished();
+    assert_eq!(event.facts().classification.as_str(), "parameters/missing");
+    assert_eq!(authored.evidence().descriptions, ["Worker count"]);
+    assert!(event.facts().location.is_some());
+
+    let path = dir.path().join("doc.md");
+    for pin_source in [false, true] {
+        let mut held = record.clone();
+        if pin_source {
+            held = held.with_event_occurrence(authored.pin_location());
+            held.source = Some(DiagnosticSource::file_only(Some(dir.path().join("caller.md"))));
+        }
+        let mut added = held.clone();
+        added.event = Default::default();
+        added.display.descriptions.push("Description from later checking".into());
+
+        let mut sink = FindingSink::new();
+        let subject = sink.register_subject(Subject::document("doc.md", Some(path.clone())));
+        let id = sink.push(subject, held);
+        assert_eq!(sink.push(subject, added), id);
+        let report = sink.finish();
+        let [entry] = report.entries() else { panic!("the repeated finding must merge"); };
+        let merged = entry.diagnostic().event.occurrence().unwrap();
+        assert_eq!(merged.evidence().descriptions, ["Worker count", "Description from later checking"]);
+        assert_eq!(merged.evidence().source, authored.evidence().source);
+        assert_eq!(merged.evidence().excerpt, authored.evidence().excerpt);
+        assert!(Arc::ptr_eq(&event, &merged.finished()), "display evidence must preserve the captured time and prepared message");
+    }
+}
+
+#[test]
 fn a_supplied_expression_has_no_invented_authored_line() {
     let dir = TempDir::new().unwrap();
     let (composed, report) = compose(dir.path(), "{{ title }}\n", |options| {

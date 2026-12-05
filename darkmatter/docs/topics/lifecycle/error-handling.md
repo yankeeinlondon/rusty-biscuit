@@ -95,6 +95,19 @@ run's error.
 Unresolved references exit with status 1, as they do without a lifecycle.
 Status 2 means only that the command line itself was wrong, and nothing ran.
 
+When reference validation stops a run, `err` is the reference finding that
+stopped it. For example, a missing `::file ./notes.md` gives `failed` the
+`transclude/missing-file` entry with `err.detail.reference` set to
+`./notes.md`. A combined report can list other findings in document order.
+If a function call stopped the original check, `err` describes that call
+even when a supplemental reference finding appears first in the report.
+
+```yaml
+failed:
+        - when: "err.code == 'transclude/missing-file'"
+          warn: "Supply {{ err.detail.reference }} before composing."
+```
+
 ### `composed` and the document write: `finalize` without `failed`
 
 `failed` means "composition or preflight failed". Once `composed` fires, both
@@ -186,12 +199,11 @@ added in parentheses only when the reason does not already name it:
 `initialize[1].edit` could not edit the file: `nvim` is a terminal editor and needs an interactive terminal, but stdout is not a terminal (/work/plan.md)
 ```
 
-Like every lifecycle failure message, it is folded onto one line; it is never
-shortened, so a long error stays whole. A channel that cannot show it all fits
-it itself. The command's own failure report (the terminal status line, or the
-diagnostic's `message` under `--output json`) and `err.message`, which `failed`
-and `finalize` read, carry the same complete line, however long the paths in
-it are; see [Fields](#fields).
+The failure's reason carries the complete paths in `err.detail.reason`.
+The terminal log entry and the JSON diagnostic prepare their message from the
+same occurrence that `failed` and `finalize` read. Pass `md compose
+--timestamps doc.md` to show that occurrence's local time in the terminal
+header. The JSON diagnostic and `err.at` keep its UTC time.
 
 ## Cancellation
 
