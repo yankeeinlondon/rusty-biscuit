@@ -103,12 +103,12 @@ behavior.
   (only the Claudine suite fails; Darkmatter's `just test` stays green).
 - A binding whose failed argument binding means a domain error registers
   `FunctionBinding::refining_binding_errors` (`load_data`: a scalar `as`
-  is `dm.data.not_a_container`, not a type error); a passive per-function
+  is `data/invalid-option`, not a type error); a passive per-function
   verdict a literal call can prove belongs on `CallCheck::data_problem`, so
   composition and DMLS publish its code from `CallCheck::diagnostics`.
 - A runtime `ExpressionError::Data` is projected only in
   `compose/report_diagnostics.rs`: `DataError::code()`, `data_location` for
-  `dm.data.malformed`/`dm.data.contract_mismatch` (positions from
+  `data/malformed`/`data/invalid-type` (positions from
   `expression/data/locate.rs`, records from simplified-schema's
   `ConversionError::located_failures`, never interpreted in darkmatter),
   capped at `CONTRACT_RECORD_CAP` plus one overflow record. Every
@@ -163,7 +163,7 @@ behavior.
   `prepare_yaml_contract`; the built-ins are recognized by path identity
   only). Semantic failures are `CatalogError::Invalid` → `SchemaError::CallableCatalog`
   (byte span plus `CatalogRelated` locations), code `CALLABLE_CATALOG_CODE`
-  (`dm.schema.callable_catalog`); shape and grammar stay kind-contract problems.
+  (`schema/invalid-type`); shape and grammar stay kind-contract problems.
 - Non-function `types:` entries are named helper types that signatures use:
   `ip-address` (IPv4, IPv6, or a scoped `fe80::1%en0` literal; no DNS),
   `agentic-cli` (an `enum(...)` that a test pins to
@@ -235,7 +235,7 @@ directly: `darkmatter::markdown::schemas` does not re-export them.
   Darkmatter's `schemas::effective_property_shape` (`schemas/frontmatter_shape.rs`,
   which layers Darkmatter's baseline) are the passive authority for which property
   definition governs a frontmatter key path and which values are
-  Expression-typed. DMLS completion, hover, and `dm.expression.*` diagnostics
+  Expression-typed. DMLS completion, hover, and classified expression diagnostics
   and the corpus gate share them; do not re-derive arm selection or the
   Expression check elsewhere. Trigger payloads and pattern-dictionary keys
   contribute no definitions here.

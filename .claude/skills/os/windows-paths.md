@@ -152,6 +152,12 @@ against that, never against `to_string_lossy()`.
 15. **Markdown escape handling eats a backslash.** Windows temp dirs contain
     `\.tmpXXXX`, and CommonMark resolves `\.`, `\-`, `\_`. A Windows-only path
     missing one backslash is a Markdown round-trip, not path resolution.
+    Debug quoting followed by Markdown can also produce three backslashes per
+    separator in a finished message; escape counts are not always powers of
+    two. A baseline normalizer must
+    recognize those spellings only for its known fixture path, leaving other
+    paths and Markdown escapes intact. `reference_report_baselines` tests
+    each layer; globally unescaping the message hides rendering differences.
 16. **A projected Git path keeps `/` on Windows.** Sniff's
     `GitPath::to_native_path` (and so `GitRepo::changed_paths`) returns Git's
     spelling, `dir/file.rs`, not `dir\file.rs`: Windows opens either, and

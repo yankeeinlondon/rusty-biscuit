@@ -546,7 +546,7 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   (warning, line of a YAML error, related information = `cause_path`); an
   open trigger whose buffer envelope parses gets
   `SuggestionState::TriggerWarning` from `finding_for`, while a malformed
-  buffer keeps the strict `TriggerError` (`dm.schema.prepare`) and wins,
+  buffer keeps the strict `TriggerError` (the typed cause classification) and wins,
   unless its YAML document report already owns the problem (see
   [Whole YAML documents](#whole-yaml-documents));
   `didClose` republishes the warning (`closed_file_diagnostics`). Triggered
@@ -637,7 +637,7 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   `providers/frontmatter/named_references.rs`, `diagnostics/named_types.rs`):
   hover and go-to-definition on bare, `@this`, and cross-file spellings;
   `UnknownNamedType`/`ConstraintConflict`/`NonDescendingCycle`/`ImportCycle`
-  publish as `dm.schema.invalid_type_definition` on the reference's
+  publish as `schema/conflict`, `schema/cycle`, `schema/invalid-type`, `schema/malformed`, `schema/unknown` on the reference's
   `ImportName` span with each conflict participant as `relatedInformation`
   carrying its value (`` `max(5)` is declared here ``; see
   [schema.md](schema.md) for the scheme wording and located grammar
@@ -688,7 +688,7 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   (`type_definition_argument::expression_text`, which carries the
   Expression-typed value's synthetic-opener `shift`). Dispatched right after
   the type-definition check at both sites. Option diagnostics need no DMLS
-  code: the library ranges `dm.data.invalid_options` and a binder refusal on
+  code: the library ranges `data/invalid-option` and a binder refusal on
   argument 2.
 - Hover/documentation from typed descriptor catalogs.
 - Hover shows the local narrowed type ("Type here") at body sites and
@@ -755,7 +755,7 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   frontmatter under the installed hosts, cached per path; `md` while none
   are installed and for YAML). A `DocumentContext` built outside a server
   (`host: None`) gets the `md` view. Selection
-  warnings and `dm.lifecycle.unknown_host` are published on the document by
+  warnings and `lifecycle/unknown` are published on the document by
   `diagnostics/frontmatter.rs::host_diagnostics`; configuration-level ones
   (`HostRegistrations::diagnostics`) on the file each names by
   `router.rs::publish_registration_files` (merged into an open file's
@@ -789,7 +789,7 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   Standalone `diagnostics(ctx)`, hover, and completion read the same view. DMLS never depends on a host crate; `md_host::` appears only in
   `event_views.rs` (the fallback and its tests). Completion offers only the
   globals the event may read; `err` where the event has none is
-  `dm.expression.unavailable_global` (the view's reason, never `fm.err`).
+  `interpolate/not-allowed` (the view's reason, never `fm.err`).
   Registered host globals (`seq`, `loop`, `group`) are `ExecutionDependent` in
   every view (`validation_view`). `current.<member>` completion and hover
   read the selected host's catalog (`overlay/expressions.rs::
@@ -806,43 +806,50 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   Passive: no refresh, no provider. A schema problem's diagnostic carries the
   library's message without the declared description; guidance such as
   "use `start`" on Claudine's `composed` shows in hover only.
-- Registered error codes in handlers: a profile's `error_codes()` (the
-  lifecycle artifact's `errors`, format 3; Claudine writes every
-  `diagnostics::CODES` row with its `detail`) reaches a stack through
-  `StackEvent::error_codes()`, a `KnownCodes` (`overlay/error_codes.rs`)
-  each `LifecycleHost` builds once: the shared `dm.list.*` codes from
-  `darkmatter::markdown::lists::ListErrorCode` (typed `DetailField`s) plus
-  the published ones, which win. Published codes make it closed (any
-  unknown compared code warns); `md` and a host publishing none share one
-  open `OnceLock` set, where `KnownCodes::checks` admits only `dm.list.`
-  strings. `overlay/error_codes.rs` reads the authored text only. A member is what `selected` resolves (a constant
-  chain of `Variable`/`MemberAccess`/literal-key `Index`/`Paren` steps, each
-  with its span, a bracket key one step with its quotes, a computed key
-  `None`), and `subject_of` splits it into `Subject::Error` (`err.*`) or
-  `Subject::Cause` (`err.cause.*`, the one-level registered cause, same
-  catalog). `compared_codes` (a string `==`/`!=` either subject's `code`,
-  either side), `proven_codes`/`detail_reads`/`codes_at` (a `Proof`
-  {subject, code} by `== '<c>'` for later `&&` conjuncts and a ternary's
-  `then`; a read sees only its subject's codes, `codes_for`), and
-  `guard_codes` (each enclosing mapping's `when` by pointer, unless the entry
-  is that guard or under `else`). `diagnostics/frontmatter.rs::error_code_diagnostics`
-  warns `dm.expression.unknown_error_code` (nearest code via
-  `catalog::suggest_strings`) and `dm.expression.undeclared_member` for a
-  proven code's undeclared field; `undeclared_member` stays off everywhere
-  else in a stack. It shares the one stack walk with
-  `stack_expression_diagnostics` (`StackWalk`, a `OnceCell`; the work-counter
-  test pins one walk). Completion: `cursor_expression::CursorExpression`
-  carries `index` and `code_literal` (`code_literal_start`, so an
-  unterminated string counts: it parses the member chain before the `==`,
-  found by `chain_start`, through `selected`); `providers/frontmatter.rs::error_code_completions`
-  answers inside a compared string, `detail_field_completions` adds
-  `err.detail.<field>` or `err.cause.detail.<field>` (the typed read
-  replaced by `null` to parse the rest; with no proof,
-  `KnownCodes::shared_fields`). Operand `{{ … }}` spans need nothing
-  extra: `stack_expressions` already yields them beside `when` guards.
-  Tests: `tests/l1/registered_error_codes.rs` (registered host),
-  `tests/l1/lifecycle_list_errors.rs` (`md` host); user docs
-  `docs/topics/lifecycle/host-artifact.md#error-codes-in-a-handler`.
+- Classified diagnostics and handler authoring: built-in `md` and Claudine
+  hosts have closed active inventories from
+  `lifecycle::host_profile::builtin_error_codes`; the existing lifecycle
+  metadata envelope publishes code and detail names, including Claudine's
+  retained `composition.cancelled` context (`group`, `leg`, `cause`). Routine
+  context codes narrow exactly and never acquire derived classification fields.
+  `KnownCodes::builtin`
+  resolves field types and requiredness from each embedded prepared template,
+  including inherited templates, arrays, and unions. External hosts keep their
+  published metadata; a host publishing none retains the open legacy list
+  fallback. Never infer shared classification semantics for a foreign code.
+  `overlay/error_codes.rs` keeps error and immediate cause as separate
+  `Subject`s. `Selection` stores the member and literal separately so an
+  external code containing a colon stays exact. Equality on `code` selects
+  precisely that code; equality on `type`, `subtype`, and `kind` intersects
+  reachable active codes. Only true conjunctions, ternary then branches, and
+  enclosing `when` guards establish proofs. `narrowed_detail` offers the
+  compatible fields common to every reachable template; each subject narrows
+  independently. Bracket keys and parenthesized chains select like dotted
+  members. `error_code_completions` offers active codes or derived member
+  values; `detail_field_completions` uses those proofs. With no proof, built-in
+  `err.detail` remains open without class-specific suggestions. Invalid code
+  literals and guarded detail members publish `expression/unknown`, with
+  `detail.what` distinguishing `error-code` from `member`.
+  Internal checker identities continue selecting typed quick fixes. The LSP
+  publisher replaces their public code with the retained occurrence's active
+  classification and keeps `data.user_event` as the finished record. The
+  diagnostic's compact message, severity, ranges, related positions, and action
+  payloads remain intact. Hover reuses the snapshot's occurrence through
+  `LogEntry` and `ClientProfile::user_event_hover`, honoring Markdown/plain
+  negotiation without evaluating the document or recapturing time. Code-action
+  requests match the current typed diagnostic by range, active code, and supplied
+  data before invoking the existing adapter. Pending schema resolution and
+  incomplete host analysis metadata remain routine notices. Frontmatter shell
+  ternaries retain `ShellPiece::Condition` when projecting member findings;
+  their predicate uses `condition/undefined-untyped`, while value branches use
+  `interpolate/undefined-untyped`, regardless of YAML scalar quoting. Collection
+  findings use the shared `ExpressionSite::is_predicate()` and its typed
+  `CollectionKind`; a positional filter callback is a predicate, a map callback
+  is a value. Do not rescan directive headers to recover that distinction.
+  Tests: `registered_error_codes`, `lifecycle_list_errors`,
+  `user_event_occurrences`, and `document_user_events` in `tests/l1/`;
+  prefix/child intersection and foreign-code guards in `overlay::error_codes`.
+  Public guide: `darkmatter/docs/topics/lifecycle/host-artifact.md`.
 - Matching trigger payloads feed completion and hover as well as
   diagnostics. The editor's property shape is
   `EffectiveSchema::property_shape` (base → extensions → matching trigger
@@ -933,7 +940,7 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   unknown-option warning); `directive_hover` returns
   `INTERPOLATE_OPTION_HOVER` (the author-ruled sentence, keep it verbatim)
   before the directive hover when the cursor is on the option; and
-  `invalid_interpolate_options` reports `dm.directive.invalid_option_value`
+  `invalid_interpolate_options` reports `directive/invalid-option`
   through the library's `parse_interpolate_value` (quoting read from the
   raw value span; a missing value at the key; a value holding an
   expression, found by `ExpressionFinder::find_all_plain` as for directive
@@ -956,7 +963,7 @@ Completion and validation must call the same schema-arm selection and parser
 authorities. A completion-only reconstruction is drift.
 
 Frontmatter `$( … )` suffixes follow the same rule: completion, hover, and the
-`dm.shell.invalid_suffix` diagnostic (`providers/dsl.rs`) read the library's
+`shell/malformed` diagnostic (`providers/dsl.rs`) read the library's
 `FRONTMATTER_SHELL_SUFFIXES`, `describe_suffix`, and
 `parse_frontmatter_shell_suffixes`, the grammar `md compose` parses with.
 `frontmatter_shell_values` strips a quoted scalar's quotes before parsing,
@@ -964,7 +971,7 @@ because the YAML span includes them.
 
 A shell command's policy verdict (`overlay/shell.rs`) is passive: the built-in
 blacklist denies (`builtin_refusal`, the only input of the
-`dm.security.disallowed_command` diagnostic); otherwise `verdict` reads the
+`shell/not-approved/rejected` diagnostic); otherwise `verdict` reads the
 document's `permissions.shell-commands`, loaded with
 `slots::session::load_passively` (user file, plus the repository's HEAD and
 working copy, committed tree discovered), and approves only when every segment
@@ -1091,10 +1098,19 @@ User-facing behavior is in `darkmatter/docs/topics/schemas/schema-slots.md`
   router deadline (`Clock::pair`, waited as `after(deadline − now)` so a
   `ManualClock` drives it) and is checked on access. A stale or refreshing
   entry withholds its `PropertyView` and every diagnostic projected from it.
+- Sequence predictions capture `sequence_states::Finding.event` at their
+  typed verdict. `observed::sequence_diagnostic` reuses that occurrence on the
+  primary and referring buffers; authored-only findings reuse the versioned
+  analysis cache. `sequence/missing` marks a missing Markdown action, and
+  `sequence/not-allowed` keeps `detail.what` for row actions, task options or
+  list dispatch. Passive certainty is false; unknown row/name facts are
+  omitted while the native `data.detail` payload remains unchanged.
 - Projection: `diagnostics/observed.rs::property_diagnostics` (destination
-  verdicts with `relatedInformation` and `data.data_location` through
-  `report_diagnostics::data_locations`; `Missing` as a
-  `dm.expression.evaluation_failure` warning; `Failed` deduplicated against
+  verdicts with `relatedInformation` and
+  `data.user_event.detail.data_location` through
+  `report_diagnostics::data_locations`. `data.data_location` remains
+  editor protocol metadata. The projection reports `Missing` as a
+  `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown` warning; `Failed` deduplicated against
   passive call diagnostics). Observed shapes (`Shape::observed`,
   `DeclaredTypes::{with_observed, with_observed_calls}`; per-call facts are
   `PropertyObservation.calls`, matched by the span-free call) feed completion
@@ -1178,7 +1194,7 @@ User docs: `docs/topics/schemas/dmls-schema-support.md#yaml-documents`,
   related file (relative → captured repository root) and captures its text
   (open buffer first) so the dispatch thread reads nothing, and the overlay
   keeps the kind claim (no root `$schema` fallback, no import resolution).
-  `diagnostics/yaml_document.rs` publishes one `dm.schema.callable_catalog`
+  `diagnostics/yaml_document.rs` publishes one `schema/malformed`
   per failure with `relatedInformation`; `overlay/mod.rs` suppresses the
   envelope's coarser `document_malformed` beside it; `overlay/registry.rs`
   never classifies a catalog in a schema root as a named schema. Tests:
@@ -1265,10 +1281,10 @@ User docs: `docs/topics/schemas/dmls-schema-support.md#yaml-documents`,
 
 ## Undeclared properties and unknown functions
 
-`dm.expression.undeclared_property` is an advisory **Warning** on body
+`interpolate/undefined-untyped` or `condition/undefined-untyped` is an advisory **Warning** on body
 `{{ … }}` and on Expression-typed frontmatter values, with the same code,
 severity, and wording `md compose` uses: the property is valid, of unknown
-type, and `null` unless supplied at runtime. `dm.expression.unknown_function`
+type, and `null` unless supplied at runtime. `expression/unknown`
 is an **Error** at both sites, ranged on the name and reported in every
 branch, even without frontmatter. It comes from the library's passive
 `expression::validate_expression` against `BindingView::baseline()`
@@ -1349,8 +1365,8 @@ branch, even without frontmatter. It comes from the library's passive
 
 ## Call diagnostics
 
-`dm.expression.incompatible_call` (**Error**) and
-`dm.expression.uncertain_call` (**Warning**) show Darkmatter's design-time
+`expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` (**Error**) and
+`expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` (**Warning**) show Darkmatter's design-time
 argument categories. Darkmatter's library owns every rule, code, severity,
 and message: DMLS calls `expression::expression_call_diagnostics(expr,
 &TypeScope, strict)` (or `CallCheck::diagnostics` for lifecycle surfaces) and
@@ -1393,7 +1409,7 @@ keep agreeing. User docs:
   both value branches are checked. Tests: `tests/l1/undeclared_member.rs`.
 - **Unknown `current` members.** `call_check::current_member_diagnostics`
   (Darkmatter's `unknown_current_member_diagnostics`, Error,
-  `dm.expression.unknown_current_member`) is appended by `call_diagnostics`,
+  `expression/unknown`) is appended by `call_diagnostics`,
   `member_diagnostics`, and `stack_call_diagnostics`, and called by
   `FrontmatterCalls::check_current` on the guarded lifecycle surfaces (whose
   calls `check_diagnostics` reports), so every expression site checks it,
@@ -1460,11 +1476,13 @@ Darkmatter library, so editor tests are not the only proof of grammar behavior.
 DMLS consumes `collection_blocks::analyze_collection_blocks` and `BodyScopes`
 (no second grammar): `providers/collections.rs` and `overlay/collections.rs`
 supply semantic tokens (callback, options), hover, completion of locals, and
-the `dm.collection.*` / `dm.expression.invalid_callback` diagnostics. Untyped
+collection, directive, and expression diagnostics (such as
+`collection/untyped-source`, `expression/malformed`, or
+`expression/not-allowed`). Untyped
 sources are always errors: the editor has no request policy, so the overlay
 never waives one and never produces a recovery warning. Not provided: member completion on `person.<field>` of a
-local. Diagnostics carry `span` and `iteration_path` (static findings have
-none).
+local. Editor ranges come from internal spans. Classified events carry
+their authored `location` and any iteration frames in `trail`.
 ## Registered Markdown data kinds
 
 `DarkmatterSchemas::prepare_registered_frontmatter_kind` selects the host's

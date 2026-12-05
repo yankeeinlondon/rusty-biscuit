@@ -68,7 +68,7 @@ and DMLS both read it.
   is not a well-formed file reference, at a parameter registered with
   `RegistrationBuilder::false_for_malformed_reference` (`file_exists` only;
   `FunctionBinding::false_for_malformed_reference`). Composition's precheck
-  turns each into a `dm.expression.always_false_call` warning
+  turns each into a `expression/arguments/invalid-value` warning
   (`ALWAYS_FALSE_CALL_CODE`, the one definition DMLS also uses); never key it
   on a function name.
 - File-reference syntax is `biscuit_file::FileReference::new` alone (the
@@ -130,7 +130,7 @@ and DMLS both read it.
   User docs: `darkmatter/docs/inline/call-check.md`.
 
 **Undeclared member check** (`expression/member_check.rs`,
-`dm.expression.undeclared_member`, Warning). One passive classifier decides
+`interpolate/undefined-untyped` or `condition/undefined-untyped`, Warning). One passive classifier decides
 every constant member selector (dotted variable segment, postfix `.name`,
 string-literal bracket key; a bracket key is one key even with dots):
 `expression_member_findings(expr, text, &TypeScope)` → `MemberFinding
@@ -169,7 +169,7 @@ member name; a bracket key's quotes included). Never build them elsewhere.
   User docs: `darkmatter/docs/topics/darkmatter-expressions.md#misspelled-members`.
 
 **Unknown `current` member check** (`expression/current_member_check.rs`,
-`dm.expression.unknown_current_member`, Error). Composition fails the read as
+`expression/unknown`, Error). Composition fails the read as
 `ReservedRootPathUnknown` and `report_diagnostics::evaluation_code` reports it
 under the same code (interpolation, `::block`/`::file` `when=` conditions);
 `CollectionError::code` keeps it for a `::map`/`::filter` callback (the
@@ -178,7 +178,7 @@ lookup, `expression::unknown_current_member_in` (each link through
 `unknown_current_member_at`, which reads the typed carriers that hide their
 cause from `source()`: interpolation, page-block and transclusion
 conditions, collection callbacks, `LifecycleExprError`/`LifecycleCause`).
-Claudine's `err.code` twin is `composition.unknown_current_member`, decided
+Claudine's `err.code` twin is `expression/unknown`, decided
 by `error/render/mod.rs::unknown_current_member_in` (that lookup plus its own
 `LoopExpressionCause`/`TaskGuardFailure`) for every `CompositionError`
 wrapper and, for a bare evaluation error at the lifecycle envelope,
@@ -260,16 +260,16 @@ authored line and column for every cause, and
 
 A well-formed identifier that resolves to nothing is an absent document
 property (`null`); a bare name never falls back to `ctx`. Compose reports it as
-the advisory `dm.expression.undeclared_property` (once per root per document)
+the advisory `interpolate/undefined-untyped` or `condition/undefined-untyped` (once per root per document)
 unless the author handled its absence (`x || d`, `x ? …`, `is_null(x)`) or the
 root is declared by the final state, a caller input, or the effective schema.
 Read
 [compose.md](compose.md#undeclared-properties-dmexpressionundeclared_property)
 before changing a runtime evaluation surface: new surfaces must observe
 through the shared `AbsenceScope`, not a new walk. DMLS reports the same
-`dm.expression.undeclared_property` at `WARNING` through the static twin,
+`interpolate/undefined-untyped` or `condition/undefined-untyped` at `WARNING` through the static twin,
 `expression::static_variable_reads`, classified by `BindingView::baseline()`,
-and an unknown function as the `ERROR` `dm.expression.unknown_function` through
+and an unknown function as the `ERROR` `expression/unknown` through
 `expression::validate_expression` (see
 [dmls.md](dmls.md#undeclared-properties-and-unknown-functions)).
 Frontmatter interpolation leaves a `{{ … }}` inside a `::map`/`::filter`
@@ -429,7 +429,7 @@ not `report.warnings.push`. Membership is O(1) through a private
 vector shrinks, but an element replaced in place is not seen.
 `interpolate_text` scans once, so a failed span
 is reported once. A new coded family, such as
-`dm.expression.undeclared_property`, adds a `WarningSubject` constructor
+`interpolate/undefined-untyped` or `condition/undefined-untyped`, adds a `WarningSubject` constructor
 rather than a message-based check.
 
 `expression::PreparedInterpolation::new(text)` scans and parses every `{{ }}`
@@ -536,15 +536,15 @@ seven names plus the aliases `yml`/`ndjson` (normalized to `yaml`/`jsonl` in
 the canonical format); `delimiter` is one ASCII byte other than `"`, CR, LF
 (`delimiter_byte`); TSV accepts only a tab, and a tab on CSV stays CSV;
 `delimiter`/`header` (even `header: true`) on a non-tabular format is
-`dm.data.invalid_options`. Unknown keys, wrong value types, and bad format
-names are the binder's `dm.expression.incompatible_call` at argument 2.
+`data/invalid-option`. Unknown keys, wrong value types, and bad format
+names are the binder's `expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` at argument 2.
 A computed options value's `invalid_options` is located at the whole call
 (execution keeps no per-argument position); a literal one is always caught
 passively first, at argument 2. Catalog examples read
 `catalog/example_data/` (`EXAMPLE_DATA_FILES`), which now includes an
 extensionless `fixture-export` (fenced as `text` on the generated page). User docs:
 `darkmatter/docs/topics/loading-data.md` (behavior) and
-`docs/cli/data-contracts.md` (`data_location`, `read_set`, the `dm.data.*`
+`docs/cli/data-contracts.md` (`detail.data_location`, `read_set`, the `data/*`
 codes). Code: `compose/expression/data/` (`load.rs` is the function;
 `contract.rs`, `parse.rs`, `locate.rs`, `runtime.rs`, `error.rs`). The
 command-scoped memo and read set are in [requests.md](requests.md#data-runtime-and-read-set).
@@ -620,7 +620,7 @@ command-scoped memo and read set are in [requests.md](requests.md#data-runtime-a
   when no computed member can set `format`), the row rules. An object
   literal mixing literal and computed members is
   `ArgumentType::PartialObject` (classified as `Typed`), so its literal
-  members are still judged. `dm.data.invalid_options` is ranged at argument
+  members are still judged. `data/invalid-option` is ranged at argument
   2; options the binder refuses get no data problem, and when it refuses the
   file or `as`, only a step-2 contract problem may replace its error. An
   unknown (computed) `as` skips the contract and row steps only: the
@@ -631,19 +631,19 @@ command-scoped memo and read set are in [requests.md](requests.md#data-runtime-a
   are not in the grammar.
 - **Contract** (`contract.rs::prepare_contract`): `as` is a quoted string
   parsed by `parse_property_definition`; a document-local name (`Name`,
-  `Name@this`) at any depth is `dm.data.this_import_rejected`, while imported
+  `Name@this`) at any depth is `data/not-allowed`, while imported
   types may recurse internally. The definition is wrapped in a synthetic
   one-property `SchemaRoot`, expanded with `expand_named_types` against the
   document's schema roots, and translated with
   `shape_from_property_def_with_definitions`. The bare shape is bound (no
   optional-null wrapper), so `string[]` rejects `null`. A malformed schema or
   unknown exported type is `DataError::ContractSchema { written, source }`
-  (projected as `dm.expression.evaluation_failure`); a missing import stays in
+  (projected as `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown`); a missing import stays in
   the file-reference family, naming the import.
 - **Container checking is the library's.** Passively and at execution the
   verdict comes from simplified-schema: `narrowing::container_admission`
   on the text (named imports `Provisional`), then `denotes_container` on the
-  resolved definition. A computed scalar `as` reaches `dm.data.not_a_container`
+  resolved definition. A computed scalar `as` reaches `data/invalid-option`
   through `FunctionBinding::refining_binding_errors`
   (`load.rs::refine_binding_error`), not the binder's type error. Every `as`
   carrier goes through `contract.rs::written_contract` (a string as written;
@@ -657,7 +657,7 @@ command-scoped memo and read set are in [requests.md](requests.md#data-runtime-a
   every non-null arm and array/tuple element must agree; object/dictionary
   elements read rows by header, list/tuple elements by position (header row
   skipped); anything else, or a tuple with no elements, is
-  `dm.data.row_shape_conflict`. `header` is `options.rs::HeaderMode`
+  `data/ambiguous`. `header` is `options.rs::HeaderMode`
   (`FirstRecord` default, `None` for `false`, `Names(Arc<[String]>)` for a
   list, validated by `options::header_names`: non-empty, no empty or repeated
   name, never trimmed); the bind memo keys on it, names included. Without a
@@ -666,7 +666,7 @@ command-scoped memo and read set are in [requests.md](requests.md#data-runtime-a
   object rows for `None` (`HeaderlessObjectRows`) and list rows for `Names`
   (`NamedListRows`). Header-record keys are `functions::strings::to_camel_case`
   of each name (`load.rs::header_keys`: an empty key or a collision is
-  `dm.data.malformed` naming the original headers, even with no data rows);
+  `data/malformed` naming the original headers, even with no data rows);
   explicit names must equal the first record's width
   (`load.rs::tabular_source`). `TabularSource::keys` carries each column's
   key, and `locate.rs::table_offset` finds a cell by it. Rows are built per
@@ -677,14 +677,14 @@ command-scoped memo and read set are in [requests.md](requests.md#data-runtime-a
   `admit_integer`/`admit_f64` (biscuit-file's lenient `Toml::as_json_value` is
   untouched), YAML through `simplified_schema::yaml_documents::load_yaml_document`
   with custom tags rejected on this path only. An inadmissible number is
-  `dm.data.malformed`, located where the parser proves it. One UTF-8 BOM is
+  `data/malformed`, located where the parser proves it. One UTF-8 BOM is
   stripped before parsing and locating.
 - **Codes** (`data/error.rs`, `DATA_DIAGNOSTIC_CODES`, all errors and
   authoring-fatal, never in the warning-only `COMPOSE_DIAGNOSTIC_CODES`):
-  `dm.data.not_a_container`, `row_shape_conflict`, `this_import_rejected`,
+  `data/invalid-option`, `row_shape_conflict`, `this_import_rejected`,
   `unsupported_format`, `malformed`, `contract_mismatch`, `invalid_options`
   (never has a `data_location`: it is decided before any read). File failures stay
-  `dm.expression.evaluation_failure` with the file-reference fields (a failed
+  `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown` with the file-reference fields (a failed
   allowed-host fetch is `ExpressionError::RemoteRead`: `unreachable`/`io`). A literal
   file plus literal contract is checked passively (`CallCheck::data_problem`).
 - **Mismatch records** come only from
@@ -728,7 +728,7 @@ command-scoped memo and read set are in [requests.md](requests.md#data-runtime-a
   turn it into `MarkdownError::SchemaValidationFailed::expression_origins`
   (`ExpressionMetadata`), and `report_diagnostics::ExpressionProjector` (used
   by the records and the status block alike) places each problem at the
-  expression with the data file's `data_location`; DMLS gets the same
+  expression with the data file's `detail.data_location`. DMLS gets the same
   projection through the public `report_diagnostics::data_locations`, so the
   CLI and the editor name one position. Never match provenance by value
   equality. Behavior and the forwarding table:

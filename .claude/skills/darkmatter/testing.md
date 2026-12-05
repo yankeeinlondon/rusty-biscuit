@@ -224,7 +224,7 @@ when changing the oracle.
 - `docs_corpus.rs` parses the fenced `md` examples of `map.md`, `filter.md` and
   `iterables.md`: a block counts when its opener is at column 0 and contains
   neither `<` nor `...`; prose containing "mismatched", "invalid" or
-  "malformed" marks an expected `dm.collection.malformed` rejection. Keep those
+  "malformed" marks an expected `directive/invalid-option`, `directive/malformed`, `directive/unclosed`, `directive/unopened` rejection. Keep those
   conventions when editing the pages.
 - Count effects with controlled handlers to prove short-circuiting; use small
   limits for budget boundaries and keep one defaults-parity assertion.

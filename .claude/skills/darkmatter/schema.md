@@ -128,7 +128,7 @@ A `$schema` target must export `$schema`: referenced YAML
 without one is `NotASchemaDocument` (`NoSchemaProperty`, or `TypesOnly` for a
 `types`-only library, which still serves `Name@file` imports), and there is no
 raw-YAML JSON Schema fallback (raw JSON Schema lives in a `.json` file declaring
-Draft 2020-12). The `dm.schema.missing_simplified_envelope` code remains public
+Draft 2020-12). The `schema/missing` code remains public
 but the loader no longer emits it. Classification is passive: it uses the
 already-parsed YAML value and performs no additional I/O. User docs:
 `darkmatter/docs/topics/schemas/definition.md#what-a-schema-reference-may-point-at`.
@@ -165,7 +165,7 @@ own definition files never duplicate); the path is compared through
 `SourceBuffers::key`, so an editor-only copy matches too. A private `Builder` keeps the context
 required (the context-construction guard rejects `Option<&FileResolutionContext>`).
 Kind checks (`semantic.rs`, `ValidationProblemCode::KindCheck`,
-`dm.schema.kind_check`) run for `schema`/`schema-trigger`/`yaml-schema` only
+`parameters/invalid-value`) run for `schema`/`schema-trigger`/`yaml-schema` only
 after the definition passes, over the copy it accepted
 (`EffectiveSchema::data_copy`). They never re-judge shape: `schema` and
 `yaml-schema` parse with `simplified_schema::parse_selected_standalone_schema_document`
@@ -485,8 +485,8 @@ evaluates in `request.for_source(defining_file)` over the command's
 `data::runtime::capture_observations`) and context digests (`ctx` groups,
 `env.NAME`, whole `env`). A failure is a `SlotFailure` wrapping the
 `ExpressionError` (`host::failure_code`); `compose::report_diagnostics::slot_resolution_diagnostics`
-positions it at the slot in its defining file and keeps `data_location` and
-reference fields. Codes: `schemas/slots/codes.rs::SLOT_DIAGNOSTIC_CODES`.
+positions it at the slot in its defining file and keeps `detail.data_location`
+and `detail.reference_details` when available. Codes: `schemas/slots/codes.rs::SLOT_DIAGNOSTIC_CODES`.
 Positions come only from text the resolution kept, never a re-read: every
 inline `$schema` resolution passes its authored text
 (`simplified_schema::resolve::AuthoredSchemaValue`) through
@@ -505,8 +505,8 @@ Approval is `schemas/slots/grants/`, judged from the reading document (the
 slot's defining schema file; the document for an inline `$schema`) before
 the file is opened or the `load_data`/data memo consulted.
 `gate.rs::SlotGrants`/`RunGates` order: invalid `permissions` refuse every
-read with the config error's own code (`dm.config.invalid`/`dm.config.reference`)
-→ a listing needs no approval → deny-for-run (`dm.schema.slot_denied`) /
+read with the config error's own code (`config/invalid-value`/`config/malformed-path`, `config/missing-file`, `shell/allowlist/malformed`, `shell/allowlist/missing-file`)
+→ a listing needs no approval → deny-for-run (`schema/not-approved/rejected`) /
 allow-for-run (overrides a `!` exclusion) → captured `permissions.file-read`
 pre-approval (user ∪ (repo `HEAD` ∧ working copy), `!` from any layer removes
 it; see `docs/topics/configuration.md`) or, for a URL, network consent
@@ -517,7 +517,7 @@ allowed this run); nothing is ever asked about a folder. Choices are exactly
 allow-for-run, "always allow" a file (offered only with valid permissions;
 `config::permissions::persist::save_user_approval` writes an exact glob-escaped
 `~/` entry to the user scope's `file-read` and the file is allowed for the
-rest of the run either way; a failed save is a `dm.config.not_saved`
+rest of the run either way; a failed save is a `system/file/not-writable`
 warning via `SlotSession::take_not_saved_warnings`), and deny-for-run; no
 folder, site, URL-any-query, or persistent deny exists, and the captured
 config is never reloaded mid-run. `matching.rs::GrantBook` holds this run's
@@ -1082,7 +1082,7 @@ References; Choosing an Arm: Reporting versus Changing Data).
   `Constraint { array_level: false }` rejection, and on a single named type
   any list before `[]` is a `SchemaError::Convert`. Match on the
   fields, never the message. DMLS projects it as
-  `dm.schema.invalid_type_definition` with the definition as related info.
+  `schema/conflict`, `schema/cycle`, `schema/invalid-type`, `schema/malformed`, `schema/unknown` with the definition as related info.
 - Scope: arm constraints stay on items; post-`[]` constraints go on the
   container (merged via `merge_constraints`, so contradictions are
   `ConstraintConflict`). Arm `required`/`generated`/`eager` hoist to the
@@ -1334,7 +1334,7 @@ stands, as it does for `md schema validate` and Claudine's launch verdict.
 
 Literal discriminants use one presentation-neutral union-arm selector shared
 by library validation and DMLS. Expression-typed values enable expression
-completion, hover, and `dm.expression.*` diagnostics.
+completion, hover, and classified expression diagnostics.
 
 Source spans come from one locator in `simplified/source.rs` with two
 grammars. Strict (schema documents) and tolerant (frontmatter) share
@@ -1499,7 +1499,7 @@ library-owned one fails `lib/tests/l1/schema_language_ownership_guard.rs`.
   `TriggerRegistry::findings` / `DarkmatterSchemas::discovery_findings()`
   (discovery order; the first cause; `identity()` = normalized path or
   `(bundle, name)`; code `SCHEMA_INVALID_TRIGGER_CODE` =
-  `dm.schema.invalid_trigger`, warning). A skipped file keeps its name
+  the typed cause classification, warning). A skipped file keeps its name
   claimed, so shadowing is unchanged. Only infrastructure failures stay
   `Err`: an unenumerable root, an enumerated file that cannot be read, a
   case-fold collision, a bundle structure error. The library never prints a
@@ -1680,7 +1680,7 @@ treating each as `ExecutionDependent` (DMLS cannot know loop/group
 membership); schema roots are never searched for a host catalog. Inside an
 md event's stack DMLS uses that event's registry `BindingView`
 (`dmls/src/overlay/event_views.rs`), so `err` where the event has none is
-`dm.expression.unavailable_global`.
+`interpolate/not-allowed`.
 
 - **`function(...)` narrowing clause.** `narrows(param: T; true-implies |
   true-iff | false-implies)` (or presence-only `narrows(param; kind)`, which

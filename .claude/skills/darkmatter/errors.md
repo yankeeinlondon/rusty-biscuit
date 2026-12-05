@@ -22,12 +22,12 @@ description: Conventions for implementing rich, source-aware diagnostics in dark
 Use heading search to jump to the listed subsystem.
 
 
-A coded finding (`findings::Diagnostic`) that `md` shows on a terminal or
-in plain text is drawn as one log entry by `findings::DiagnosticEntry` (see
-"Log Entries" below). Typed errors that are not drawn from a record (library
-`Display`/`report_block_error`, `md schema validate`'s per-file rows that
-could not be checked, Claudine's standalone provider/runtime blocks) are rendered through
-the `BlockError` trait from `biscuit-terminal`. Every variant follows the
+A classified finding (`findings::Diagnostic`) that `md` shows on a terminal or
+in plain text is drawn from its captured occurrence by
+`user_events::presentation::LogEntry` (see "Log Entries" below). Routine
+unclassified findings use `findings::DiagnosticEntry`. Library callers can
+still request typed native reports through the `BlockError` trait from
+`biscuit-terminal`. Every variant follows the
 structural rules below so that rendered errors are consistently rich,
 actionable, and visually reviewable. The author-facing layout is
 `darkmatter/docs/errors/README.md`.
@@ -156,10 +156,9 @@ Claudine's `--dry-run` and preflight reports) is built from `findings::*`,
 not from `BlockError`s:
 
 - **Record.** `Diagnostic` (re-exported as `findings::Diagnostic`) with the
-  additive `hint`, `related`, `notes`, and `trail` fields. `iteration_path`
-  and `included_via` are JSON projections of the `Trail`
-  (`Included`/`Iteration`/`Host` frames); keep their existing shape (`[]`
-  versus omitted).
+  internal `hint`, `related`, `notes`, and `trail` fields. When a classified
+  occurrence is attached, serialization uses its `location`, `trail`, and
+  typed `detail`. Routine records still use their own projections.
 - **Builder.** `Diagnostic::actionable(code, severity, message, hint)` for a
   new finding (hint required); `Diagnostic::projected(…, Option<hint>)` only
   for projecting an older diagnostic. Add context with `with_source`,
@@ -197,7 +196,7 @@ not from `BlockError`s:
 - **Reference identity.** `findings::reference::missing_document` returns an
   `UnidentifiedReference`. It reaches a sink only through
   `identified_by_reference()` or `identified_by(key)`, and the sink
-  debug-asserts that every `dm.reference.*` record has an identity.
+  debug-asserts that a record requiring reference identity carries it.
 - **Sink.** `FindingSink::register_subject` (authored order), `push`
   (dedups equivalent findings per subject), `not_checked` (one
   `dm.check.not_checked` info row, `related` = the blocking finding when
@@ -205,13 +204,13 @@ not from `BlockError`s:
   `render_human`, `presentation`). Severity is the producer's; policy and
   exit codes read it and never rewrite it.
 - **Codes.** A code `md compose` emits goes in `COMPOSE_DIAGNOSTIC_CODES`; a
-  host-only code (`dm.reference.missing_document`) in `findings::FINDING_CODES`;
+  host-only code (`sequence/missing-file`) in `findings::FINDING_CODES`;
   `findings.rs::every_finding_code_is_declared_once_across_the_two_catalogs`
   guards it. A new or changed report code also joins
   `findings::REPORTED_FINDING_CODES`: `findings.rs::reported_codes` then
   requires its `lib/tests/fixtures/findings/<code>/{finding,control}/` pair
   and its plain (width 80, no color) and JSON report snapshots (an internal
-  fallback, such as `dm.compose.warning`, through a projection seam). Empty
+  fallback, such as `internal/bug`, through a projection seam). Empty
   bodies carry `EmptyBodyCause` and render only that cause.
 - **Message.** Every new message follows `docs/errors/message-standard.md`:
   what (the author's construct noun, supplied by the construct's owner),
@@ -220,9 +219,17 @@ not from `BlockError`s:
 
 ## Log Entries (`DiagnosticEntry`)
 
+`user_events::document::refresh` retains the producer's supporting locations
+and appends newly proven `related` sites without duplication. Enclosing
+placement must preserve the captured time, cause and shared delivery claim;
+repeating an unchanged placement keeps its finished entry.
+
 `findings/presentation/entry.rs::DiagnosticEntry::new(&Diagnostic, launch_dir)`
 is a `TerminalRenderable`: a biscuit-terminal `StatusBlock` with
-`with_rectangle_marker()` and `body_nodes(…)`. Header `■ <Severity> (<code>)`
+`with_rectangle_marker()` and `body_nodes(…)`. `LogEntry` takes its body from
+the occurrence's finished template and reuses `DiagnosticEntry` for captured
+evidence. Its header includes severity, title and classification; timestamp
+display follows the command's policy. Routine entries retain their header
 (severity as recorded, even when `--deny` made it blocking); body: message,
 evidence (`notes`, then `display.notes`, then `reference_evidence`: the
 construct and reference as written, `resolved to …`, `failure: <class>`,
@@ -357,6 +364,18 @@ output fails the build.
 - ❌ Adding ad-hoc fenced code in error bodies — use
   `SourceContext::excerpt_prose` or `frontmatter_prose` so the gutter and
   frontmatter framing stay consistent.
+
+## Retained execution context
+
+- Transparent loop/guard wrappers must project the actual typed inner error;
+  walking `source()` can skip the wrapped diagnostic.
+- `EventOccurrence::with_detail_fields` preserves time, cause, evidence and
+  delivery while adding only fields the selected template admits. Do not add
+  generic wrapper objects to closed expression detail schemas; use the
+  canonical trail and display evidence for enclosing call identity.
+- `document_schema::validation_problems` retains every remaining validator
+  problem in an aggregate entry. The first problem selects its code/property;
+  narrowing to a subset must retain that subset's typed verdicts.
 
 ## See Also
 

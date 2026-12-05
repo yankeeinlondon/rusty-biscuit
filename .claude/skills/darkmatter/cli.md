@@ -48,8 +48,9 @@ one final layer) and prints nothing:
 selection completion's `effective_document_schema` uses), reads each file
 through the library's `parse_local_document` (the `load_data` readers), and
 `CliStyleInputs::prepare` wraps a `StylePreparationError` in a
-`ClassifiedFailure` whose records keep the `dm.schema.*`/`dm.style.*` codes.
-A file record's `source` is the style file; a setter's is null. Those
+`ClassifiedFailure` with prepared events such as `parameters/invalid-value`
+or `style/unknown`. The event's `location` names the style file when proven.
+A caller setter omits `location`. Those
 failures are `ClassifiedFailure::located` (`located_from` keeps the wrapped
 chain, so a `DocumentArgumentError` still renders): `ReportSink::failure` and
 `CommandRun::finish` skip `with_document_fallback` for them, so the run's
@@ -118,9 +119,10 @@ leading `---` alone is a document marker. A root-`$schema` file with no
 A custom baseline path (`schema validate --schema`, `BASELINE_SCHEMA`, and
 `compose --baseline-schema`) is a launch-context file argument too, resolved
 with `resolve_file_path`; it never falls back when it fails. The compose
-loader tags its file read and YAML parse failures with `io::DocumentInputFailure`
-so terminal delivery admits them and the original chain still supplies the
-data records. Baseline selection order is in [schema.md](schema.md#runtime-baseline).
+loader attaches typed schema/file events with the baseline's own path and
+parse position. `schema validate` retains a failed argument's typed resolver
+cause inside `SchemaError::Baseline`, so a missing file remains
+`schema/missing-file` rather than a generic malformed schema. Baseline selection order is in [schema.md](schema.md#runtime-baseline).
 
 Presentation is style, never a flag: the old root presentation flags and
 `md render --max-width` are removed (clap's unknown-argument error, never a
@@ -216,7 +218,7 @@ exactly one `SlotSession` and passes it to every pass:
 
 The terminal prompt is `cli/src/approval.rs::approve_slot_reads_with_io` (testable
 over any `BufRead`/`Write`; ended input is deny-for-run). A data output never
-asks: an unapproved read is `dm.schema.slot_approval_required` with
+asks: an unapproved read is `schema/not-approved/non-interactive` with
 `grants_needed`, and `md schema validate` reports the file as `error: slots`
 (exit 1). Pre-approval is the request's captured `permissions.file-read`;
 the prompt offers allow-for-run, "always allow" a file (saved to the user's
@@ -238,8 +240,8 @@ schema defaults plus an `InitNotice`). `main` calls
 missing user file and reports `dm.config.created`; `Setup` leaves it for
 init's transaction, so a failed init writes nothing) and drops
 `dm.config.missing`; setup errors become `ClassifiedFailure::located`
-records (`dm.config.invalid`/`reference` for an invalid file,
-`dm.config.not_saved` otherwise). Claudine's handshake reuses `observe`,
+records (`config/invalid-value`/`reference` for an invalid file,
+`system/file/not-writable` otherwise). Claudine's handshake reuses `observe`,
 `setup_change`, `commit_checked`, and `TargetChange::published_last` (the
 reference is replaced after Claudine's block lands). User docs:
 `docs/cli/init.md`, `docs/topics/configuration.md#setting-up-md-init`.

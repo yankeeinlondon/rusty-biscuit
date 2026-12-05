@@ -94,7 +94,7 @@ provider-owned selector (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME`,
 `HOME`, `USERPROFILE`, `HOMEDRIVE`, and `HOMEPATH` reach the child exactly as
 captured, so nested `git`/`gpg`/`gh` keep the user's identity. An `Unsupported`
 verdict or a build failure is a typed pre-spawn error
-(`provider.overlay_unsupported` / `provider.overlay_failed`); there is no
+(`agent/unsupported` / `agent/launch-failed`); there is no
 fallback launch. The CLI materializes the plan in
 `wrap/provider_overlay.rs` (links on Unix, recursive copies on native Windows,
 live state never mirrored) into a fresh per-launch root under
@@ -653,7 +653,7 @@ checks, and DMLS's `nested_span.rs` mirrors its path spelling.
   structured result of its own, so eligibility follows only the probe).
   Parallel group members enter `deny_terminal_in_this_thread()` in
   `sequence/task/group.rs`, so only GUI editors run there. Failures map to
-  `CompositionError::LifecycleEditFailed` (`composition.lifecycle_edit_failed`,
+  `CompositionError::LifecycleEditFailed` (`lifecycle/failed`,
   which needs a corpus entry in `cli/tests/l1/error_guards.rs`); a
   `side_effect:` task refuses `edit`. No Claudine timeout bounds a lifecycle
   stack, so only an interrupt or a sibling's failure cancels an open editor.
@@ -718,7 +718,7 @@ Claudine enforces this at two boundaries:
     a malformed one is rejected on its own line (`malformed_structure`);
     unparseable YAML and duplicate keys (owned keys included) fail
     as `CompositionError::InlineAgentFrontmatterRejected`
-    (`document.invalid_frontmatter`, line, `agent_edit`) and roll back.
+    (`output/invalid-value`, line, `agent_edit`) and roll back.
   - `encode_agent_values` replaces each agent-owned string leaf holding `{{`
     or `$(` (the N9 gate; keys never) with `encode_yaml_scalar`, located by
     `darkmatter::markdown::hash::locate_frontmatter_leaves`. Ownership compares

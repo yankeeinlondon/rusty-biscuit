@@ -62,8 +62,12 @@ a top-level property), which arm selection, classification, and projection share
 and `reported_from_caller_origin` rewrites a no-match verdict on a value no union arm
 projected, which the validator looked for in the document's folder.
 Failures are
-`MarkdownError::Setter` (`dm.setter.invalid`, `source: null`); a schema problem on a
-setter's value keeps `dm.schema.*`, names the setter, and has no position.
+`MarkdownError::Setter` (`command/malformed`, `parameters/ambiguous`,
+`parameters/invalid-type`, `parameters/invalid-value`). A supplied value
+that fails schema validation reports the parameter classification, with
+`origin: caller`, `detail.via: setter`, and its pointer in `detail.property`.
+The receiving document supplies the file when known. The displaced value
+supplies no coordinates.
 
 1. **Frontmatter Interpolation (pass 1)** - `{{ variable }}` in frontmatter resolves before effective state is built; materialized caller-file parameters already expose their origin-resolved native values, and keys referencing an authored whole-value `$(...)` are deferred to pass 2; each string is scanned once (see [Inserted Text Is Data](#inserted-text-is-data))
 2. **Schema Validation** - Validate frontmatter against `$schema` or `ComposeOptions::baseline_schema`. Runs after `--set` / `--state` overrides and frontmatter interpolation, but before shell expansion. **Converts** values to their declared types at every declared depth through the shared coercion engine (default-on, e.g. the string `"true"` → real boolean; each top-level property commits on its own) and writes the converted values back into frontmatter, skipping pending values. Before converting it inserts the default of every missing or `null` property, required or optional (never into the source file; inserted paths become data; a declared but unwritten property without a default gains no key; see schema.md "Composition and validation"). The passive call check (`call_precheck.rs`) runs before this stage and before frontmatter interpolation. Each pass gets a `schema_validation::PendingDeferral` saying what a later stage will resolve: `BeforeShell` defers an authored whole-value `$(...)` key (even after pass 1 interpolated its arguments), a problem whose own path (or nearest existing ancestor) holds an authored `{{ }}` template the schema did not already accept as `deferred` (`schemas::awaits_rendering`, shared with `validate_with_options(Defer)` and Claudine's launch pre-validation; a literal sibling's problem, and an unknown or missing key on a collection, are always reported; `PendingDeferral::defers_problem`), and the `provisional_keys` a non-deferring pass 1 (shell discovery) resolved from a command's unexpanded text; `$(...)` text anywhere else is never expanded and is judged now. Other data (a data override, an expression result, a decoded literal token) is never pending. Deferral applies only when frontmatter shell expansion is enabled (or `defer_shell_pending_schema_problems`); when it is disabled every problem fails fast. After shell expansion and interpolation pass 2, `run_with_registry` runs again against the same effective schema (document, baseline, matched triggers) and judges the resolved values with `PendingDeferral::Final` (nothing deferred). The only opt-out is `ComposeOptions::with_caller_owned_post_shell_verdict(true)` (set by Claudine's `canonical_compose_options`, whose `prepare_*_with_schema` re-validates and drops invalid optionals): then, unless `trigger_schemas` is on, compose runs only `verify_projection_stability` and `validate_typed_shell_values`. **Trap:** never gate this pass on `trigger_schemas` alone — `--disable schema-triggers` removes trigger schemas, not the document/baseline verdict on resolved values
@@ -410,7 +414,7 @@ the document lookup first, and refuses to register a global under one
 - Any other path (`current.ctx.x`, `current.env.x`, `current.<typo>`) raises
   the authoring-fatal `ExpressionError::ReservedRootPathUnknown`.
 - `current_env` is not reserved: it is an ordinary frontmatter property
-  (absent → `null` plus `dm.expression.undeclared_property`). No expression
+  (absent → `null` plus `interpolate/undefined-untyped` or `condition/undefined-untyped`). No expression
   reads the live process environment; `env` is the request's one captured map,
   and a request composes one document (see [requests.md](requests.md)).
 
@@ -612,7 +616,7 @@ fatal), and what DMLS checks — is in `darkmatter/docs/topics/parsing/`. The
 `dm.*` code-sharing rules are in `darkmatter/dmls/docs/diagnostics.md`
 (§ "`dm.*` registry rules").
 
-### Undeclared properties (`dm.expression.undeclared_property`)
+### Undeclared properties (`interpolate/undefined-untyped` or `condition/undefined-untyped`)
 
 A well-formed root that resolves to nothing is an absent document property
 (`null`, renders empty), and a full-document compose reports it as an advisory
@@ -677,7 +681,7 @@ message). The moving parts:
 - Directive targets are not observed. A null `::file {{ x }}` target already
   warns as a skipped nullable target, and a second warning would duplicate it.
 
-### Undeclared members (`dm.expression.undeclared_member`)
+### Undeclared members (`interpolate/undefined-untyped` or `condition/undefined-untyped`)
 
 The verdict is the shared classifier ([expressions.md](expressions.md),
 "Undeclared member check"); composition adds only **reachability**: a
@@ -724,7 +728,7 @@ reached that selector. Never emit from a static scan alone.
   instead), lifecycle stacks, `expression`-typed frontmatter values (DMLS
   only), discovery passes, standalone unobserved evaluators.
 - **Pending schemas.** Composition resolves the schema before any expression;
-  a passive `SlotSession` fails with `dm.schema.slot_pending` before any member
+  a passive `SlotSession` fails with `internal/bug` before any member
   warning exists. Only DMLS reports from an unresolved template.
 - **A failure keeps what was read before it (all warning families).** A
   stage that collects warnings hands them to the report before it propagates
@@ -1285,7 +1289,7 @@ calls `ShellExpansionRuntime::save_rule` (or `SitePolicy::save` in
 preflight): `config::permissions::persist::save_user_approval`, the rule added
 to the run's `saved` set, and the approved keys recorded in `allow_once` so an
 excluded command keeps its run approval. A `NotSaved` becomes a
-`dm.config.not_saved` `ComposeWarning` (`take_recent_warnings`, drained by the
+`system/file/not-writable` `ComposeWarning` (`take_recent_warnings`, drained by the
 three stages beside `take_recent_approval_count`; preflight returns them in
 `ComposePreflightApprovals::warnings`, which the CLI holds in
 `PendingTriggerWarnings`). The captured snapshot never changes mid-run.
@@ -1797,9 +1801,9 @@ darkmatter/lib/src/
   `when=` through `SiteLookup` over the prepared `ScopeRanges`. A
   condition-blind expansion there would check filtered-out items and every
   `::block` gate, and report references composition never produces.
-- **Diagnostics.** `dm.collection.*`, `dm.expression.invalid_callback`,
-  `dm.iteration.{visit,expansion}_limit`; located diagnostics carry `span` and
-  `iteration_path`. Engine and precheck sites name the body under a `document`
+- **Diagnostics.** Public events use collection, directive, and expression classifications,
+  including `expression/runaway` for exhaustion. The event preserves authored
+  `location` and iteration frames in `trail`. Internal diagnostics keep spans. Engine and precheck sites name the body under a `document`
   placeholder until `inline/collection_blocks.rs::anchor` / `call_precheck.rs::collection_rejection`
   re-anchor them to the loaded file; a file-less document keeps the body site,
   named by its context identity (`Markdown::identified_unfiled`) when it has
@@ -1814,9 +1818,9 @@ darkmatter/lib/src/
   `pipeline/phases.rs::tolerated_failure_warning` and the engine's
   `ignore_invalid` file-links skip), and each such code is in
   `COMPOSE_DIAGNOSTIC_CODES` so `--deny` takes it; never let a tolerated
-  failure fall back to `dm.compose.warning`. `error_diagnostics` also
+  failure fall back to `internal/bug`. `error_diagnostics` also
   classifies a bare `ReferenceError` in a source chain (a
-  `FileTreeError::Reference` from `md graph`) as `dm.reference.failure`.
+  `FileTreeError::Reference` from `md graph`) as the typed cause classification.
   Block-pair reasons are line-free too; the secondary line (`BlockPairError::note`)
   rides in the consumers' `note` field and their `Display`. Recovery: `with_allow_untyped_{map,filter}_variables`.
   Budget counters stay context-free (`CollectionError::budget`); the stage

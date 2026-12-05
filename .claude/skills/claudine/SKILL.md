@@ -583,7 +583,7 @@ refusal whose text holds the invalid verdict's error gets `related` to it
 Skipped triggers (`report_trigger_findings`, from `trigger_findings()`) and
 the retired-guardrails warning (`RETIRED_GUARDRAILS_STAGE`, `path` = the
 file) are root rows too; an unreadable launch directory or failed
-`request::initialize` is `run_unprepared`'s one `io.read_failed` row
+`request::initialize` is `run_unprepared`'s one `system/file/not-readable` row
 (`main.rs::unprepared_dry_run`). Tests:
 `cli/tests/l1/dry_run_invocation_prerequisites.rs`. Provider findings come from
 the real selectors: `wrap/sequence/providers.rs::select_traced` for sequence
@@ -603,7 +603,7 @@ blacklist is judged without running anything by
 `check_builtin_blacklist`/`check_template_blacklist` approval uses): the
 walk's `Loader::judge_blacklist` over the graph's commands and template
 candidates, `document_shell_blacklist` over a prompt's discovered body and
-lifecycle commands (frontmatter `$(…)` stays `dm.shell.failure`), and
+lifecycle commands (frontmatter `$(…)` stays `shell/failed`, `shell/malformed`, `shell/not-approved/non-interactive`, `shell/not-approved/rejected`, `shell/timed-out`), and
 `lifecycle_blacklist_refusals` over the prepared lifecycle. The pre-run
 probe of a looping root binds no `loop` in both runs
 (`preview.rs::prepare_unlooped`). A wrapper that only adds where its cause failed
@@ -616,7 +616,7 @@ the mapping pre-flight's `audit_failure` uses) takes its cause's registered code
 (tests: `error/tests.rs::every_location_wrapper_speaks_with_its_cause`,
 `cli/tests/l1/lifecycle_wrapper_identity.rs`). Ahead of that, any variant
 whose cause chain holds an unknown `current` member read takes
-`composition.unknown_current_member` with `detail.path`, decided only by
+`expression/unknown` with `detail.path`, decided only by
 `error/render/mod.rs::unknown_current_member_in` (Darkmatter's
 `expression::unknown_current_member_at` per link, plus `LoopExpressionCause`
 and `TaskGuardFailure`); a bare evaluation error at the lifecycle envelope
@@ -705,7 +705,7 @@ seam `CLAUDINE_TEST_SOURCE_OPENS`, `composition/source_open_log.rs`),
 `document_check/preview.rs` turns each `session.deferrals()` entry into a
 `not checked` row and marks the construct in the human preview
 (`[not evaluated in a dry run]`); `ComposedBodyEmpty` becomes
-`dm.compose.empty_body`. Chained composition uses `EmptyBodyCause::phrase`
+`body/empty`. Chained composition uses `EmptyBodyCause::phrase`
 and `hint(composition::prompt_body())`. Error remedies have one source,
 `CompositionError::remedy()`:
 - the sequence hint;
@@ -908,7 +908,7 @@ as unchecked. A sequence owner that already refused the same document keeps
 its own verdict. Then
 `wrap/runaway_guard.rs::frontmatter_guard_layer` (the live
 guards' frontmatter reader: `patterns: []`, unknown `scope` agent, a regex
-that does not compile, `config.invalid`) judges each known
+that does not compile, `config/invalid-value`) judges each known
 `exit_expressions`/`guard_settings` the schema accepted, and
 `claudine::harness::check_harness_durations` checks each known, schema-accepted
 timeout and locates each refusal at its key. It shares field and relationship
@@ -916,8 +916,8 @@ validation with the live harness plan parser. The parsed hard durations feed
 `interactivity::interactive_timeout_conflict` independently of any other
 duration refusal. The live pipeline uses the same field parsing through
 `frontmatter_timeout_duration`. A flag or `CLAUDINE_TIMEOUT`/`CLAUDINE_STEP_TIMEOUT`
-still proves a conflict beside a late frontmatter timeout. Those refusals (`composition.inline_interactive_unsupported`,
-`composition.interactive_timeout_conflict`) come from
+still proves a conflict beside a late frontmatter timeout. Those refusals (`agent/unsupported`,
+`session/conflict`) come from
 `wrap/composition/interactivity.rs`, which the executor calls too
 (`dry_run_interactive_session.rs`, `dry_run_launch_values.rs`); `-i` beside
 `--timeout`/`--step-timeout` is a clap conflict. Both take a
@@ -937,7 +937,7 @@ dry row's are one `CompositionError::launch_remedy` (tests:
 A sequence task's refusal is printed under its step-failure line as the same
 block plus the task trail and prompt (`launch_block_in_task(LaunchTask)`;
 `task_run.rs::WrapperPromptRunner::launch_failure` records it keyed by the
-task diagnostic's `err.msg`, a root body step renders it in `iterate.rs`;
+task diagnostic's `err.message`, a root body step renders it in `iterate.rs`;
 `launch_refusal_blocks.rs::sequence_tasks`). A selection hint of the wrong
 type (`yolo`, `interactive`, `model`, `agent`) is one dry row, the one live
 reaches first: `selection.rs::launch_schema_refusal` runs the launch's
@@ -1107,12 +1107,12 @@ and `recover_operation_file`'s same-name suggestions are Darkmatter's
 `InputDiscoveryOptions::recovering()`, which skips what it cannot read. A
 check-mode root property is `sequence[i]` (the authored key), a real run's
 stays `tasks[i]`. A root with no `sequence` key is
-`CompositionError::SequenceUndefined` (`composition.sequence_undefined`) in
+`CompositionError::SequenceUndefined` (`sequence/missing`) in
 both: the real run raises it from `phase1c.rs`'s plan, the check records it as
 a root failure and reads no task (`RootList::Unread`), except a YAML
 `kind: sequence` root with the retired `list:` rows key, which both refuse
 with Darkmatter's shared `misplaced_rows_key` finding (`sequence::retired_list_shape`;
-`dm.list.invalid_root` at `/list`, reason `wrong_rows_key`). The root authoring pass in `check.rs` makes the refusals
+`list/invalid-type`, `list/missing`, `list/unknown` at `/list`, reason `wrong_rows_key`). The root authoring pass in `check.rs` makes the refusals
 `commands/sequence.rs` makes before any list is read (declaration setters,
 root grammar, lifecycle, removed `seq.*` reads), so a `$( … )` root list
 still reports them. With an unavailable list, input discovery prepares only
@@ -1123,14 +1123,14 @@ a task position or composing a preview. After the graph walk
 each prompt task's document is judged by `validate_lifecycle_literals`, the
 per-document half of `PreflightGraph::validate_prompt_lifecycle_literals`. A real run never sets `check`, so its fail-fast order and
 errors are unchanged (`cli/tests/l1/sequence_preflight_baselines.rs` pins
-them). Missing inputs are one `composition.missing_properties` row per value,
+them). Missing inputs are one `parameters/missing` row per value,
 graded by `tasks.rs::missing_input_severity` (Rule 10's cohort) with the
 configuration's `prompt_for_missing`. A file the real command would ask the
 caller to choose (`document_check/choice.rs`: the root picker, through
 `operation_file::{attempts_autocomplete, picker_can_ask,
 candidate_references}`, and the `compose`/`inline-compose` supplied
 eager-file chooser, through `schema_interactive::supplied_file_candidates`)
-is a `composition.file_choice_pending` warning where it would ask and find
+is a `parameters/ambiguous` warning where it would ask and find
 files, else the route's refusal; a sequence root's supplied file is always
 its refusal. The `test-fixtures` seam `CLAUDINE_TEST_DRY_RUN_TERMINAL`
 (`stdin,stderr`) injects the terminal the check grades against
@@ -1146,7 +1146,7 @@ related declaration, and supplied prompt source. Mapping follows presentation
 wrappers and prefers a typed Darkmatter cause's specific records; it does not
 change `select_effective_diagnostic`, handler `err.*`, check ordering, filters,
 or data envelopes. Missing inputs and prompt failures stay Claudine-owned;
-optional drops use `composition.optional_dropped`. `authored_value_site`
+optional drops use `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/unknown`, `system/file/not-readable`. `authored_value_site`
 uses a preparation's already-loaded source, never a render-time read.
 
 `cli/src/output/error_walker.rs::emit_document_failure` owns real
@@ -1232,7 +1232,7 @@ keeps the composition's located error, narrowed by
 an invalid optional sits beside them, which becomes the drop the run makes
 once the required value is fixed), and `check_sequence` runs the root's
 `drop_invalid_optionals` as `commands/sequence.rs` does; each drop is one
-`composition.optional_dropped` warning per `(document, property)`
+`parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/unknown`, `system/file/not-readable` warning per `(document, property)`
 (`DroppedOptional::message`, the run's own warning; dry run only, never in a
 preflight failure report). `commands/compose::authored_prompt` judges the
 invocation document's original `prompt:` before a scrub can hide an invalid
@@ -1286,7 +1286,7 @@ Every lifecycle `EffectEngine` in `cli/src` takes its mutation root from
 `claudine::invocation_context::lifecycle_mutation_root(invocation, context)`,
 never `launch_scope().local_root()` directly: it refuses a retained
 failed launch discovery (`CompositionError::LaunchRepositoryUnreadable`,
-`io.read_failed`) so the launch-directory fallback is used only after a
+`system/file/not-readable`) so the launch-directory fallback is used only after a
 successful observation of no working tree. A direct wrapper's memory-file
 harness (empty lifecycle) passes `None`. Tests:
 `invocation_context::tests::lifecycle_mutation_root_*`,
@@ -1299,7 +1299,7 @@ A lifecycle action failure that no error return carries is shown through
 four looping owners), `report_container_failure` for the root sequence's
 recorded failures (`RootRun::report_recorded`, skipping the error its producer
 already reported) and a step's `TaskOutcome.secondary_errors`. Both report
-the complete `err.msg` (`LifecycleErrorInfo::msg`), which is never shortened
+the complete `err.message` (`LifecycleErrorInfo::msg`), which is never shortened
 (run, step, and setup errors read it too). Tests:
 `cli/tests/l1/lifecycle_refusal_reports.rs`,
 `lib/src/composition/looping/engine/tests/gate_action_errors.rs`.
@@ -1316,13 +1316,13 @@ remote reads under each `network` setting (`allow` fetches, `ask` is one
 `NetworkNeedsApproval` not-checked row with no request, `deny` the real
 refusal) are pinned per reader in `cli/tests/l1/dry_run_network_approval.rs`;
 `prepare.rs::dry_run_deferred_schema` keeps a slot template the dry run
-deferred from being judged again as `composition.schema_load`.
+deferred from being judged again as the typed cause classification.
 A real run's pre-launch schema check resolves a `$schema` template through
 `composition::launch_slot_session` (the invocation's config snapshot plus the
 CLI's terminal approval handler, `wrap::launch_slot_session`), and hands that
 session to the first run's preparation through `PrepareOptions::slot_session`
 (compose, inline-compose, and a sequence step's JIT compose; a later loop pass
-resolves afresh). A slot refusal is `composition.schema_slot_failed` with the
+resolves afresh). A slot refusal is the typed cause classification with the
 slot's code in `detail.slot_code`; its `slots` field keeps Darkmatter's typed,
 located record of each failed slot, which the dry run's `push_error_in`
 reports in its place. Tests: `cli/tests/l1/launch_network_slots.rs`.
@@ -1513,9 +1513,9 @@ There are eight executables (`ExecutableField::ALL`). `compose:` and
 `inline-compose:` are Markdown-only `prompt:` arms with a forced mode. Their
 targets, and `prompt:`'s, are plain file references
 (`grammar::plain_target`; a top-level `->`/`::` is
-`composition.task_target_invalid`). The loader checks the target with
+`sequence/not-allowed`). The loader checks the target with
 `composition::classify_document` (non-null key presence on the target's
-authored frontmatter; a mismatch is `composition.operation_mismatch`).
+authored frontmatter; a mismatch is `sequence/invalid-type`).
 The authored-form option table comes from the `$key-advice-scope` in
 `registration/sequence.yaml`, read by `reserved::allows_task_option` for
 steps, group legs, and `kind: task` files before option values are checked.
@@ -1523,10 +1523,10 @@ After target classification, input discovery and graph preparation both
 call `reject_prompt_sequence_options` to reject explicit `operation` or
 `flow` on `prompt:` calls that resolve to a Markdown or data sequence.
 Group defaults for these options apply only to legs that run composition
-documents. A forbidden option is `composition.task_option_invalid`.
+documents. A forbidden option is `sequence/not-allowed`.
 `default-values` is a sequence declaration (`SEQUENCE_DECLARATION_KEYS`).
 A non-mapping value or a reserved key inside it is
-`composition.default_values_invalid`.
+`sequence/invalid-type`, `sequence/not-allowed`.
 
 Sequence tasks accept an exclusive `sequence:` list or file reference. At
 a Markdown owner's `sequence:` source, `is_list_document` recognizes a
@@ -1535,7 +1535,7 @@ under the owner's prepared values. A whole `kind: sequence` or unkinded
 `sequence:` wrapper takes the legacy executable route, with its own values
 and events. A selector always reads foreign data. The source role controls
 whether those rows declare states or executable tasks. Executable dispatch
-to a whole list is `composition.list_not_runnable`, including a group
+to a whole list is `sequence/not-allowed`, including a group
 catalog reference. The fixture corpus exercises executable tasks as whole
 YAML files and keeps Markdown trigger, completion, state, and refusal
 controls on the Markdown route. Inside a Claudine run `load_data`
@@ -1605,7 +1605,7 @@ wrong type, retired key, name type, missing name, reserved state key, kept
 with their Claudine codes), then Darkmatter's `PreparedList` under the
 registered `sequence` policy (`formal::sequence_policy`, from
 `registration::sequence_list_rendering`), with ordered template defaults,
-`$state` (`dm.list.state`/`dm.list.invalid_declaration`), the run's
+`$state` (`list/invalid-type`, `list/invalid-value`/`list/malformed`, `schema/cycle`, `schema/malformed`, `schema/missing-file`, `schema/unknown`), the run's
 `sequence_id` as a validation field (formal routes only:
 `source.rs::plan_list_document`, the whole `kind: list` route, lays no run
 field over `$state`, so it judges what `load_data` judges), and the
@@ -1868,7 +1868,7 @@ library type (`hash`, `allowed-tools`, `tools`, `skills`, `compatibility`,
 `argument-hint`) at its use site (`tools(isolated)@./linking.yaml`), never in
 its definition: an arm carrying a marker makes the type unshareable, so it
 stops being stored once in `$defs`. Co-matching triggers must agree on a
-key's marker or the registered-host merge reports `dm.host.trigger_conflict`,
+key's marker or the registered-host merge reports `integration/conflict`,
 so `title`/`description`/`metadata` are isolated in the shared layer and not
 redeclared by `sequence-document.yaml`. `shared.yaml` declares
 `default-values: object(isolated)`, and `formal-sequence-file.yaml` extends
@@ -1941,7 +1941,7 @@ authoring contexts.
 eligible tasks before preparation. A written fallback declaration must be a
 mapping. Null entries inside it supply no fallback for their keys.
 The task grammar also rejects reserved `with:` keys before a task is
-prepared, using `composition.task_with_reserved`.
+prepared, using `sequence/not-allowed`.
 
 `Loader::load_task` classifies static targets. A `DeferredTarget` retains
 its authored executable and active file ancestry until execution resolves it
@@ -2024,12 +2024,12 @@ layers) or `for_prepared`/`resolve` where only a prepared `ComposeContext`
 exists. There is no policy root, whitelist/blacklist file, or directory
 fallback. `harness/shell.rs` decides in `md`'s order: built-in blacklist
 (before yolo, cache, or rules) → `Invalid` fails with
-`HarnessError::ShellPermissionsInvalid` (`config.invalid`) → a `!` match asks
+`HarnessError::ShellPermissionsInvalid` (`config/invalid-value`) → a `!` match asks
 (the request carries `exclusion`) → `ShellPermissions::preapproves` per
 segment → cache → handler. "Always allow" saves through
 `config::permissions::persist::save_user_approval` and into
 `ShellApprovalOptions::run_rules` (the rest of the run); a `NotSaved` keeps the
-approval and warns `dm.config.not_saved`. There is no permanent deny. A
+approval and warns `system/file/not-writable`. There is no permanent deny. A
 template fill meets `check_filled_chain` then
 `filled_template_needs_approval` against the exclusions of the graph's
 recorded permissions (sequence) or `StackExecutionContext::shell_exclusions`
@@ -2194,8 +2194,8 @@ The function catalog (`darkmatter/schemas/partials/functions.yaml`, read
 through `expression_function_catalog()`) and the argument categories are
 Darkmatter's library; `claudine context --expressions` renders that catalog
 and states no conversion rule. DMLS shows the same verdict while editing
-(`dm.expression.incompatible_call`), plus `dm.expression.uncertain_call`
-warnings that `[expressions] strict` widens and `dm.expression.always_false_call`
+(`expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many`), plus `expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many`
+warnings that `[expressions] strict` widens and `expression/arguments/invalid-value`
 warnings (a malformed literal `file_exists` reference, which composition
 reports too); see the darkmatter skill's `dmls.md`. `is_file_type` is a
 generated lifecycle verb, so `action.yaml` and `lifecycle.yaml` carry its
@@ -2341,8 +2341,8 @@ Sequence diagnostics share per-source positions in `cli/src/commands/document_ch
 
 ## Classified execution occurrences
 
-Execution projections coexist with legacy snapshots until the coordinated
-public switch. `CompositionError::user_event_occurrence()` and
+Public delivery uses classified occurrences; legacy snapshots remain for
+persistence and existing wire consumers. `CompositionError::user_event_occurrence()` and
 `attach_user_event()` preserve typed document occurrences and collected-check
 selection. Dropped optional inputs retain `ValidationProblem`, not only its
 message, so parameter type, constraint, and file failures stay distinct.
@@ -2355,3 +2355,48 @@ for cutover and routine-record exclusions. The snapshot adapter accepts a single
 discriminator; ambiguous catch-alls remain unclassified. Never infer a category
 from prose.
 See `darkmatter/docs/errors/user-events.md` for detail and inheritance contracts.
+
+## Classified public failures
+
+Public user entries, machine diagnostic slots and lifecycle `err` share
+Darkmatter's captured `UserEvent`. Use slash-separated `code`, derived `type`,
+`subtype` and optional `kind`, prepared `title`/`message`, `location`,
+`disposition` and UTC `at`/optional `retry_at`. `trail`, `related` and object
+`detail` are always present. Cause is one level and narrows independently.
+Do not re-create an occurrence at live/final boundaries. Keep
+`DiagnosticSnapshot` for persistence and existing wire consumers.
+Human user entries use `LogEntry` with timestamps and existing stream routes.
+The lifecycle artifact publishes active catalog codes and detail names.
+See `claudine/docs/topics/error-architecture.md` and
+`darkmatter/docs/errors/user-events.md` for transport and selector migration.
+
+
+## Classified lifecycle delivery
+
+`LifecycleEmitter::emit_user_event` delivers a captured event, with a default
+timed stderr entry. Custom emitters can override that route. Claim terminal
+delivery only when writing to the terminal; passive views stay repeatable.
+`CompositionError::LifecycleActionFailed` retains the original lifecycle event,
+snapshot, and typed cause across CLI returns. Shell audit outcomes retain the
+first typed failed command for handlers while reporting every failure in order.
+
+Captured errors delegate their diagnostic role to the inner error, including
+transparent already-emitted wrappers. `UnresolvedFileReference` retains the
+original `ValidationProblem` across interactive downgrade; preserve its typed
+locating path without duplicating it as a property. Completion entry evidence
+uses retained schema status and problem records, never new file reads. Dropped
+optional evidence includes the known source, stage and dropped consequence.
+Markdown row refusals promote typed document/source/action/row/name into their
+canonical detail; list contributing files use `detail.file`.
+CLI ownership refusals and `ChildEnvironmentError` use caller parameter or
+command classifications rather than an internal fallback. Terminal lifecycle
+scope is evidence added to the captured occurrence; step delivery reuses that
+occurrence and its shared delivery claim.
+
+CLI duration parsing uses `compose::parse_duration_flag` and retains
+`DurationFlagError` through real and passive routes; its caller classification
+has option/value and no document location. Harness frontmatter keeps its own
+parameter classification. `wrap::flags::RetiredCompositionFlag` retains the
+retired switch and replacement, projecting `parameters/removed`. Do not turn
+these known refusals into untyped reports or infer caller provenance from the
+harness's internal synthetic path.

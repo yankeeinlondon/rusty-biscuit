@@ -53,7 +53,7 @@ success:
       then:
           - error: "the agent did not write target/report.md"
 failure:
-    - when: "err.category == 'cap'"
+    - when: "(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
       then:
           - proxy: "./fallback.md"
       else:

@@ -132,11 +132,11 @@ Each of these cost a failed run.
 | A dry run composes prompts and fires no lifecycle event | Prove a prompt with a real run. For events alone, use a copy of the prompt with a one-line task |
 | A fleet dry run makes no `initialize` write, so the roster's `prompt` is `null` | Preview with the value as a setter: `claudine sequence docs/research/<topic>/_fleet.md --dry-run research_prompt=@claudine/docs/research/<topic>/_research.md` |
 | A lifecycle command may not take its executable from interpolation | Use `has_binary(name)`, or a literal executable with interpolated arguments |
-| `err.message` is not a field | Use `err.msg` |
+| `err.message` is not a field | Use `err.message` |
 | A lifecycle write outside the repository is dropped without a message, with every later action in its list | Keep test documents inside the repository, such as under `target/` |
 | `validate_schema()` in a lifecycle event cannot resolve a relative `$schema` | Run `md schema validate` through `set` with `$( … )::result` |
 | Runs work in parallel and may read a document another is writing | Guard file reads with `env.AGENT == agent &&` |
-| A usage limit is not cured by retrying | Test `err.category == 'cap'` before `retry` |
+| A usage limit is not cured by retrying | Test `(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))` before `retry` |
 | A sequence plans one agent before any step exists | Name the agent on the command line; the prompt skips providers assigned to others |
 | A contract changed without a revision change leaves documents invalid and looking current | Change `schema_revision` with every contract change |
 | A revision change makes every committed document fail `claudine-gen` until the fleet reruns | For a topic the generator reads, copy the old contract to `_schema.r<old>.yaml` first; the generator validates an older document against it (a document without `schema_revision` is revision 1). Delete the copy once no document is at that revision |
