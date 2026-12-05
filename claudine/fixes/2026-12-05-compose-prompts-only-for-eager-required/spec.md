@@ -1,14 +1,19 @@
 ---
 kind: fix
 created: 2026-12-05
-status: draft-spec
+status: human-in-the-loop
 area: claudine
 owner: Ken Snyder <ken@ken.net>
 packages:
 - claudine
 - claudine-cli
-needs-rulings: false
-reviewed: false
+needs-rulings: true
+required-rulings:
+- Decide how sequence and group documents without a prompt enforce non-eager requirements.
+- Decide how md schema validate exposes Claudine's completion analysis.
+reviewed: true
+reviewed-by: "codex/gpt-6.2-sol"
+reviewed-on: "2026-12-05"
 review-iterations: 0
 implemented: false
 $schema:
@@ -24,7 +29,6 @@ $schema:
         on-hold,
         abandoned
     ) -> an indicator of progress for this specification
-  open-rulings: string[] -> the rulings the author must close before this spec can be planned
   reviewed: boolean -> indicates whether the specification file has been reviewed by another agent from the one which created the spec
   reviewed-by: string -> the agent and model used in the spec review
   reviewed-on: date -> the date the spec was reviewed
@@ -35,104 +39,90 @@ $schema:
 open-rulings: []
 ---
 
-# Only `required; eager` properties are collected at launch
+# Claudine prompt launch collects only required eager properties
 
 ## The defect
 
-A `$schema` property declared `required` but not `eager` is collected from
-the caller when a document runs under `claudine compose`. If the terminal
-cannot prompt, the launch fails with `MissingProperties`. `inline-compose`
-does not do this: it leaves the property absent and lets the completion
-verdict enforce it.
+`claudine compose` asks the caller for a missing `required` property even
+when the schema omits `eager`. In a non-interactive run it fails with
+`MissingProperties`. The same declaration under `claudine inline-compose`
+allows the run to start and requires the property at completion. Both modes
+already have a completion check.
 
-The two constraints have separate meanings
-(`claudine/docs/topics/composition.md`, "`eager` controls validation timing
-and `required` controls presence"):
-
-- `eager`: validate at launch when present.
-- `required`: the value must be present by the time the composition
-  completes.
-
-Only a property that is both `required` and `eager` is one the caller must
-supply before the run starts. Collecting a `required` property that is not
-`eager` asks the caller for a value the author said would be produced during
-the run. That is a contradiction in intent, and `compose` should not do it.
+`required` governs presence at completion. `eager` makes a required property
+due at launch and controls early resolution for types such as `file`. Both
+modes still validate the type of a value supplied at launch. This fix brings
+`compose` into line with that distinction and migrates shipped prompts that
+depend on collecting inputs up front.
+[Claudine composition contract](claudine/docs/topics/composition.md#interactive-mode)
 
 ### Reproduction
 
-When this spec was drafted, `prompts/open-rulings.md` declared as required a
-value that its own `success` stack sets. The file now declares it optional
-(`open-rulings: string[]`), and it stays that way: the completion verdict runs
-before `success`, so `success` can never satisfy a `required` property (see
-R1). The declaration that reproduces the defect is:
+Save a Markdown document as `prompt.md` with the following frontmatter and a
+non-empty body. Use a configured provider.
 
 ```yaml
 $schema:
-    spec: file(required;eager;match(**/*spec*.md))
-    open-rulings: string[](required)
+    revision: string(required)
+start:
+    - set:
+          revision: "ready"
 ```
 
 ```sh
-claudine compose --dry-run prompts/open-rulings.md spec=<a spec.md>
+claudine compose --dry-run ./prompt.md
+claudine compose ./prompt.md
 ```
 
-```text
-⤫ CompositionError: missing properties
-┃ Required property is missing in …/prompts/open-rulings.md.
-┃ Missing:
-┃ - `open-rulings`: string[]
-┃ Pass key=value, use --set, or set prompt_for_missing to true in an
-┃ interactive terminal.
-```
+Today the dry run reports `revision` as a missing input. A real run tries to
+collect it or refuses with `MissingProperties`. After the fix, the dry run
+finds a writer before completion, and the real run can pass once `start`
+has supplied the value.
 
-A real run asks for `open-rulings` interactively, or fails the same way when
-it cannot ask.
+The original example was `prompts/open-rulings.md`. Its `open-rulings`
+property now stays optional. The prompt observes that value in `success`,
+which runs after the completion check.
 
-## What causes it
+### Where the routes diverge today
 
-The launch verdict is phased only for `inline-compose`. Direct compose judges
-the unphased authoring contract, in which `required` means "must be present
-now":
+In the `claudine` library, [`launch_phase_for_mode`](claudine/lib/src/composition/schema/mod.rs)
+selects the schema view for launch. Only inline composition uses the launch
+view, which defers the presence of non-eager requirements. Preparation and
+error translation repeat that distinction. In `claudine-cli`,
+[`prompt_inputs`](claudine/cli/src/commands/document_check/inputs.rs) reports
+missing inputs for the dry run using the selected mode. Give these paths
+one source of launch timing so that reading, collecting, and reporting a
+prompt's inputs agree.
 
-- `claudine/lib/src/composition/schema/mod.rs::launch_phase_for_mode` returns
-  `Some(SchemaPhase::Launch)` for `InlineFrontmatterPrompt` and `None` for
-  `ChainedDocument`. Its doc comment records the reason: "Direct compose has
-  no later producing actor for frontmatter".
-- The same split is repeated in
-  `claudine/lib/src/composition/prepare.rs::schema_phase_for` and the
-  `match`es near `prepare.rs:1674`, `:1725`, and `:2299`, and in
-  `claudine/lib/src/composition/schema/translate.rs` (`mode.is_inline().then_some(SchemaPhase::Launch)`
-  at `:176` and `:284`).
-- `claudine/lib/src/composition/schema/classify.rs` reports
-  `PropertyState::Deferred` only when the report was judged at
-  `SchemaPhase::Launch`, so direct compose reports the property as
-  `Missing` and it enters interactive collection.
+## Launch and completion
 
-The documented table in `claudine/docs/topics/composition.md` (under
-"Interactive Mode", the `Declaration | compose at launch | …` table)
-describes the current behavior, so the doc row for "`required`, not eager"
-changes with the code.
+The author settled the behavior for agent prompts on 2026-12-05. A property
+that is both required and eager can be collected when it is absent and the
+caller can be asked. If collection is unavailable, the existing
+missing-input error applies. The existing exemptions for generated
+properties and defaults still apply.
 
-## Expected behavior
+| Declaration | Launch in either prompt mode | Completion in either prompt mode |
+|---|---|---|
+| `eager`, optional | Validate and resolve a supplied value. Allow absence. | Validate the property if present. |
+| `required; eager` | Validate a supplied value. Collect an absent value from the caller, or report the existing missing-input error. | Require a value of the declared type. |
+| `required`, non-eager | Validate a supplied value. Defer absence without collection. The early check below can refuse a proven failure in `compose`. | Require a value of the declared type. |
+| `generated; required` | Keep the existing launch exemption. | Require a value of the declared type. |
+| `default(...)` | Apply the declared default under the existing rules. | Judge the resulting property using its declared constraints. |
 
-| Declaration | `compose` at launch | `inline-compose` at launch | Both at completion |
-|---|---|---|---|
-| `eager`, not required | validate when present; absence continues | unchanged | valid if present |
-| `required; eager` | prompt when allowed, otherwise `MissingProperties` | unchanged | must be present and valid |
-| `required`, not eager | **absent, or `null` in the document's own frontmatter: never prompted; deferred, unless nothing can supply it (then refused, see R1); any other value, a caller's `null` included: type-checked** | **the document's own `null` is treated as absent; otherwise unchanged (never refused early: the agent can supply the value; warnings as under "Early detection during validation")** | must be present and valid |
-| `generated; required` | exempt from launch collection | unchanged | must be present and valid |
-| `default(...)` | never collected | unchanged | must be present and valid |
+Use the existing SimplifiedSchema launch projection and retain the full
+completion contract. Preserve union alternatives, nested property
+validation, and requirements inherited only from a baseline or trigger.
+A missing nested field within a supplied object is governed by the
+launch schema for that field. Interactive collection still operates on
+top-level properties. Raw JSON Schema keeps its existing launch checks.
 
-The rule in one sentence: **interactive collection, and the
-`MissingProperties` launch refusal that stands in for it when the caller
-cannot be asked, apply only to `required; eager` properties.** A run that is
-certain to fail its completion verdict is also refused early, with its own
-error (R1).
+### A document can leave a placeholder for a later value
 
-A present value other than the document's own `null` is still type-checked at
-launch, whatever its constraints.
-
-A document's own expression may produce a value or nothing:
+A top-level required property whose winning value comes from the
+document's own frontmatter can use `null` as a launch placeholder when
+its type requires a non-null value. This includes a literal `null` and
+a document-authored expression that resolves to it.
 
 ```yaml
 $schema:
@@ -140,125 +130,123 @@ $schema:
 owner: "{{ spec ? frontmatter(spec, 'owner') : null }}"
 ```
 
-The value is effectively `string | null` at launch. A `null` means "no value
-yet", so a non-`eager` property starts the run without it, in both modes, and
-the completion verdict requires a string.
+Apply normal defaults first. In the launch view, treat a remaining
+placeholder as absent, so an eager property can be collected and a
+non-eager property can be deferred. The completion check still requires
+a string. The classification must follow the winning value's recorded
+origin. A caller's `null` from a setter, inherited state, or an explicit
+`with` retains normal type checking. A schema that accepts `null`, such as
+`unknown(required)`, already has a valid value. Keep that value. For root
+unions, respect every still-possible alternative and preserve a null that
+can satisfy an applicable arm.
 
-## Rulings
+> **Reader's note.** Launch placeholders intentionally change Claudine's
+> handling of explicit document-authored `null` for a required non-null
+> type. The distinction lets authors express a value that lifecycle code
+> may fill while still catching a caller who supplied an invalid value.
+> The general SimplifiedSchema contract continues to treat a written
+> `null` as a supplied value. The launch exception uses structured value
+> origins and validation results so diagnostic wording can change safely.
+> [SimplifiedSchema presence and null rules](simplified-schema/docs/topics/validation.md#missing-keys-null-and-required)
 
-All rulings were closed by the author on 2026-12-05.
+### When the property is needed
 
-### R1: an absent property is deferred, unless the run is certain to fail
+The completion check runs on a successful provider result before
+`success` fires. A property that fails this check routes to `failure` with
+`output/invalid-value` and enters the existing recovery flow.
 
-`compose` defers an absent `required`, non-`eager` property as
-`inline-compose` does. The launch reports it as *deferred*, the run proceeds,
-and the completion verdict fails with `output/invalid-value` if nothing
-supplied it. The exception: when the analysis under "Early detection during
-validation" finds an **error** (the run is certain to fail), a real run refuses
-before launching an agent. A **warning** (the run might fail) never refuses.
-
+```mermaid
+flowchart LR
+    Init["initialize and stabilized read"] --> Launch["Validate launch inputs"]
+    Launch --> Prompt["Compose prompt"]
+    Prompt --> Start["start"]
+    Start --> Agent["Run agent"]
+    Agent -->|compose| Verdict["Check completion"]
+    Agent -->|inline-compose| Closure["Accept and merge agent edits"]
+    Closure --> Verdict
+    Verdict -->|pass| Success["success"]
+    Verdict -->|fail| Failure["failure"]
 ```
-initialize → launch validation → start → provider → verdict → success | failure → finalize
-```
 
-Under `compose` the verdict judges the live effective frontmatter and does not
-re-read the source, so the agent's edits cannot satisfy the property. A caller
-value or a lifecycle write that lands before the verdict (a `set` in
-`initialize` or `start`) can. A `success` write is too late.
+- For `compose`, the check sees live effective frontmatter. A `set` in
+  `start`, or a supported frontmatter action that updates the active
+  document's live state, can satisfy it. An agent's disk edit alone becomes
+  available only at a later read.
+- For `inline-compose`, the check also sees the agent's accepted edits to the
+  document, under the existing inline ownership and closure rules.
+- A value the current prompt body needs must exist when the body is composed.
+  For example, use a fallback in the body if `start` will set `ticket`.
+  Mark a required caller input `eager` or supply it in `initialize` if the
+  prompt needs the actual value. Shell placeholders and other consumers
+  with their own input checks continue to enforce their existing timing.
 
-```yaml
-$schema:
-    ticket: string(required)
-start:
-    - set:
-          ticket: "ABC-123"
-```
+  ```markdown
+  Ticket: {{ ticket || '(pending)' }}
+  ```
+- A write from `success` or `finalize` arrives after the current check. A
+  write from `blocked` cannot repair the blocked attempt. A later retry or
+  resume can use values available at its fresh read under the existing
+  recovery rules.
 
-This document runs and passes. Without the `start` block nothing can supply
-`ticket`, so the run is refused before an agent launches. With a conditional
-`set` the agent runs, and the verdict fails if the condition did not hold.
+[Completion and lifecycle behavior](claudine/docs/topics/composition.md#completion-verdict)
+[Retry and resume behavior](claudine/docs/topics/flow-control/flow-control-reference.md#what-survives-a-retry-or-resume)
 
-The prompt body is composed before `start` runs, so a body that mentions the
-property does not see a value `start` supplies. A value the prompt needs must
-be `eager` or set in `initialize`. The docs say so, and a test confirms what
-the body renders in that case.
+## Early detection of completion failures
 
-Rejected: refusing every absent value at launch without prompting (`required`
-would then mean something different in each mode), and moving the verdict after `success`
-(`success` would fire for runs that then fail).
+### What counts as proof
 
-### R2: the shipped prompts are updated in this fix
+Analyze only top-level, non-eager, required properties of an agent prompt.
+Account for values supplied by a known runtime producer, such as an inline
+closure stamp. Preserve the existing launch exemption for `generated`
+properties when the analysis has no information about their producer.
+Reuse the effective schema, parsed lifecycle actions, and known inputs from
+the current preparation. A diagnostic about a property in a union must be
+supported by every still-viable alternative. When a branch, value, or target
+is unresolved, carry that uncertainty forward. The analysis consumes facts
+already available to the caller. It runs no actions, expressions, commands,
+or extra reads to prove a failure. Merge summaries of possible writes where
+branches join so nested conditions do not multiply the number of paths to
+check.
 
-Each caller-supplied input that relies on launch collection gains `eager`:
-
-| File under `prompts/` | Inputs |
+| What the available facts establish | Result for `compose` |
 |---|---|
-| `_add/add-context-variables.md`, `_add/add-expressions.md` | `requirements` |
-| `_pr/dirty.md` | `uncommitted`, `base`, `report` |
-| `_pr/open.md` | `base`, `branch`, `report` |
-| `_pr/push.md`, `_pr/diagnose.md`, `_pr/fix.md`, `_pr/triage.md` | `base`, `report` |
-| `_pr/_facts.md` | `base` |
-| `_reviews/human-rulings.md` | `review`, `spec` |
-| `_implement/implement-suggestions.md` | `spec` |
-| `clarify.md` | `design` |
+| A valid value or applied default will reach completion, with no possible later removal or invalid replacement. | Continue. |
+| A reachable write can supply a valid value before completion on every path that reaches the check. No later write can invalidate it. | Continue. |
+| A write, a conditional branch, a pending input, or an unevaluated expression could change the answer. | Warn when the property may still be missing or invalid at completion. |
+| The property is absent, no reachable write could supply it, and there is enough information about the invocation and control flow to rule out a successful outcome. | Report an error and refuse before the provider starts. |
 
-`_pr/dirty.md` matters most: its `start` stack stages and commits unless
-`uncommitted == 'abort'`, so launching without the answer would commit without
-consent.
+Count `set` and the supported mutations of the active document's frontmatter,
+including merge, append, prepend, increment, and decrement. A delete or an
+overwrite can invalidate a value that was valid earlier. Follow action order
+and branches. Use known targets and keys, including overlap between a nested
+`set` path and its top-level property. When a dynamic target or key could
+write the property, keep the result uncertain. Reuse Darkmatter's existing
+inventory of lifecycle file writes where it supplies these facts.
+[Darkmatter lifecycle write inventory](darkmatter/lib/src/lifecycle/created_files.rs)
 
-These keep their declarations, because the document supplies the value itself:
-`commit.md` (`agent`), `_docs.md` (`docs-root`, `spec`), `plan.md` (`plan`,
-which names a file the run creates, so `eager` would break it),
-`_implement/implement-plan.md` (`phase`, `total-phases`),
-`_implement/implement-review-findings-plan.md` (`iteration`, `phase`),
-`_implement/review-findings-plan.md` (`iteration`), and
-`_implement/implement-suggestions.md` (`iteration`).
+Run the decisive live check after the initial `initialize` settles and after
+applicable caller inputs are folded in. Respect `skip`, `proxy`, and any
+other control action that can bypass this document's completion. In
+particular, a reachable `start` handoff or a recovery path that could supply
+the property or replace the document prevents early refusal. For example,
+a `failure` action can persist the missing property and then request a
+`retry`, which rereads it. A `prep` target can affect a file that the caller
+will read later, but its in-memory values do not flow back to its caller.
+Honor a route's actual read order. A write only counts if the check can
+observe it. On re-entry use the effective values and remaining recovery
+options for that attempt.
+[Claudine flow-control behavior](claudine/docs/topics/flow-control/flow-control.md)
 
-The list was read from the files, not run. The plan searches all shipped
-prompts again before editing, since CI does not test them.
+### Inline prompt warnings
 
-Values a sequence or `proxy.with` always passes satisfy `required` at launch
-whatever the constraints.
-
-### R3: one rule for every composing route
-
-Top-level `compose`, sequence `prompt:` tasks (whose barrier,
-`claudine/cli/src/commands/wrap/sequence/task_run.rs::validate`, is strict
-today), root body steps including the Phase 1c probe, `proxy` and `prep`
-targets, and the dry run all read the same launch phase for the document's
-mode.
-
-The dry run (`claudine/cli/src/commands/document_check/tasks.rs::prompt_inputs`
-and `missing_input_severity`) reports an absent `required`, non-`eager`
-property as an error, a warning, or nothing according to "Early detection
-during validation", instead of `parameters/missing`.
-
-In a sequence, a later step that is certain to fail is refused by the barrier
-before the first step runs. One that only might fail surfaces at that step's
-completion verdict, after earlier steps have run.
-
-### Early detection during validation
-
-The runtime verdict stays immediately before `success`/`failure`; a failed one
-sends an otherwise successful agent run to `failure`. Validation (DMLS, `md`
-validation, and `claudine … --dry-run`) predicts that verdict for a
-`required`, non-`eager` property of a `compose` document. A real run applies
-the same analysis before launching an agent: it refuses on an error and
-proceeds on a warning.
-
-An `inline-compose` document warns less often than a `compose` document. Its
-agent is directed to edit the file that holds the `prompt`, so a `required`,
-non-`eager` property is often set by the agent and by nothing deterministic in
-the document. It is therefore never refused and never gets the error.
-
-Dropping every warning would lose the advance notice when the author never
-asked the agent to set the property. Instead, a loose ("fuzzy") reading of the
-author's intent decides, for each property the table would mark **error** or
-**warning**:
-
-- the text of the `prompt` property names the property anywhere: **nothing**;
-  the explicit reference is taken to mean the author wants the agent to set it
-- the `prompt` does not name it: **warning**; the run will quite likely fail
+An inline agent can edit its document. Missing completion properties alone
+never trigger an early refusal in that mode. For a property that could still
+be missing or invalid, emit a warning unless the authored `prompt` text
+contains the exact property name as a token. The token includes the whole
+name, including hyphens and underscores. For example, mentioning
+`release-id` does not mention `id`, and `provide` does not mention `id`.
+This is a hint based on what the author asked the agent to do. It has no
+effect on completion. Unavailable prompt text cannot establish a mention.
 
 ```yaml
 $schema:
@@ -267,105 +255,193 @@ $schema:
 prompt: "Review the page and set `summary` in its frontmatter."
 ```
 
-This warns about `score` only. The name matches as a whole name, so a property
-`id` is not matched by the word "provide". The mention rule does not apply to
-`compose`, whose agent cannot supply the value.
+This emits a warning for `score`. The completion check still requires both
+values.
 
-| What the document shows | Validation result |
+### Where to apply the check
+
+- Apply common prompt launch rules to direct composition, sequence prompt
+  tasks including explicit inline tasks, sequence steps that send the root
+  body, and the independently launched prompt targets of `proxy` and
+  `prep`. Use the target's actual mode and effective lifecycle. For a
+  sequence body step, the container's hooks run at container scope. Use
+  values carried into the step and exclude the hooks that are masked for the
+  body run.
+- Keep the sequence-wide check before the first task. Refuse there only if
+  a prompt will run and the available facts prove its failure even after
+  allowing for earlier steps and enclosing hooks. For example, an earlier
+  task may publish a value, or a task guard may skip the step. Recheck at the
+  task's existing admission point with actual inputs, after its guard selects
+  it. Apply the same rule to parallel groups without attributing possible
+  writes from one parallel leg to another. Follow the existing blocked and
+  task-failure routing for the point at which the check refuses.
+- Use the same analysis in `claudine … --dry-run`. A finding about eventual
+  completion is the only schema presence report for a deferred property.
+  The dry run can also report an earlier use that needs the value, such as a
+  shell placeholder or a task selector. Follow the existing dry-run exit
+  codes of 0 for clean, 1 for warnings, and 2 for errors. Continue checking
+  the rest of the document.
+- The Darkmatter language server (DMLS) applies the same analysis to Markdown
+  identified by the registered Claudine host as a runnable prompt. An editor
+  opening a prompt without an invocation cannot assume that caller values
+  will be absent. A requirement that a caller could supply is therefore
+  advisory in that view. Use the selected host's schema and lifecycle
+  metadata with a shared passive analysis in the Darkmatter library.
+  Claudine supplies the invocation facts. Omit the generic schema finding
+  for a deferred absence, including when the analysis finds the property
+  can be satisfied and emits no diagnostic. Ordinary Markdown, YAML data,
+  and other registered hosts use their existing validation paths. The
+  command-line Darkmatter validation view is an open question below.
+- Preserve the shared parent-to-child state rules, precedence, and
+  `isolated` behavior. Inline and referenced sequences receive the same
+  effective input layers. A referenced container and a transcluded fragment
+  do not acquire a provider completion check just because they share a
+  preparation function with a prompt.
+
+### Diagnostic contract
+
+Register `output/required-property` for the early completion check. Use
+typed detail for `property`, `problem` (`missing` or `invalid`), and
+`certainty` (`certain` or `possible`). Point to the authored declaration
+using the existing location conventions. Use the registered
+classification and message template in the CLI report and DMLS. A live
+refusal uses the same code and detail in the lifecycle handler that owns that
+refusal. For example, a document's `blocked` stack can match
+`err.code == 'output/required-property'` and name
+`err.detail.property`. A failed provider completion check continues to
+report `output/invalid-value` in `failure`. Include both examples in the
+docs and test code completion and detail validation in DMLS.
+
+## Migrate shipped prompts with the launch change
+
+Keep the following migration in the same change as the launch rule. The
+inventory is based on reading the files. Rescan `prompts/`,
+`claudine/prompts/`, and `darkmatter/prompts/` for affected Claudine entry
+points and check the declarations against their actual uses.
+
+| File under `prompts/` | Inputs to mark `eager` |
 |---|---|
-| its frontmatter value is sure to match the type | nothing; lifecycle actions are not examined |
-| it declares `default(...)` | nothing; lifecycle actions are not examined |
-| no `default(...)`, no value in the frontmatter or from the caller, and no `set` in `initialize` or `start` | **error**: the run will fail |
-| set only conditionally | **warning**: the run may fail |
-| set unconditionally, but the value is not sure to match the type | **warning** |
-| set unconditionally to a value sure to match the type | nothing |
+| `_add/add-context-variables.md`, `_add/add-expressions.md` | `requirements` |
+| `_pr/dirty.md` | `uncommitted`, `base`, `report` |
+| `_pr/open.md` | `base`, `branch`, `report` |
+| `_pr/push.md`, `_pr/diagnose.md`, `_pr/fix.md`, `_pr/triage.md` | `base`, `report` |
+| `_reviews/human-rulings.md` | `review`, `spec` |
+| `_implement/implement-suggestions.md` | `spec` |
+| `clarify.md` | `design`, within the design-file arm of the schema |
 
-The events that can supply a value are `initialize` and `start` (R4). A value
-the caller supplies to a run or a dry run satisfies the property. A frontmatter expression whose result cannot be
-determined without running it (`{{ frontmatter(spec, 'owner') }}`), with no
-lifecycle write, is a warning rather than an error, because it may succeed.
+`_pr/dirty.md` must obtain an explicit `commit` or `abort` answer before
+`start` can stage changes and hand off to the commit prompt. Test both
+answers and an unattended invocation with no answer using a frozen local
+fixture and a record of attempted actions.
 
-### R4: a `blocked` write does not count
+`_pr/_facts.md` is a fragment included by the PR prompts. Its enclosing
+stage supplies `base`. Keep the fragment's declaration and check that
+its include still sees the supplied value. For the PR report inputs, keep
+each existing type and verify that any `file` marked `eager` already exists
+at that stage. The PR router creates the report before handing off.
 
-A `set` in `blocked` is ignored by the analysis, so a property only `blocked`
-sets is an error. `blocked` runs only for a run that has already failed before
-the agent launched, and it cannot retry or hand off.
+Keep the current declarations for values the prompt already supplies.
+These include `commit.md` (`agent`), `_docs.md` (`docs-root` and `spec`),
+`plan.md` (`plan`, which names an output that may not exist yet),
+`_implement/implement-plan.md` (`phase` and `total-phases`),
+`_implement/implement-review-findings-plan.md` (`iteration` and `phase`),
+`_implement/review-findings-plan.md` (`iteration`), and
+`_implement/implement-suggestions.md` (`iteration`). Check these against
+the real value and file timing as part of the migration.
 
-## Scope
+> **Reader's note.** Adding `eager` to a `file` can require an existing
+> target at launch. Change a declaration only after checking both where the
+> path comes from and when the file exists. Preserve the existing read-time
+> contract for partials such as `_pr/_facts.md`.
 
-- Make `ChainedDocument` launch at `SchemaPhase::Launch` (R1) in
-  `launch_phase_for_mode`, `schema_phase_for`, the other mode matches in
-  `prepare.rs`, and `translate.rs`. Keep a single function deciding the
-  phase per mode rather than repeating the `match`.
-- Apply that rule on every route listed under R3.
-- Add the validation errors and warnings under "Early detection during
-  validation" to DMLS, `md` validation, and the Claudine dry run, from one
-  shared analysis, with a specific registered code. A real run uses the same
-  analysis to refuse a certain failure before launching an agent. This extends the work
-  beyond the `claudine` packages. The plan lists every action that can write a
-  property, since a missed one would report a false error, and checks whether
-  a `failure` write followed by `retry` can satisfy a later attempt.
-- A `required` property that is `null` in the document's own frontmatter is
-  missing, not wrongly typed (today
-  `classify.rs::promote_null_required_to_missing` does this for an unphased
-  direct compose verdict only). A `required; eager` one is still collected; a
-  non-`eager` one is deferred, in both modes.
-- Update the prompts listed under R2.
-- Keep the `generated` exemption and the `default(...)` rule unchanged.
-- Raw JSON Schema (`required` arrays with no phase vocabulary) is unchanged:
-  it is enforced before either mode starts.
-- Darkmatter's `md compose` is out of scope. It renders once with no
-  producing actor, so "present by completion" and "present now" are the
-  same thing there.
+Shipped prompt tests are opt-in. Use frozen fixtures for runtime behavior
+that CI needs to cover.
 
-## Documentation
+## Open Questions
 
-- `claudine/docs/topics/composition.md`: the "Declaration" table, the
-  inline-compose launch step, and the "Completion Verdict" section, so the
-  `compose` row states the new behavior. That section's claim that launch
-  collection guarantees every required property at provider start no longer
-  holds. State that `start` can supply a value, `success` cannot, and the
-  prompt body does not see a `start` value.
-- `claudine/docs/cli/sequence.md`: the dry run's rows.
-- The Darkmatter and DMLS validation pages: the new errors and warnings, with
-  an example of each.
-- The doc comments on `launch_phase_for_mode`, `pre_validate_schema_for_mode`,
-  and `PropertyState::Deferred`, which name `inline-compose` as the only mode
-  that defers.
-- `claudine/docs/use-skills/use-claudine/` where it describes `required` and
-  `eager`, then `just publish-skills` in `claudine/`.
-- The `claudine` repo skill (`.claude/skills/claudine/SKILL.md`) mentions
-  that only inline defers ("Launch keeps the declared type").
+### When are required properties due for a sequence or group with no prompt?
 
-## Tests
+Referenced sequence and group documents can use required frontmatter to
+render their task lists or pass values to children. They currently validate
+it when preparing the container and have no provider completion check of
+their own. Some checks share preparation with prompt documents. For example,
+a `kind: sequence` document may declare `target: string(required)` for
+its task list while a sequence body step may declare the same property
+for a provider run. The implementation needs an explicit rule for the
+container's own check.
 
-- L1, `compose`: a document with `x: string(required)` and no caller value is
-  never prompted, under a terminal that could prompt
-  (`CLAUDINE_TEST_DRY_RUN_TERMINAL` for the dry run, a PTY-free fake provider
-  for the real run). With a conditional write the provider launches and the run
-  fails at the verdict with `output/invalid-value`. With no possible write the
-  run is refused with the new code and no provider launches.
-- L1, `compose`: `x: string(required)` supplied by a `start` `set` passes
-  the completion verdict.
-- L1, `compose`: a body that mentions that property composes without the
-  `start` value.
-- L1, each validation surface: one case for every row of the "Early detection
-  during validation" table.
-- L1, `inline-compose`: a property nothing sets and the `prompt` does not name
-  is warned about and never refused.
-- L1, `inline-compose`: the same property named in the `prompt` produces no
-  warning, including when its only lifecycle `set` is conditional. A name that
-  appears only inside a longer word still warns.
-- L1, `compose`: `x: string(required)` with `x: null` from the caller is
-  refused at launch by type, as `inline-compose` already does
-  (`defaults_tests.rs::launch::a_supplied_null_or_wrong_type_is_judged_by_type_at_launch`).
-- L1, both modes: a non-`eager` `required` property whose own expression
-  resolves to `null` launches without a prompt or a type error, and the verdict
-  requires a value of the declared type.
-- L1, `compose`: `x: string(required; eager)` absent is still collected, or
-  refused with `MissingProperties` when the caller cannot be asked.
-- L1, each route listed under R3: the same document gives the same verdict as
-  direct `compose`.
-- Existing tests that assert direct compose collects a required, non-eager
-  property change to the new expectation. Inline tests change only where the
-  document's own `null` is now treated as absent.
+1. **Recommended — keep the container's current input contract.** A
+   container that uses `target` to build its task list still requires it
+   during container preparation. A body step that invokes a provider uses
+   the phased prompt contract. Apply the rule by use, so the same container
+   behaves identically inline and when referenced. This preserves the
+   validation boundary for lists and child inputs. It requires the shared
+   preparation path to distinguish a container input from a provider prompt.
+2. **Extend phased requirements to containers.** A container can defer
+   `target` and let a child supply it before the container finishes. This
+   gives requirements the same completion timing for both kinds of run.
+   It requires a new container completion check and decisions about which
+   child writes reach it, how parallel groups contribute, and which inputs
+   must still be available when building the task list.
+
+### How should `md schema validate` expose Claudine's completion analysis?
+
+The command currently checks the supplied frontmatter as it stands. For a
+Claudine prompt whose `start` sets `ticket: string(required)`, the
+ordinary schema check can fail on an absent `ticket` even though the
+prompt will satisfy it during the run. Swapping the command's default
+view would change what existing scripts learn from its result.
+This question concerns `md schema validate`. `md compose` uses its own
+rendering contract.
+
+1. **Recommended — offer an explicit Claudine run view.** Keep
+   `md schema validate ./prompt.md` as an authored-state check. Add an
+   opt-in view for a recognized Claudine prompt that uses the shared
+   analysis and reports `ticket` as satisfiable in the example. This
+   makes the checker useful for planning a run and keeps current script
+   results stable. It adds an option and requires documenting which facts
+   this view can know. `claudine compose --dry-run` remains the command
+   that has the full Claudine invocation context.
+2. **Use the host's run view by default for Claudine prompts.** The
+   existing command would pass the example after selecting the Claudine
+   host. This makes the editor and CLI agree more often with a run. Scripts
+   relying on strict authored presence would see different results for
+   those files and would need a documented way to request the current
+   view.
+
+## Documentation and verification
+
+Update Claudine's README overview, composition topic, sequence and dry-run
+references, repo skill, and caller skill. Publish the caller skill using
+`just publish-skills` in `claudine/`. Update the affected Darkmatter CLI
+and DMLS validation docs with the settled command-line view. Explain input
+timing, the launch placeholder, diagnostics and handling examples, and
+where a container's contract applies. Correct comments in the shared launch
+validation paths that currently say only inline composition defers presence.
+
+Add regression coverage at the shared analysis and its entry points.
+
+- In both modes, verify eager input handling, a deferred value supplied by
+  `start` where that stack runs, and the completion failure for a conditional
+  writer that did not run. Exercise a real prompt session with a fake
+  provider and no terminal focus changes.
+- Verify that a proven missing value stops `compose` before the provider,
+  with its registered code and detail. Cover both a missing producer and
+  possible recovery, and show that a pre-launch skip or handoff still works.
+  Cover a valid value overwritten or deleted, a reachable same-document
+  mutation, and an unresolved destination.
+- Verify that a prompt built before `start` renders its fallback and
+  completion sees the value set later. Cover literal and expression-produced
+  document placeholders, caller-supplied null, nullable required types,
+  defaults, generated properties, schema unions, and raw JSON Schema.
+- Cover a later sequence task whose input arrives from an earlier step,
+  a skipped task, a prompt failure provable before the first step, root
+  body steps, and `proxy` and `prep` prompt targets. Check parity for
+  inline and referenced sequences after the container rule is settled.
+- Verify inline warnings for a name omitted from the prompt and a name that
+  occurs only within a different token. Verify that an exact mention
+  suppresses the warning and that a missing result still fails completion.
+- Exercise each report surface with representative findings and source
+  positions, including a caller-supplied value and a report with no generic
+  missing-input duplicate. Cover the remaining proof cases in shared tests
+  instead of repeating the full matrix through every command.
