@@ -40,8 +40,8 @@ $schema:
 ## Review note
 
 This review preserves the author's three rulings below: nested lifecycle
-codes, inheritance without shared partials, and root-level `detail.*` in
-templates. It clarifies the boundary between message wording and captured
+codes and inheritance without shared partials. The author later reversed the
+third (templates read `err.*`, ruling 3) and added rulings 6 to 9. It clarifies the boundary between message wording and captured
 evidence, preserves exact-code matching, and keeps excerpts out of machine
 records. It raised two further choices, facts needed by handlers but not by
 the message and rendering collections of arbitrary length; the author decided
@@ -144,7 +144,7 @@ location), never sentences.
 
 Supporting context is part of this migration. In the Darkmatter package,
 [`Diagnostic::with_note` and `with_display_note`](darkmatter/lib/src/markdown/compose/expression/diagnostics.rs)
-currently add published prose to `detail.notes` and human-only prose,
+currently add published prose to `err.detail.notes` and human-only prose,
 respectively. Inventory these callers in Darkmatter and Claudine:
 move generated explanations to template wording backed by typed facts;
 retain authored or external text as literal evidence. Do not bypass this
@@ -161,12 +161,15 @@ messages.
 `$schema.detail` stays closed and describes facts the selected event actually
 supplies. It is not a copy of the union of all producer payloads. A declared
 fact that the title and body do not read is allowed only with a
-`detail-usage` entry naming who consumes it (ruling 4).
+`detail-usage` entry naming who consumes it (ruling 4), and only when a real
+producer of that code supplies it.
 
 - The verifier rejects a read of an undeclared field. It also rejects an
   unread declaration without a `detail-usage` entry, and a `detail-usage`
-  entry that names an undeclared field, a field the template reads, or an
-  unknown consumer.
+  entry that names an undeclared field, a field the template reads, an
+  unknown consumer, or a field no active producer of the code supplies. The
+  last check is what stops today's 46-field list surviving with a consumer
+  written beside every entry.
 - Find reads by walking the parsed expressions in the title and body,
   including both branches of conditionals and constant string indexes.
   Fenced examples and escaped expression literals do not count. Check
@@ -179,8 +182,8 @@ fact that the title and body do not read is allowed only with a
   explicit null is accepted only when the declaration allows it.
 - The record's own members, including `code`, `at`, `severity`, `origin`,
   `disposition`, `retry_at`, `location`, `cause`, `trail`, and `related`, are
-  available at the root under their existing schemas. They are not declared
-  again in `detail`. A cause remains optional and cannot contain another cause.
+  available under `err` with their existing schemas, exactly as a lifecycle
+  handler reads them. They are not declared again in `detail`. A cause remains optional and cannot contain another cause.
 - Preserve the existing inheritance contract: an overriding child template
   keeps every parent detail field's type, constraints, and required/optional
   status. Longest-prefix selection chooses one complete template, not a
@@ -200,63 +203,110 @@ prepares only selected templates and ancestors, never the full catalog.
 ### 3. The excerpt belongs to the template
 
 A template places the source excerpt with a restricted form of the `::code`
-directive. This is a new passive template construct, not an invocation of
+directive. This is a passive template construct, not an invocation of
 ordinary document composition. The user-event renderer no longer appends an
 excerpt independently of that placement.
 
 ```md
-The `{{ detail.name }}` key was removed. Use the `initialize` or `start`
+The `{{ err.detail.name }}` key was removed. Use the `initialize` or `start`
 lifecycle event instead.
 
-::code {{ location }} context=2
+::code {{ err.location }} context=2
 ```
 
-- The target expression must be exactly `location`, `related[N]` for a
-  nonnegative literal integer N, or `cause.location`. For example,
-  `::code {{ related[0] }} context=0` selects the first related site, whose
-  location fields are flattened in the record. Arbitrary paths, calls,
-  computed indexes, concatenation, and a detail field containing a path are
-  refused even in a branch that would not execute. The construct is admitted
-  only as a standalone body directive, never in a title. A fenced example
-  remains literal.
+**A location is an anchor, not a line number (ruling 6).** In a system with
+transclusion a line number names nothing stable: the composed document has
+lines no one wrote, and an authored file can change after the event. A
+location therefore identifies its site by what it is:
+
+| Site | Anchor |
+| --- | --- |
+| A frontmatter property | the file that authored the property, plus the property path, such as `sequence[2].prompt` |
+| Body text | the authoring file, plus the offending source text as written (the directive or expression) |
+
+- The file is the one the author wrote the text in. A property that arrived
+  from a parent or a transcluded document points at that document.
+- The excerpt is cut from the authored source when the occurrence is
+  captured, and is held with it. Nothing looks a line up again later.
+- A line number survives in one place: the clickable location link
+  (`doc.md:2`), so a terminal or editor can jump to the site. It is derived
+  from the anchor at capture and used for nothing else. The excerpt has no
+  line-number gutter, and no template reads a line number.
+
+Rules for the directive:
+
+- The target expression must be exactly `err.location`, `err.related[N]` for
+  a nonnegative literal integer N, or `err.cause.location`. Arbitrary paths,
+  calls, computed indexes, concatenation, and a detail field containing a
+  path are refused even in a branch that would not execute. The construct is
+  admitted only as a standalone body directive, never in a title. A fenced
+  example remains literal.
 - `context` is the only option. Its value is a literal nonnegative integer;
   omitted means 2. Duplicate or unknown options, negative, fractional, and
-  overflowing values are located template errors. Missing `cause`, an absent
-  related index, or a location without a proven line emits no code block and
-  is not itself an error.
+  overflowing values are located template errors. A missing cause, an absent
+  related index, or a location with no captured excerpt emits no code block
+  and is not itself an error.
 - It renders from the source text captured with the occurrence. It never
   opens a file, so template evaluation stays free of file, network, and
-  environment access. Other directives remain rejected, except the
-  restricted `::map` of ruling 5. Calls,
-  executable fences, structural substitutions, and arbitrary HTML remain
-  forbidden; inserted values and captured source are literal data, never
-  parsed again as template expressions or active directives.
+  environment access. Inserted values and captured source are literal data,
+  never parsed again as template expressions or active directives.
 - When the occurrence has no captured text for that location, the directive
   renders nothing and the entry still shows the location link. A captured
   one-line excerpt remains usable when surrounding lines are unavailable;
   missing context never triggers a read.
-- `context=N` asks for up to N lines above and below the offending line; the
+- `context=N` asks for up to N lines above and below the anchored text; the
   available capture and authored region bound the result. For a frontmatter
   finding that region includes its opening and closing fences, as shown
   below. A body finding does not pull frontmatter into its context. A plain
   YAML or other data file has no Markdown fence boundary. Trim blank context
-  lines from the edges, but never trim the offending line, even if blank.
-- The offending line is marked. Preserve existing byte-to-display-column
-  handling for tabs and Unicode; emit a caret only when its byte position in
-  that same captured line is proven. Line numbers remain one-based authored
-  file coordinates for LF and CRLF input, not rewritten-body coordinates.
+  lines from the edges, so a block never starts or ends on a blank line, but
+  never trim the anchored line itself.
+- The anchored line is marked. A property whose value spans several lines
+  marks them all. Preserve existing byte-to-display-column handling for tabs
+  and Unicode; emit a caret only when its byte position in that captured
+  line is proven.
 - Capture text where the producer already holds the authored source, together
-  with the provenance that proves its location. Share the retained source
+  with the provenance that proves its anchor. Share the retained source
   across occurrences instead of copying the whole document per finding.
   Inserted or rewritten text and caller-supplied values without an authored
-  position cannot acquire an excerpt. Moving a finding invalidates an
-  excerpt that no longer proves its site. A related or cause site uses its
-  own captured evidence, never the primary site's text.
-- A producer that proves an offending line in text it already holds must
-  retain it and the available context. The
-  `inline-compose` sequence mismatch, which shows no excerpt today, points at
-  the `sequence` key only when that key was authored; a supplied overlay is
-  attributed to its proven supplier instead.
+  site cannot acquire an excerpt. Moving a finding invalidates an excerpt
+  that no longer proves its site. A related or cause site uses its own
+  captured evidence, never the primary site's text.
+- A producer that proves an offending site in text it already holds must
+  retain it and the available context. The `inline-compose` sequence
+  mismatch, which shows no excerpt today, points at the `sequence` key only
+  when that key was authored; a supplied overlay is attributed to its proven
+  supplier instead.
+
+**What else a template may use (rulings 7 to 9).** A template is written in
+the same language as any Darkmatter document, limited to constructs that
+cannot read a file, the network, the environment, or the clock:
+
+- `::block when="…" … ::end-block` for conditional paragraphs and list items
+  (ruling 7). The verifier checks both outcomes; reads inside the block count
+  as reads.
+- The restricted `::map` of ruling 5.
+- Pure built-in functions. Host functions and any function that performs a
+  read are refused, including in a branch that would not run.
+- `template_value(err.location)` (ruling 8): the authored, unevaluated text
+  of the anchored frontmatter property's value, from the captured source, for
+  quoting inside a sentence. It yields nothing when no text was captured.
+- `err.app` (ruling 9): the tool reporting the event, so a hint can be
+  specific to it.
+
+Every other directive, executable fences, structural substitutions, and
+arbitrary HTML remain forbidden.
+
+```md
+`{{ err.detail.function }}` is not a function {{ err.app }} knows. You wrote
+`{{ template_value(err.location) }}`.
+
+::code {{ err.location }}
+
+::block when="err.app == 'claudine'"
+- Run `claudine context --expressions` for the full list.
+::end-block
+```
 
 **Reader's note:** the existing record deliberately excludes source excerpts.
 Keep that contract. Compile excerpt placements into a presentation plan next
@@ -300,10 +350,10 @@ Expected output for the removed-key case:
 ┃ lifecycle event instead.
 ┃
 ┃ doc.md:2
-┃   1 │ ---
-┃ ▶ 2 │ pre_checks:
-┃   3 │   - command: test
-┃   4 │ ---
+┃   ---
+┃ ▶ pre_checks:
+┃     - command: test
+┃   ---
 ```
 
 ### 4. The title is the template's
@@ -336,7 +386,7 @@ are the worked examples for the rest.
 In the Claudine package,
 [`CompositionError::LifecycleResumeIncompatible`](claudine/lib/src/composition/error/mod.rs)
 currently retains only names of changed launch properties. Extend that typed
-capture where the old and refreshed session keys are compared. `detail.changed`
+capture where the old and refreshed session keys are compared. `err.detail.changed`
 is an ordered nonempty list of objects with `property`, and optional `before`
 and `after` safe values. Its property tokens come from the existing comparison,
 not a second five-property allowlist: the comparison also covers such facts as
@@ -364,6 +414,8 @@ Claudine (`failed` is the equivalent Darkmatter event):
 
 ```yaml
 failure:
+    - when: "err.type == 'lifecycle' && err.subtype == 'not-allowed'"
+      warn: "An action was refused where it was written."
     - when: "err.code == 'lifecycle/not-allowed/resume'"
       warn: "The refreshed launch settings require a new session; use retry."
     - when: "err.code == 'lifecycle/not-allowed/shell'"
@@ -423,7 +475,8 @@ failure:
 This touches most templates and their producers. Migrate by classification family (`parameters`, `schema`, `lifecycle`,
 and so on), keeping each family reviewable with its producers and tests.
 
-- Phase 1 builds the mechanism: the restricted `::code`, the context rule,
+- Phase 1 builds the mechanism: anchored locations (ruling 6), the
+  restricted `::code`, `::block`, `template_value()`, `err.app`, the context rule,
   the declaration verifier with `detail-usage` (ruling 4), the restricted
   `::map` (ruling 5), and the two lifecycle templates. Extend the shared
   passive authoring path and captured evidence, and prove them through the
@@ -440,8 +493,8 @@ and so on), keeping each family reviewable with its producers and tests.
   automatic classified-entry excerpt path and the temporary migration list.
   While both excerpt mechanisms exist, a placed excerpt suppresses the old
   append for that entry, so intermediate builds do not show duplicates.
-- Before behavior changes, run `just test` in Darkmatter and Claudine once
-  each to completion and retain the baseline failures. After the first broad
+- Before behavior changes, run `just test --no-fail-fast` in Darkmatter and
+  Claudine once each to completion and retain the baseline failures. After the first broad
   rewrite, collect the complete failure list rather than stopping at the
   first failures. Migrate assertions without discarding the behavior they
   prove, especially refusal before launch and cleanup ordering.
@@ -469,13 +522,24 @@ and so on), keeping each family reviewable with its producers and tests.
 - Excerpt layout: offending line first in the file, last in the file, blank
   lines on either side, a one-line frontmatter block, no captured text, and
   `context=0`. Include a blank offending line, YAML without fences, body
-  boundaries, CRLF, Unicode/tabs, unavailable context, and a proven line with
+  boundaries, CRLF, Unicode/tabs, unavailable context, and a proven site with
   no proven caret. Assert that neighboring text comes from the correct
   capture, never a later edit or the primary location of a different site.
 - `::map` accepts only a declared collection, renders items in captured
   order, emits nothing for an empty list, and refuses a callback argument,
   nesting, an undeclared source, and an item member the collection's
   declaration does not have, including in inactive branches.
+- An anchored location: a frontmatter property reached through a parent and
+  through a transcluded document points at the document that authored it; a
+  multi-line value is marked whole; the excerpt has no line numbers; the
+  link's line number matches the anchor at capture; no template can read a
+  line number.
+- `::block when=` renders each outcome and refuses a forbidden read in the
+  branch that does not run. `template_value()` returns the authored text
+  unevaluated, including an expression written in the value, and nothing
+  when no source was captured. `err.app` selects a host-specific hint under
+  `md` and under `claudine`.
+- A `detail-usage` field that no active producer supplies is refused.
 - `::code` accepts the three specified target forms and refuses other targets
   and invalid options during passive preparation, including inactive branches.
   Missing cause/related sites emit no excerpt. Quoted source containing
@@ -516,7 +580,8 @@ and so on), keeping each family reviewable with its producers and tests.
 
 ## Rulings
 
-Decided by the author on 2026-12-05; rulings 4 and 5 after review.
+Decided by the author on 2026-12-05; rulings 4 and 5 after review, and
+rulings 6 to 9, with the reversal of ruling 3, after that.
 
 1. **Names of the two kinds: nested.** The codes are
    `lifecycle/not-allowed/resume` and `lifecycle/not-allowed/shell`, so a
@@ -529,18 +594,21 @@ Decided by the author on 2026-12-05; rulings 4 and 5 after review.
    is shared. Shared partials were rejected: they would bring back the shared
    generic sentence this fix removes and reopen file reads (`::file`) during
    template evaluation.
-3. **Root name for facts: `detail.*`.** Templates read `detail.*` and the
-   record members (`location`, `code`, …) at the root. A handler reads the
-   same facts under `err.`. Exposing `err.*` inside templates was rejected
-   because every template and the verifier, docs, and DMLS completion would
-   need the extra level for no gain to template authors.
+3. **Root name for facts: `err.*`.** A template reads the record exactly as
+   a lifecycle handler does: `err.detail.name`, `err.location`, `err.code`.
+   One spelling serves both places, so an expression copied from a template
+   works in a `when:` condition and DMLS completes the same names in each.
+   Root-level `detail.*` was first chosen and then reversed: it saved four
+   characters and gave an author two spellings for one fact.
 4. **Facts not printed by the message: allowed when justified.** Each
    template keeps one closed `detail` schema. A declared field that the title
    and body do not read must appear in the template's `detail-usage` map,
    which names its consumer, for example
    `detail-usage: {certain: lifecycle, validation_problems: lifecycle}`.
    Consumers are a fixed, checked set (handler access through `lifecycle`
-   and the machine report through `report`); the plan registers them. The
+   and the machine report through `report`); the plan registers them. A
+   justified field must also be supplied by at least one active producer of
+   the code, so the map cannot be used to keep an unused field. The
    rule applies to nested paths and inherited fields. Separate event and
    display schemas were rejected as two declarations to keep in step; requiring
    every fact to be printed was rejected because it either clutters messages
@@ -550,13 +618,13 @@ Decided by the author on 2026-12-05; rulings 4 and 5 after review.
    already use, with the item bound to `i`:
 
    ```md
-   ::map detail.changed
+   ::map err.detail.changed
    - `{{ i.property }}` changed from `{{ i.before }}` to `{{ i.after }}`.
    ::end-map
    ```
 
-   The source must be a declared `detail` collection or the record's
-   `related` list. Items render in captured order and an empty list renders
+   The source must be a declared `err.detail` collection or the
+   `err.related` list. Items render in captured order and an empty list renders
    nothing. A callback argument, a nested `::map`, and any read beyond the
    same passive expressions allowed elsewhere in a template are refused.
    Reads of `i.*` count as reads of the collection's member fields. The
@@ -564,6 +632,24 @@ Decided by the author on 2026-12-05; rulings 4 and 5 after review.
    spelling was rejected in favor of the existing one; raw data blocks were
    rejected as unreadable, and fixed per-item lines were rejected because
    they duplicate Claudine's comparison and hide secondary problems.
+
+6. **Locations are anchors, not line numbers.** A site is identified by its
+   authoring file plus a frontmatter property path, or plus the offending
+   source text. The excerpt is cut at capture and has no line-number gutter.
+   A line number appears only inside the clickable location link. Line-based
+   location was rejected because transclusion makes composed line numbers
+   meaningless and authored ones go stale.
+7. **`::block when=` is allowed in a template.** Conditional paragraphs and
+   list items use the block authors already know. Inline conditional
+   expressions alone were rejected as unreadable for anything longer than a
+   phrase.
+8. **`template_value()` quotes authored text.** It returns the unevaluated
+   text of the anchored frontmatter value from captured source. Rebuilding a
+   YAML excerpt by hand from it was rejected for lists, objects, and
+   multi-line values; `::code` shows those.
+9. **`err.app` names the reporting tool.** Its values are the tool names
+   (`md`, `claudine`, `dmls`). It is a record member, so a handler can read it
+   too.
 
 ## Non-goals
 
@@ -574,7 +660,7 @@ Decided by the author on 2026-12-05; rulings 4 and 5 after review.
   classification values change as described above. A parent prefix still
   selects both new children.
 - Routine notices, which the log-entries inventory excludes.
-- Running ordinary Markdown composition inside an event template, adding
-  file-backed partials, or allowing active reads or actions.
+- Adding file-backed partials to templates, or allowing any construct that
+  reads or acts. The admitted constructs are listed under decision 3.
 - New performance benchmarks or multi-host measurement campaigns. Preserve
   lazy preparation and source sharing with existing work/effect counters.
