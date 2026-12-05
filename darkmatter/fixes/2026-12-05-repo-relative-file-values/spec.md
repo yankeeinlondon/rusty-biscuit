@@ -1,7 +1,7 @@
 ---
 kind: fix
 created: 2026-12-05
-status: human-in-the-loop
+status: finalized-spec
 area: darkmatter
 owner: Ken Snyder <ken@ken.net>
 reviewed: true
@@ -9,10 +9,7 @@ reviewed-by: "codex/gpt-6.2-sol"
 reviewed-on: "2026-12-05"
 review-iterations: 0
 implemented: false
-needs-rulings: true
-required-rulings:
-    - Choose how composed Markdown frontmatter preserves file references when saved and read again.
-    - Choose what spelling a document's own lazy file value shows.
+needs-rulings: false
 $schema:
     status: |-
         enum(
@@ -227,63 +224,26 @@ The guarantee is checked at write time. If a new file later makes a plain
 relative reference point somewhere else, use an explicitly repository-rooted
 reference for the durable name.
 
-## Open Questions
+### Printed copies show the spelling
 
-### What should composed Markdown export for a resolved file?
+Serialized composed frontmatter, such as `md compose --frontmatter` output,
+writes the same spelling readers saw during the run, here `spec: sub/mod.md`.
+Printing adds no rewriting of its own.
 
-`md compose --frontmatter` prints the effective frontmatter as Markdown,
-including when that Markdown is carried inside a JSON or YAML report.
-Library callers can also serialize a composed document. If the prompt in
-`docs/` received `/work/repo/sub/mod.md` and has a neighbor at
-`docs/sub/mod.md`, saving an export with `spec: sub/mod.md` in `docs/`
-and composing it again can select the neighbor. The in-memory identity
-is gone at that point, and stdout can be saved anywhere.
+A known limit follows. A copy saved in `docs/` reads `sub/mod.md` beside
+itself first, so it selects `docs/sub/mod.md` if that file exists. An author
+who needs the copy to keep naming the root file writes `&/sub/mod.md`. The
+mutation ruling above differs because an action knows its destination.
 
-1. **Recommended: export a self-contained file reference.** Emit
-   `spec: /work/repo/sub/mod.md` in serialized frontmatter whose destination is
-   unknown. In-memory values and composed body text still show `sub/mod.md`.
-   **Pros:** a saved document can be read again from a different directory in
-   the same checkout and still name the same file. The existing flag suffices.
-   **Cons:** the exported property can differ from the in-memory value, and
-   the export includes a machine-specific path. Prefer this because the
-   current contract describes composing an already composed value again as
-   stable, and callers can already save this output as Markdown.
-2. **Export the visible spelling.** Emit `spec: sub/mod.md` in the
-   frontmatter and define the export as a snapshot of the values readers saw.
-   **Pros:** the output matches interpolation and Git lists and avoids
-   exposing an absolute path for in-checkout files. **Cons:** a saved
-   snapshot can select a different file on reuse. Document that limitation
-   and show how to export an explicit absolute reference when the next run
-   needs a stable target.
+### A document's own lazy value stays as written
 
-### What does a document's own lazy `file` value show?
-
-A lazy `file` value may name a file that does not exist yet. "When a file gets
-an identity" above keeps a document's own lazy value exactly as written, which
-is an exception to repository-relative spelling. In `docs/prompt.md`:
-
-```yaml
-$schema:
-    out: file
-out: ./notes.md
-changed: "{{ contains(ctx.dirty_files, out) }}"
-```
-
-`changed` is `false` even when `docs/notes.md` has uncommitted changes.
-
-1. **Recommended: respell values that start with `./` or `../`.** `out` shows
-   `docs/notes.md` and keeps its identity. Other lazy values stay as written.
-   **Pros:** the location of these two forms is known without searching, so
-   the Git comparison works and no file needs to exist. **Cons:** lazy values
-   follow two spelling rules.
-2. **Keep every document-owned lazy value as written.** **Pros:** one simple
-   rule for lazy values, and authored text never changes. **Cons:** the
-   example stays `false`, and the author must compare
-   `relative(out)` or write the repository-relative text by hand.
-3. **Respell every document-owned lazy value to its first planned location.**
-   **Pros:** one spelling rule for all local files. **Cons:** a value with
-   nothing in front of it, such as `notes.md`, can no longer fall back to the
-   repository root later, and recursive references still need an exception.
+A document-owned lazy `file` value keeps its authored text, as "When a file
+gets an identity" describes. A value is computed when the run starts, so a
+file that does not exist yet correctly matches no Git list entry. The same
+text comparison also fails for an existing file written another way, such as
+`out: ./notes.md` in `docs/`, whose Git entry is `docs/notes.md`. An author
+who needs the comparison declares `file(eager)` for a file that must exist,
+or writes the path from the repository root.
 
 ## Documentation to update with the implementation
 
@@ -341,9 +301,8 @@ changed: "{{ contains(ctx.dirty_files, out) }}"
    different missing file, and a destination where `&/` means another
    checkout. Verify the stored strings and the file selected on the next
    read.
-8. Verify the chosen export contract with an output saved beside a
-   same-named neighbor, using Markdown and the same Markdown inside a data
-   report.
+8. Printed frontmatter carries the spelling, in Markdown output and in the
+   same Markdown inside a data report.
 
 ## Out of scope
 
