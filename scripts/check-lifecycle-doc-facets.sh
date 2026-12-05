@@ -1,48 +1,7 @@
 #!/usr/bin/env bash
-# check-lifecycle-doc-facets.sh — doc guard keeping new lifecycle documentation
-# on the faceted `err.*` contract instead of the deprecated legacy aliases.
-#
-# The real-errors feature added the stable, versioned facet surface
-# (`err.code` / `err.category` / `err.disposition` / `err.origin` /
-# `err.detail.*`) and kept `err.kind` / `err.variant` only as DEPRECATED ALIASES
-# for backward compatibility. New examples that match on the aliases teach
-# stringly handlers that drift across providers, so this guard fails if a
-# lifecycle doc references `err.kind` / `err.variant` anywhere OUTSIDE the
-# explicit "Deprecated aliases" documentation context.
-#
-# `err.msg` is deliberately NOT in that set. It was listed here until the
-# error-propagation feature (2026-07), which made it the *effective*
-# diagnostic's concise, notification-safe projection — a first-class surface
-# with no faceted equivalent, and the correct thing to put in a `say:` or
-# `notify:`. It was never an alias of anything: `err.kind`/`err.variant` mirror
-# `err.category`/`err.code`, and `err.msg` mirrors nothing.
-#
-# What is still wrong is *matching* on it — prose is not a contract. So `err.msg`
-# is guarded by a narrower rule: it may be rendered anywhere, but a line that
-# both mentions it and reads like a guard expression (`when:` / `until:` /
-# `while:`) is a violation wherever it appears.
-#
-# Allowance mechanism (so documenting the aliases doesn't trip the guard):
-# a single delimited section is exempt. The section starts at a Markdown
-# heading whose text contains "Deprecated aliases" (case-insensitive) and ends
-# at the next heading line (any `#`-prefixed line) or end of file. Only lines
-# inside that window may mention the deprecated aliases. This is a precise,
-# self-documenting window — not a blanket per-line skip — so a stray alias in a
-# real example block is still caught.
-#
-# This is a heuristic grep-style review guard, not a Markdown parser.
-#
-# Output: one finding per violation on stderr, `file:line` plus the offending
-# line. Exit status is 1 when any out-of-context alias use is found, else 0.
-#
-# Usage:
-#   scripts/check-lifecycle-doc-facets.sh [file ...]
-#
-# Default targets are every public lifecycle/composition topic that mentions
-# lifecycle `err.*`: Claudine's `lifecycle.md`, `composition.md`, and
-# `frontmatter-properties.md`, and Darkmatter's lifecycle topic pages.
-# Explicit files may be supplied (e.g. when a new lifecycle topic doc is
-# added) to override the default set.
+# Keep active lifecycle examples on the classified user-event contract.
+# Removed fields may be explained under a "Deprecated aliases" or "Removed
+# fields" heading. Prose may be displayed but never used as a guard.
 
 set -euo pipefail
 
@@ -68,19 +27,14 @@ else
     files=("$@")
 fi
 
-# A line mentions a deprecated alias when it references err.kind / err.variant
-# as a field path (the `.` rules out bare `kind`/`variant`).
 mentions_alias() {
     local s="$1"
-    [[ "$s" == *"err.kind"* || "$s" == *"err.variant"* ]]
+    [[ "$s" =~ err\.(msg|category|variant|is_transient|is_throttled|is_correctable|reset_at|retry_after_ms|retry_after)([^a-zA-Z0-9_]|$) ]]
 }
 
-# A line matches on prose when it references `err.msg` inside a guard
-# expression. Rendering `err.msg` is correct and unrestricted; branching on it
-# is what makes a handler stringly and non-portable.
 matches_on_prose() {
     local s="$1"
-    [[ "$s" == *"err.msg"* ]] || return 1
+    [[ "$s" == *"err.message"* || "$s" == *"err.msg"* ]] || return 1
     [[ "$s" == *"when:"* || "$s" == *"until:"* || "$s" == *"while:"* ]]
 }
 
@@ -92,7 +46,7 @@ is_deprecated_heading() {
     [[ "$s" == \#* ]] || return 1
     local rc=0
     shopt -s nocasematch
-    [[ "$s" == *"deprecated aliases"* ]] || rc=1
+    [[ "$s" == *"deprecated aliases"* || "$s" == *"removed fields"* ]] || rc=1
     shopt -u nocasematch
     return $rc
 }
@@ -119,16 +73,16 @@ for f in "${files[@]}"; do
             continue
         fi
         # The prose-matching rule has no exempt window: there is no context in
-        # which branching on `err.msg` is the thing to teach.
+        # which branching on `err.message` is the thing to teach.
         if matches_on_prose "$line"; then
-            printf '%s:%d: `err.msg` used as a match target — branch on err.code / err.detail.*, not prose\n    %s\n' \
+            printf '%s:%d: `err.message` used as a match target — branch on err.code / err.detail.*, not prose\n    %s\n' \
                 "${rel}" "${lineno}" "${line}" >&2
             violations=$((violations + 1))
             continue
         fi
         [[ ${in_deprecated} -eq 1 ]] && continue
         mentions_alias "$line" || continue
-        printf '%s:%d: deprecated err alias used outside the "Deprecated aliases" section\n    %s\n' \
+        printf '%s:%d: removed err field used outside the "Deprecated aliases" section\n    %s\n' \
             "${rel}" "${lineno}" "${line}" >&2
         violations=$((violations + 1))
     done < "${f}"
@@ -138,12 +92,12 @@ if [[ ${violations} -gt 0 ]]; then
     {
         echo
         echo "lifecycle-doc-facets guard: ${violations} violation(s)."
-        echo "New lifecycle docs/examples must match the faceted contract: err.code, err.category,"
-        echo "err.disposition, err.origin, err.detail.* (see the error catalog). Keep err.kind /"
-        echo "err.variant only inside the '#### Deprecated aliases' section, and never match on"
-        echo "err.msg — render it freely, but branch on err.code / err.detail.*."
+        echo "New lifecycle docs/examples must match the classified contract: err.code, err.type, err.subtype,"
+        echo "err.disposition, err.origin, err.detail.* (see the event catalog). Keep removed"
+        echo "fields only inside a 'Removed fields' section, and never match on"
+        echo "err.message — render it freely, but branch on err.code / err.detail.*."
     } >&2
     exit 1
 fi
 
-echo "✅ lifecycle-doc-facets guard: lifecycle docs use the faceted err.* contract."
+echo "✅ lifecycle-doc-facets guard: lifecycle docs use the classified err.* contract."
