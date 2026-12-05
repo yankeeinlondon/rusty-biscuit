@@ -1,5 +1,5 @@
 ---
-title: '{{ detail.member ? "Undefined Condition Member: " + detail.member + " of " + detail.name : "Undefined Condition Variable: " + detail.name }}'
+title: '{{ err.detail.member ? "Undefined Condition Member: " + err.detail.member + " of " + err.detail.name : "Undefined Condition Variable: " + err.detail.name }}'
 severity: warn
 $schema:
     detail:
@@ -34,8 +34,8 @@ example:
 ---
 
 While checking a condition, Darkmatter found
-{{ detail.member ? "a member that its object's known type does not declare" : "a variable with no value at run time and no type in the document's schema" }}.
+{{ err.detail.member ? "a member that its object's known type does not declare" : "a variable with no value at run time and no type in the document's schema" }}.
 
-Check the spelling{{ detail.suggestion ? " or try " + detail.suggestion : "" }}.
+Check the spelling{{ err.detail.suggestion ? " or try " + err.detail.suggestion : "" }}.
 If an absent value is intended, declare the variable as optional in the
 schema and handle the absent case in the condition.

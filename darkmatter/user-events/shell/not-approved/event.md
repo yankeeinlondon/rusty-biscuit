@@ -119,9 +119,9 @@ example:
 
 The command requires approval that this run does not have.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Review the command and approve it through the host's supported shell policy when appropriate.
 
 
-{{ detail.save_target ? "Save the approved shell policy in " + detail.save_target + "." : "" }}
+{{ err.detail.save_target ? "Save the approved shell policy in " + err.detail.save_target + "." : "" }}

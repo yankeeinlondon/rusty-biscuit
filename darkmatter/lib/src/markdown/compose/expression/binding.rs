@@ -1385,6 +1385,10 @@ impl EvaluationLookup for ScopedLookup<'_> {
     fn iteration_budget(&self) -> Option<&super::iteration::IterationBudget> {
         self.inner.iteration_budget()
     }
+
+    fn function_dispatch(&self) -> super::FunctionDispatch {
+        self.inner.function_dispatch()
+    }
 }
 
 #[cfg(test)]

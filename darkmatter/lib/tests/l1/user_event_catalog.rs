@@ -173,6 +173,8 @@ fn child_preserves_inherited_detail_types_and_presence() {
         let error = PreparedCatalog::parse([("agent/plan-capped", parent), ("agent/plan-capped/weekly", changed.as_str())]).err().unwrap();
         assert!(!error.problems.is_empty(), "{from} -> {to}");
         assert!(error.to_string().contains("agent/plan-capped/weekly"));
+        assert!(error.problems.iter().any(|problem| problem.classification.as_str() == "schema/conflict"
+            && problem.problem.as_ref().is_some_and(|typed| typed.reason.as_str() == "inherited_contract_changed")), "{error}");
     }
 }
 
@@ -374,7 +376,7 @@ fn recovery_severity_keeps_observation_cause_and_evidence() {
 fn parent_message_can_read_the_independently_finished_cause_facts() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let parent = source.replace("example:\n", "example:\n    cause:\n        code: condition/undefined-untyped\n        origin: author\n        disposition: correctable\n        at: '2026-11-30T09:34:00Z'\n        detail: {name: enabled}\n");
-    let parent = format!("{parent}\nCaused by {{{{ cause.code }}}}.\n");
+    let parent = format!("{parent}\nCaused by {{{{ err.cause.code }}}}.\n");
     let condition = include_str!("../../../user-events/condition/undefined-untyped/event.md");
     let catalog = PreparedCatalog::parse([("interpolate/undefined-untyped", parent.as_str()), ("condition/undefined-untyped", condition)]).unwrap();
     let cause = catalog.finish(&facts("condition/undefined-untyped", json!({"name":"enabled"})), None).unwrap();
@@ -386,7 +388,7 @@ fn parent_message_can_read_the_independently_finished_cause_facts() {
 #[test]
 fn template_expressions_see_the_finished_severity() {
     let source = include_str!("../../../user-events/internal/bug/event.md");
-    let source = source.replace("title: Internal Error", "title: 'Severity {{ severity }}'");
+    let source = source.replace("title: Internal Error", "title: 'Severity {{ err.severity }}'");
     let catalog = PreparedCatalog::parse([("internal/bug", source.as_str())]).unwrap();
     let original = facts("internal/bug", json!({"reason":"classification unavailable"}));
     let event = catalog.finish(&original, None).unwrap();
@@ -550,4 +552,24 @@ fn enclosing_placement_keeps_original_related_sites_and_is_repeatable() {
     assert!(!host.event.occurrence().unwrap().claim_terminal_delivery());
     darkmatter::user_events::document::refresh(&mut host);
     assert!(Arc::ptr_eq(&first, &host.user_event().unwrap()));
+}
+
+#[test]
+fn legacy_templates_carry_migration_findings_and_strict_templates_refuse_unread_detail() {
+    use darkmatter::user_events::catalog::LEGACY_DETAIL_USAGE;
+    let catalog = embedded_catalog().unwrap();
+    for template in catalog.templates() {
+        let legacy = LEGACY_DETAIL_USAGE.contains(&template.prefix());
+        assert!(legacy || template.migration_findings().is_empty(), "{} is strict but has findings", template.prefix());
+        assert!(template.migration_findings().iter().all(|finding| finding.problem.as_ref().is_some_and(|problem| problem.reason.as_str() == "unread_detail")));
+    }
+    let strict = "---\ntitle: Resume refused\nseverity: error\n$schema:\n    detail:\n        $constraints: {closed: true}\n        reason: string(required)\n        certain: boolean\nexample:\n    code: lifecycle/not-allowed/resume\n    origin: author\n    disposition: correctable\n    at: '2026-11-30T09:34:00Z'\n    detail:\n        reason: resume_incompatible\n---\nRefused: {{ err.detail.reason }}.\n";
+    let error = PreparedCatalog::parse([("lifecycle/not-allowed/resume", strict)]).err().unwrap();
+    assert_eq!(error.problems.len(), 1, "{error}");
+    let problem = &error.problems[0];
+    assert_eq!(problem.classification.as_str(), "schema/not-allowed");
+    assert_eq!(problem.problem.as_ref().map(|typed| (typed.reason.as_str(), typed.subject.as_deref())), Some(("unread_detail", Some("certain"))));
+    let justified = strict.replacen("example:", "detail-usage:\n    certain: lifecycle\nexample:", 1);
+    let catalog = PreparedCatalog::parse([("lifecycle/not-allowed/resume", justified.as_str())]).unwrap();
+    catalog.verify(&["lifecycle/not-allowed/resume"]).unwrap();
 }

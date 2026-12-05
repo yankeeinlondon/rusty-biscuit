@@ -112,6 +112,6 @@ example:
 
 A session guard stopped output that exceeded its accepted bounds.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Inspect the guard and output before retrying.

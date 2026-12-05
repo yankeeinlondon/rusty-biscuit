@@ -147,6 +147,7 @@ mod benchmark_fixtures;
 #[cfg(feature = "effects-instrumentation")]
 mod blocking_policy;
 mod blockquote_list_spacing;
+mod captured_excerpts;
 mod clean_compose_equivalence;
 mod clean_counters;
 mod clean_parity;
@@ -455,6 +456,8 @@ mod document_reference_events;
 mod document_data_events;
 
 mod execution_user_events;
+
+mod user_event_lifecycle_refusals;
 
 mod user_event_migration;
 

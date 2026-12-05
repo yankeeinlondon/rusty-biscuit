@@ -112,6 +112,6 @@ example:
 
 A lifecycle action ran and failed.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Inspect the action and its immediate cause, then correct the failing operation.

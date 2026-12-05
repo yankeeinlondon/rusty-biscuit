@@ -28,7 +28,12 @@ Every message states four things:
    has not established ("missing, or not readable, or excluded by a
    condition"). When one error can have several causes, the cause is carried
    as data and only the one that applies is rendered.
-4. **How to fix it.** One concrete next step, in the hint.
+4. **How to fix it.** One concrete next step, specific to this code. A
+   migrated template writes it in the message; an older entry still shows it
+   as a `hint:` line.
+
+The words come from the code's message template, not from the code that
+found the problem; see [The template writes the words](#the-template-writes-the-words).
 
 ### An example
 
@@ -91,6 +96,53 @@ When the position is not proven, the entry names the file alone:
 ```
 
 ## The rules that go with it
+
+### The template writes the words
+
+Each classified code has a Markdown message template (see
+[User events — Author and verify a template](./user-events.md#author-and-verify-a-template)).
+The producer, the code that detects the problem, supplies facts: a name, a
+count, a type, a location, or a reason token such as `action_placement`. The
+template's title and body turn those facts into the message, so rewording a
+message means editing Markdown, not Rust.
+
+- **No producer prose.** A producer never sends a sentence for the message to
+  print: no explanation, remedy, or supporting remark in `reason`, `hint`,
+  `notes`, `explanation`, or a field renamed to look like a fact. A reason is
+  a token the template chooses wording from, and the wording is selected by
+  matching the token, never by matching text.
+- **Quote outside text as evidence.** Text from outside, such as an
+  operating-system error or a provider's message, is a fact. Declare it under
+  a name that says what it is (`os_error`, `provider_message`) and show it
+  after the template's own explanation.
+- **A remedy belongs to one code.** A closing sentence shared word for word
+  by unrelated codes ("Correct the indicated input or its declaration") is a
+  defect; write the step that fixes this code's problem.
+- **The title names the thing.** When the event knows it, the title names the
+  construct involved: "Removed Parameter: pre_checks", not "Removed
+  Parameter".
+- **Lists come from data.** Several changed settings or problems are a list
+  fact rendered with `::map`, one line per item, so none is hidden in a
+  summary sentence.
+- **The excerpt is placed, not appended.** A template shows the authored
+  site with `::code {{ err.location }}` where the message needs it; see
+  [Excerpts an event message places](./README.md#excerpts-an-event-message-places).
+
+For example, the template for a resume refused after a refresh lists every
+changed setting from typed facts and gives the one remedy that applies:
+
+```text
+■ Error: Resume Refused After Launch Settings Changed (lifecycle/not-allowed/resume)
+┃ `resume` was refused: the refreshed document no longer matches the session
+┃ it would continue, because these launch settings changed:
+┃
+┃ - the model: `claude-sonnet` became `claude-opus`
+┃ - the system prompt
+┃
+┃ A live session keeps the settings it was opened with, so it cannot continue
+┃ under these. Use `retry` instead of `resume` to start a new session with the
+┃ refreshed settings.
+```
 
 ### Nouns come from the construct
 
@@ -170,7 +222,11 @@ authored line with a caret under the column:
 - a value supplied from outside the document, a construct a stage inserted,
   and a position proven only in rewritten text show no excerpt at all.
 
-An excerpt is always the line of the file as written, never a line of
+A template that places the excerpt itself shows the whole authored site with
+the context it asks for (two lines by default) and no line numbers; the same
+rules decide whether there is anything to show.
+
+An excerpt is always text of the file as written, never a line of
 rewritten text, so it cannot point at text the author never saw. A
 location with no excerpt still appears, as it does when the check that
 found the problem did not keep the authored line: Claudine's own findings,
@@ -183,7 +239,8 @@ entry every coded finding becomes on a terminal, its excerpt, and the
 headings and `not checked` rows a report keeps around it, as well as the
 typed error blocks built from `StatusBlock`) is in
 [Error Rendering Conventions](./README.md). An excerpt's line number counts
-lines of the file as written.
+lines of the file as written; a placed excerpt has none, and the line number
+appears only in its location.
 
 Write new messages in plain text. Reports print each message literally, so
 the backslash in `prompts/\_add.md` appears on screen. The existing
@@ -198,6 +255,7 @@ when it is broken:
 | Mechanism | Owner | Fails when |
 | --- | --- | --- |
 | Finding builder: `Diagnostic::actionable(code, severity, message, hint)` takes the hint as a required argument | Darkmatter | a new actionable finding has no fix step |
+| Template verifier: `just user-event-catalog --check` and the catalog's L1 tests prepare every message template | Darkmatter | a template reads an undeclared fact, reads outside `err`, calls a host or effectful function, uses a directive other than `::block`, `::map`, or `::code`, or declares a fact it neither reads nor names in `detail-usage` (reported, not yet failing, for templates whose family is still being migrated) |
 | One catalog per code: each finding code is declared once, in `md compose`'s catalog when `md` emits it, else in the findings catalog | Darkmatter | a finding code is declared in both, or a code `md compose` emits is missing from its catalog |
 | Catalog snapshots: every Claudine dry-run code has a fixture, a control that produces nothing, and plain-text and JSON snapshots | Claudine | a code has no snapshot, or a snapshot names no code |
 | Site guard: every Claudine `Sequence…` error variant carries its site (file and authored property) | Claudine | a sequence error loses its task and key |

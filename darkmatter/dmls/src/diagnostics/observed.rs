@@ -250,9 +250,9 @@ pub(crate) fn sequence_diagnostic(
                 .expect("typed sequence identity serializes");
             match ctx.overlay {
                 Some(overlay) => overlay.analysis.user_event(key, || occurrence.clone()),
-                None => occurrence.clone(),
+                None => occurrence.with_app(darkmatter::user_events::EventApp::Dmls),
             }
-        } else { occurrence.clone() };
+        } else { occurrence.with_app(darkmatter::user_events::EventApp::Dmls) };
         row.data.as_mut()?.as_object_mut()?.insert("user_event".into(),
             serde_json::to_value(occurrence.finished().as_ref()).expect("typed sequence event serializes"));
     }

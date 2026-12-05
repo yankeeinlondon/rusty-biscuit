@@ -114,6 +114,6 @@ example:
 
 The agent returned a response that could not be understood.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check the provider output and version. Retry or report the invalid response to the provider.

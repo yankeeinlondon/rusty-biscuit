@@ -2819,15 +2819,16 @@ Original body
          provider spawn, and close the run through `failure` then `finalize`; pane:\n{pane}"
     );
     assert!(
-        flat.contains("resume incompatible after refresh"),
-        "the refusal must surface the typed diagnostic header; pane:\n{pane}"
+        flat.contains(RESUME_REFUSED_TITLE) && flat.contains(RESUME_REFUSED_CODE),
+        "the refusal must surface the classified diagnostic header; pane:\n{pane}"
     );
     assert!(
-        flat.contains("`model`"),
-        "the diagnostic must name the changed facet; pane:\n{pane}"
+        flat.contains("- the model: `llamacpp/opener-model` became `llamacpp/refreshed-model`"),
+        "the diagnostic must name the changed facet with its before and after values; \
+         pane:\n{pane}"
     );
     assert!(
-        flat.contains("Use `retry` to start a fresh session with the new plan"),
+        flat.contains(RESUME_REFUSED_REMEDY),
         "the diagnostic must recommend retry as the way forward; pane:\n{pane}"
     );
 }
@@ -2898,6 +2899,16 @@ fn stage_resumable(doc: &str, session_id: &str, follow_up: &str) -> Staged {
     }
 }
 
+/// The title of the `lifecycle/not-allowed/resume` template.
+const RESUME_REFUSED_TITLE: &str = "Resume Refused After Launch Settings Changed";
+
+/// The classification the refusal's header names.
+const RESUME_REFUSED_CODE: &str = "(lifecycle/not-allowed/resume)";
+
+/// The template's remedy sentence.
+const RESUME_REFUSED_REMEDY: &str =
+    "Use `retry` instead of `resume` to start a new session with the refreshed settings.";
+
 /// The full event trace every AC15 refusal row must produce.
 ///
 /// The resumed attempt re-enters at `start`, so that marker is expected; the
@@ -2925,6 +2936,10 @@ const REFUSED_RESUME_EVENTS: [&str; 7] = [
 /// the live session was never handed the new plan, the run still closed through
 /// `failure` then `finalize`, the diagnostic names every expected facet, and it
 /// recommends `retry`.
+///
+/// Each expected facet is the start of one changed-setting bullet as the
+/// template words it (`the provider:` for a facet shown with its before and
+/// after values, `the MCP servers` for one shown by name alone).
 fn assert_resume_refused(staged: &Staged, pane: &str, expected_facets: &[&str]) {
     let flat = flattened(pane);
     let lines = event_lines(staged);
@@ -2946,17 +2961,17 @@ fn assert_resume_refused(staged: &Staged, pane: &str, expected_facets: &[&str]) 
          `failure` then exactly one `finalize`; pane:\n{pane}"
     );
     assert!(
-        flat.contains("resume incompatible after refresh"),
-        "the refusal must surface the typed diagnostic header; pane:\n{pane}"
+        flat.contains(RESUME_REFUSED_TITLE) && flat.contains(RESUME_REFUSED_CODE),
+        "the refusal must surface the classified diagnostic header; pane:\n{pane}"
     );
     for facet in expected_facets {
         assert!(
-            flat.contains(&format!("`{facet}`")),
+            flat.contains(&format!("- {facet}")),
             "the diagnostic must name the changed facet `{facet}`; pane:\n{pane}"
         );
     }
     assert!(
-        flat.contains("Use `retry` to start a fresh session with the new plan"),
+        flat.contains(RESUME_REFUSED_REMEDY),
         "the diagnostic must recommend retry as the way forward; pane:\n{pane}"
     );
 }
@@ -3008,7 +3023,11 @@ Original body
     assert_resume_refused(
         &staged,
         &pane,
-        &["provider", "profile/binary", "resume protocol"],
+        &[
+            "the provider: `claude` became `goose`",
+            "the provider program:",
+            "the resume protocol: `claude:true` became `goose:true`",
+        ],
     );
 }
 
@@ -3056,7 +3075,10 @@ Original body
     assert_resume_refused(
         &staged,
         &pane,
-        &["interactivity", "structured-output mode"],
+        &[
+            "interactive or non-interactive mode: `non-interactive` became `interactive`",
+            "the structured-output mode:",
+        ],
     );
 }
 
@@ -3095,7 +3117,11 @@ Original body
 
     let pane = run_compose_await_exit_with_args(&staged, "--yolo");
 
-    assert_resume_refused(&staged, &pane, &["permission mode"]);
+    assert_resume_refused(
+        &staged,
+        &pane,
+        &["the permission mode: `bypass` became `prompt`"],
+    );
 }
 
 /// AC15 — `MCP server set`.
@@ -3144,7 +3170,7 @@ Original body
          document:\n{refreshed}"
     );
 
-    assert_resume_refused(&staged, &pane, &["MCP server set"]);
+    assert_resume_refused(&staged, &pane, &["the MCP servers"]);
 }
 
 /// **Review-11 finding 3 — AC15 over a *composed* MCP tag set.**
@@ -3207,7 +3233,7 @@ Original body naming its server only after composition #{{{{ probe }}}} here
          so only the composed tag set moved; body:\n{body}"
     );
 
-    assert_resume_refused(&staged, &pane, &["MCP server set"]);
+    assert_resume_refused(&staged, &pane, &["the MCP servers"]);
 }
 
 /// `defer` from `failure` parses and dispatches, but its runtime home (the
@@ -6794,8 +6820,9 @@ fn level2_lifecycle_overlay_installed_initialize_shell_is_denied_by_target_polic
          target's lifecycle contract — it deleted the sentinel instead; pane:\n{pane}"
     );
     assert!(
-        prose.contains("is not valid in"),
-        "the operator must see the target-side denial diagnostic; flattened \
+        prose.contains("(lifecycle/not-allowed/shell)"),
+        "the operator must see the target-side denial classified as an initialize \
+         shell refusal; flattened \
          pane:\n{prose}"
     );
     assert!(

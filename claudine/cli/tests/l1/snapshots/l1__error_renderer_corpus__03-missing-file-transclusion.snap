@@ -57,6 +57,7 @@ dry JSON:
       "type": "transclude",
       "subtype": "missing-file",
       "severity": "error",
+      "app": "claudine",
       "at": "[TIME]",
       "origin": "author",
       "disposition": "correctable",

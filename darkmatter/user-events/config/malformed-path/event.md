@@ -112,6 +112,6 @@ example:
 
 A configuration file reference is malformed.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Correct the reference relative to the file that declares it.

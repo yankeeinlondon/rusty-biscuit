@@ -113,6 +113,6 @@ example:
 
 A command argument does not satisfy its accepted values.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Correct the argument and run the command again.

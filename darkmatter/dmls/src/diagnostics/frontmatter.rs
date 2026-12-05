@@ -59,8 +59,9 @@ pub fn diagnostics_with_host(ctx: &DocumentContext, host: &LifecycleHost) -> Vec
 }
 
 /// The catalog parser is the authority for both editor and runtime admission.
-/// Preserve legacy codes until the public record switches, and carry the
-/// precise classification and field in structured diagnostic data.
+/// A refusal publishes under its registered classification, ranged at the
+/// token it names, with its typed reason and subject (never its prose) as
+/// the event's facts.
 fn user_event_template_diagnostics(ctx: &DocumentContext, prefix: &str) -> Vec<Diagnostic> {
     let Err(error) = darkmatter::user_events::template::PreparedTemplate::parse(prefix, ctx.text) else {
         return Vec::new();
@@ -72,8 +73,7 @@ fn user_event_template_diagnostics(ctx: &DocumentContext, prefix: &str) -> Vec<D
     } else if let Some(entry) = ast.filter(|_| error.path == "title").and_then(|ast| ast.entry_by_key_path(&["title"])) {
         entry.value_span.clone()
     } else if error.offset > 0 {
-        let start = error.offset.min(ctx.text.len());
-        start..ctx.text[start..].chars().next().map_or(start, |ch| start + ch.len_utf8())
+        template_token(ctx.text, error.offset)
     } else {
         (1..=keys.len()).rev().find_map(|length| {
             ast?.entry_by_key_path(&keys[..length]).map(|entry| entry.value_span.clone())
@@ -81,20 +81,38 @@ fn user_event_template_diagnostics(ctx: &DocumentContext, prefix: &str) -> Vec<D
             .unwrap_or(0..ctx.text.lines().next().map_or(0, str::len))
     };
     let Some(range) = ctx.source_map.byte_range_to_lsp(span) else { return Vec::new(); };
-    let legacy = match error.classification.as_str() {
-        "expression/malformed" | "expression/not-allowed" => code::EXPRESSION_MALFORMED,
-        "expression/unknown" => code::EXPRESSION_UNDECLARED_MEMBER,
-        _ => code::SCHEMA_KIND_CHECK,
-    };
-    let mut found = diagnostic(range, DiagnosticSeverity::ERROR, source::SCHEMA, legacy, error.to_string());
+    let classification = error.classification.as_str();
+    // An untyped refusal (a declaration's shape) is named by its
+    // classification's last segment, never by its prose.
+    let reason = error.problem.as_ref().map_or_else(
+        || classification.rsplit('/').next().unwrap_or(classification),
+        |problem| problem.reason.as_str(),
+    );
+    let subject = error.problem.as_ref().and_then(|problem| problem.subject.clone());
+    let mut found = diagnostic(range, DiagnosticSeverity::ERROR, source::SCHEMA, classification, error.to_string());
     found.data = Some(serde_json::json!({
-        "classification": error.classification.as_str(),
+        "classification": classification,
         "path": error.path,
-        "failure": error.message,
+        "reason": reason,
+        "subject": subject,
     }));
-    vec![document_events::attach(ctx, found, error.classification.as_str(), serde_json::json!({
-        "reason": error.message, "property": error.path,
-    }))]
+    let mut detail = serde_json::json!({ "reason": reason, "property": error.path });
+    if let Some(subject) = subject {
+        detail["name"] = subject.into();
+    }
+    vec![document_events::attach(ctx, found, classification, detail)]
+}
+
+/// The token a template refusal names at `offset`: a directive keyword, a
+/// frontmatter key, or an expression read, never past the line.
+fn template_token(text: &str, offset: usize) -> std::ops::Range<usize> {
+    let start = offset.min(text.len());
+    let rest = &text[start..];
+    let lead = if rest.starts_with("::") { 2 } else { 0 };
+    let length = rest[lead..].find(|ch: char| ch.is_whitespace() || matches!(ch, ':' | '"' | '\'' | '}' | '(' | ')' | ',' | '='))
+        .map_or(rest.len(), |end| end + lead);
+    let length = if length == 0 { rest.chars().next().map_or(0, char::len_utf8) } else { length };
+    start..start + length
 }
 
 fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec<Diagnostic> {

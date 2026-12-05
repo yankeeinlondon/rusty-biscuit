@@ -114,6 +114,6 @@ example:
 
 The sequence uses an option or target form its executable does not support.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Remove the option or use a supported executable and target form.

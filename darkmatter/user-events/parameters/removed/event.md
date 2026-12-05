@@ -1,5 +1,5 @@
 ---
-title: 'Removed Parameter{{ detail.name ? ": " + detail.name : detail.property ? ": " + detail.property : detail.reference ? ": " + detail.reference : detail.option ? ": " + detail.option : "" }}'
+title: 'Removed Parameter{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: error
 $schema:
     detail:
@@ -90,6 +90,6 @@ example:
         reason: Parameter failed its removed check.
 ---
 
-{{ detail.reason }}
+{{ err.detail.reason }}
 
 Correct the indicated input or its declaration; check which source supplied the value.

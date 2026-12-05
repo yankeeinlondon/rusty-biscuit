@@ -112,6 +112,6 @@ example:
 
 A required program could not be started.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check that the program is installed and can be executed.

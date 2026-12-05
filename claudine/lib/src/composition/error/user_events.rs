@@ -14,6 +14,10 @@ impl CompositionError {
     /// The selected typed occurrence; collected checks and typed document wrappers
     /// retain the occurrence already observed by their original producer.
     pub fn user_event_occurrence(&self) -> Option<EventOccurrence> {
+        self.selected_occurrence().as_ref().map(crate::diagnostics::user_events::attributed)
+    }
+
+    fn selected_occurrence(&self) -> Option<EventOccurrence> {
         match self {
             Self::Captured { records, .. } => return records.iter().find_map(|record| record.event.occurrence().cloned()),
             Self::LifecycleActionFailed { info, .. } => return info.event.occurrence().cloned(),
@@ -39,7 +43,17 @@ impl CompositionError {
     }
 
     /// Attach a typed verdict after the report boundary proves its authored site.
+    /// Claudine delivers the result, so the occurrence is attributed to it.
     pub fn attach_user_event(&self, record: &mut Record) {
+        self.attach_classified(record);
+        if let Some(occurrence) = record.event.occurrence()
+            && occurrence.facts().app != darkmatter::user_events::EventApp::Claudine
+        {
+            record.event = crate::diagnostics::user_events::attributed(occurrence).into();
+        }
+    }
+
+    fn attach_classified(&self, record: &mut Record) {
         let error = self.presented();
         if matches!(error, Self::InlineBaselineUnstampable { .. } | Self::AtomicWriteFailed { .. } | Self::InlineRollbackFailed { .. }) {
             record.event = Default::default();
@@ -181,6 +195,7 @@ impl CompositionError {
                 record.source = projected.source.clone();
             }
             if record.display.excerpt.is_none() { record.display.excerpt = projected.display.excerpt.clone(); }
+            if record.display.captured.is_none() { record.display.captured = projected.display.captured.clone(); }
             record.event = projected.event.clone();
             darkmatter::user_events::document::refresh(record);
             return;
@@ -311,6 +326,14 @@ impl CompositionError {
             };
             if let Some(note) = note && !record.display.notes.contains(&note) { record.display.notes.push(note); }
             detail[format!("{label}_origin")] = facts;
+        }
+        if let Some((refusal, source_path)) = lifecycle_refusal(error) {
+            // The family's template writes the explanation from these typed
+            // facts; the native message and its file are not detail.
+            detail = refusal;
+            if record.source.as_ref().is_none_or(|source| source.file.is_none()) {
+                record.source = Some(DiagnosticSource::file_only(Some(source_path.to_path_buf())));
+            }
         }
         let code = classification(error);
         darkmatter::user_events::document::attach(record, code, detail, true);
@@ -463,6 +486,45 @@ fn wrapper_facts(error: &CompositionError, detail: &mut serde_json::Value) {
     }
 }
 
+/// The typed facts of a `lifecycle/not-allowed` refusal and the file that
+/// holds it: a `reason` token plus the action, event, and authored path each
+/// variant proves.
+fn lifecycle_refusal(error: &CompositionError) -> Option<(serde_json::Value, &std::path::Path)> {
+    use CompositionError as E;
+    let (detail, source_path) = match error {
+        E::LifecycleActionPlacement { source_path, property, action, event } => {
+            let reason = if action == "shell" && event == "initialize" { "initialize_shell" } else { "action_placement" };
+            (json!({"reason": reason, "property": property, "action": action, "event": event}), source_path)
+        }
+        E::LifecycleActionOrder { source_path, property } => (json!({"reason": "action_order", "property": property}), source_path),
+        E::LifecycleWithUnsupported { source_path, property, verb } => {
+            (json!({"reason": "with_unsupported", "property": property, "action": verb}), source_path)
+        }
+        E::LifecycleExpressionFunctionKeyValueUnsupported { source_path, property, verb } => {
+            (json!({"reason": "function_key_values_unsupported", "property": property, "action": verb}), source_path)
+        }
+        E::LifecycleResumeWithoutSession { source_path } => (json!({"reason": "no_live_session", "action": "resume"}), source_path),
+        E::LifecycleResumeIncompatible { source_path, changed } => (json!({"reason": "resume_incompatible", "changed": changed}), source_path),
+        E::LifecycleSetupPhaseRecoveryUnsupported { source_path, event, action } => {
+            (json!({"reason": "setup_recovery_unsupported", "action": action, "event": event}), source_path)
+        }
+        E::LifecycleDeferNotImplemented { source_path } => (json!({"reason": "defer_unsupported", "action": "defer"}), source_path),
+        E::LifecycleBreakWithoutLoop { source_path, property } => {
+            (json!({"reason": "break_outside_loop", "property": property, "action": "break"}), source_path)
+        }
+        E::LifecyclePrepUnavailable { source_path, property } => {
+            (json!({"reason": "prep_unavailable", "property": property, "action": "prep"}), source_path)
+        }
+        E::LifecycleProxyWithoutOwningCoordinator { source_path, property, .. } => {
+            (json!({"reason": "proxy_without_coordinator", "property": property, "action": "proxy"}), source_path)
+        }
+        E::WhenMisplaced { source_path, property, .. } => (json!({"reason": "misplaced_when", "property": property}), source_path),
+        E::LoopActionWriteRefused { source_path, property, .. } => (json!({"reason": "loop_write_refused", "property": property}), source_path),
+        _ => return None,
+    };
+    Some((detail, source_path.as_path()))
+}
+
 fn reference_probe(
     detail: &mut serde_json::Value,
     resolution: Option<&crate::harness::ResolutionDetail>,
@@ -483,6 +545,8 @@ fn reference_probe(
 fn classification(error: &CompositionError) -> &'static str {
     use CompositionError as E;
     match error {
+        E::LifecycleActionPlacement { action, event, .. } if action == "shell" && event == "initialize" => "lifecycle/not-allowed/shell",
+        E::LifecycleResumeIncompatible { .. } => "lifecycle/not-allowed/resume",
         E::LifecycleActionFailed { .. } => "lifecycle/failed",
         E::ShellApprovalUnavailable { failure: ShellApprovalFailure::Blacklisted(_), .. } => "shell/not-approved/rejected",
         E::MarkdownLoad { source: MarkdownLoadCause::Read(_), .. } => "system/file/not-readable",
@@ -628,7 +692,6 @@ fn classification(error: &CompositionError) -> &'static str {
         | E::LifecycleActionOrder { .. }
         | E::LifecycleWithUnsupported { .. }
         | E::LifecycleResumeWithoutSession { .. }
-        | E::LifecycleResumeIncompatible { .. }
         | E::LifecycleSetupPhaseRecoveryUnsupported { .. }
         | E::LifecycleDeferNotImplemented { .. }
         | E::LifecycleBreakWithoutLoop { .. }

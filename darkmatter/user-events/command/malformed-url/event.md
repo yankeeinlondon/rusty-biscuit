@@ -1,5 +1,5 @@
 ---
-title: '{{ detail.scheme ? "Unsupported URL Scheme" : "Malformed Command URL" }}'
+title: '{{ err.detail.scheme ? "Unsupported URL Scheme" : "Malformed Command URL" }}'
 severity: error
 $schema:
     detail:
@@ -111,8 +111,8 @@ example:
         reason: The operation reported this problem.
 ---
 
-{{ detail.scheme ? "The HTTP operation does not support the " + detail.scheme + " URL scheme." : "The command supplied a URL that could not be parsed." }}
+{{ err.detail.scheme ? "The HTTP operation does not support the " + err.detail.scheme + " URL scheme." : "The command supplied a URL that could not be parsed." }}
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
-{{ detail.scheme ? "Use an HTTP or HTTPS URL." : "Correct the URL syntax and run the command again." }}
+{{ err.detail.scheme ? "Use an HTTP or HTTPS URL." : "Correct the URL syntax and run the command again." }}

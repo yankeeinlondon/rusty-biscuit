@@ -157,7 +157,7 @@ fn public_expected_lines(scenario: &Scenario) -> Vec<String> {
             "err composition.failed" => match scenario.id {
                 "cancelled-with-handler" | "cancelled-without-handler" | "cancelled-not-opted-in" => "err shell/failed",
                 "guarded-shell-null" => "err parameters/missing",
-                "resume-incompatible" => "err lifecycle/not-allowed",
+                "resume-incompatible" => "err lifecycle/not-allowed/resume",
                 "retry-in-initialize-group-leg" => "err lifecycle/not-allowed",
                 "shell-locked-blocked" | "shell-relocked-after-proxy" => "err transclude/missing-file",
                 id => panic!("unmapped legacy failure in {id}: {line}"),

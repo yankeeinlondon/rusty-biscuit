@@ -59,7 +59,7 @@ Both directives replace only the **provider attempt**. The active document stays
 
 ### When `resume` refuses
 
-Before continuing a session, `resume` compares a session-compatibility key across the refresh. If a relevant setting changed, it refuses with `CompositionError::LifecycleResumeIncompatible { facets }`, names what changed, and recommends `retry`. The refusal happens after `start` has fired and before the agent is spawned again. It then follows the normal failure path: `failure` fires, then exactly one `finalize`, and both see the refusal as `err`. `success` does not fire. The full list of compared settings is in [Composition — Retry and resume re-entry](../composition.md#retry-and-resume-re-entry).
+Before continuing a session, `resume` compares a session-compatibility key across the refresh. If a relevant setting changed, it refuses with `lifecycle/not-allowed/resume` (`CompositionError::LifecycleResumeIncompatible { changed }`), lists each changed setting in `err.detail.changed`, and recommends `retry`. The refusal happens after `start` has fired and before the agent is spawned again. It then follows the normal failure path: `failure` fires, then exactly one `finalize`, and both see the refusal as `err`. `success` does not fire. The full list of compared settings is in [Composition — Retry and resume re-entry](../composition.md#retry-and-resume-re-entry).
 
 ## `proxy` in detail
 

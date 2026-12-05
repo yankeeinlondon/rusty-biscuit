@@ -25,6 +25,62 @@ The public record, authoring examples, and lifecycle usage are in the
   chain. A stale artifact falls back to preparing source at startup, breaking
   cold-start work bounds. See [testing.md](./testing.md).
 
+## Template language and verifier
+
+Templates write the message; producers send facts only (no prose
+`reason`/`hint`/`notes`/`explanation`). Public rules and examples are in the
+guide's "Author and verify a template"; internals:
+
+- **One root, `err`.** `template/expressions.rs` admits reads only under `err`
+  (and `i` inside a map); `FactsLookup` unwraps `err.` at evaluation. There is
+  no `detail.*` alias. `line`/`column` reads, and printing a whole
+  coordinate-bearing object (`WHOLE_COORDINATE_OBJECTS`), are
+  `TemplateReason::CoordinateRead`. `err.cause.detail.*` is typed only inside
+  a `::block` whose condition proves the cause's exact code
+  (`proven_cause`).
+- **Pure built-ins only.** Template evaluation sets
+  `FunctionDispatch::PureBuiltins` on its `EvaluationLookup`; admission uses
+  `functions::builtin_slot_class` and refuses host (`HostCall`) and
+  non-`Pure` (`EffectfulCall`) calls in every branch. `template_value` is an
+  intrinsic, not a function: admitted only as `template_value(err.location)`
+  and lowered to a string literal of `CapturedSite::value_text` (or `""`)
+  before evaluation (`render_with_sources`).
+- **Body program.** `template/directives.rs::compile` builds
+  `Node::{Fragment, Block, Map, Excerpt}`; unknown `::word` lines, other
+  directives, nested maps, and map callbacks/options are refused, every
+  branch admitted before anything is evaluated. Rendering yields a
+  `PreparedMessage` whose prose is the machine `message` and whose
+  `PresentationPlan` (`PlanBlock::Excerpt { target, context }` between prose
+  blocks) is retained on the `UserEvent` (`UserEvent::plan`, never
+  serialized). A fallback event has no plan.
+- **Refusals are typed.** `TemplateError.problem` carries a
+  `TemplateReason` token copied into `CatalogProblem.problem`; codes reuse
+  `expression/*`, `directive/*`, `schema/*`. Add a reason variant rather
+  than a new message-only refusal.
+- **Declaration accounting.** `template/usage.rs::account` walks declared
+  leaves (`changed[].property` style) against recorded reads and the
+  `detail-usage` map (`UsageConsumer::{Lifecycle, Report}`). A usage path
+  must be declared, unread, and in `producer_contracts::supported_paths` for
+  a code this template selects (`selected_codes`: a deeper shipped template
+  takes its codes away).
+- **Producer index.** `user_events::producer_contracts::PRODUCER_CONTRACTS`
+  lists producer IDs, codes, and supplied leaf paths, no types or text. Each
+  entry is proven by a test in the owning crate that drives the real producer
+  through `observed_paths`/`check_occurrence`
+  (`lib/tests/l1/user_event_lifecycle_refusals.rs`; Claudine's
+  `composition::error::execution_user_events::lifecycle_refusals`). A
+  catalog example never proves supply. Update the entry and its test when a
+  producer's detail changes.
+- **Temporary legacy set.** `catalog::LEGACY_DETAIL_USAGE` names every
+  unmigrated template; for those, unread declarations are returned as
+  migration findings instead of failing. A template leaves the set in the
+  change that migrates it; never add one back.
+- **`app`.** `EventFacts.app: EventApp {Md, Claudine, Dmls}` defaults to `md`
+  and serializes in records, causes, and lifecycle `err`.
+  `EventOccurrence::with_app` is idempotent, recurses into the cause, and
+  keeps time and the delivery claim while starting a new preparation cell.
+  An example's omitted `app` is filled with `md`.
+
 ## Capture the producer's verdict
 
 - Carry `catalog::EventAttachment` through `ComposeWarning`, `Diagnostic`,
@@ -73,6 +129,15 @@ The public record, authoring examples, and lifecycle usage are in the
   helper can add display evidence for an eligible local runtime read miss.
   Machine reports and passive checks skip that terminal-only search.
   [errors.md](./errors.md) covers excerpts, display metadata, and rendering.
+- Anchored sources: `user_events::source` (`EventAnchor::{Property, Text}`,
+  `CapturedSite`, `CapturedSources`, `ExcerptTarget`). A producer that holds
+  the authored text captures it with `EventOccurrence::new_with_source`; the
+  sources are frozen there, so later evidence can add excerpt context
+  (`DiagnosticDisplay.captured`/`captured_related`) but never changes what
+  `template_value` quotes. `source_for(target)` returns a site only while it
+  proves the occurrence's current location; a moved finding drops it. Share
+  the `Arc<str>` source across occurrences of one document; never read a
+  file to build a site.
 
 ## Deliver the same occurrence
 

@@ -112,6 +112,6 @@ example:
 
 A lifecycle declaration has the wrong shape or value type.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Use the accepted lifecycle action form at the indicated property.

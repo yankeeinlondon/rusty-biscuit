@@ -11,6 +11,7 @@ expression: envelope
       "type": "parameters",
       "subtype": "ambiguous",
       "severity": "warn",
+      "app": "claudine",
       "at": "[TIME]",
       "origin": "caller",
       "disposition": "correctable",

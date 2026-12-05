@@ -6,7 +6,7 @@ use std::num::NonZeroUsize;
 
 use crate::common::{LspFixture, LspWorkspace};
 use darkmatter::user_events::catalog::embedded_catalog;
-use darkmatter::user_events::{EventDisposition, EventFacts, EventLocation, EventOrigin, EventSeverity};
+use darkmatter::user_events::{EventApp, EventDisposition, EventFacts, EventLocation, EventOrigin, EventSeverity};
 use serde_json::{Value, json};
 
 fn diagnostics(text: &str) -> (std::path::PathBuf, Vec<Value>) {
@@ -37,6 +37,7 @@ fn assert_record(path: &std::path::Path, diagnostic: &Value, code: &str, detail:
     assert_eq!(event["code"], code, "{diagnostic:#?}");
     assert_eq!(diagnostic["code"], event["code"]);
     assert_eq!(event["severity"], "warn");
+    assert_eq!(event["app"], "dmls", "the language server reports its own events: {diagnostic:#?}");
     assert_eq!(event["detail"], detail);
     let mut facts = EventFacts::new(
         code.parse().unwrap(), detail, EventSeverity::Warn,
@@ -44,6 +45,7 @@ fn assert_record(path: &std::path::Path, diagnostic: &Value, code: &str, detail:
     ).unwrap();
     facts.origin = Some(EventOrigin::Author);
     facts.disposition = Some(EventDisposition::Correctable);
+    facts.app = EventApp::Dmls;
     facts.location = Some(EventLocation {
         file: biscuit_file::to_forward_slash_string(path),
         line: NonZeroUsize::new(line), column: NonZeroUsize::new(column), section: None,
@@ -170,3 +172,75 @@ macro_rules! event_hover {
 }
 event_hover!(classified_hover_uses_markdown_client_preference, "markdown");
 event_hover!(classified_hover_uses_plain_client_preference, "plaintext");
+
+/// Hover renders the occurrence the snapshot captured: changing or removing
+/// the file on disk gives the open buffer's event no new source text.
+#[test]
+fn classified_hover_keeps_the_snapshot_capture_after_the_file_changes() {
+    let workspace = LspWorkspace::new();
+    let text = "---\nname: Ada\n---\nHello {{ nmae }}\n";
+    let path = workspace.path().join("doc.md");
+    std::fs::write(&path, "---\nname: Ada\n---\nSaved {{ name }}\n").unwrap();
+    let uri = url::Url::from_file_path(&path).unwrap().to_string();
+    let mut fixture = LspFixture::start(&workspace);
+    fixture.initialize(json!({"processId":null,"capabilities":{
+        "textDocument":{"hover":{"contentFormat":["plaintext"]}}
+    },"workspaceFolders":[{"uri":url::Url::from_directory_path(workspace.path()).unwrap().as_str(),"name":"hover"}]}));
+    fixture.notify("textDocument/didOpen", json!({"textDocument":{
+        "uri":uri,"languageId":"markdown","version":1,"text":text
+    }}));
+    let diagnostics = fixture.wait_for_diagnostics(&uri);
+    let diagnostic = diagnostics.iter().find(|row| crate::common::matches_event_code(row, "interpolate/undefined-untyped")).unwrap();
+    assert_eq!(diagnostic["data"]["user_event"]["app"], "dmls", "{diagnostic:#?}");
+    let hover = |fixture: &mut LspFixture<'_>| fixture
+        .request("textDocument/hover", json!({"textDocument":{"uri":uri},"position":{"line":3,"character":10}}))
+        .result.unwrap();
+    let before = hover(&mut fixture);
+    let shown = before["contents"]["value"].as_str().unwrap();
+    assert!(shown.contains("Hello {{ nmae }}"), "the captured buffer line, not the saved file: {shown}");
+    assert!(!shown.contains("Saved"), "{shown}");
+
+    std::fs::write(&path, "---\nname: Ada\n---\nChanged {{ other }}\n").unwrap();
+    let changed = hover(&mut fixture);
+    std::fs::remove_file(&path).unwrap();
+    let removed = hover(&mut fixture);
+    fixture.shutdown();
+    assert_eq!(changed, before);
+    assert_eq!(removed, before);
+}
+
+/// A key-reference quick fix still matches the published classified
+/// diagnostic exactly: severity, range, and `data` (the `dmls` event included)
+/// come back unchanged on the action.
+#[test]
+fn quick_fix_matches_the_published_classified_diagnostic_identity() {
+    let workspace = LspWorkspace::new();
+    let text = "---\nfoo--bar: x\n---\n{{ foo--bar }}\n";
+    let path = workspace.path().join("doc.md");
+    std::fs::write(&path, text).unwrap();
+    let uri = url::Url::from_file_path(&path).unwrap().to_string();
+    let mut fixture = LspFixture::start(&workspace);
+    fixture.initialize(json!({
+        "processId": null,
+        "capabilities": {"general": {"positionEncodings": ["utf-8"]}},
+        "workspaceFolders": [{"uri": url::Url::from_directory_path(workspace.path()).unwrap().as_str(), "name": "events"}]
+    }));
+    fixture.notify("textDocument/didOpen", json!({"textDocument": {
+        "uri": uri, "languageId": "markdown", "version": 1, "text": text
+    }}));
+    let diagnostics = fixture.wait_for_diagnostics(&uri);
+    let published = diagnostics.iter()
+        .find(|row| crate::common::matches_event_code(row, "dm.expression.undeclared_property"))
+        .unwrap_or_else(|| panic!("{diagnostics:#?}")).clone();
+    assert_eq!(published["severity"], 2, "{published:#?}");
+    assert_eq!(published["range"], json!({"start":{"line":3,"character":3},"end":{"line":3,"character":11}}), "{published:#?}");
+    assert_eq!(published["data"]["user_event"]["app"], "dmls", "{published:#?}");
+    assert_eq!(published["code"], published["data"]["user_event"]["code"], "{published:#?}");
+    let actions = fixture.request("textDocument/codeAction", json!({
+        "textDocument": {"uri": uri}, "range": published["range"], "context": {"diagnostics": [published]}
+    })).result.unwrap();
+    fixture.shutdown();
+    let [action] = actions.as_array().unwrap().as_slice() else { panic!("{actions:#?}") };
+    assert_eq!(action["kind"], "quickfix", "{action:#?}");
+    assert_eq!(action["diagnostics"], json!([published]), "{action:#?}");
+}

@@ -112,6 +112,6 @@ example:
 
 The provider reported that little session context remains.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Summarize or start a fresh session before further work exhausts the context.

@@ -112,6 +112,6 @@ example:
 
 Host integration declarations conflict.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Keep one compatible registration for the affected host or declaration.

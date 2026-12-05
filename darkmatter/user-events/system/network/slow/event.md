@@ -112,6 +112,6 @@ example:
 
 The network request exceeded its time limit.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check the service and connection before retrying.

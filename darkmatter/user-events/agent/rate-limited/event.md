@@ -114,6 +114,6 @@ example:
 
 The provider temporarily throttled this request.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Retry after the reported delay. A short request throttle does not establish that an account usage window is exhausted.

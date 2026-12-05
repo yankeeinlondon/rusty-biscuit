@@ -117,6 +117,6 @@ example:
 
 An agent or required model has not been selected.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Select an available agent and any model it requires before running the document.

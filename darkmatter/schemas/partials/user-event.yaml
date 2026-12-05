@@ -8,6 +8,7 @@ types:
         type: type(required)@./classification.yaml
         subtype: string(required)
         kind: string
+        app: enum(md, claudine, dmls; required) -> the tool reporting the event
         at: datetime(required)
         retry_at: datetime
         location: event_location@this

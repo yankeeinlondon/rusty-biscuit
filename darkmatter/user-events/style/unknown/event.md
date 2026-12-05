@@ -1,5 +1,5 @@
 ---
-title: 'Unknown Style{{ detail.name ? ": " + detail.name : detail.property ? ": " + detail.property : detail.reference ? ": " + detail.reference : detail.option ? ": " + detail.option : "" }}'
+title: 'Unknown Style{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: error
 $schema:
     detail:
@@ -80,6 +80,6 @@ example:
         reason: Style failed its unknown check.
 ---
 
-{{ detail.reason }}
+{{ err.detail.reason }}
 
 Correct the style property or choose a supported value.

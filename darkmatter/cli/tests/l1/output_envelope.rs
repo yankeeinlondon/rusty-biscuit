@@ -333,7 +333,7 @@ fn the_schema_refuses_a_payload_outside_the_contract() {
     assert!(schema.validate_strict(&valid).is_ok());
     let located = |data_location: Value| {
         json!({ "outcome": "failure", "diagnostics": [{ "code": "data/malformed", "type":"data", "subtype":"malformed",
-            "severity": "error", "title":"Malformed Data", "message": "m", "at":"2026-11-30T09:34:00Z",
+            "severity": "error", "app": "md", "title":"Malformed Data", "message": "m", "at":"2026-11-30T09:34:00Z",
             "origin":"author", "disposition":"correctable", "trail":[], "related":[],
             "detail": { "reason":"bad data", "data_location": data_location } }], "lifecycle_output": [], "read_set": [] })
     };

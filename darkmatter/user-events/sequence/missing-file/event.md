@@ -115,6 +115,6 @@ example:
 
 A sequence target document could not be found.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check the written target and make sure the referenced file exists.

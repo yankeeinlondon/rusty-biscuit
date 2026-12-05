@@ -8,6 +8,7 @@ exit: 1
       "type": "parameters",
       "subtype": "missing-file",
       "severity": "error",
+      "app": "md",
       "at": "<at>",
       "origin": "caller",
       "disposition": "correctable",

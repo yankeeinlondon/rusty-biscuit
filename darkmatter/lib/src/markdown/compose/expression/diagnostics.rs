@@ -370,7 +370,33 @@ impl Diagnostic {
     pub fn set_location(&mut self, source: Option<DiagnosticSource>) {
         self.source = source;
         self.display.excerpt = None;
+        self.display.captured = self.captured().cloned();
         crate::user_events::document::refresh(self);
+    }
+
+    /// This finding with `site`, the authored site at its location cut from
+    /// source its producer already held, for a template's placed excerpt.
+    #[must_use]
+    pub fn with_captured(mut self, site: Option<std::sync::Arc<crate::user_events::source::CapturedSite>>) -> Self {
+        self.display.captured = site;
+        crate::user_events::document::refresh(&mut self);
+        self
+    }
+
+    /// This finding with captured sites paired positionally with
+    /// [`Self::related`]; `None` for a related row with no authored capture.
+    #[must_use]
+    pub fn with_captured_related(mut self, sites: Vec<Option<std::sync::Arc<crate::user_events::source::CapturedSite>>>) -> Self {
+        self.display.captured_related = sites;
+        crate::user_events::document::refresh(&mut self);
+        self
+    }
+
+    /// The captured primary site, only while [`Self::source`] still names its
+    /// file and line (and not inserted text): a moved finding drops it.
+    pub fn captured(&self) -> Option<&std::sync::Arc<crate::user_events::source::CapturedSite>> {
+        let site = self.display.captured.as_ref()?;
+        self.source.as_ref().filter(|source| !source.inserted && site.proves(source.file.as_deref(), source.line)).map(|_| site)
     }
 
     /// This finding showing `excerpt`, the authored line at its location.
@@ -425,6 +451,11 @@ pub struct DiagnosticDisplay {
     pub trail: crate::findings::Trail,
     /// Inserted text cannot prove an authored source excerpt.
     pub inserted: bool,
+    /// The primary site cut from authored source, for a template's placed
+    /// excerpt. Display evidence only; never serialized.
+    pub captured: Option<std::sync::Arc<crate::user_events::source::CapturedSite>>,
+    /// Captured sites paired positionally with the record's related rows.
+    pub captured_related: Vec<Option<std::sync::Arc<crate::user_events::source::CapturedSite>>>,
 }
 
 impl PartialEq for DiagnosticDisplay {
@@ -475,6 +506,11 @@ impl DiagnosticExcerpt {
     /// The line as authored.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The file the line was authored in, when it has one.
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
     }
 
     /// The one-based line number.

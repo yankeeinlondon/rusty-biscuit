@@ -114,6 +114,6 @@ example:
 
 The requested agent or model is not recognized.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check its spelling against the available provider selections.

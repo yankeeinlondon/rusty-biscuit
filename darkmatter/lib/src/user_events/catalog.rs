@@ -4,6 +4,7 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use super::embedded_templates::EMBEDDED_TEMPLATES;
+use super::source::{CapturedSite, CapturedSources, ExcerptTarget};
 use super::template::{PreparedTemplate, TemplateError, declared_severity, example_cause_code};
 use super::{Classification, ClassificationPrefix, EventFacts, EventFactsError, UserEvent, UserEventCause};
 
@@ -84,6 +85,8 @@ pub const ACTIVE_CLASSIFICATIONS: &[&str] = &[
     "lifecycle/invalid-type",
     "lifecycle/invalid-value",
     "lifecycle/not-allowed",
+    "lifecycle/not-allowed/resume",
+    "lifecycle/not-allowed/shell",
     "lifecycle/removed",
     "lifecycle/unknown",
     "link/deprecated",
@@ -180,6 +183,168 @@ pub const ACTIVE_CLASSIFICATIONS: &[&str] = &[
 
 ];
 
+/// Templates not yet migrated to the declaration verifier. Membership is by
+/// exact prefix and only downgrades unread-declaration findings to reported
+/// migration findings; unknown reads, closure, inheritance, effects, invalid
+/// `detail-usage`, and the new syntax stay failures for every template. A
+/// family leaves this set in the change that migrates it; new templates never
+/// enter it, and the set is removed when migration completes.
+pub const LEGACY_DETAIL_USAGE: &[&str] = &[
+    "agent/exited",
+    "agent/launch-failed",
+    "agent/malformed",
+    "agent/missing",
+    "agent/not-authorized",
+    "agent/not-installed",
+    "agent/out-of-credit",
+    "agent/plan-capped",
+    "agent/plan-capped/weekly",
+    "agent/rate-limited",
+    "agent/unknown",
+    "agent/unsupported",
+    "body/empty",
+    "changes/missing",
+    "changes/unexpected",
+    "code-block/unknown",
+    "collection/invalid-type",
+    "collection/not-iterable",
+    "collection/untyped-source",
+    "command/invalid-type",
+    "command/invalid-value",
+    "command/malformed",
+    "command/malformed-url",
+    "condition/undefined-untyped",
+    "config/invalid-value",
+    "config/malformed",
+    "config/malformed-path",
+    "config/missing-file",
+    "data/ambiguous",
+    "data/invalid-option",
+    "data/invalid-type",
+    "data/malformed",
+    "data/not-allowed",
+    "data/unsupported",
+    "directive/invalid-option",
+    "directive/malformed",
+    "directive/not-allowed",
+    "directive/unclosed",
+    "directive/unknown",
+    "directive/unopened",
+    "expression/arguments/ambiguous",
+    "expression/arguments/invalid-type",
+    "expression/arguments/invalid-value",
+    "expression/arguments/missing",
+    "expression/arguments/too-many",
+    "expression/invalid-type",
+    "expression/malformed",
+    "expression/not-allowed",
+    "expression/runaway",
+    "expression/unknown",
+    "frontmatter/malformed",
+    "heading/conflict",
+    "heading/invalid-value",
+    "image/empty",
+    "image/malformed-url",
+    "image/missing-file",
+    "image/unsupported",
+    "integration/always-true",
+    "integration/ambiguous",
+    "integration/conflict",
+    "integration/malformed",
+    "integration/missing-file",
+    "integration/not-approved",
+    "internal/bug",
+    "interpolate/not-allowed",
+    "interpolate/undefined-untyped",
+    "lifecycle/conflict",
+    "lifecycle/failed",
+    "lifecycle/invalid-type",
+    "lifecycle/invalid-value",
+    "lifecycle/removed",
+    "lifecycle/unknown",
+    "link/deprecated",
+    "link/empty",
+    "link/malformed",
+    "link/malformed-url",
+    "link/missing-anchor",
+    "link/missing-file",
+    "link/not-portable",
+    "list/cycle",
+    "list/empty",
+    "list/invalid-type",
+    "list/invalid-value",
+    "list/malformed",
+    "list/missing",
+    "list/not-allowed",
+    "list/runaway",
+    "list/unknown",
+    "loop/never-ends",
+    "output/empty",
+    "output/invalid-value",
+    "output/missing",
+    "output/unchanged",
+    "parameters/ambiguous",
+    "parameters/invalid-type",
+    "parameters/invalid-value",
+    "parameters/malformed-path",
+    "parameters/missing",
+    "parameters/missing-file",
+    "parameters/removed",
+    "parameters/unknown",
+    "schema/conflict",
+    "schema/cycle",
+    "schema/empty",
+    "schema/invalid-type",
+    "schema/malformed",
+    "schema/malformed-path",
+    "schema/missing-file",
+    "schema/not-allowed",
+    "schema/not-approved",
+    "schema/not-readable",
+    "schema/unknown",
+    "sequence/conflict",
+    "sequence/invalid-type",
+    "sequence/missing",
+    "sequence/missing-file",
+    "sequence/not-allowed",
+    "session/conflict",
+    "session/context/low",
+    "session/incomplete",
+    "session/interrupted",
+    "session/runaway",
+    "session/timed-out",
+    "shell/allowlist/malformed",
+    "shell/allowlist/missing-file",
+    "shell/failed",
+    "shell/malformed",
+    "shell/not-approved",
+    "shell/timed-out",
+    "style/conflict",
+    "style/deprecated",
+    "style/empty",
+    "style/invalid-type",
+    "style/invalid-value",
+    "style/unknown",
+    "system/file/not-allowed",
+    "system/file/not-readable",
+    "system/file/not-writable",
+    "system/network/error-response",
+    "system/network/failed",
+    "system/network/slow",
+    "system/network/unreachable",
+    "system/program/launch-failed",
+    "transclude/conflict",
+    "transclude/cycle",
+    "transclude/invalid-option",
+    "transclude/malformed-path",
+    "transclude/malformed-url",
+    "transclude/missing",
+    "transclude/missing-file",
+    "transclude/not-approved",
+    "transclude/not-readable",
+    "transclude/not-ready",
+];
+
 /// A located refusal produced while preparing or verifying the catalog.
 #[derive(Debug, Clone)]
 pub struct CatalogProblem {
@@ -189,6 +354,8 @@ pub struct CatalogProblem {
     pub classification: Classification,
     #[allow(missing_docs)]
     pub message: String,
+    /// Typed reason facts, when the refusal came from template preparation.
+    pub problem: Option<super::template::TemplateProblem>,
 }
 
 /// No partially prepared catalog is published after a refusal.
@@ -214,6 +381,7 @@ fn problem(prefix: &str, message: impl Into<String>) -> CatalogProblem {
         path: format!("user-events/{prefix}/event.md"),
         classification: "schema/malformed".parse().expect("registered schema failure"),
         message: message.into(),
+        problem: None,
     }
 }
 
@@ -222,6 +390,7 @@ fn template_problem(prefix: &str, error: TemplateError) -> CatalogProblem {
         path: format!("user-events/{prefix}/event.md:{}", error.path),
         classification: error.classification,
         message: error.message,
+        problem: error.problem,
     }
 }
 
@@ -357,10 +526,20 @@ impl PreparedCatalog {
     /// Explicit preparation for authoring tools. Runtime readers use
     /// `EventOccurrence::finished` to share preparation and preserve a fallback.
     pub fn finish(&self, facts: &EventFacts, cause: Option<&UserEventCause>) -> Result<UserEvent, TemplateError> {
+        self.finish_with_sources(facts, cause, &CapturedSources::default())
+    }
+
+    /// [`Self::finish`] with the authored source `template_value` quotes.
+    pub fn finish_with_sources(
+        &self,
+        facts: &EventFacts,
+        cause: Option<&UserEventCause>,
+        sources: &CapturedSources,
+    ) -> Result<UserEvent, TemplateError> {
         let template = self.select(facts.classification).ok_or_else(|| {
             TemplateError::new("internal/bug", "code", "classification has no template")
         })?;
-        finish_template(template, cause.and_then(|cause| self.select(cause.facts().classification)), facts, cause)
+        finish_template(template, cause.and_then(|cause| self.select(cause.facts().classification)), facts, cause, sources)
     }
 }
 
@@ -380,6 +559,7 @@ fn finish_template(
     cause_template: Option<&PreparedTemplate>,
     facts: &EventFacts,
     cause: Option<&UserEventCause>,
+    sources: &CapturedSources,
 ) -> Result<UserEvent, TemplateError> {
     let mut value = serde_json::to_value(facts).map_err(|error| TemplateError::schema("", error))?;
     value["severity"] = serde_json::json!(facts.severity_override.unwrap_or(template.severity()));
@@ -396,9 +576,10 @@ fn finish_template(
         }
         value["cause"] = cause_value;
     }
-    let message = template.render_value(&value)?;
+    let message = template.render_with_sources(&value, sources)?;
     let mut event = UserEvent::new(facts.clone(), Some(template.severity()), message.title, message.message)
-        .map_err(|error| TemplateError::schema("", error))?;
+        .map_err(|error| TemplateError::schema("", error))?
+        .with_plan(message.plan);
     event.cause = cause.cloned();
     Ok(event)
 }
@@ -428,21 +609,23 @@ fn embedded_template_at(index: usize) -> Result<&'static PreparedTemplate, Templ
     }).as_ref().map_err(Clone::clone)
 }
 
-fn finish_embedded(facts: &EventFacts, cause: Option<&UserEventCause>) -> Result<UserEvent, TemplateError> {
+fn finish_embedded(facts: &EventFacts, cause: Option<&UserEventCause>, sources: &CapturedSources) -> Result<UserEvent, TemplateError> {
     if let Some(catalog) = EMBEDDED_CATALOG.get() {
-        return catalog.as_ref().map_err(|error| TemplateError::schema("", error))?.finish(facts, cause);
+        return catalog.as_ref().map_err(|error| TemplateError::schema("", error))?.finish_with_sources(facts, cause, sources);
     }
     let index = embedded_index(facts.classification.as_str())
         .ok_or_else(|| TemplateError::new("internal/bug", "code", "classification has no template"))?;
     let cause_template = cause.and_then(|cause| embedded_index(cause.facts().classification.as_str()))
         .map(embedded_template_at).transpose()?;
-    finish_template(embedded_template_at(index)?, cause_template, facts, cause)
+    finish_template(embedded_template_at(index)?, cause_template, facts, cause, sources)
 }
 
 struct Occurrence {
     terminal_delivered: Arc<std::sync::atomic::AtomicBool>,
     location_pinned: bool,
     evidence: crate::findings::DiagnosticDisplay,
+    /// Source inputs fixed at observation; display evidence never alters them.
+    sources: Arc<super::source::CapturedSources>,
     #[cfg(feature = "effects-instrumentation")]
     catalog: Option<Arc<PreparedCatalog>>,
     facts: EventFacts,
@@ -466,7 +649,48 @@ impl EventOccurrence {
             facts.clone(), None, facts.classification.as_str(),
             "The message for this event could not be prepared.",
         )?;
-        Ok(Self { inner: Arc::new(Occurrence { terminal_delivered: Arc::new(std::sync::atomic::AtomicBool::new(false)), location_pinned: false, facts, fallback, evidence: Default::default(), #[cfg(feature = "effects-instrumentation")] catalog: test_hooks::current(), cause: None, finished: Arc::new(OnceLock::new()) }) })
+        Ok(Self { inner: Arc::new(Occurrence { terminal_delivered: Arc::new(std::sync::atomic::AtomicBool::new(false)), location_pinned: false, facts, fallback, evidence: Default::default(), sources: Default::default(), #[cfg(feature = "effects-instrumentation")] catalog: test_hooks::current(), cause: None, finished: Arc::new(OnceLock::new()) }) })
+    }
+
+    /// Admit facts with the authored source their message reads. The
+    /// sources are frozen here: later evidence may add excerpt context but
+    /// never changes what `template_value` quotes.
+    pub fn new_with_source(facts: EventFacts, sources: super::source::CapturedSources) -> Result<Self, EventFactsError> {
+        let occurrence = Self::new(facts)?;
+        let inner = Arc::into_inner(occurrence.inner).expect("a new occurrence is unshared");
+        Ok(Self { inner: Arc::new(Occurrence { sources: Arc::new(sources), ..inner }) })
+    }
+
+    /// The frozen source inputs captured at observation.
+    pub fn captured_sources(&self) -> &super::source::CapturedSources { &self.inner.sources }
+
+    /// The captured site an excerpt placement names. Display evidence added
+    /// after observation wins over the frozen capture for the same target; a
+    /// missing site never falls through to another target's source.
+    /// A site is returned only while it proves the occurrence's current
+    /// location for that target, so a moved finding never shows the old text.
+    pub fn source_for(&self, target: ExcerptTarget) -> Option<Arc<CapturedSite>> {
+        match target {
+            ExcerptTarget::Primary => [&self.inner.evidence.captured, &self.inner.sources.primary].into_iter().flatten()
+                .find(|site| self.proves_primary(site)).cloned(),
+            ExcerptTarget::Related(index) => {
+                let location = &self.inner.facts.related.get(index)?.location;
+                [self.inner.evidence.captured_related.get(index), self.inner.sources.related.get(index)].into_iter()
+                    .flatten().flatten().find(|site| proves(site, location)).cloned()
+            }
+            ExcerptTarget::Cause => self.inner.cause.as_ref().and_then(|cause| cause.source_for(ExcerptTarget::Primary)),
+        }
+    }
+
+    /// Whether `site` is still the primary site. Inserted text proves none;
+    /// with no location at all there is no claim a capture could contradict.
+    fn proves_primary(&self, site: &CapturedSite) -> bool {
+        if self.inner.evidence.inserted { return false; }
+        match (&self.inner.facts.location, &self.inner.evidence.source) {
+            (Some(location), _) => proves(site, location),
+            (None, Some(source)) => !source.inserted && site.proves(source.file.as_deref(), source.line),
+            (None, None) => true,
+        }
     }
 
     /// Claim this occurrence's terminal delivery once across clones and refinements.
@@ -482,7 +706,7 @@ impl EventOccurrence {
             terminal_delivered: Arc::clone(&self.inner.terminal_delivered),
             location_pinned: self.inner.location_pinned,
             facts: self.inner.facts.clone(), fallback: self.inner.fallback.clone(), evidence,
-            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
+            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(), sources: Arc::clone(&self.inner.sources),
             cause: self.inner.cause.clone(), finished: self.inner.finished.clone(),
         }) }
     }
@@ -506,7 +730,7 @@ impl EventOccurrence {
             terminal_delivered: Arc::clone(&self.inner.terminal_delivered),
             location_pinned: self.inner.location_pinned,
             facts, fallback, evidence: self.inner.evidence.clone(),
-            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
+            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(), sources: Arc::clone(&self.inner.sources),
             cause: self.inner.cause.clone(), finished: Arc::new(OnceLock::new()),
         }) }
     }
@@ -523,8 +747,31 @@ impl EventOccurrence {
             terminal_delivered: Arc::clone(&self.inner.terminal_delivered),
             location_pinned: self.inner.location_pinned,
             facts, fallback, evidence: self.inner.evidence.clone(),
-            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
+            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(), sources: Arc::clone(&self.inner.sources),
             cause: self.inner.cause.clone(), finished: Arc::new(OnceLock::new()),
+        }) }
+    }
+
+    /// Attribute the occurrence to the tool delivering it. Idempotent; a
+    /// changed app is a new view prepared once, keeping observation time, the
+    /// delivery claim, and evidence, and attributing the immediate cause too.
+    pub fn with_app(&self, app: super::EventApp) -> Self {
+        let cause = self.inner.cause.as_ref().map(|cause| cause.with_app(app));
+        let cause_same = match (&self.inner.cause, &cause) {
+            (Some(old), Some(new)) => Arc::ptr_eq(&old.inner, &new.inner),
+            _ => true,
+        };
+        if self.inner.facts.app == app && cause_same { return self.clone(); }
+        let mut facts = self.inner.facts.clone();
+        facts.app = app;
+        let fallback = UserEvent::new(facts.clone(), None, self.inner.fallback.title(), self.inner.fallback.message())
+            .expect("attribution preserves the admitted event facts");
+        Self { inner: Arc::new(Occurrence {
+            terminal_delivered: Arc::clone(&self.inner.terminal_delivered),
+            location_pinned: self.inner.location_pinned,
+            facts, fallback, evidence: self.inner.evidence.clone(),
+            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(), sources: Arc::clone(&self.inner.sources),
+            cause, finished: Arc::new(OnceLock::new()),
         }) }
     }
 
@@ -535,7 +782,7 @@ impl EventOccurrence {
             terminal_delivered: Arc::clone(&self.inner.terminal_delivered),
             location_pinned: true,
             facts: self.inner.facts.clone(), fallback: self.inner.fallback.clone(), evidence: self.inner.evidence.clone(),
-            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
+            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(), sources: Arc::clone(&self.inner.sources),
             cause: self.inner.cause.clone(), finished: self.inner.finished.clone(),
         }) }
     }
@@ -567,6 +814,17 @@ impl EventOccurrence {
         {
             return self.clone();
         }
+        // A moved finding keeps no capture of its old site: neither for the
+        // excerpt nor for `template_value` in the message prepared next.
+        let sources = match (&location, &self.inner.sources.primary) {
+            (Some(moved), Some(primary)) if self.inner.facts.location != location && !proves(primary, moved) => {
+                Arc::new(CapturedSources { primary: None, related: self.inner.sources.related.clone() })
+            }
+            _ => Arc::clone(&self.inner.sources),
+        };
+        if let Some(moved) = &location && evidence.captured.as_deref().is_some_and(|site| !proves(site, moved)) {
+            evidence.captured = None;
+        }
         let mut facts = self.inner.facts.clone();
         facts.location = location;
         facts.trail = trail;
@@ -577,7 +835,7 @@ impl EventOccurrence {
             terminal_delivered: Arc::clone(&self.inner.terminal_delivered),
             location_pinned: self.inner.location_pinned,
             facts, fallback, evidence,
-            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
+            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(), sources,
             cause: self.inner.cause.clone(), finished: if same_facts { self.inner.finished.clone() } else { Arc::new(OnceLock::new()) },
         }) }
     }
@@ -597,7 +855,7 @@ impl EventOccurrence {
             terminal_delivered: Arc::clone(&self.inner.terminal_delivered),
             location_pinned: self.inner.location_pinned,
             facts, fallback, evidence: self.inner.evidence.clone(),
-            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
+            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(), sources: Arc::clone(&self.inner.sources),
             cause: self.inner.cause.clone(), finished: Arc::new(OnceLock::new()),
         }) }
     }
@@ -609,7 +867,7 @@ impl EventOccurrence {
             location_pinned: self.inner.location_pinned,
             facts: self.inner.facts.clone(), fallback: self.inner.fallback.clone(),
             evidence: self.inner.evidence.clone(),
-            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(),
+            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(), sources: Arc::clone(&self.inner.sources),
             cause: Some(cause), finished: Arc::new(OnceLock::new()),
         }) }
     }
@@ -623,16 +881,21 @@ impl EventOccurrence {
             let cause = self.inner.cause.as_ref().map(|cause| UserEventCause::from((*cause.finished()).clone()));
             #[cfg(feature = "effects-instrumentation")]
             let prepared = match self.inner.catalog.as_deref() {
-                Some(catalog) => catalog.finish(&self.inner.facts, cause.as_ref()),
-                None => finish_embedded(&self.inner.facts, cause.as_ref()),
+                Some(catalog) => catalog.finish_with_sources(&self.inner.facts, cause.as_ref(), &self.inner.sources),
+                None => finish_embedded(&self.inner.facts, cause.as_ref(), &self.inner.sources),
             };
             #[cfg(not(feature = "effects-instrumentation"))]
-            let prepared = finish_embedded(&self.inner.facts, cause.as_ref());
+            let prepared = finish_embedded(&self.inner.facts, cause.as_ref(), &self.inner.sources);
             let mut event = prepared.unwrap_or_else(|_| self.inner.fallback.clone());
             event.cause = cause;
             Arc::new(event)
         }))
     }
+}
+
+/// Whether `site` is the one `location` names.
+fn proves(site: &CapturedSite, location: &super::EventLocation) -> bool {
+    site.proves(Some(std::path::Path::new(&location.file)), location.line.map(usize::from))
 }
 
 impl fmt::Debug for EventOccurrence {

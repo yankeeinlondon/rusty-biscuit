@@ -154,7 +154,14 @@ pub fn validation_problem_with_supplier(
     }
     let mut placed = record.clone();
     placed.source = site.source;
-    if placed.source != record.source { placed.display.excerpt = None; }
+    if placed.source != record.source {
+        placed.display.excerpt = None;
+        placed.display.captured = None;
+    }
+    // A supplier proven to have written the value shows its own text.
+    if let Some(captured) = supplier.and_then(Supplier::captured) {
+        placed.display.captured = Some(std::sync::Arc::clone(captured));
+    }
     super::document::attach_with_origin(&mut placed, code, detail, certain, site.origin);
     record.event = if supplier.and_then(Supplier::at).is_some() {
         placed.event.occurrence().expect("the supplier's typed event").pin_location().into()

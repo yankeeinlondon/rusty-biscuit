@@ -9,6 +9,7 @@ expression: "portable(&json, &root)"
       "type": "internal",
       "subtype": "bug",
       "severity": "warn",
+      "app": "md",
       "at": "<at>",
       "origin": "internal",
       "disposition": "unrecoverable",

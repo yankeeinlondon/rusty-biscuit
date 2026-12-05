@@ -8,7 +8,7 @@ use std::error::Error;
 use chrono::{DateTime, Utc};
 use claudine_catalog_types::{Quantity, SignalEvent, Unit};
 use darkmatter::user_events::catalog::EventOccurrence;
-use darkmatter::user_events::{EventDisposition, EventFacts, EventOrigin, EventSeverity, calculate_retry_at};
+use darkmatter::user_events::{EventApp, EventDisposition, EventFacts, EventOrigin, EventSeverity, calculate_retry_at};
 use serde_json::{Value, json};
 
 use crate::error::ClaudineError;
@@ -24,8 +24,34 @@ fn capture(code: &str, mut detail: Value, at: DateTime<Utc>, origin: EventOrigin
     let mut facts = EventFacts::new(code.parse().expect("registered execution classification"), detail, severity, at).expect("typed execution facts serialize");
     facts.origin = Some(origin);
     facts.disposition = Some(disposition);
+    facts.app = EventApp::Claudine;
     if severity == EventSeverity::Warn { facts.severity_override = Some(severity); }
     EventOccurrence::new(facts).expect("execution event has action metadata")
+}
+
+/// Attribute an occurrence Claudine delivers to Claudine, whichever library
+/// produced it. Idempotent, and it keeps the shared delivery claim.
+pub fn attributed(occurrence: &EventOccurrence) -> EventOccurrence {
+    occurrence.with_app(EventApp::Claudine)
+}
+
+/// A preparation's warnings as Claudine delivers them: each carried
+/// occurrence is attributed once here, so every later projection (report
+/// record, blocking stop, lifecycle `err`) shares the same prepared view.
+pub fn attributed_warnings(
+    mut warnings: Vec<darkmatter::markdown::compose::ComposeWarning>,
+) -> Vec<darkmatter::markdown::compose::ComposeWarning> {
+    for warning in &mut warnings {
+        if let Some(occurrence) = warning.event.occurrence() {
+            warning.event = attributed(occurrence).into();
+        }
+        if let Some(diagnostic) = warning.diagnostic.as_deref_mut()
+            && let Some(occurrence) = diagnostic.event.occurrence()
+        {
+            diagnostic.event = attributed(occurrence).into();
+        }
+    }
+    warnings
 }
 
 fn safe(text: &str) -> String { crate::secrets::mask_secrets(text).into_owned() }
@@ -39,8 +65,10 @@ pub struct CapturedOccurrence {
 
 impl CapturedOccurrence {
     /// Carry an occurrence from a producer that has no native snapshot.
+    /// Claudine delivers it, so it is attributed once here and every later
+    /// selection reads the same prepared view.
     pub fn new(event: EventOccurrence) -> Self {
-        Self { event, source: None }
+        Self { event: attributed(&event), source: None }
     }
 
     /// Preserve the typed error behind the producer's classified view.
@@ -66,6 +94,10 @@ impl Error for CapturedOccurrence {
 
 /// Preserve the selected concrete error, including document-owned projectors.
 pub fn selected(error: &(dyn Error + 'static)) -> Option<EventOccurrence> {
+    selected_unattributed(error).as_ref().map(attributed)
+}
+
+fn selected_unattributed(error: &(dyn Error + 'static)) -> Option<EventOccurrence> {
     let error: &(dyn Error + 'static) = super::select_effective_diagnostic(error)
         .map(|selected| selected.block_error() as &(dyn Error + 'static)).unwrap_or(error);
     if let Some(error) = error.downcast_ref::<crate::composition::CompositionError>() {
@@ -111,7 +143,7 @@ pub fn from_claudine_error(error: &ClaudineError) -> EventOccurrence {
     if let SystemPromptComposition(error) = error
         && let Some(occurrence) = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error)
             .into_iter().find_map(|record| record.event.occurrence().cloned())
-    { return occurrence; }
+    { return attributed(&occurrence); }
     let (code, origin, disposition, mut detail) = match error {
         HttpError(source) => {
             let code = if source.is_timeout() { "system/network/slow" }
@@ -193,7 +225,7 @@ pub fn from_harness_error(error: &HarnessError) -> EventOccurrence {
         ShellCommandDenied { command } | ShellCommandBlacklisted { command, .. } => ("shell/not-approved/rejected", json!({"command":safe(command)})),
         ShellPermissionsInvalid { source } => {
             if let Some(occurrence) = darkmatter::markdown::compose::report_diagnostics::config_error_diagnostics(source)
-                .into_iter().find_map(|record| record.event.occurrence().cloned()) { return occurrence; }
+                .into_iter().find_map(|record| record.event.occurrence().cloned()) { return attributed(&occurrence); }
             ("config/invalid-value", json!({}))
         }
         RepoRootRequired { path } => ("parameters/malformed-path", json!({"reference":path})),

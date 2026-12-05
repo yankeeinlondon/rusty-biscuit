@@ -112,6 +112,6 @@ example:
 
 A host integration could not be loaded or verified.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check the integration manifest and its declared artifacts, then republish the host registration if necessary.

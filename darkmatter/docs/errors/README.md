@@ -51,7 +51,9 @@ From top to bottom, an entry shows:
 4. **The location**, `path:line:column`, with the path relative to the
    directory `md` was run in. On a terminal that supports OSC 8 links, the
    location is a link to the file. Below it, when the position is proven
-   (see [Source excerpts](#source-excerpts)), the authored line and a caret.
+   (see [Source excerpts](#source-excerpts)), the authored line and a caret,
+   unless the message already placed an excerpt of that site (see
+   [Excerpts an event message places](#excerpts-an-event-message-places)).
 5. **Related locations**, such as `other.md:7:2: first declared here`.
 6. **Inclusion context**: for a problem inside a transcluded document, the
    chain that reached it, outermost first (`included from guide.md:3 →
@@ -119,6 +121,46 @@ The excerpt is drawn so the caret stays under the right character: a tab
 advances to the next four-cell stop, and a control character is shown as an
 escape (`\e`, `\x07`). When the line is wider than the entry, the excerpt
 shows one slice of it that holds the caret, with `…` where it was cut.
+
+#### Excerpts an event message places
+
+A classified event's message template can place an excerpt itself with
+`::code {{ err.location }}` (or `err.related[N]`, `err.cause.location`). The
+entry then shows it where the template wrote it, cut from the source captured
+when the problem was found:
+
+```text
+■ Error: Removed Parameter: pre_checks (parameters/removed)
+┃ The `pre_checks` key was removed. Use the `initialize` or `start`
+┃ lifecycle event instead.
+┃
+┃ doc.md:2
+┃   ---
+┃ ▶ pre_checks:
+┃ ▶   - command: test
+┃   ---
+```
+
+- The lines have no line-number gutter; `▶` flags every line of the site,
+  and the location above the lines is the only place a line number appears.
+- `context=N` on the directive sets how many lines show above and below the
+  site; it defaults to 2. The lines stay inside the authored region: a
+  frontmatter site shows the `---` fences, as above, a body site never shows
+  frontmatter, and blank lines at either edge are dropped.
+- A placed excerpt replaces the one-line excerpt described above, and its
+  location is not repeated in the evidence below. A related row whose site
+  is placed keeps only its note.
+- When nothing was captured for the site (a value supplied from outside the
+  document, a cause or related index that does not exist), the template's
+  placement shows nothing and the entry keeps its normal location.
+- The excerpt is display only. The JSON record and the lifecycle
+  `err.message` hold the template's prose without it, and the terminal,
+  HTML, Markdown, and plain views show the same prose and lines in the same
+  order. Nothing is read again from disk, so an entry renders the same after
+  its file changes or is removed.
+
+How a template places an excerpt, and which targets and options it accepts,
+is in [the user-event contract](./user-events.md#write-the-body).
 
 ### Report context
 

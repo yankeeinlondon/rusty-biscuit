@@ -433,3 +433,39 @@ fn refreshing_display_evidence_retains_the_finished_public_occurrence() {
     assert!(entry.plain().contains("failure: no-match"));
     assert!(entry.plain().contains("missing.md"));
 }
+
+/// A real compose producer captures the authored property; a template that
+/// places `::code {{ err.location }}` shows it in place of the legacy line,
+/// and the record and lifecycle message carry no source text.
+#[cfg(feature = "effects-instrumentation")]
+#[test]
+fn a_composed_failure_places_the_property_its_producer_captured() {
+    use darkmatter::user_events::catalog::{PreparedCatalog, embedded_catalog, embedded_sources, test_hooks::with_catalog};
+    use darkmatter::user_events::presentation::LogEntry;
+
+    let text = "---\ncount: hello\n$schema:\n  count: number(required)\n---\nbody\n";
+    let dir = TempDir::new().unwrap();
+    let first = compose(dir.path(), text, |options| options).expect_err("the schema refuses the value");
+    let records = error_diagnostics(&first.error);
+    let code = records.iter().find_map(|record| record.event.occurrence()).expect("a classified failure").facts().classification;
+    let prefix = embedded_catalog().unwrap().select(code).unwrap().prefix().to_string();
+    let source = embedded_sources().iter().find(|(name, _)| *name == prefix).unwrap().1;
+    let placed = format!("{source}\n::code {{{{ err.location }}}} context=1\n");
+    let catalog = PreparedCatalog::parse([(prefix.as_str(), placed.as_str())]).unwrap();
+    with_catalog(catalog, || {
+        let failure = compose(dir.path(), text, |options| options).expect_err("the schema refuses the value");
+        let records = error_diagnostics(&failure.error);
+        let occurrence = records.iter().find_map(|record| record.event.occurrence()).unwrap();
+        let event = occurrence.finished();
+        let entry = LogEntry::new(occurrence, Some(dir.path()));
+        for view in [entry.plain(), entry.markdown().replace("&#32;", " ")] {
+            assert!(view.contains("▶ count: hello"), "{view}");
+            assert!(view.contains("  ---"), "the opening fence is context: {view}");
+            assert!(!view.contains("2 │"), "{view}");
+            assert_eq!(view.matches("doc.md:2").count(), 1, "{view}");
+        }
+        let record = serde_json::to_string(&*event).unwrap();
+        assert!(!record.contains("count: hello") && !record.contains("::code"), "{record}");
+        assert!(!event.message().contains("count: hello") && !event.message().contains("::code"), "{}", event.message());
+    });
+}

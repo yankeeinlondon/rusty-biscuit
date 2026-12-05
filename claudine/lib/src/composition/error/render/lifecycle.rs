@@ -605,12 +605,12 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
         }
         CompositionError::LifecycleResumeIncompatible {
             source_path,
-            facets,
+            changed,
         } => {
             let file_link = render_file_link(source_path);
-            let rendered_facets = facets
+            let rendered_facets = changed
                 .iter()
-                .map(|facet| format!("<cyan>`{facet}`</cyan>"))
+                .map(|change| format!("<cyan>`{}`</cyan>", change.property.label()))
                 .collect::<Vec<_>>()
                 .join(", ");
             let body = format!(
@@ -618,7 +618,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
                  session, but a canonical refresh changed launch propert{plural} the \
                  provider fixed when the session opened: {rendered_facets}.\n\nResuming \
                  would mix the live session with a different launch plan.",
-                plural = if facets.len() == 1 { "y" } else { "ies" },
+                plural = if changed.len() == 1 { "y" } else { "ies" },
             );
             StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(

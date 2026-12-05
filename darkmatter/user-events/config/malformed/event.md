@@ -112,6 +112,6 @@ example:
 
 The configuration could not be parsed or admitted.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Correct the configuration syntax or declaration before retrying.

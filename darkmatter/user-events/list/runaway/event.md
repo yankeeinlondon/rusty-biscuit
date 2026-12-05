@@ -1,5 +1,5 @@
 ---
-title: 'Limit Exceeded for List{{ detail.name ? ": " + detail.name : detail.property ? ": " + detail.property : detail.reference ? ": " + detail.reference : detail.option ? ": " + detail.option : "" }}'
+title: 'Limit Exceeded for List{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: error
 $schema:
     detail:
@@ -81,6 +81,6 @@ example:
         reason: List failed its runaway check.
 ---
 
-{{ detail.explanation ? detail.explanation : detail.reason }}
+{{ err.detail.explanation ? err.detail.explanation : err.detail.reason }}
 
 Correct the indicated list property before retrying the read.

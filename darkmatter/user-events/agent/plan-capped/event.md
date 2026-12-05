@@ -112,8 +112,8 @@ example:
         plan: standard
 ---
 
-The agent could not continue because {{ detail.provider ? detail.provider : "the provider" }} reported that the current plan's usage allowance has been reached.
+The agent could not continue because {{ err.detail.provider ? err.detail.provider : "the provider" }} reported that the current plan's usage allowance has been reached.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Wait for the provider's allowance to reset, or choose another available provider or plan. The event's retry time records when a retry may succeed, when that time is known.

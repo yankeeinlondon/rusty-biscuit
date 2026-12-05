@@ -159,7 +159,9 @@ impl LifecycleErrorInfoExt for LifecycleErrorInfo {
     }
 
     fn from_expr_error(verb: impl Into<String>, error: LifecycleExprError) -> Self {
-        Self::from_expr_error_with(&ClaudineDiagnostics, verb, error)
+        let mut info = Self::from_expr_error_with(&ClaudineDiagnostics, verb, error);
+        attribute_error(&mut info);
+        info
     }
 
     fn from_action_failure(verb: impl Into<String>, msg: impl Into<String>) -> Self {
@@ -188,7 +190,18 @@ fn action_occurrence(verb: &str, message: &str) -> darkmatter::user_events::cata
         EventSeverity::Error, chrono::Utc::now()).expect("typed action failure");
     facts.origin = Some(EventOrigin::Author);
     facts.disposition = Some(EventDisposition::Correctable);
+    facts.app = darkmatter::user_events::EventApp::Claudine;
     darkmatter::user_events::catalog::EventOccurrence::new(facts).expect("action failure has remediation facts")
+}
+
+/// Attribute the `err` a Claudine handler reads to Claudine, whichever library
+/// classified it; the delivery claim is shared with the original.
+pub(crate) fn attribute_error(info: &mut LifecycleErrorInfo) {
+    if let Some(occurrence) = info.event.occurrence()
+        && occurrence.facts().app != darkmatter::user_events::EventApp::Claudine
+    {
+        info.event = crate::diagnostics::user_events::attributed(occurrence).into();
+    }
 }
 
 /// Extract the variant name from a `Debug` rendering of an error.

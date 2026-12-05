@@ -469,6 +469,11 @@ pub fn reference_issue_diagnostics<'i>(issues: impl IntoIterator<Item = &'i Refe
 /// recovered inclusion's warning its own, any other its located reference
 /// ([`FindingKey::of_reference`](crate::findings::FindingKey::of_reference)).
 pub fn error_diagnostics(error: &(dyn Error + 'static)) -> Vec<Diagnostic> {
+    if let Some(authored) = error.downcast_ref::<WithAuthoredSource>() {
+        let mut records = error_diagnostics(authored.error.as_ref());
+        authored.capture_properties(&mut records);
+        return records;
+    }
     let mut records = projected_error_diagnostics(error);
     for record in records.iter_mut().filter(|record| record.code.starts_with(REFERENCE_CODE_PREFIX) && !record.identity.is_some()) {
         record.identity = crate::findings::FindingKey::of_reference(record).into();
@@ -478,6 +483,64 @@ pub fn error_diagnostics(error: &(dyn Error + 'static)) -> Vec<Diagnostic> {
     crate::user_events::execution::attach_error(error, &mut records);
     for record in &mut records { crate::user_events::document::refresh(record); }
     records
+}
+
+/// A failure about a document found before composition (a lifecycle
+/// grammar refusal), carrying the document's loaded text so each record that
+/// names an authored frontmatter property of `file` captures it there
+/// ([`error_diagnostics`]). Its message and causes are the wrapped error's.
+#[derive(Debug)]
+pub struct WithAuthoredSource {
+    error: Box<dyn Error + Send + Sync + 'static>,
+    file: PathBuf,
+    text: Option<std::sync::Arc<str>>,
+}
+
+impl WithAuthoredSource {
+    /// `error`, about `markdown` as loaded from `file`. A document with no
+    /// loaded text captures nothing.
+    pub fn new(error: impl Into<Box<dyn Error + Send + Sync + 'static>>, file: &Path, markdown: &crate::markdown::Markdown) -> Self {
+        Self { error: error.into(), file: file.to_path_buf(), text: markdown.loaded_source().map(|loaded| loaded.text.clone()) }
+    }
+
+    /// The wrapped error.
+    pub fn inner(&self) -> &(dyn Error + Send + Sync + 'static) {
+        self.error.as_ref()
+    }
+
+    /// Captures the property each record's event names when the record is
+    /// about this file and has no capture yet; a file-only record takes the
+    /// property's line, the anchor's link line.
+    fn capture_properties(&self, records: &mut [Diagnostic]) {
+        let Some(text) = &self.text else { return };
+        for record in records {
+            let Some(source) = record.source.as_ref().filter(|source| !source.inserted && source.file.as_deref() == Some(self.file.as_path())) else { continue };
+            if record.display.captured.is_some() { continue; }
+            let property = record.event.occurrence().and_then(|event| event.facts().detail().get("property")?.as_str().map(str::to_string));
+            let Some(path) = property.as_deref().and_then(crate::user_events::source::authored_path) else { continue };
+            let Some(site) = crate::user_events::source::CapturedSite::frontmatter_property(Some(self.file.clone()), std::sync::Arc::clone(text), &path) else { continue };
+            let mut source = source.clone();
+            if source.line.is_none() {
+                source.line = Some(site.line());
+                source.column = None;
+                record.source = Some(source);
+            }
+            record.display.captured = Some(std::sync::Arc::new(site));
+            crate::user_events::document::refresh(record);
+        }
+    }
+}
+
+impl std::fmt::Display for WithAuthoredSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl Error for WithAuthoredSource {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.error.source()
+    }
 }
 
 /// The code family every reference record belongs to, which always carries
@@ -821,6 +884,12 @@ fn failure_diagnostics(leaf: &MarkdownError) -> Vec<Diagnostic> {
                     let expression = projector.project(problem);
                     let authored = expression.as_ref().and_then(|expression| expression.span.as_ref());
                     let mut excerpt = None;
+                    let supplier = expression_origins.suppliers.get(&property_pointer(problem));
+                    // A supplied value was never written here: only a problem
+                    // located in this text captures its authored property.
+                    let captured = (supplier.is_none() && (authored.is_some() || problem.line.is_some()))
+                        .then(|| authored_property_site(named(path), expression_origins.located_in.as_ref(), &property_pointer(problem)))
+                        .flatten();
                     let source = match (authored, problem.line) {
                         (Some(span), _) => {
                             excerpt = text.and_then(|text| {
@@ -867,12 +936,12 @@ fn failure_diagnostics(leaf: &MarkdownError) -> Vec<Diagnostic> {
                         display: Default::default(),
                         event: Default::default(),
                     }
-                    .with_excerpt(excerpt);
+                    .with_excerpt(excerpt)
+                    .with_captured(captured);
                     let mut record = with_schema_property(record, problem);
                     if index == 0 && let Some(description) = description.as_deref().filter(|text| !text.trim().is_empty()) {
                         record.display.descriptions.push(description.to_string());
                     }
-                    let supplier = expression_origins.suppliers.get(&property_pointer(problem));
                     validation_problem_with_supplier(&mut record, problem, supplier, true);
                     record
                 })
@@ -2150,6 +2219,19 @@ fn frontmatter_file_line(ctx: &SourceContext, yaml_line: usize) -> usize {
 
 /// `path`, unless it is a placeholder for input with no named origin
 /// (`unknown`, `<stdin>`, `<transient>`).
+/// The frontmatter property at the RFC 6901 `pointer`, cut from `text`, the
+/// document's loaded source; `None` when no text was loaded or the pointer
+/// names nothing authored there.
+pub(crate) fn authored_property_site(
+    file: Option<PathBuf>,
+    text: Option<&std::sync::Arc<str>>,
+    pointer: &str,
+) -> Option<std::sync::Arc<crate::user_events::source::CapturedSite>> {
+    let segments = simplified_schema::JsonPointer::parse(pointer).segments().to_vec();
+    let path = simplified_schema::PropertyPath::from_segments(segments).ok()?;
+    crate::user_events::source::CapturedSite::frontmatter_property(file, std::sync::Arc::clone(text?), &path).map(std::sync::Arc::new)
+}
+
 fn named(path: &Path) -> Option<PathBuf> {
     let placeholder = path == Path::new("unknown") || path.to_str().is_some_and(|text| text.starts_with('<'));
     (!placeholder).then(|| path.to_path_buf())

@@ -1,5 +1,5 @@
 ---
-title: '{{ detail.member ? "Undefined Member: " + detail.member + " of " + detail.name : "Undefined Variable: " + detail.name }}'
+title: '{{ err.detail.member ? "Undefined Member: " + err.detail.member + " of " + err.detail.name : "Undefined Variable: " + err.detail.name }}'
 severity: warn
 $schema:
     detail:
@@ -37,8 +37,8 @@ example:
 ---
 
 While substituting values into the document, Darkmatter found
-{{ detail.member ? "a member that its object's known type does not declare" : "a variable with no value at run time and no type in the document's schema" }}.
+{{ err.detail.member ? "a member that its object's known type does not declare" : "a variable with no value at run time and no type in the document's schema" }}.
 
-- Check the spelling{{ detail.suggestion ? " or try " + detail.suggestion : "" }}.
+- Check the spelling{{ err.detail.suggestion ? " or try " + err.detail.suggestion : "" }}.
 - If the variable is optional, declare it in the document's `$schema` so
   Darkmatter knows an empty value is allowed.

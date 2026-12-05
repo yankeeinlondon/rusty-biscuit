@@ -197,7 +197,8 @@ fn empty_root_sequence_runs_one_lifecycle_with_empty_outputs() {
 fn root_resume_reports_typed_no_session_error_and_cleans_up() {
     let (stdout, stderr, code) = run("sequence.yaml", "kind: sequence\nfailure: [{ resume: try-again }]\nfinalize: [{ stdout: cleaned }]\nsequence: [{ name: fail, shell: exit 9 }]\n");
     assert_eq!(code, 1, "{stderr}\n{stdout}");
-    assert!(stderr.contains("requires a live provider session"), "{stderr}");
+    let words = crate::common::report_words(&stderr);
+    assert!(words.contains("(lifecycle/not-allowed)") && words.contains("`resume` needs a live provider session"), "{stderr}");
     assert_eq!(stdout.lines().filter(|line| *line == "cleaned").count(), 1, "{stdout}");
 }
 

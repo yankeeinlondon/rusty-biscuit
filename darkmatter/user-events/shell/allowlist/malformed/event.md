@@ -112,6 +112,6 @@ example:
 
 A shell policy file could not be parsed or admitted.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Correct the policy syntax before running the command.

@@ -9,7 +9,7 @@ use chrono::FixedOffset;
 use darkmatter::findings::{DiagnosticDisplay, DiagnosticExcerpt};
 use darkmatter::user_events::catalog::{EventOccurrence, embedded_catalog};
 use darkmatter::user_events::presentation::LogEntry;
-use darkmatter::user_events::{EventDisposition, EventFacts, EventLocation, EventOrigin, EventSeverity};
+use darkmatter::user_events::{EventApp, EventDisposition, EventFacts, EventLocation, EventOrigin, EventSeverity};
 use renderable::browser::BrowserRenderable;
 use renderable::{OutputOptions, TerminalProfile, Width};
 use serde_json::json;
@@ -45,6 +45,11 @@ pub fn entries() -> Vec<(String, EventOccurrence)> {
             _ => Some(EventDisposition::Correctable),
         };
         facts.retry_at = example["retry_at"].as_str().map(|time| time.parse().unwrap());
+        facts.app = match example["app"].as_str() {
+            Some("claudine") => EventApp::Claudine,
+            Some("dmls") => EventApp::Dmls,
+            _ => EventApp::Md,
+        };
         facts.location = example.get("location").map(|location| EventLocation {
             file: location["file"].as_str().unwrap().into(),
             line: location.get("line").map(|line| NonZeroUsize::new(usize::try_from(line.as_u64().unwrap()).unwrap()).unwrap()),

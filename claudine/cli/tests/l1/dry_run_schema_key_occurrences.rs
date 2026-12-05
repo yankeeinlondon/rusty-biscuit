@@ -1146,7 +1146,7 @@ fn an_independent_root_refusal_keeps_authored_key_advice_without_a_preview() {
     let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
-    assert!(key_rows.iter().any(|row| row.reason.contains("guard")), "{envelope:#}");
+    assert!(key_rows.iter().any(|row| row.code == "lifecycle/not-allowed" && row.reason == "misplaced_when"), "{envelope:#}");
     assert!(key_rows.contains(&wth(at("steps.yaml", 6, 5), &[])), "{envelope:#}");
     assert!(!envelope.to_string().contains("A prompt the unread plan cannot preview"), "{envelope:#}");
 }

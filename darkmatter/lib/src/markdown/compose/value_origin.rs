@@ -75,6 +75,7 @@ pub struct Supplier {
     site: SupplySite,
     origin: crate::user_events::EventOrigin,
     at: Option<(std::path::PathBuf, crate::markdown::types::AuthoredSpan)>,
+    captured: Option<Arc<crate::user_events::source::CapturedSite>>,
 }
 
 impl Supplier {
@@ -83,7 +84,7 @@ impl Supplier {
     /// [`Self::with_origin`] for values supplied by an authored action.
     #[must_use]
     pub fn new(noun: impl Into<String>) -> Self {
-        Self { noun: noun.into(), site: SupplySite::Caller, origin: crate::user_events::EventOrigin::Caller, at: None }
+        Self { noun: noun.into(), site: SupplySite::Caller, origin: crate::user_events::EventOrigin::Caller, at: None, captured: None }
     }
 
     /// Retain the typed operation where a host chooses a value's supplier.
@@ -101,6 +102,21 @@ impl Supplier {
     pub fn written_at(mut self, file: impl Into<std::path::PathBuf>, span: crate::markdown::types::AuthoredSpan) -> Self {
         self.at = Some((file.into(), span));
         self
+    }
+
+    /// This supplier with the authored site it wrote the value at, cut from
+    /// the supplier's own source: a finding about the value shows that
+    /// excerpt, never the receiving document's text. Pair it with
+    /// [`Self::written_at`] so the finding is located there too.
+    #[must_use]
+    pub fn with_captured(mut self, site: Arc<crate::user_events::source::CapturedSite>) -> Self {
+        self.captured = Some(site);
+        self
+    }
+
+    /// The authored site captured with [`Self::with_captured`].
+    pub fn captured(&self) -> Option<&Arc<crate::user_events::source::CapturedSite>> {
+        self.captured.as_ref()
     }
 
     /// The phrase naming the supplier.

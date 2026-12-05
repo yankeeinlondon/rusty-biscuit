@@ -1,5 +1,5 @@
 ---
-title: 'Malformed URL for Image{{ detail.name ? ": " + detail.name : detail.property ? ": " + detail.property : detail.reference ? ": " + detail.reference : detail.option ? ": " + detail.option : "" }}'
+title: 'Malformed URL for Image{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: error
 $schema:
     detail:
@@ -80,6 +80,6 @@ example:
         reason: Image failed its malformed-url check.
 ---
 
-{{ detail.reason }}
+{{ err.detail.reason }}
 
 Correct the image target or provide a supported image file.

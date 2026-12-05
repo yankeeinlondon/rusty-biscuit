@@ -1,5 +1,5 @@
 ---
-title: 'Invalid Option for Data Source{{ detail.name ? ": " + detail.name : detail.property ? ": " + detail.property : detail.reference ? ": " + detail.reference : detail.option ? ": " + detail.option : "" }}'
+title: 'Invalid Option for Data Source{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: error
 $schema:
     detail:
@@ -80,6 +80,6 @@ example:
         reason: Data Source failed its invalid-option check.
 ---
 
-{{ detail.reason }}
+{{ err.detail.reason }}
 
 Check the data reference, format options, and declared contract at the call site.

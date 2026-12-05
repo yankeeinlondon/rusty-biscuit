@@ -81,7 +81,7 @@ example:
         reason: an expected producer classification was unavailable
 ---
 
-The tool encountered an unexpected internal failure: {{ detail.reason }}.
+The tool encountered an unexpected internal failure: {{ err.detail.reason }}.
 
 Keep the command and input that produced this failure and report them to
 the tool's maintainers. Retrying with the same input may produce the same

@@ -9,6 +9,7 @@ types:
         subtype: string(generated)
         kind: string(generated)
         severity: enum(error, warn, info, debug; generated; required)
+        app: enum(md, claudine, dmls; generated)
         title: string(generated)
         message: string(generated; required)
         origin: enum(author, caller, provider, environment, internal; generated)

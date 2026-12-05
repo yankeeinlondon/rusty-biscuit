@@ -11,6 +11,7 @@ expression: envelope
       "type": "sequence",
       "subtype": "missing",
       "severity": "error",
+      "app": "claudine",
       "at": "[TIME]",
       "origin": "author",
       "disposition": "correctable",

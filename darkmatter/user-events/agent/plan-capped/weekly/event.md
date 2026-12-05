@@ -114,6 +114,6 @@ example:
 
 The provider reported that the weekly usage allowance has been reached.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Wait for the weekly allowance to reset, or choose another available provider or plan.

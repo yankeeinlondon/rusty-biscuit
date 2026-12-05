@@ -115,6 +115,6 @@ example:
 
 The agent process ended with an unsuccessful exit status.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check the provider output and command settings. Retry after correcting the reported problem.

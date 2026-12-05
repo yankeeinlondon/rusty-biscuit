@@ -78,8 +78,9 @@ pub use coordinator::{
     ControlBudgetKind, DocumentIteration, DocumentOverlay, DocumentTransition,
     EvaluatedProxyRequest, HopApproval, HopRejection, InvocationInputs, InvocationInputsDraft,
     LaunchDiscovery, LedgerMut, PreparedDocument, ProviderAttempt, ProxyCommitError, ProxyHandoff,
-    ProxyProvenance, ResolvedProxyTarget, RunLedger, SessionCompatibilityKey, SharedRunLedger,
-    SurfacedHandoff, TransitionAbort, TransitionRecord, commit_proxy,
+    ProxyProvenance, ResolvedProxyTarget, RunLedger, SessionCompatibilityChange,
+    SessionCompatibilityKey, SessionCompatibilityProperty, SharedRunLedger, SurfacedHandoff,
+    TransitionAbort, TransitionRecord, commit_proxy,
 };
 pub use darkmatter::markdown::compose::shell_expansion::{ShellCommandOrigin, ShellExpansionError};
 pub(crate) use error::unknown_current_member_in;

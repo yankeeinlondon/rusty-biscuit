@@ -27,6 +27,7 @@ use renderable::tree::{RenderNode, SequenceJoin, TreeRenderable};
 use super::Severity;
 
 pub use entry::DiagnosticEntry;
+pub(crate) use entry::PlacedExcerpt;
 pub use generic::FindingPresentation;
 pub use reference::{ReferencePresentation, ReferenceRecords, ReferenceReportVisibility};
 

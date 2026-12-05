@@ -402,12 +402,9 @@ impl<'a> StackExecutor<'a> {
         {
             let unlock_event = self.catalog.event_name(LifecycleSignal::Start);
             let mut info = self.action_failure(verb, ShellRunError::before_preflight_message(unlock_event));
+            // The typed refusal token stays the event's reason; its template
+            // names the unlocking event for the reporting app.
             info.event = crate::user_events::execution::error_attachment(error);
-            if let Some(occurrence) = info.event.occurrence() {
-                let fields = serde_json::json!({"reason": info.msg, "stage": unlock_event})
-                    .as_object().expect("typed host shell boundary").clone();
-                info.event = occurrence.with_detail_fields(fields).into();
-            }
             return info;
         }
         LifecycleErrorInfo::from_error_or_action_with(self.catalog, verb, error)

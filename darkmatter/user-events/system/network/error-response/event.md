@@ -112,6 +112,6 @@ example:
 
 The remote service returned an unsuccessful HTTP response.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Inspect the response status and correct the request or service configuration.

@@ -33,6 +33,7 @@ fn event<'a>(found: &'a [Value], legacy: &str, classification: &str) -> &'a Valu
     let event = &diagnostic["data"]["user_event"];
     assert_eq!(diagnostic["code"], event["code"]);
     assert_eq!(event["code"], classification, "{diagnostic:#?}");
+    assert_eq!(event["app"], "dmls", "the language server reports its own events: {diagnostic:#?}");
     assert_eq!(event["detail"]["certain"], false, "passive outcomes never claim execution: {diagnostic:#?}");
     assert!(event["title"].as_str().is_some_and(|title| !title.is_empty()));
     assert!(!event["message"].as_str().unwrap().contains("could not be prepared"), "{diagnostic:#?}");
@@ -218,4 +219,51 @@ fn a_repository_link_without_context_is_not_a_missing_file() {
     assert_eq!(record["data"]["resolution_failure"], "MissingContext");
     assert_eq!(record["data"]["user_event"]["detail"]["failure"], "missing-context");
     assert_eq!(record["data"]["user_event"]["detail"]["reference"], "&gone.md");
+}
+
+/// Both lifecycle refusal children complete where an `md` handler compares
+/// `err.code`, beside their raisable parent.
+#[test]
+fn a_handler_guard_completes_and_accepts_both_lifecycle_refusal_children() {
+    let text = "---\nfailed:\n  - when: \"err.code == 'lifecycle/not-allowed/'\"\n    then:\n      - info: refused\n---\nbody\n";
+    let workspace = LspWorkspace::new();
+    for dir in [".git/objects", ".git/refs/heads"] {
+        std::fs::create_dir_all(workspace.path().join(dir)).unwrap();
+    }
+    std::fs::write(workspace.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let path = workspace.path().join("handler.md");
+    std::fs::write(&path, text).unwrap();
+    let uri = url::Url::from_file_path(&path).unwrap().to_string();
+    let mut fixture = LspFixture::start(&workspace);
+    fixture.initialize(json!({
+        "processId": null,
+        "capabilities": {"general": {"positionEncodings": ["utf-8"]}},
+        "workspaceFolders": [{"uri": url::Url::from_directory_path(workspace.path()).unwrap().as_str(), "name": "documents"}]
+    }));
+    fixture.notify("textDocument/didOpen", json!({"textDocument": {
+        "uri": uri, "languageId": "markdown", "version": 1, "text": text
+    }}));
+    fixture.wait_for_diagnostics(&uri);
+    let at = text.find("lifecycle/not-allowed/").unwrap() + "lifecycle/not-allowed/".len();
+    let response = fixture.request("textDocument/completion", json!({
+        "textDocument": {"uri": uri}, "position": {"line": 2, "character": at - text[..at].rfind('\n').unwrap() - 1}
+    }));
+    let result = response.result.unwrap_or(Value::Null);
+    let labels: Vec<&str> = result.get("items").unwrap_or(&result).as_array().into_iter().flatten()
+        .filter_map(|item| item["label"].as_str()).collect();
+    for code in ["lifecycle/not-allowed/resume", "lifecycle/not-allowed/shell"] {
+        assert!(labels.contains(&code), "{code}: {labels:?}");
+    }
+    for (version, code) in [(2, "lifecycle/not-allowed/resume"), (3, "lifecycle/not-allowed/shell"), (4, "lifecycle/not-allowed")] {
+        let guarded = text.replace("lifecycle/not-allowed/", code);
+        fixture.notify("textDocument/didChange", json!({
+            "textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": guarded}]
+        }));
+        fixture.flush_server();
+        let mut params = fixture.wait_for_diagnostics_params(&uri);
+        while let Some(next) = fixture.take_buffered_diagnostics(&uri) { params = next; }
+        let found = params["diagnostics"].as_array().unwrap();
+        assert!(!found.iter().any(|row| row["data"]["user_event"]["detail"]["what"] == "error-code"), "{code}: {found:#?}");
+    }
+    fixture.shutdown();
 }

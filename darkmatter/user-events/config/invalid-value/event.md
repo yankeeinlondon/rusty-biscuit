@@ -112,6 +112,6 @@ example:
 
 A configuration setting was refused.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Correct the indicated setting in its configuration file.

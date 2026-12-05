@@ -514,10 +514,19 @@ impl LifecycleHost for StackExecutionContext<'_> {
     fn bindings(&self) -> (Arc<BindingView>, HashMap<String, RuntimeBinding<'static>>) {
         let (position, outputs) = self.runtime_state.map(super::super::runtime_state::RuntimeState::sequence_scope).unwrap_or_default();
         let seq = super::super::runtime_state::sequence_value_of(self.seq.cloned().or(position), outputs);
+        // A handler's `err` is Claudine's report even when Darkmatter's
+        // executor classified it.
+        let attributed = self.err
+            .filter(|info| info.event.occurrence().is_some_and(|occurrence| occurrence.facts().app != darkmatter::user_events::EventApp::Claudine))
+            .map(|info| {
+                let mut info = info.clone();
+                super::context::attribute_error(&mut info);
+                info
+            });
         runtime_bindings_in_loop(
             self.binding_scope(),
             LifecycleValues {
-                err: self.err,
+                err: attributed.as_ref().or(self.err),
                 timing: self.timing,
                 group: self.group,
                 seq: Some(&seq),

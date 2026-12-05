@@ -71,6 +71,8 @@ pub(super) const EMBEDDED_TEMPLATES: &[(&str, &str)] = &[
     ("lifecycle/invalid-type", include_str!("../../../user-events/lifecycle/invalid-type/event.md")),
     ("lifecycle/invalid-value", include_str!("../../../user-events/lifecycle/invalid-value/event.md")),
     ("lifecycle/not-allowed", include_str!("../../../user-events/lifecycle/not-allowed/event.md")),
+    ("lifecycle/not-allowed/resume", include_str!("../../../user-events/lifecycle/not-allowed/resume/event.md")),
+    ("lifecycle/not-allowed/shell", include_str!("../../../user-events/lifecycle/not-allowed/shell/event.md")),
     ("lifecycle/removed", include_str!("../../../user-events/lifecycle/removed/event.md")),
     ("lifecycle/unknown", include_str!("../../../user-events/lifecycle/unknown/event.md")),
     ("link/deprecated", include_str!("../../../user-events/link/deprecated/event.md")),

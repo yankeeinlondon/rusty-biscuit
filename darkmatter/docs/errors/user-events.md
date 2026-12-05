@@ -79,6 +79,15 @@ values are omitted from serialized records, while `trail`, `related`, and
 `detail` are always present. `code`, `type`, `subtype`, and optional `kind`
 are derived from the classification so they cannot drift apart.
 
+Every record, its cause, and the lifecycle `err` value also carry `app`, the
+tool reporting the event: `md`, `claudine`, or `dmls`. `EventFacts::new`
+starts at `md`; Claudine attributes every event it delivers to `claudine`,
+including one a Darkmatter check produced, and its cause with it; the
+language server attributes the events it publishes to `dmls`. The tool
+that reports the event decides `app`, not the host a document is written for:
+`md compose` on a Claudine prompt still reports `md`. A template or handler
+reads it as `err.app`, for example to name the right command in a remedy.
+
 ## Preserve evidence and retry timing
 
 Use `EventLocation` for a proven file and optional one-based line and column;
@@ -88,12 +97,18 @@ keeps outer-to-inner `included`, `iteration`, `task`, `group`, and `sequence`
 frames. Iterations retain their original zero-based index or mapping key and
 collection; host frames retain their property path. `EventRelated` pairs a
 location with a note. Excerpts, byte spans, and internal identity stay outside
-the serialized record. When available, `detail.hint` carries the concrete remedy
-and `detail.notes` carries additional evidence. List events also retain the
-validator's actionable description in `detail.explanation`, separately from
-its machine-readable `detail.reason`. Reference events retain their
-typed target and search candidates in `detail.reference_details`; these fields
-remain available in machine reports as well as human entries.
+the serialized record. Reference events retain their typed target and search
+candidates in `detail.reference_details`; these fields remain available in
+machine reports as well as human entries.
+
+`detail` holds facts, never sentences. A producer supplies a name, a count, a
+type, or a reason token such as `action_placement`; the code's template turns
+them into the explanation and the remedy. Text quoted
+from outside, such as an operating-system error or a provider's message, is a
+fact too, under a name that says what it is. Templates whose family has not
+been rewritten yet still receive producer-written `hint`, `notes`,
+`explanation`, or prose `reason` fields; those fields are being removed family
+by family, so do not add new ones or build handlers on them.
 
 `UserEventCause::from(event)` retains the immediate cause's own classification,
 facts, and finished text. Its shape cannot contain another cause. Set
@@ -340,7 +355,10 @@ HTTP response retains its status and URL. An unsupported scheme such as
 `user_events::presentation::LogEntry` presents a captured occurrence without
 reading its source again. The title, classification, severity, Markdown body,
 proven location, related positions, notes, and excerpt use one structured
-`StatusBlock`. Terminal and HTML rendering share that tree; links, lists, and
+`StatusBlock`. When the template places an excerpt with `::code`, the entry
+shows it at that point in the body, cut from source captured at observation,
+and drops the older one-line excerpt for that entry; the machine `message`
+never contains it. Terminal and HTML rendering share that tree; links, lists, and
 code blocks retain their structure. Plain output includes the severity as text,
 and the rectangle marker and body bar use the severity color where supported.
 
@@ -405,16 +423,21 @@ and prints terminal, HTML, JSON, and the same classified `err` record exposed to
 
 Create `darkmatter/user-events/<classification-prefix>/event.md`. A template
 contains a title, default severity, a closed inline detail declaration, example
-facts, and a Markdown message body. The example must raise a code that selects
-that exact template. Derived classification fields, default severity, and absent
-trail and related lists are filled for the example; explicit null is invalid
-unless a detail declaration admits it. A cause example uses its own classification
-to select the embedded detail declaration and severity default. Nested causes
-are refused.
+facts, and a Markdown message body. The title and body write every word of the
+message: what happened, in the author's terms, and a remedy specific to this
+code. The producer supplies only facts. The title names the thing involved
+whenever the event knows it ("Removed Parameter: pre_checks").
+
+The example must raise a code that selects that exact template. Derived
+classification fields, default severity, `app: md`, and absent trail and
+related lists are filled for the example; set `app` to show a host-specific
+wording. Explicit null is invalid unless a detail declaration admits it. A
+cause example uses its own classification to select the embedded detail
+declaration and severity default. Nested causes are refused.
 
 ```markdown
 ---
-title: "Undefined Variable: {{ detail.name }}"
+title: "Undefined Variable: {{ err.detail.name }}"
 severity: warn
 $schema:
     detail:
@@ -426,10 +449,148 @@ example:
     origin: author
     disposition: correctable
     at: "2026-11-30T09:34:00Z"
-    detail: {name: nmae}
+    detail: {name: nmae, suggestion: name}
 ---
-While substituting values, Darkmatter found the undefined name `{{ detail.name }}`.
+While substituting values, Darkmatter found the undefined name `{{ err.detail.name }}`.
 ```
+
+### Read facts through `err`
+
+A template reads the record exactly as a lifecycle handler does, so an
+expression copied from a template works in a `when:` condition:
+
+| Read | Gives |
+| --- | --- |
+| `err.detail.name` | a declared detail fact |
+| `err.code`, `err.type`, `err.subtype`, `err.kind` | the classification |
+| `err.app` | the reporting tool: `md`, `claudine`, or `dmls` |
+| `err.location.file`, `err.related[0].note` | members of the record |
+| `err.cause.code` | the immediate cause's classification |
+
+There is no other root: `detail.name`, `ctx`, `env`, and frontmatter names are
+refused with `expression/unknown`. A line or column is never read, and neither
+is a whole object that prints one (`err.location`, `err.related`); place the
+site with `::code` instead. A cause's own detail is readable only under a
+condition that proves its exact code, such as
+`::block when="err.cause.code == 'shell/failed'"`.
+
+### Write the body
+
+The body is Markdown with `{{ … }}` substitutions and three directives. Each
+one is checked in every branch before any condition is evaluated, so a
+refused construct fails even where it could never run.
+
+**Conditional text.** `::block when="…"` keeps a paragraph or list item only
+when its condition holds. Use it to choose wording from a reason token or to
+give a host-specific hint:
+
+```markdown
+::block when="err.detail.reason == 'break_outside_loop'"
+`break` stops a `loop`, but this document is not running inside one.
+::end-block
+
+::block when="err.app == 'claudine'"
+- Run `claudine errors` to list every code.
+::end-block
+```
+
+**A line per item.** `::map` repeats its body for each item of a declared
+`err.detail` list or of `err.related`, in captured order, with the item bound
+to `i`. An empty list renders nothing. It takes only its source: a callback,
+options, and a `::map` inside another `::map` are refused. A `::block` may sit
+inside the map:
+
+```markdown
+::map err.detail.changed
+- `{{ i.property }}` changed from `{{ i.before }}` to `{{ i.after }}`.
+::end-map
+```
+
+**The source excerpt.** `::code {{ err.location }}` places the authored site
+as a code block at that point of the message. The target is exactly
+`err.location`, `err.related[N]` with a literal index, or
+`err.cause.location`. The only option is `context=N`, the number of lines
+shown above and below the site (default `2`):
+
+```markdown
+The `{{ err.detail.name }}` key was removed. Use the `initialize` or `start`
+lifecycle event instead.
+
+::code {{ err.location }} context=1
+```
+
+The excerpt is cut from the source captured when the problem was found, so
+rendering never opens a file. It has no line numbers; every line of the site
+is marked, and the location link above it is the only place a line number
+appears. Context stays inside the authored region: a frontmatter site shows
+the `---` fences, a body site never shows frontmatter, and blank lines at the
+edges are dropped. When nothing was captured for the target (a value supplied
+from outside the document, a missing cause or related index), the placement
+renders nothing and the entry keeps its normal location. A placed excerpt
+replaces the older one-line excerpt for that entry. See
+[Excerpts an event message places](./README.md#excerpts-an-event-message-places)
+for the rendered result.
+
+**The value as written.** `template_value(err.location)` is the authored,
+unevaluated text of the anchored frontmatter value, for quoting in a
+sentence. An expression the author wrote stays as written. It is empty when
+no source was captured, so guard it:
+
+```markdown
+::block when="template_value(err.location)"
+You wrote `{{ template_value(err.location) }}`.
+::end-block
+```
+
+Expressions may call pure built-in functions and use pure operators,
+including ternary and short-circuit operators, and constant indexes. Host
+functions and any function that reads a file, the network, the environment,
+or the clock are refused, as are mutation, dynamic indexes, other
+directives, executable fences, HTML, and substitutions in structural
+Markdown positions. Plain fenced code and triple-brace escapes stay literal.
+Substituted strings and captured source become literal text, never parsed
+again as expressions or directives; control characters are removed and value
+newlines become spaces. Guard an optional field with a conditional:
+
+```markdown
+{{ err.detail.suggestion ? "Try " + err.detail.suggestion : "Check the spelling." }}
+```
+
+A refusal carries a registered code and a typed reason token in its
+diagnostic data, so tools tell refusals apart without reading the message:
+
+| Refused | Code | Reason |
+| --- | --- | --- |
+| a root other than `err`, an undeclared field, a computed index | `expression/unknown` | `unknown_root`, `undeclared_member` |
+| a line or column read, a host or effectful call | `expression/not-allowed` | `coordinate_read`, `host_call`, `effectful_call` |
+| a bad `::code` target, a bad `::map` source, an unknown, duplicate, or invalid option | `directive/invalid-option` | `invalid_target`, `invalid_source`, `unknown_option`, `duplicate_option`, `invalid_context`, `missing_condition` |
+| any other directive, a nested `::map`, a `::map` callback | `directive/not-allowed` | `forbidden_directive`, `nested_map`, `map_callback` |
+
+### Account for every declared fact
+
+`$schema.detail` declares only facts this code's producers actually send.
+Each declared field, including each member of a list of objects
+(`changed[].property`), must either be read by the title or body (reads in
+both branches of a condition and `i.*` reads inside a `::map` count) or be
+named in `detail-usage` with the reader that needs it: `lifecycle` for a
+handler's `err.detail`, `report` for the machine record.
+
+```yaml
+detail-usage:
+    certain: lifecycle
+```
+
+A `detail-usage` entry is refused when it names an undeclared field
+(`schema/unknown`, `unknown_usage_path`), a field the template already reads
+(`read_usage_entry`), an unknown reader (`unknown_consumer`), or a field no
+real producer of the code supplies (`unproven_usage_entry`). The last check
+reads the producer index in `user_events::producer_contracts`, where each
+entry is proven by a test that drives the real producer. An unread
+declaration without an entry is `schema/not-allowed` with `unread_detail`.
+Templates whose family has not been migrated yet only report unread
+declarations for now; every other refusal already fails.
+
+### Check a template
 
 The `user-event-template` schema trigger applies the authoring envelope and
 keeps `$schema` as declaration data. Its `./user-events/**/event.md` matcher
@@ -446,19 +607,6 @@ Exact codes expose their detail fields; type-only conditions expose the
 intersection across reachable events, narrowed further by subtype and kind.
 The outer event and its cause are proved independently. External hosts
 continue to use their declared code metadata when no embedded schema exists.
-
-Expressions may read declared facts and constant indexes and use pure operators,
-including ternary and short-circuit operators. Calls, mutation, dynamic indexes,
-unknown fields, environment or context roots, active directives, executable
-fences, and substitutions in structural Markdown positions are refused even in
-an unchosen branch. Plain fenced code and triple-brace escapes stay literal.
-Substituted strings become literal text in the parsed Markdown tree; control
-characters are removed and value newlines become spaces. Guard an optional field
-with a conditional, for example:
-
-```markdown
-{{ detail.suggestion ? "Try " + detail.suggestion : "Check the spelling." }}
-```
 
 Run these commands from the `darkmatter` directory:
 
@@ -503,13 +651,63 @@ Read `message`, `location` and explicit `disposition` values instead of the
 removed message, category and predicate convenience aliases. `kind` now names
 the third classification segment. A cause is optional and cannot nest again.
 
+### Refused lifecycle actions
+
+A lifecycle action written where it cannot run is refused under the
+`lifecycle/not-allowed` family. Two refusals have their own codes because
+their remedies differ from the rest:
+
+| Code | Raised when | Facts in `err.detail` |
+| --- | --- | --- |
+| `lifecycle/not-allowed/resume` | a Claudine `resume` would continue a live session after the refreshed document changed what that session was launched with | `changed`: one `{property, before, after}` item per changed launch setting, in comparison order; `before` and `after` appear only when the value is safe to show |
+| `lifecycle/not-allowed/shell` | a `shell` action reaches `initialize`, written there or installed by a `proxy` overlay | `property`, `action` (`shell`), `event` (`initialize`) |
+| `lifecycle/not-allowed` | any other refused action | `reason`, a token naming the refusal, and when known `property`, `action`, `event` |
+
+`detail.reason` is a token on all three: `resume_incompatible` and
+`initialize_shell` for the children, and for the parent one of
+`action_placement`, `action_order`, `with_unsupported`,
+`function_key_values_unsupported`, `before_preflight`, `break_outside_loop`,
+`prep_unavailable`, `edit_unsupported`, `cancellation_recovery`,
+`no_live_session`, `setup_recovery_unsupported`, `defer_unsupported`,
+`proxy_without_coordinator`, `misplaced_when`, or `loop_write_refused`.
+`detail.certain` says whether the refusal is proven rather than inferred.
+
+The `changed[].property` tokens are `provider`, `model`, `binary`,
+`resume_protocol`, `workspace_cwd`, `permission_mode`, `interactivity`,
+`structured_output`, `system_prompt`, `mcp_servers`, `overlay`, and
+`extra:<key>` for a provider-specific setting. The values of the system
+prompt, the MCP servers, the overlay, and provider-specific settings are
+never published; the other values are published with credentials masked.
+
+Exact equality matches one code only, so `err.code == 'lifecycle/not-allowed'`
+does not match either child. Test the type and subtype to handle the whole
+family. Each `when` item is checked on its own, so a resume refusal below
+runs both the family item and its exact item:
+
+```yaml
+failure:
+    - when: "err.type == 'lifecycle' && err.subtype == 'not-allowed'"
+      warn: "An action was refused where it was written: {{ err.detail.reason }}"
+    - when: "err.code == 'lifecycle/not-allowed/resume'"
+      warn: "The refreshed launch settings need a new session; use retry."
+    - when: "err.code == 'lifecycle/not-allowed/shell'"
+      warn: "Move the shell action from initialize to start."
+```
+
+Under `md` the event is `failed`. `md` never raises the resume child, and it
+refuses a shell in `initialize` while parsing the document, before any
+handler can run. A classification prefix (`ClassificationPrefix`) on
+`lifecycle/not-allowed` still matches both children.
+
 ### Supporting context added by a host
 
 A host can add a published supporting note to a captured diagnostic with
 `Diagnostic::with_note`. The resulting entry keeps its original observation
 time, classification, cause and terminal delivery identity, and includes the
 new context in `detail.notes`. `with_display_note` adds presentation evidence
-for human entries only. Neither operation re-reads the source document.
+for human entries only. Neither operation re-reads the source document. A
+note is evidence, such as a neutral label or quoted outside text; an
+explanation or a remedy belongs in the code's template, never in a note.
 
 Enclosing placement retains the producer's supporting `related` locations
 and appends newly proven sites without duplication. For example, a failed

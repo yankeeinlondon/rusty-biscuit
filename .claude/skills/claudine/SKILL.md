@@ -2370,6 +2370,33 @@ The lifecycle artifact publishes active catalog codes and detail names.
 See `claudine/docs/topics/error-architecture.md` and
 `darkmatter/docs/errors/user-events.md` for transport and selector migration.
 
+Every occurrence Claudine delivers is `app: claudine`:
+`diagnostics::user_events::attributed` (Darkmatter's `with_app`) runs in
+`capture`, `selected`, `user_event_occurrence`, the lifecycle context and
+bindings, and the default emitter. It keeps the delivery claim, so attribute
+the existing occurrence; never rebuild one to change `app`. A changed `app`
+is a new prepared view, so a carrier attributes once when it stores the
+occurrence (`CapturedOccurrence::new`, `RestoredDiagnostic`, the CLI's
+`capture_cli_error`, a preparation's `warnings` via `attributed_warnings`),
+and every later selection shares that `Arc`. The dry run's `--json`
+envelope attributes each finding as it serializes (`outcome.rs`).
+
+Lifecycle refusals send typed facts only (`reason` token, `property`,
+`action`, `event`, `certain`); the template writes the words.
+`classification` picks `lifecycle/not-allowed/shell` for a
+`LifecycleActionPlacement` of `shell` at `initialize` (direct or overlay)
+and `lifecycle/not-allowed/resume` for `LifecycleResumeIncompatible
+{ source_path, changed }`. `SessionCompatibilityKey::incompatibilities`
+returns `SessionCompatibilityChange { property, before?, after? }` in field
+order then `extra` keys; only the eight plain settings publish values
+(`mask_secrets`), while `system_prompt`, `mcp_servers`, `overlay`, and
+`extra:<key>` publish the token alone. The status block's labels come from
+`SessionCompatibilityProperty::label`, not the template. Claudine's supplied
+paths are indexed under `claudine.composition_error` in Darkmatter's
+`producer_contracts.rs` and proven by
+`composition::error::execution_user_events::lifecycle_refusals`; change both
+with the producer.
+
 
 ## Classified lifecycle delivery
 

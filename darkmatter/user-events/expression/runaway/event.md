@@ -1,5 +1,5 @@
 ---
-title: 'Limit Exceeded for Expression{{ detail.name ? ": " + detail.name : detail.property ? ": " + detail.property : detail.reference ? ": " + detail.reference : detail.option ? ": " + detail.option : "" }}'
+title: 'Limit Exceeded for Expression{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: error
 $schema:
     detail:
@@ -80,6 +80,6 @@ example:
         reason: Expression failed its runaway check.
 ---
 
-{{ detail.reason }}
+{{ err.detail.reason }}
 
 Correct the expression at the indicated position using the available values and functions.

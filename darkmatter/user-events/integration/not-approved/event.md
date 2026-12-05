@@ -112,6 +112,6 @@ example:
 
 The host integration requires approval that this run does not have.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Review the requested access and explicitly approve it through the host's supported permission settings.

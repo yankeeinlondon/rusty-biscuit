@@ -1,5 +1,5 @@
 ---
-title: 'Missing File for Transclusion{{ detail.name ? ": " + detail.name : detail.property ? ": " + detail.property : detail.reference ? ": " + detail.reference : detail.option ? ": " + detail.option : "" }}'
+title: 'Missing File for Transclusion{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: error
 $schema:
     detail:
@@ -81,6 +81,6 @@ example:
         reason: Transclusion failed its missing-file check.
 ---
 
-{{ detail.reason }}
+{{ err.detail.reason }}
 
 Check the reference and inclusion options at the indicated source.

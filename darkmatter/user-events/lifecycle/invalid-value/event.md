@@ -112,6 +112,6 @@ example:
 
 A lifecycle value is outside its accepted values.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Correct the indicated setting before running the document.

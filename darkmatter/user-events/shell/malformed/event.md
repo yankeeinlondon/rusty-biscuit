@@ -112,6 +112,6 @@ example:
 
 The shell command or its expansion could not be parsed.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Correct the shell syntax and quoting.

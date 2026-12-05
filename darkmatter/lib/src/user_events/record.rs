@@ -7,7 +7,10 @@ use serde::ser::{Error as _, SerializeMap};
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
+use std::sync::Arc;
+
 use super::Classification;
+use super::template::PresentationPlan;
 
 /// Seriousness is independent of whether policy stops the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -53,6 +56,27 @@ pub enum EventDisposition {
     NeedsInput,
     /// The run cannot recover.
     Unrecoverable,
+}
+
+/// The tool reporting an occurrence. A document's selected registered host
+/// does not change it: `md` examining a Claudine document still reports `md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EventApp {
+    /// The `md` CLI and the Darkmatter library's default.
+    #[default]
+    Md,
+    /// The Claudine CLI and library.
+    Claudine,
+    /// The Darkmatter language server.
+    Dmls,
+}
+
+impl EventApp {
+    /// The serialized tool name.
+    pub fn as_str(self) -> &'static str {
+        match self { Self::Md => "md", Self::Claudine => "claudine", Self::Dmls => "dmls" }
+    }
 }
 
 /// Proven authored position. Line and column count from one.
@@ -130,6 +154,8 @@ pub struct EventFacts {
     pub classification: Classification,
     /// Severity known by the producer, including when a template fails.
     pub producer_severity: EventSeverity,
+    /// The tool reporting the occurrence; a host projects it before delivery.
+    pub app: EventApp,
     /// A producer's explicit override of a template's default.
     pub severity_override: Option<EventSeverity>,
     #[allow(missing_docs)]
@@ -180,7 +206,7 @@ impl EventFacts {
             return Err(EventFactsError::DetailNotObject);
         }
         Ok(Self {
-            classification, producer_severity, severity_override: None, at,
+            classification, producer_severity, app: EventApp::Md, severity_override: None, at,
             origin: None, disposition: None, retry_at: None, location: None,
             trail: Vec::new(), related: Vec::new(), detail,
         })
@@ -218,6 +244,7 @@ impl EventFacts {
         map.serialize_entry("subtype", self.classification.subtype())?;
         if let Some(kind) = self.classification.kind() { map.serialize_entry("kind", kind)?; }
         map.serialize_entry("severity", &severity)?;
+        map.serialize_entry("app", &self.app)?;
         map.serialize_entry("at", &utc_text(self.at))?;
         if let Some(origin) = self.origin { map.serialize_entry("origin", &origin)?; }
         if let Some(disposition) = self.disposition { map.serialize_entry("disposition", &disposition)?; }
@@ -245,6 +272,7 @@ pub struct UserEvent {
     severity: EventSeverity,
     title: String,
     message: String,
+    plan: RetainedPlan,
     /// A cause cannot itself contain another cause.
     pub cause: Option<UserEventCause>,
 }
@@ -256,6 +284,17 @@ pub struct UserEventCause {
     severity: EventSeverity,
     title: String,
     message: String,
+    plan: RetainedPlan,
+}
+
+/// The human presentation program a template prepared beside the message.
+/// Display only: never serialized, and neutral in equality, so two records
+/// with the same facts and text compare equal whichever view prepared them.
+#[derive(Debug, Clone, Default)]
+struct RetainedPlan(Option<Arc<PresentationPlan>>);
+
+impl PartialEq for RetainedPlan {
+    fn eq(&self, _: &Self) -> bool { true }
 }
 
 impl UserEvent {
@@ -273,8 +312,19 @@ impl UserEvent {
         if title.trim().is_empty() || title.chars().any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')) {
             return Err(EventFactsError::InvalidTitle);
         }
-        Ok(Self { facts, severity, title, message: message.into(), cause: None })
+        Ok(Self { facts, severity, title, message: message.into(), plan: RetainedPlan::default(), cause: None })
     }
+
+    /// This event with the presentation program its template prepared.
+    #[must_use]
+    pub(crate) fn with_plan(mut self, plan: PresentationPlan) -> Self {
+        self.plan = RetainedPlan(Some(Arc::new(plan)));
+        self
+    }
+
+    /// The template's presentation program; `None` for a fallback record whose
+    /// message could not be prepared.
+    pub fn plan(&self) -> Option<&Arc<PresentationPlan>> { self.plan.0.as_ref() }
 
     #[allow(missing_docs)]
     pub fn facts(&self) -> &EventFacts { &self.facts }
@@ -288,13 +338,15 @@ impl UserEvent {
 
 impl From<UserEvent> for UserEventCause {
     fn from(event: UserEvent) -> Self {
-        Self { facts: event.facts, severity: event.severity, title: event.title, message: event.message }
+        Self { facts: event.facts, severity: event.severity, title: event.title, message: event.message, plan: event.plan }
     }
 }
 
 impl UserEventCause {
     #[allow(missing_docs)]
     pub fn facts(&self) -> &EventFacts { &self.facts }
+    /// The cause template's presentation program, as on [`UserEvent::plan`].
+    pub fn plan(&self) -> Option<&Arc<PresentationPlan>> { self.plan.0.as_ref() }
 }
 
 impl Serialize for UserEvent {

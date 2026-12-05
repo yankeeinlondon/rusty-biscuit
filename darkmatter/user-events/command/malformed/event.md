@@ -112,6 +112,6 @@ example:
 
 The command arguments could not be parsed.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check the argument syntax and quoting.

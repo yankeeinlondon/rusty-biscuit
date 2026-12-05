@@ -112,6 +112,6 @@ example:
 
 The agent output is missing a required document or property.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Ask the agent to supply the missing output.

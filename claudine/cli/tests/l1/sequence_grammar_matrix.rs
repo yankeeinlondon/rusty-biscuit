@@ -127,9 +127,10 @@ const WHEN_NOT_STRING: &str = "`when` must be an expression string";
 const WHEN_EMPTY: &str = "`when` must not be an empty expression";
 /// A guard that does not parse.
 const WHEN_UNPARSABLE: &str = "`when` is not a valid expression";
-/// `when:` at a sequence document's root.
-const ROOT_WHEN: &str = "a sequence document's body is not a step";
-/// `when:` on a group object.
+/// `when:` where it guards no action (a sequence document's root, a group
+/// object): the `lifecycle/not-allowed` template's `misplaced_when` wording.
+const MISPLACED_WHEN: &str = "A `when:` condition is written where it does not guard an action";
+/// `when:` on a JSON Lines group record, refused by the row grammar.
 const GROUP_WHEN: &str = "`when` is a task key; put it beside `group:`";
 /// The hints a misplaced task `loop` names.
 const LOOP_ON_LEAF: &str = "shell and side-effect tasks repeat only inside a looping container";
@@ -140,7 +141,7 @@ const LOOP_ON_PROMPT: &str = "a prompt task repeats through its document's own f
 /// A group leg that is not an object.
 const LEG_NOT_OBJECT: &str = "task 1 must be an object";
 /// A group's `start: [break]` with no loop around it, an error when it fires.
-const BREAK_OUTSIDE_LOOP: &str = "fired outside any loop";
+const BREAK_OUTSIDE_LOOP: &str = "`break` stops a `loop`, but this document is not running inside one";
 /// The inline nested sequence a JSON-family nested-loop cell writes.
 macro_rules! nested_inner {
     () => {
@@ -177,8 +178,8 @@ mod yaml_inline_containers {
         root_loop_fail_fast_is_removed: edit(ROOT, "kind: sequence\nloop:\n  until: \"true\"\n  fail_fast: false\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: FAIL_FAST };
         root_loop_on_rate_limit_is_rejected: edit(ROOT, "kind: sequence\nloop:\n  until: \"true\"\n  on_rate_limit: pause\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: RATE_LIMIT };
         root_loop_duplicate_key_is_rejected: edit(ROOT, "kind: sequence\nloop:\n  until: \"true\"\n  until: \"false\"\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: "duplicate" };
-        root_when_is_rejected: edit(ROOT, "kind: sequence\nwhen: \"true\"\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: ROOT_WHEN };
-        root_when_null_is_rejected: edit(ROOT, "kind: sequence\nwhen: null\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: ROOT_WHEN };
+        root_when_is_rejected: edit(ROOT, "kind: sequence\nwhen: \"true\"\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: MISPLACED_WHEN };
+        root_when_null_is_rejected: edit(ROOT, "kind: sequence\nwhen: null\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: MISPLACED_WHEN };
 
         group_loop_runs: edit(GROUP, "      name: g\n      loop:\n        until: \"true\"\n") => Expect::Runs(3);
         group_loop_null_is_rejected: edit(GROUP, "      name: g\n      loop: null\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_NOT_OBJECT };
@@ -188,7 +189,7 @@ mod yaml_inline_containers {
         group_loop_unknown_key_is_rejected: edit(GROUP, "      name: g\n      loop: { until: \"true\", colour: red }\n") => Expect::Rejects { file: "seq.yaml", says: "unknown `sequence[1].group.loop.colour` key" };
         group_loop_fail_fast_is_removed: edit(GROUP, "      name: g\n      loop: { until: \"true\", fail_fast: true }\n") => Expect::Rejects { file: "seq.yaml", says: FAIL_FAST };
         group_loop_on_rate_limit_is_rejected: edit(GROUP, "      name: g\n      loop: { until: \"true\", on_rate_limit: pause }\n") => Expect::Rejects { file: "seq.yaml", says: RATE_LIMIT };
-        group_when_is_rejected: edit(GROUP, "      name: g\n      when: \"true\"\n") => Expect::Rejects { file: "seq.yaml", says: GROUP_WHEN };
+        group_when_is_rejected: edit(GROUP, "      name: g\n      when: \"true\"\n") => Expect::Rejects { file: "seq.yaml", says: MISPLACED_WHEN };
         group_leg_not_an_object_is_rejected: edit("        - name: leg\n          side_effect: { append_line: [leg.trace, ran] }\n", "        - leg\n") => Expect::Rejects { file: "seq.yaml", says: LEG_NOT_OBJECT };
         group_start_break_outside_a_loop_fails_when_it_fires: edit(GROUP, "      name: g\n      start: [break]\n") => Expect::FailsAfter { effects: 1, says: BREAK_OUTSIDE_LOOP };
 
@@ -259,7 +260,7 @@ mod standalone_yaml {
         root_loop_empty_is_rejected: steps("sequence:\n", "loop: {}\nsequence:\n") => Expect::Rejects { file: "steps.yaml", says: LOOP_EMPTY };
         root_loop_fail_fast_is_removed: steps("sequence:\n", "loop: { until: \"true\", fail_fast: true }\nsequence:\n") => Expect::Rejects { file: "steps.yaml", says: FAIL_FAST };
         root_loop_on_rate_limit_is_rejected: steps("sequence:\n", "loop: { until: \"true\", on_rate_limit: continue }\nsequence:\n") => Expect::Rejects { file: "steps.yaml", says: RATE_LIMIT };
-        root_when_is_rejected: steps("sequence:\n", "when: \"true\"\nsequence:\n") => Expect::Rejects { file: "steps.yaml", says: ROOT_WHEN };
+        root_when_is_rejected: steps("sequence:\n", "when: \"true\"\nsequence:\n") => Expect::Rejects { file: "steps.yaml", says: MISPLACED_WHEN };
         root_duplicate_key_is_rejected: steps("sequence:\n", "loop: { until: \"true\" }\nloop: { until: \"false\" }\nsequence:\n") => Expect::Rejects { file: "steps.yaml", says: "duplicate" };
         root_second_document_is_rejected: steps("        side_effect: { append_line: [inner.trace, ran] }\n", "        side_effect: { append_line: [inner.trace, ran] }\n---\nx: 1\n") => Expect::Rejects { file: "steps.yaml", says: "more than one document" };
 
@@ -270,7 +271,7 @@ mod standalone_yaml {
         group_file_loop_fail_fast_is_removed: group(NAME, "name: g\nloop: { until: \"true\", fail_fast: false }\n") => Expect::Rejects { file: "g.yaml", says: FAIL_FAST };
         group_file_loop_on_rate_limit_is_rejected: group(NAME, "name: g\nloop: { until: \"true\", on_rate_limit: pause }\n") => Expect::Rejects { file: "g.yaml", says: RATE_LIMIT };
         group_file_loop_duplicate_key_is_rejected: group(NAME, "name: g\nloop:\n  until: \"true\"\n  until: \"false\"\n") => Expect::Rejects { file: "g.yaml", says: "duplicate" };
-        group_file_when_is_rejected: group(NAME, "name: g\nwhen: \"true\"\n") => Expect::Rejects { file: "g.yaml", says: GROUP_WHEN };
+        group_file_when_is_rejected: group(NAME, "name: g\nwhen: \"true\"\n") => Expect::Rejects { file: "g.yaml", says: MISPLACED_WHEN };
         group_file_leg_not_an_object_is_rejected: group("  - name: leg\n    side_effect: { append_line: [leg.trace, ran] }\n", "  - leg\n") => Expect::Rejects { file: "g.yaml", says: LEG_NOT_OBJECT };
         group_file_second_document_is_rejected: group("    side_effect: { append_line: [leg.trace, ran] }\n", "    side_effect: { append_line: [leg.trace, ran] }\n---\nx: 1\n") => Expect::Rejects { file: "g.yaml", says: "more than one document" };
         group_file_start_break_outside_a_loop_fails_when_it_fires: group(NAME, "name: g\nstart: [break]\n") => Expect::FailsAfter { effects: 1, says: BREAK_OUTSIDE_LOOP };
@@ -339,7 +340,7 @@ macro_rules! json_family {
                 root_loop_fail_fast_is_removed: tasks($root, &after($root, "\"loop\": {\"until\": \"true\", \"fail_fast\": true}")) => Expect::Rejects { file: $tasks_name, says: FAIL_FAST };
                 root_loop_on_rate_limit_is_rejected: tasks($root, &after($root, "\"loop\": {\"until\": \"true\", \"on_rate_limit\": \"pause\"}")) => Expect::Rejects { file: $tasks_name, says: RATE_LIMIT };
                 root_loop_duplicate_key_is_rejected: tasks($root, &after($root, "\"loop\": {\"until\": \"true\", \"until\": \"false\"}")) => Expect::Rejects { file: $tasks_name, says: "duplicate key `until` at `loop`" };
-                root_when_is_rejected: tasks($root, &after($root, "\"when\": \"true\"")) => Expect::Rejects { file: $tasks_name, says: ROOT_WHEN };
+                root_when_is_rejected: tasks($root, &after($root, "\"when\": \"true\"")) => Expect::Rejects { file: $tasks_name, says: MISPLACED_WHEN };
                 root_trailing_content_is_rejected: tasks($end, concat!($end, "{}")) => Expect::Rejects { file: $tasks_name, says: $tasks_name };
 
                 step_when_true_runs_the_step: tasks($first, &after($first, "\"when\": \"true\"")) => Expect::Runs(2);
@@ -365,7 +366,7 @@ macro_rules! json_family {
                 group_file_loop_fail_fast_is_removed: group($gname, &after($gname, "\"loop\": {\"until\": \"true\", \"fail_fast\": null}")) => Expect::Rejects { file: $group_name, says: FAIL_FAST };
                 group_file_loop_on_rate_limit_is_rejected: group($gname, &after($gname, "\"loop\": {\"until\": \"true\", \"on_rate_limit\": \"abort\"}")) => Expect::Rejects { file: $group_name, says: RATE_LIMIT };
                 group_file_loop_duplicate_key_is_rejected: group($gname, &after($gname, "\"loop\": {\"until\": \"true\", \"max\": 2, \"max\": 3}")) => Expect::Rejects { file: $group_name, says: "duplicate key `max` at `loop`" };
-                group_file_when_is_rejected: group($gname, &after($gname, "\"when\": \"true\"")) => Expect::Rejects { file: $group_name, says: GROUP_WHEN };
+                group_file_when_is_rejected: group($gname, &after($gname, "\"when\": \"true\"")) => Expect::Rejects { file: $group_name, says: MISPLACED_WHEN };
                 group_file_leg_not_an_object_is_rejected: group($leg_body, "\"leg\"") => Expect::Rejects { file: $group_name, says: LEG_NOT_OBJECT };
                 group_file_start_break_outside_a_loop_fails_when_it_fires: group($gname, &after($gname, "\"start\": [\"break\"]")) => Expect::FailsAfter { effects: 1, says: BREAK_OUTSIDE_LOOP };
 

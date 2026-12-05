@@ -1,15 +1,21 @@
 //! Passive admission and literal-safe evaluation of compiled user-event templates.
 
+mod completion;
+mod directives;
 mod expressions;
 mod schema;
+mod usage;
 
 use renderable::tree::{Document, NodeKind, RenderNode, SourceDescriptor};
 use renderable::tree::render::markdown::{MarkdownRenderOptions, render_markdown_document};
 use serde_json::Value;
 use simplified_schema::{SchemaShape, SimplifiedSchema};
 
+pub use completion::{CODE_OPTIONS, DIRECTIVES, USAGE_CONSUMERS, admitted_functions};
+
+use super::source::CapturedSources;
 use super::{Classification, ClassificationPrefix, EventFacts, EventSeverity};
-use crate::markdown::compose::expression::{Expr, EvaluationLookup, evaluate, scalar_string};
+use crate::markdown::compose::expression::{EvaluationLookup, Expr, ExpressionError, FunctionDispatch, evaluate, is_truthy, scalar_string};
 use crate::markdown::render_tree::fold_markdown_to_document;
 
 /// A located refusal suitable for both authoring diagnostics and catalog checks.
@@ -21,15 +27,144 @@ pub struct TemplateError {
     pub path: String,
     pub message: String,
     pub offset: usize,
+    /// Typed facts an author (or DMLS) distinguishes without reading `message`.
+    pub problem: Option<TemplateProblem>,
 }
 
 impl TemplateError {
     pub(super) fn new(code: &str, path: &str, message: impl ToString) -> Self {
-        Self { classification: code.parse().expect("registered template error"), path: path.into(), message: message.to_string(), offset: 0 }
+        Self { classification: code.parse().expect("registered template error"), path: path.into(), message: message.to_string(), offset: 0, problem: None }
     }
     pub(super) fn schema(path: &str, message: impl ToString) -> Self {
         Self::new("schema/malformed", path, message)
     }
+    /// A refusal with its typed reason; `subject` is the member, consumer,
+    /// directive, option, or function the reason concerns.
+    pub(crate) fn typed(code: &str, path: &str, reason: TemplateReason, subject: Option<String>, message: impl ToString) -> Self {
+        let mut error = Self::new(code, path, message);
+        error.problem = Some(TemplateProblem { reason, subject });
+        error
+    }
+}
+
+/// Structured facts of a template refusal.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TemplateProblem {
+    #[allow(missing_docs)]
+    pub reason: TemplateReason,
+    /// The declaration or read path, member, consumer, directive, option,
+    /// or function the reason concerns.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+}
+
+/// Why a template was refused; serialized as a snake_case token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum TemplateReason {
+    InvalidExpression,
+    UnknownRoot,
+    UndeclaredMember,
+    EffectfulCall,
+    HostCall,
+    CoordinateRead,
+    UnsafeSubstitution,
+    InvalidArguments,
+    UnknownDirective,
+    ForbiddenDirective,
+    NestedMap,
+    MapCallback,
+    InvalidTarget,
+    UnknownOption,
+    DuplicateOption,
+    InvalidContext,
+    InvalidSource,
+    MissingCondition,
+    Unclosed,
+    Unopened,
+    InvalidDetailUsageShape,
+    InvalidConsumerType,
+    UnknownUsagePath,
+    UnknownConsumer,
+    UnreadDetail,
+    ReadUsageEntry,
+    UnprovenUsageEntry,
+    InheritedContractChanged,
+}
+
+impl TemplateReason {
+    /// The snake_case token.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidExpression => "invalid_expression",
+            Self::UnknownRoot => "unknown_root",
+            Self::UndeclaredMember => "undeclared_member",
+            Self::EffectfulCall => "effectful_call",
+            Self::HostCall => "host_call",
+            Self::CoordinateRead => "coordinate_read",
+            Self::UnsafeSubstitution => "unsafe_substitution",
+            Self::InvalidArguments => "invalid_arguments",
+            Self::UnknownDirective => "unknown_directive",
+            Self::ForbiddenDirective => "forbidden_directive",
+            Self::NestedMap => "nested_map",
+            Self::MapCallback => "map_callback",
+            Self::InvalidTarget => "invalid_target",
+            Self::UnknownOption => "unknown_option",
+            Self::DuplicateOption => "duplicate_option",
+            Self::InvalidContext => "invalid_context",
+            Self::InvalidSource => "invalid_source",
+            Self::MissingCondition => "missing_condition",
+            Self::Unclosed => "unclosed",
+            Self::Unopened => "unopened",
+            Self::InvalidDetailUsageShape => "invalid_detail_usage_shape",
+            Self::InvalidConsumerType => "invalid_consumer_type",
+            Self::UnknownUsagePath => "unknown_usage_path",
+            Self::UnknownConsumer => "unknown_consumer",
+            Self::UnreadDetail => "unread_detail",
+            Self::ReadUsageEntry => "read_usage_entry",
+            Self::UnprovenUsageEntry => "unproven_usage_entry",
+            Self::InheritedContractChanged => "inherited_contract_changed",
+        }
+    }
+}
+
+/// Who reads a declared fact the title and body do not print.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UsageConsumer {
+    /// A lifecycle handler reading `err.detail.*`.
+    Lifecycle,
+    /// The machine report.
+    Report,
+}
+
+/// The human presentation program beside a prepared message: evaluated
+/// prose fragments in template order, with typed excerpt placements between
+/// them. The machine `message` is the prose alone.
+#[derive(Debug, Clone, Default)]
+pub struct PresentationPlan {
+    #[allow(missing_docs)]
+    pub blocks: Vec<PlanBlock>,
+}
+
+/// One step of a [`PresentationPlan`].
+#[derive(Debug, Clone)]
+pub enum PlanBlock {
+    /// Evaluated, literal-safe Markdown blocks.
+    Prose(Vec<RenderNode>),
+    /// A placed excerpt of a captured site, `context` lines around it.
+    Excerpt {
+        #[allow(missing_docs)]
+        target: super::source::ExcerptTarget,
+        #[allow(missing_docs)]
+        context: usize,
+    },
+}
+
+impl PresentationPlan {
+    /// Whether any block places an excerpt.
+    pub fn places_excerpt(&self) -> bool { self.blocks.iter().any(|block| matches!(block, PlanBlock::Excerpt { .. })) }
 }
 
 /// A message and the literal-safe tree from which its Markdown was lowered.
@@ -39,6 +174,7 @@ pub struct PreparedMessage {
     pub title: String,
     pub message: String,
     pub document: Document,
+    pub plan: PresentationPlan,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +182,8 @@ pub(super) struct Slot {
     marker: String,
     expression: Option<Expr>,
     literal: String,
+    /// Whether `expression` calls `template_value`, lowered before evaluation.
+    intrinsic: bool,
 }
 
 /// A checked declaration whose preparation never evaluates an expression.
@@ -60,9 +198,15 @@ pub struct PreparedTemplate {
     facts_schema: SimplifiedSchema,
     facts_shape: SchemaShape,
     example: Value,
+    /// Absent and `{}` are distinct: absence justifies nothing, an empty map
+    /// is an explicit empty set.
+    detail_usage: Option<std::collections::BTreeMap<String, UsageConsumer>>,
     title_slots: Vec<Slot>,
-    body_slots: Vec<Slot>,
-    document: Document,
+    program: Vec<directives::Node>,
+    /// Absent from the body and title, so instance markers cannot collide
+    /// with authored text.
+    instance_salt: usize,
+    migration: Vec<TemplateError>,
 }
 
 #[allow(missing_docs)]
@@ -75,19 +219,26 @@ impl PreparedTemplate {
     }
 
     pub(crate) fn parse_with_cause_severity(prefix: &str, source: &str, cause_severity: Option<EventSeverity>) -> Result<Self, TemplateError> {
-        Self::parse_unlocated(prefix, source, cause_severity).map_err(|error| schema::locate(error, source))
+        let mut prepared = Self::parse_unlocated(prefix, source, cause_severity).map_err(|error| schema::locate(error, source))?;
+        prepared.migration = schema::locate_all(std::mem::take(&mut prepared.migration), source);
+        Ok(prepared)
     }
 
     fn parse_unlocated(prefix: &str, source: &str, cause_severity: Option<EventSeverity>) -> Result<Self, TemplateError> {
         let mut prepared = Self::declaration_unlocated(prefix, source, cause_severity)?;
-        let (title, title_slots) = expressions::prepare(&prepared.title, &prepared.facts_schema, true)?;
-        let (body, body_slots) = expressions::prepare(&prepared.body, &prepared.facts_schema, false)?;
-        let (document, _) = fold_markdown_to_document(SourceDescriptor::Virtual { name: prefix.into() }, &body);
-        expressions::check_positions(&document.root, &body_slots)?;
+        let scope = expressions::Scope::new(&prepared.facts_schema);
+        let mut reads = Vec::new();
+        let (title, title_slots) = expressions::prepare(&prepared.title, &scope, true, &mut reads)?;
+        let program = directives::compile(&prepared.body, &scope, &mut reads)?;
+        let leaves = usage::declared_leaves(&prepared.detail)?;
+        let migration = usage::account(prefix, &leaves, &reads, prepared.detail_usage.as_ref())?;
+        let mut instance_salt = 0;
+        while source.contains(&format!("DMEVENTVALUE{instance_salt}X")) { instance_salt += 1; }
         prepared.title = title;
         prepared.title_slots = title_slots;
-        prepared.body_slots = body_slots;
-        prepared.document = document;
+        prepared.program = program;
+        prepared.instance_salt = instance_salt;
+        prepared.migration = migration;
         Ok(prepared)
     }
 
@@ -102,7 +253,7 @@ impl PreparedTemplate {
         let _: ClassificationPrefix = prefix.parse().map_err(|e| TemplateError::schema("code", e))?;
         let (frontmatter, body) = schema::frontmatter(source)?;
         for key in frontmatter.keys() {
-            if !matches!(key.as_str(), "title" | "severity" | "$schema" | "example") {
+            if !matches!(key.as_str(), "title" | "severity" | "$schema" | "example" | "detail-usage") {
                 return Err(TemplateError::schema(key, "unknown template field"));
             }
         }
@@ -132,9 +283,12 @@ impl PreparedTemplate {
         if !prefix.parse::<ClassificationPrefix>().expect("checked prefix").matches(code) {
             return Err(TemplateError::schema("example.code", "example must select this template"));
         }
-        let (document, _) = fold_markdown_to_document(SourceDescriptor::Virtual { name: prefix.into() }, &body);
-        let prepared = Self { prefix: prefix.into(), severity, title, body, detail, detail_schema, facts_schema, facts_shape, example,
-            title_slots: Vec::new(), body_slots: Vec::new(), document };
+        let detail_usage = match frontmatter.get("detail-usage") {
+            None => None,
+            Some(value) => Some(schema::detail_usage(value)?),
+        };
+        let prepared = Self { prefix: prefix.into(), severity, title, body, detail, detail_schema, facts_schema, facts_shape, example, detail_usage,
+            title_slots: Vec::new(), program: Vec::new(), instance_salt: 0, migration: Vec::new() };
         prepared.validate_facts(&prepared.example).map_err(|mut error| { error.path = if error.path.is_empty() { "example".into() } else { format!("example.{}", error.path) }; error })?;
         Ok(prepared)
     }
@@ -145,7 +299,26 @@ impl PreparedTemplate {
     pub fn detail_declaration(&self) -> &Value { &self.detail }
     pub fn facts_schema(&self) -> &SimplifiedSchema { &self.facts_schema }
     pub fn facts_shape(&self) -> &SchemaShape { &self.facts_shape }
+    /// The declared root a template expression reads: one required `err`
+    /// object typed by [`Self::facts_shape`], and nothing else, so an editor
+    /// types a template site without spelling the root itself.
+    pub fn expression_root(&self) -> simplified_schema::SchemaRoot {
+        let mut scope = SchemaShape::default();
+        scope.properties.insert("err".to_string(), simplified_schema::PropertyDef::Single(simplified_schema::PropertyAtom {
+            ty: simplified_schema::TypeExpr::InlineObject(self.facts_shape.clone()),
+            is_array: false,
+            constraints: vec![simplified_schema::Constraint::Required],
+            array_constraints: Vec::new(),
+            description: None,
+        }));
+        simplified_schema::SchemaRoot::Single(scope)
+    }
     pub fn example(&self) -> &Value { &self.example }
+    pub fn detail_usage(&self) -> Option<&std::collections::BTreeMap<String, UsageConsumer>> { self.detail_usage.as_ref() }
+    /// Unread-declaration findings of a template still in the migration set,
+    /// reported instead of failing preparation. Empty for every other template
+    /// and for a declaration-only preparation.
+    pub fn migration_findings(&self) -> &[TemplateError] { &self.migration }
 
     pub fn validate_facts(&self, facts: &Value) -> Result<(), TemplateError> {
         schema::validate_identity(facts)?;
@@ -162,15 +335,17 @@ impl PreparedTemplate {
 
     pub fn check_inherits(&self, parent: &PreparedTemplate) -> Result<(), TemplateError> {
         for key in parent.detail.as_object().expect("detail mapping").keys().filter(|key| !key.starts_with('$')) {
+            let changed = |message: &str| TemplateError::typed("schema/conflict", &format!("$schema.detail.{key}"),
+                TemplateReason::InheritedContractChanged, Some(key.clone()), message);
             let old = parent.detail_schema.query_steps(&[simplified_schema::completion::PathStep::Key(key)])
-                .ok_or_else(|| TemplateError::schema(key, "missing inherited field"))?;
+                .ok_or_else(|| changed("missing inherited field"))?;
             let new = self.detail_schema.query_steps(&[simplified_schema::completion::PathStep::Key(key)])
-                .ok_or_else(|| TemplateError::schema(key, "missing inherited field"))?;
+                .ok_or_else(|| changed("missing inherited field"))?;
             if schema::normalized_field(&parent.detail_schema, key)? != schema::normalized_field(&self.detail_schema, key)?
                 || old.is_required() != new.is_required()
                 || !simplified_schema::is_definition_subtype_with_definitions(new.def(), old.def(), new.definitions())
                 || !simplified_schema::is_definition_subtype_with_definitions(old.def(), new.def(), old.definitions()) {
-                return Err(TemplateError::schema(&format!("$schema.detail.{key}"), "inherited type, constraints, and presence must be preserved"));
+                return Err(changed("inherited type, constraints, and presence must be preserved"));
             }
         }
         Ok(())
@@ -183,38 +358,155 @@ impl PreparedTemplate {
     }
 
     pub fn render_value(&self, facts: &Value) -> Result<PreparedMessage, TemplateError> {
+        self.render_with_sources(facts, &CapturedSources::default())
+    }
+
+    /// Evaluate the title and body with `template_value(err.location)`
+    /// quoting the primary site's captured authored value (`""` without one).
+    pub fn render_with_sources(&self, facts: &Value, sources: &CapturedSources) -> Result<PreparedMessage, TemplateError> {
         self.validate_facts(facts)?;
-        let lookup = FactsLookup(facts);
-        let title = substitute(&self.title, &self.title_slots, &lookup)?;
+        let quoted = sources.primary.as_deref().and_then(super::source::CapturedSite::value_text).unwrap_or("");
+        let lookup = FactsLookup { facts, item: None };
+        let title = substitute(&self.title, &self.title_slots, &lookup, quoted, "title")?;
         if title.trim().is_empty() || title.chars().any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')) {
             return Err(TemplateError::schema("title", "evaluated title must be nonempty single-line text"));
         }
-        let substitutions = self.body_slots.iter().map(|slot| Ok((slot.marker.clone(), slot_value(slot, &lookup)?)))
-            .collect::<Result<Vec<_>, TemplateError>>()?;
-        let mut document = self.document.clone();
-        replace_node(&mut document.root, &substitutions);
+        let mut expansion = Expansion { salt: self.instance_salt, segments: Vec::new(), values: Vec::new() };
+        expand(&self.program, &lookup, quoted, &mut expansion)?;
+        let mut blocks = Vec::new();
+        let mut prose: Vec<RenderNode> = Vec::new();
+        let mut skeleton = None;
+        for segment in expansion.segments {
+            let document = match segment {
+                Segment::Excerpt { target, context } => { blocks.push(PlanBlock::Excerpt { target, context }); continue; }
+                Segment::Text { text, .. } if text.trim().is_empty() => continue,
+                Segment::Text { single: Some((document, values)), .. } => {
+                    let mut document = document.clone();
+                    replace_node(&mut document.root, &values);
+                    document
+                }
+                Segment::Text { text, single: None } => fold_filled(&text, &expansion.values)?,
+            };
+            let children = document.root.children().to_vec();
+            prose.extend(children.iter().cloned());
+            blocks.push(PlanBlock::Prose(children));
+            skeleton.get_or_insert(document);
+        }
+        let mut document = match skeleton { Some(document) => document, None => fold_filled("", &[])? };
+        if let Some(children) = document.root.children_mut() { *children = prose; }
         let message = render_markdown_document(&document, &MarkdownRenderOptions::default())
             .map_err(|e| TemplateError::schema("body", e))?.output;
-        Ok(PreparedMessage { title, message, document })
+        Ok(PreparedMessage { title, message, document, plan: PresentationPlan { blocks } })
     }
 }
 
-struct FactsLookup<'a>(&'a Value);
+/// Fold expanded Markdown and fill its instance markers with literal text.
+fn fold_filled(text: &str, values: &[(String, String)]) -> Result<Document, TemplateError> {
+    let (mut document, _) = fold_markdown_to_document(SourceDescriptor::Virtual { name: directives::FOLD_SOURCE.into() }, text);
+    let markers = values.iter().map(|(marker, _)| marker.as_str()).filter(|marker| text.contains(marker)).collect::<Vec<_>>();
+    expressions::check_positions(&document.root, &markers)?;
+    replace_node(&mut document.root, values);
+    Ok(document)
+}
+
+/// Body text with instance markers, interleaved with excerpt placements.
+struct Expansion<'p> {
+    salt: usize,
+    segments: Vec<Segment<'p>>,
+    values: Vec<(String, String)>,
+}
+
+enum Segment<'p> {
+    /// Expanded Markdown with instance markers. `single` holds the fold of
+    /// the one fragment this text came from, with its slot values, so the
+    /// common template without blocks or maps is never folded again.
+    Text { text: String, single: Option<(&'p Document, Vec<(String, String)>)> },
+    Excerpt { target: super::source::ExcerptTarget, context: usize },
+}
+
+fn expand<'p>(nodes: &'p [directives::Node], lookup: &FactsLookup<'_>, quoted: &str, out: &mut Expansion<'p>) -> Result<(), TemplateError> {
+    for node in nodes {
+        match node {
+            directives::Node::Fragment { text, slots, document } => {
+                let mut renamed = Vec::with_capacity(slots.len());
+                let mut filled = Vec::with_capacity(slots.len());
+                for slot in slots {
+                    let value = slot_value(slot, lookup, quoted, "body")?;
+                    let marker = format!("DMEVENTVALUE{}X{}END", out.salt, out.values.len());
+                    out.values.push((marker.clone(), value.clone()));
+                    renamed.push((slot.marker.clone(), marker));
+                    filled.push((slot.marker.clone(), value));
+                }
+                let expanded = replace_once(text, &renamed);
+                match out.segments.last_mut() {
+                    Some(Segment::Text { text, single }) => { text.push_str(&expanded); *single = None; }
+                    _ => out.segments.push(Segment::Text { text: expanded, single: Some((document.as_ref(), filled)) }),
+                }
+            }
+            directives::Node::Block { condition, children } => {
+                let expr = if condition.intrinsic { std::borrow::Cow::Owned(expressions::lower_intrinsic(&condition.expr, quoted)) }
+                    else { std::borrow::Cow::Borrowed(&condition.expr) };
+                if is_truthy(&evaluate(&expr, lookup).map_err(|error| evaluation_error(error, "body"))?) {
+                    expand(children, lookup, quoted, out)?;
+                }
+            }
+            directives::Node::Map { source, children } => {
+                let Some(items) = lookup.get(&format!("err.{source}")) else { continue };
+                let Value::Array(items) = items else {
+                    if items.is_null() { continue; }
+                    return Err(TemplateError::schema("body", format!("`::map err.{source}` needs a list")));
+                };
+                for item in &items {
+                    expand(children, &FactsLookup { facts: lookup.facts, item: Some(item) }, quoted, out)?;
+                }
+            }
+            directives::Node::Excerpt { target, context } => out.segments.push(Segment::Excerpt { target: *target, context: *context }),
+        }
+    }
+    Ok(())
+}
+
+/// The expression scope is `{err: facts}` (plus `i` inside a `::map`); the
+/// record itself is never serialized with that wrapper. Only pure built-ins
+/// are dispatched.
+struct FactsLookup<'a> {
+    facts: &'a Value,
+    item: Option<&'a Value>,
+}
 impl EvaluationLookup for FactsLookup<'_> {
     fn get(&self, path: &str) -> Option<Value> {
-        let mut value = self.0;
-        for key in path.split('.') { value = value.get(key)?; }
-        Some(value.clone())
+        expressions::item_value(self.facts, self.item, path).cloned()
+    }
+
+    fn function_dispatch(&self) -> FunctionDispatch {
+        FunctionDispatch::PureBuiltins
     }
 }
-fn slot_value(slot: &Slot, lookup: &FactsLookup<'_>) -> Result<String, TemplateError> {
+
+fn evaluation_error(error: ExpressionError, path: &str) -> TemplateError {
+    let mut error = error;
+    while let ExpressionError::Callback { source, .. } = error { error = *source; }
+    match &error {
+        ExpressionError::Call(binding) => expressions::binding_error(binding, path),
+        ExpressionError::ContractViolation { function, .. }
+            if crate::markdown::compose::expression::functions::builtin_slot_class(function)
+                != Some(crate::markdown::compose::expression::functions::SlotClass::Pure) =>
+        {
+            TemplateError::typed("expression/not-allowed", path, TemplateReason::EffectfulCall, Some(function.clone()), &error)
+        }
+        _ => TemplateError::typed("expression/malformed", path, TemplateReason::InvalidExpression, None, &error),
+    }
+}
+
+fn slot_value(slot: &Slot, lookup: &FactsLookup<'_>, quoted: &str, path: &str) -> Result<String, TemplateError> {
     let value = if let Some(expr) = &slot.expression {
-        scalar_string(&evaluate(expr, lookup).map_err(|e| TemplateError::new("expression/malformed", "body", e))?)
+        let value = if slot.intrinsic { evaluate(&expressions::lower_intrinsic(expr, quoted), lookup) } else { evaluate(expr, lookup) };
+        scalar_string(&value.map_err(|error| evaluation_error(error, path))?)
     } else { slot.literal.clone() };
     Ok(value.chars().filter_map(|ch| if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}') { Some(' ') } else if ch.is_control() { None } else { Some(ch) }).collect())
 }
-fn substitute(text: &str, slots: &[Slot], lookup: &FactsLookup<'_>) -> Result<String, TemplateError> {
-    let values = slots.iter().map(|slot| Ok((slot.marker.clone(), slot_value(slot, lookup)?))).collect::<Result<Vec<_>, TemplateError>>()?;
+fn substitute(text: &str, slots: &[Slot], lookup: &FactsLookup<'_>, quoted: &str, path: &str) -> Result<String, TemplateError> {
+    let values = slots.iter().map(|slot| Ok((slot.marker.clone(), slot_value(slot, lookup, quoted, path)?))).collect::<Result<Vec<_>, TemplateError>>()?;
     Ok(replace_once(text, &values))
 }
 fn replace_once(text: &str, values: &[(String, String)]) -> String {

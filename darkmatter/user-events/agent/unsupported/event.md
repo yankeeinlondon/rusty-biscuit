@@ -118,6 +118,6 @@ example:
 
 The selected provider cannot honor this operation or setting.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Choose a compatible setting or provider.

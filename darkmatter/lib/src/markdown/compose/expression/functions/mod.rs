@@ -896,6 +896,37 @@ pub(crate) fn slot_class(name: &str) -> Option<SlotClass> {
     find_binding(&name).and_then(|entry| entry.binding.slot_class)
 }
 
+/// The slot class of the built-in `name` names (lowercased, canonical or
+/// alias), from the registry alone. Unlike [`slot_class`], a thread's test
+/// function or a host function sharing the name is not consulted, so a
+/// caller admitting only built-ins never mistakes one for a pure built-in.
+/// `None` when no built-in is registered under `name`.
+pub(crate) fn builtin_slot_class(name: &str) -> Option<SlotClass> {
+    find_binding(name).and_then(|entry| entry.binding.slot_class)
+}
+
+/// Whether the built-in `name` names (canonical or alias, from the registry
+/// alone, as [`builtin_slot_class`]) returns only its arguments' shape (a
+/// count, a type test, key names), never a member value, so an argument it
+/// inspects is never printed through it.
+pub(crate) fn reveals_only_argument_shape(name: &str) -> bool {
+    matches!(
+        find_binding(name).map(|entry| entry.binding.canonical),
+        Some("length" | "is_empty" | "is_null" | "is_array" | "is_object" | "has_key" | "keys")
+    )
+}
+
+/// Whether a call to `name` dispatches to a thread's test function or a host
+/// function rather than to a built-in.
+pub(crate) fn dispatches_outside_builtins(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    #[cfg(any(test, feature = "effects-instrumentation"))]
+    if test_hooks::lookup(&name).is_some() {
+        return true;
+    }
+    host::lookup(&name).is_some()
+}
+
 /// Every built-in registered [`SlotClass::InputReading`], for tests that
 /// must cover each one.
 #[cfg(test)]

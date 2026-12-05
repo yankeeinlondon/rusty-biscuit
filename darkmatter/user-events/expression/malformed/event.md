@@ -1,5 +1,5 @@
 ---
-title: 'Malformed Expression{{ detail.name ? ": " + detail.name : detail.property ? ": " + detail.property : detail.reference ? ": " + detail.reference : detail.option ? ": " + detail.option : "" }}'
+title: 'Malformed Expression{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: error
 $schema:
     detail:
@@ -80,8 +80,8 @@ example:
         reason: Expression failed its malformed check.
 ---
 
-{{ detail.expression ? "Expression: `" + detail.expression + "`" : "" }}
+{{ err.detail.expression ? "Expression: `" + err.detail.expression + "`" : "" }}
 
-{{ detail.reason }}
+{{ err.detail.reason }}
 
 Correct the expression at the indicated position using the available values and functions.

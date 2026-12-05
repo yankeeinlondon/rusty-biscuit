@@ -96,7 +96,7 @@ fn fixed_offset_uses_the_occurrence_time_only_in_human_headers() {
 fn admitted_rich_body_keeps_literal_values_and_html_structure() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let body_at = source.find("\n---\n").unwrap() + 5;
-    let rich = format!("{}\n{{{{ detail.name }}}}\n\n- first\n- [help](https://example.com/help)\n\n```text\n{{{{ not_evaluated }}}}\n```\n", &source[..body_at]);
+    let rich = format!("{}\n{{{{ err.detail.name }}}}\n\n- first\n- [help](https://example.com/help)\n\n```text\n{{{{ not_evaluated }}}}\n```\n", &source[..body_at]);
     let catalog = PreparedCatalog::parse([("interpolate/undefined-untyped", rich.as_str())]).unwrap();
     let name = "[click](https://evil.example) <b>bad</b> {{ read_file('secret') }}\u{1b}[31m";
     darkmatter::user_events::catalog::test_hooks::with_catalog(catalog, || {
@@ -128,7 +128,7 @@ fn admitted_rich_body_keeps_literal_values_and_html_structure() {
 fn failed_template_keeps_literal_fallback_and_original_severity() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let title = source.lines().find(|line| line.starts_with("title:")).unwrap();
-    let broken = source.replacen(title, "title: \"{{ detail.suggestion }}\"", 1);
+    let broken = source.replacen(title, "title: \"{{ err.detail.suggestion }}\"", 1);
     let catalog = PreparedCatalog::parse([("interpolate/undefined-untyped", broken.as_str())]).unwrap();
     darkmatter::user_events::catalog::test_hooks::with_catalog(catalog, || {
         let occurrence = EventOccurrence::new(facts("missing")).unwrap();
@@ -208,4 +208,294 @@ fn anonymous_parse_evidence_keeps_its_line_without_a_serialized_file() {
     let text = LogEntry::new(occurrence, None).plain();
     assert!(text.contains("4 │   - id: '@' magic lookup emits results"), "{text}");
     assert!(text.contains('^'), "{text}");
+}
+
+/// A template's placed excerpts (`::code {{ err.location }}`) rendered from
+/// the occurrence's captured source in every human view.
+mod placed_excerpts {
+    use super::*;
+    use std::path::PathBuf;
+    use darkmatter::findings::{Diagnostic, DiagnosticSource, Severity};
+    use darkmatter::user_events::source::{CapturedSite, CapturedSources};
+    use darkmatter::user_events::catalog::test_hooks::with_catalog;
+    use simplified_schema::PropertyPath;
+
+    const SHELL: &str = include_str!("../../../user-events/lifecycle/not-allowed/shell/event.md");
+    /// Authored source holding fences, an expression, HTML, and a directive,
+    /// all of which must stay literal wherever they are shown.
+    const DOC: &str = "---\ntitle: demo\ninitialize:\n  - shell: \"echo {{ x }} <b>hi</b>\"\n    with: ::file secret.md\n---\nBody\n";
+    const MARKED: &str = "  - shell: \"echo {{ x }} <b>hi</b>\"";
+
+    fn shell_facts(file: &str, line: usize) -> EventFacts {
+        let mut facts = EventFacts::new(
+            "lifecycle/not-allowed/shell".parse().unwrap(),
+            json!({"reason": "initialize_shell", "property": "initialize[0].shell", "action": "shell", "event": "initialize", "certain": true}),
+            EventSeverity::Error,
+            DateTime::parse_from_rfc3339("2026-11-30T09:34:00Z").unwrap().with_timezone(&Utc),
+        ).unwrap();
+        facts.origin = Some(EventOrigin::Author);
+        facts.disposition = Some(EventDisposition::Correctable);
+        facts.location = Some(EventLocation { file: file.into(), line: Some(line.try_into().unwrap()), column: None, section: None });
+        facts
+    }
+
+    fn property(file: &str, source: &str, path: &str) -> Arc<CapturedSite> {
+        Arc::new(CapturedSite::frontmatter_property(Some(PathBuf::from(file)), Arc::from(source), &PropertyPath::parse(path).unwrap()).unwrap())
+    }
+
+    fn primary(site: Arc<CapturedSite>) -> CapturedSources {
+        CapturedSources { primary: Some(site), related: Vec::new() }
+    }
+
+    fn shell_occurrence() -> EventOccurrence {
+        EventOccurrence::new_with_source(shell_facts("doc.md", 4), primary(property("doc.md", DOC, "initialize.0.shell"))).unwrap()
+    }
+
+    /// The shipped shell template with its placement line replaced.
+    fn catalog_with(code_line: &str, extra: &str) -> PreparedCatalog {
+        let body = SHELL.replace("::code {{ err.location }}", &format!("{extra}\n\n{code_line}\n\nAfter the excerpt."));
+        PreparedCatalog::parse([("lifecycle/not-allowed/shell", body.as_str())]).unwrap()
+    }
+
+    /// The plain (a plain terminal's), Markdown, and HTML views, with each
+    /// target's escapes undone so their text compares directly.
+    fn views(entry: &LogEntry) -> [String; 3] {
+        let html = entry.render_html_fragment().render()
+            .replace("&quot;", "\"").replace("&#34;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+        [entry.plain(), unescape_markdown(&entry.markdown()), html]
+    }
+
+    fn unescape_markdown(markdown: &str) -> String {
+        markdown.replace("&#32;", " ").replace("\\<", "<").replace("\\>", ">").replace("\\[", "[").replace("\\]", "]")
+    }
+
+    fn position(view: &str, needle: &str) -> usize {
+        view.find(needle).unwrap_or_else(|| panic!("{needle:?} missing from:\n{view}"))
+    }
+
+    #[test]
+    fn every_view_shows_the_same_prose_and_gutterless_excerpt_in_order() {
+        let entry = LogEntry::new(&shell_occurrence(), None);
+        for view in views(&entry) {
+            let order = [
+                "Initialization is shell-free",
+                "Move the command to",
+                "names that document",
+                "doc.md:4",
+                "title: demo",
+                "initialize:",
+                MARKED,
+                "with: ::file secret.md",
+            ];
+            let positions: Vec<usize> = order.iter().map(|needle| position(&view, needle)).collect();
+            assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{order:?} out of order in:\n{view}");
+            assert_eq!(view.matches("doc.md:4").count(), 1, "{view}");
+            assert!(view.contains(&format!("▶ {MARKED}")), "{view}");
+            assert!(view.contains(&format!("  {}", "  with: ::file secret.md")), "{view}");
+            assert!(!view.contains("│"), "no line-number gutter: {view}");
+            assert!(!view.contains("::code"), "{view}");
+        }
+        let plain = entry.plain();
+        let excerpt: Vec<&str> = plain.lines().skip_while(|line| !line.contains("doc.md:4")).skip(1).take(5).collect();
+        assert_eq!(excerpt, vec![
+            "┃   title: demo",
+            "┃   initialize:",
+            &format!("┃ ▶ {MARKED}"),
+            "┃       with: ::file secret.md",
+            "┃   ---",
+        ], "{plain}");
+    }
+
+    #[test]
+    fn quoted_source_stays_literal_in_html() {
+        let html = LogEntry::new(&shell_occurrence(), None).render_html_fragment().render();
+        assert!(!html.contains("<b>hi</b>"), "{html}");
+        assert!(html.contains("&lt;b&gt;hi&lt;/b&gt;"), "{html}");
+        assert!(html.contains("{{ x }}"), "{html}");
+    }
+
+    #[test]
+    fn the_record_and_message_carry_no_excerpt() {
+        let occurrence = shell_occurrence();
+        let event = occurrence.finished();
+        assert!(event.plan().is_some_and(|plan| plan.places_excerpt()));
+        let record = serde_json::to_string(&*event).unwrap();
+        for text in ["::code", "title: demo", "<b>hi</b>", "\\u003cb\\u003e", "secret.md", "▶"] {
+            assert!(!record.contains(text), "{text} in {record}");
+            assert!(!event.message().contains(text), "{text} in {}", event.message());
+        }
+        assert_eq!(serde_json::to_value(LogEntry::new(&occurrence, None)).unwrap(), serde_json::to_value(&*event).unwrap());
+    }
+
+    #[test]
+    fn a_placed_excerpt_replaces_the_legacy_one_line_excerpt() {
+        let occurrence = shell_occurrence().with_evidence(DiagnosticDisplay {
+            excerpt: Some(DiagnosticExcerpt::of_line(Some("doc.md".into()), MARKED, 4, Some(5), Some(4))),
+            ..Default::default()
+        });
+        for view in views(&LogEntry::new(&occurrence, None)) {
+            assert!(!view.contains("4 │"), "{view}");
+            assert_eq!(view.matches(MARKED).count(), 1, "{view}");
+            assert_eq!(view.matches("doc.md:4").count(), 1, "{view}");
+        }
+    }
+
+    #[test]
+    fn a_missing_site_places_nothing_and_keeps_the_location_link() {
+        let occurrence = EventOccurrence::new(shell_facts("doc.md", 4)).unwrap().with_evidence(DiagnosticDisplay {
+            excerpt: Some(DiagnosticExcerpt::of_line(Some("doc.md".into()), MARKED, 4, None, None)),
+            ..Default::default()
+        });
+        let entry = LogEntry::new(&occurrence, None);
+        for view in views(&entry) {
+            assert_eq!(view.matches("doc.md:4").count(), 1, "{view}");
+            assert!(!view.contains("▶"), "{view}");
+            assert!(view.contains("Move the command"), "{view}");
+        }
+        // With no placement the legacy excerpt is still the entry's evidence.
+        assert!(entry.plain().contains("4 │"), "{}", entry.plain());
+    }
+
+    #[test]
+    fn a_moved_location_shows_no_excerpt_of_the_old_site() {
+        let occurrence = EventOccurrence::new_with_source(shell_facts("doc.md", 9), primary(property("doc.md", DOC, "initialize.0.shell"))).unwrap();
+        assert!(occurrence.source_for(darkmatter::user_events::source::ExcerptTarget::Primary).is_none());
+        let plain = LogEntry::new(&occurrence, None).plain();
+        assert!(!plain.contains(MARKED), "{plain}");
+        assert!(plain.contains("doc.md:9"), "{plain}");
+    }
+
+    #[test]
+    fn a_diagnostic_moved_after_capture_drops_its_frozen_quote() {
+        with_catalog(catalog_with("::code {{ err.location }}", "You wrote `{{ template_value(err.location) }}`."), || {
+            let mut record = Diagnostic::projected("lifecycle/not-allowed/shell", Severity::Error, "refused", None);
+            record.source = Some(DiagnosticSource { file: Some("doc.md".into()), line: Some(4), column: None, section: None, inserted: false });
+            record.event = shell_occurrence().into();
+            assert!(record.event.finished().unwrap().message().contains("echo {{ x }}"));
+            record.set_location(Some(DiagnosticSource { file: Some("doc.md".into()), line: Some(7), column: None, section: None, inserted: false }));
+            let occurrence = record.event.occurrence().unwrap();
+            assert_eq!(occurrence.facts().location.as_ref().unwrap().line, Some(7.try_into().unwrap()));
+            assert!(occurrence.source_for(darkmatter::user_events::source::ExcerptTarget::Primary).is_none());
+            let event = occurrence.finished();
+            assert!(!event.message().contains("echo"), "{}", event.message());
+            assert!(!LogEntry::new(occurrence, None).plain().contains(MARKED));
+        });
+    }
+
+    #[test]
+    fn a_related_placement_links_its_own_site_once_and_a_missing_one_places_nothing() {
+        const OTHER: &str = "---\nshared:\n  value: 1\n---\n";
+        with_catalog(catalog_with("::code {{ err.related[0] }}\n\n::code {{ err.related[1] }}\n\n::code {{ err.cause.location }}", ""), || {
+            let mut facts = shell_facts("doc.md", 4);
+            for (file, line) in [("other.md", 3), ("third.md", 5)] {
+                facts.related.push(EventRelated {
+                    location: EventLocation { file: file.into(), line: Some(line.try_into().unwrap()), column: None, section: None },
+                    note: format!("declared in {file}"),
+                });
+            }
+            let sources = CapturedSources {
+                primary: Some(property("doc.md", DOC, "initialize.0.shell")),
+                related: vec![Some(property("other.md", OTHER, "shared.value")), None],
+            };
+            let occurrence = EventOccurrence::new_with_source(facts, sources).unwrap();
+            for view in views(&LogEntry::new(&occurrence, None)) {
+                assert_eq!(view.matches("other.md:3").count(), 1, "{view}");
+                assert!(view.contains("▶   value: 1"), "{view}");
+                assert!(view.contains("declared in other.md"), "{view}");
+                assert!(view.contains("third.md:5: declared in third.md"), "{view}");
+                assert!(view.contains("doc.md:4"), "{view}");
+                assert!(!view.contains(MARKED), "the primary site is not placed: {view}");
+                assert!(position(&view, "▶   value: 1") < position(&view, "After the excerpt."), "{view}");
+            }
+        });
+    }
+
+    #[test]
+    fn evidence_added_before_or_after_finishing_keeps_the_finished_record() {
+        let cause = EventOccurrence::new(super::facts("cause")).unwrap();
+        let occurrence = shell_occurrence().with_cause(cause);
+        let later = property("doc.md", "---\ntitle: other\ninitialize:\n  - shell: later\n---\n", "initialize.0.shell");
+        let display = DiagnosticDisplay { captured: Some(Arc::clone(&later)), ..Default::default() };
+        let before = occurrence.clone().with_evidence(display.clone());
+        let first = occurrence.finished();
+        let after = occurrence.clone().with_evidence(display);
+        for refined in [&before, &after] {
+            let event = refined.finished();
+            assert!(Arc::ptr_eq(&event, &first));
+            assert_eq!(event.facts().at, first.facts().at);
+            assert_eq!(refined.facts(), occurrence.facts());
+            assert_eq!(event.cause, first.cause);
+        }
+        assert!(before.claim_terminal_delivery());
+        assert!(!after.claim_terminal_delivery());
+        assert!(!occurrence.claim_terminal_delivery());
+        // The later capture is display evidence: the excerpt shows it, the
+        // frozen quote does not change.
+        assert!(LogEntry::new(&after, None).plain().contains("- shell: later"));
+    }
+
+    #[test]
+    fn template_value_quotes_only_the_source_frozen_at_observation() {
+        with_catalog(catalog_with("::code {{ err.location }}", "You wrote `{{ template_value(err.location) }}`."), || {
+            let later = property("doc.md", "---\ntitle: other\ninitialize:\n  - shell: later\n---\n", "initialize.0.shell");
+            let refined = shell_occurrence().with_evidence(DiagnosticDisplay { captured: Some(later), ..Default::default() });
+            let message = refined.finished().message().to_string();
+            assert!(message.contains("You wrote `\"echo {{ x }} <b>hi</b>\"`."), "{message}");
+            assert!(!message.contains("`later`"), "{message}");
+        });
+    }
+
+    #[test]
+    fn a_retained_occurrence_renders_the_same_after_its_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("doc.md");
+        std::fs::write(&file, DOC).unwrap();
+        let text: Arc<str> = Arc::from(std::fs::read_to_string(&file).unwrap());
+        let occurrence = || {
+            let site = CapturedSite::frontmatter_property(Some(file.clone()), Arc::clone(&text), &PropertyPath::parse("initialize.0.shell").unwrap()).unwrap();
+            let name = biscuit_file::to_forward_slash_string(&file);
+            EventOccurrence::new_with_source(shell_facts(&name, 4), primary(Arc::new(site))).unwrap()
+        };
+        let early = LogEntry::new(&occurrence(), Some(dir.path()));
+        let before = views(&early);
+        let retained = occurrence();
+        std::fs::write(&file, "---\nchanged: true\n---\n").unwrap();
+        let changed = views(&LogEntry::new(&retained, Some(dir.path())));
+        std::fs::remove_file(&file).unwrap();
+        let engines = darkmatter::effects::engine_build_count();
+        let network = darkmatter::effects::network_attempt_count();
+        let removed = occurrence();
+        let after = views(&LogEntry::new(&removed, Some(dir.path())));
+        assert_eq!(darkmatter::effects::engine_build_count(), engines);
+        assert_eq!(darkmatter::effects::network_attempt_count(), network);
+        assert_eq!(before, changed);
+        assert_eq!(before, after);
+        assert!(after[0].contains(MARKED), "{}", after[0]);
+    }
+
+    /// Template preparation and presentation hold no file or network reader:
+    /// an excerpt is cut only from source the producer already captured.
+    #[test]
+    fn template_and_presentation_sources_never_read_files() {
+        let sources: [(&str, &str); 9] = [
+            ("template/completion.rs", include_str!("../../src/user_events/template/completion.rs")),
+            ("template/directives.rs", include_str!("../../src/user_events/template/directives.rs")),
+            ("template/expressions.rs", include_str!("../../src/user_events/template/expressions.rs")),
+            ("template/mod.rs", include_str!("../../src/user_events/template/mod.rs")),
+            ("template/schema.rs", include_str!("../../src/user_events/template/schema.rs")),
+            ("template/usage.rs", include_str!("../../src/user_events/template/usage.rs")),
+            ("source.rs", include_str!("../../src/user_events/source.rs")),
+            ("presentation.rs", include_str!("../../src/user_events/presentation.rs")),
+            ("../findings/presentation/entry.rs", include_str!("../../src/findings/presentation/entry.rs")),
+        ];
+        let listed: std::collections::BTreeSet<String> = std::fs::read_dir(biscuit_test_harness::manifest_dir!().join("src/user_events/template"))
+            .unwrap().map(|entry| format!("template/{}", entry.unwrap().file_name().to_string_lossy())).collect();
+        let guarded: std::collections::BTreeSet<String> = sources.iter().map(|(name, _)| name.to_string()).filter(|name| name.starts_with("template/")).collect();
+        assert_eq!(listed, guarded, "a new template module must join this guard");
+        for (name, text) in sources {
+            for forbidden in ["std::fs", "File::open", "read_to_string", "fetch"] {
+                assert!(!text.contains(forbidden), "{name} mentions {forbidden}");
+            }
+        }
+    }
 }

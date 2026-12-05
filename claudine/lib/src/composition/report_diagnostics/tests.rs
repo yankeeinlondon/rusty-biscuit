@@ -506,3 +506,40 @@ fn completion_entries_keep_authored_types_and_each_untabled_problem() {
     assert!(event.facts().detail().get("context").is_none());
     assert_eq!(event.facts().detail()["stage"], "completion");
 }
+
+fn placement(path: &Path) -> CompositionError {
+    CompositionError::LifecycleActionPlacement {
+        source_path: path.to_path_buf(),
+        property: "initialize[0].shell".into(),
+        action: "shell".into(),
+        event: "initialize".into(),
+    }
+}
+
+#[test]
+fn a_lifecycle_placement_refusal_captures_the_authored_property() {
+    let path = document();
+    let source = "---\nprompt: hi\ninitialize:\n  - shell: echo hi\n---\nbody\n";
+    let error = placement(&path).enrich_frontmatter_text(source, false);
+    let records = failure_diagnostics(&error, &ReportContext::for_document(Some(&path)));
+    let record = records.iter().find(|record| record.captured().is_some()).unwrap_or_else(|| panic!("a captured record: {records:#?}"));
+    let site = record.captured().expect("captured");
+    assert_eq!(site.file(), Some(path.as_path()));
+    assert_eq!(site.line(), 4);
+    assert_eq!(site.value_text(), Some("echo hi"));
+    let excerpt = darkmatter::user_events::source::excerpt(site, 2);
+    let marked: Vec<_> = excerpt.lines.iter().filter(|line| line.marked).map(|line| line.text.as_str()).collect();
+    assert_eq!(marked, ["  - shell: echo hi"]);
+    let event = record.event.occurrence().expect("a classified event");
+    assert!(event.source_for(darkmatter::user_events::source::ExcerptTarget::Primary).is_some());
+}
+
+#[test]
+fn a_supplied_value_captures_no_authored_site() {
+    let path = document();
+    let source = "---\nprompt: hi\ninitialize:\n  - shell: echo hi\n---\nbody\n";
+    let error = placement(&path).enrich_frontmatter_text(source, false);
+    let context = ReportContext { supplied: Some(DiagnosticSource::file_only(Some(path.clone()))), ..ReportContext::for_document(Some(&path)) };
+    let records = failure_diagnostics(&error, &context);
+    assert!(records.iter().all(|record| record.display.captured.is_none()), "{records:#?}");
+}

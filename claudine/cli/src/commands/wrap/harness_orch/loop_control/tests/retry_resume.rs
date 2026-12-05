@@ -571,7 +571,13 @@ fn dispatch_resume_without_session_aborts_typed() {
 #[test]
 fn a_refused_resume_routes_through_failure_then_finalize_with_err() {
     let fx = fixture(serde_json::json!({
-        "failure": [{"when": "err", "then": [{"append_line": ["events.log", "{{ err.message }}"]}]}],
+        "failure": [
+            {"when": "err.code == 'lifecycle/not-allowed'", "then": [{"append_line": ["events.log", "exact-parent"]}]},
+            {"when": "err.type == 'lifecycle' && err.subtype == 'not-allowed'", "then": [{"append_line": ["events.log", "family"]}]},
+            {"when": "err.code == 'lifecycle/not-allowed/resume'", "then": [{"append_line": ["events.log",
+                "resume {{ err.app }} {{ err.detail.reason }} {{ err.detail.changed[0].property }}: {{ err.detail.changed[0].before }} -> {{ err.detail.changed[0].after }}"]}]},
+            {"when": "err", "then": [{"append_line": ["events.log", "{{ err.message }}"]}]}
+        ],
         "finalize": [{"when": "err", "then": [{"append_line": ["events.log", "finalize-ran"]}]}]
     }));
     let emitter = RecordingEmitter::default();
@@ -599,7 +605,11 @@ fn a_refused_resume_routes_through_failure_then_finalize_with_err() {
         &eng,
         CompositionError::LifecycleResumeIncompatible {
             source_path: fx.source_path.clone(),
-            facets: vec!["model".to_string()],
+            changed: vec![claudine::composition::SessionCompatibilityChange {
+                property: claudine::composition::SessionCompatibilityProperty::Model,
+                before: Some(serde_json::json!("opus")),
+                after: Some(serde_json::json!("sonnet")),
+            }],
         },
         std::time::Instant::now(),
     );
@@ -613,11 +623,12 @@ fn a_refused_resume_routes_through_failure_then_finalize_with_err() {
     let log = std::fs::read_to_string(&fx.log_path).unwrap().replace("\r\n", "\n");
     let failure = log.strip_suffix("finalize-ran\n").unwrap_or_else(|| panic!("`finalize` follows the full failure message: {log}"));
     assert_eq!(log.lines().filter(|line| *line == "finalize-ran").count(), 1, "`finalize` runs exactly once: {log}");
-    assert_eq!(failure.matches("cannot reuse the live session").count(), 1, "`failure` appends its full message exactly once: {log}");
-    assert!(
-        failure.contains("model"),
-        "`failure` observes the refusal itself as `err`, naming the changed facet; got {failure:?}"
-    );
+    let mut lines = failure.lines();
+    assert_eq!(lines.next(), Some("family"), "exact parent equality never matches the child, the type/subtype family does: {log}");
+    assert_eq!(lines.next(), Some("resume claudine resume_incompatible model: opus -> sonnet"), "{log}");
+    let message: String = lines.collect::<Vec<_>>().join("\n");
+    assert_eq!(message.matches("no longer matches the session").count(), 1, "`failure` appends the template's message exactly once: {log}");
+    assert!(message.contains("`opus` became `sonnet`") && message.contains("`retry`"), "{message}");
     assert!(
         report
             .downcast_ref::<CompositionError>()
@@ -677,8 +688,16 @@ fn a_resume_whose_only_moved_facet_is_the_overlay_is_refused() {
             Some(overlay),
         )
     };
-    let facets = key(&opened).incompatibilities(&key(&refreshed));
-    assert_eq!(facets, vec!["provider overlay".to_string()]);
+    let changed = key(&opened).incompatibilities(&key(&refreshed));
+    assert_eq!(
+        changed,
+        vec![claudine::composition::SessionCompatibilityChange {
+            property: claudine::composition::SessionCompatibilityProperty::Overlay,
+            before: None,
+            after: None,
+        }],
+        "the overlay facet is named alone and discloses no plan encoding",
+    );
 
     let fx = fixture(serde_json::json!({"failure": [{"when": "err", "then": [{"append_line": ["events.log", "{{ err.message }}"]}]}]}));
     let emitter = RecordingEmitter::default();
@@ -704,7 +723,7 @@ fn a_resume_whose_only_moved_facet_is_the_overlay_is_refused() {
         &eng,
         CompositionError::LifecycleResumeIncompatible {
             source_path: fx.source_path.clone(),
-            facets,
+            changed,
         },
         std::time::Instant::now(),
     );
@@ -712,7 +731,7 @@ fn a_resume_whose_only_moved_facet_is_the_overlay_is_refused() {
     assert_eq!(guard.terminal_signal(), Some(LifecycleSignal::Failure));
     let log = std::fs::read_to_string(&fx.log_path).unwrap();
     assert!(
-        log.contains("cannot reuse the live session") && log.contains("provider overlay"),
+        log.contains("no longer matches the session") && log.contains("the provider overlay"),
         "`failure` observes the refusal naming the overlay facet; got {log:?}"
     );
     assert!(

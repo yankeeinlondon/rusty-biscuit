@@ -1,5 +1,5 @@
 ---
-title: 'Untyped Collection{{ detail.name ? ": " + detail.name : detail.property ? ": " + detail.property : detail.reference ? ": " + detail.reference : detail.option ? ": " + detail.option : "" }}'
+title: 'Untyped Collection{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: warn
 $schema:
     detail:
@@ -80,6 +80,6 @@ example:
         reason: Collection failed its untyped-source check.
 ---
 
-{{ detail.reason }}
+{{ err.detail.reason }}
 
 Check the collection source and the type declared for each item.

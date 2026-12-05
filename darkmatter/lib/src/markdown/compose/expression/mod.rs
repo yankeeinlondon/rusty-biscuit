@@ -445,6 +445,76 @@ pub trait EvaluationLookup {
     fn lexical_scope(&self) -> Option<&std::sync::Arc<LexicalScope>> {
         None
     }
+
+    /// Which functions a call may reach. Delegating lookups forward their
+    /// inner lookup's policy.
+    fn function_dispatch(&self) -> FunctionDispatch {
+        FunctionDispatch::Standard
+    }
+}
+
+/// The functions an evaluation may call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FunctionDispatch {
+    /// Every registered function: thread test functions, host functions,
+    /// then built-ins.
+    #[default]
+    Standard,
+    /// Only built-ins registered [`functions::SlotClass::Pure`] (lazy and
+    /// callback functions included). Host and test functions, and every
+    /// built-in that reads, captures, or acts, are refused before any
+    /// argument is evaluated.
+    PureBuiltins,
+}
+
+/// Refuses `name` unless it dispatches to a pure built-in.
+fn admit_pure_builtin(name: &str) -> Result<(), ExpressionError> {
+    if functions::dispatches_outside_builtins(name)
+        || functions::builtin_slot_class(name) != Some(functions::SlotClass::Pure)
+    {
+        return Err(ExpressionError::ContractViolation {
+            function: name.to_ascii_lowercase(),
+            message: "only pure built-in functions may be called here".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Every call `expr` contains, callback bodies included, must reach a pure
+/// built-in. A callback body is evaluated through a scoped lookup, so the
+/// policy is checked over the whole body before any item is visited.
+fn admit_pure_calls(expr: &Expr) -> Result<(), ExpressionError> {
+    match expr {
+        Expr::FunctionCall { name, args } => {
+            admit_pure_builtin(name)?;
+            args.iter().try_for_each(admit_pure_calls)
+        }
+        Expr::CallbackCall { name, args } => {
+            admit_pure_builtin(name)?;
+            args.iter().try_for_each(|argument| match argument {
+                CallArgument::Value(value) => admit_pure_calls(value),
+                CallArgument::Callback(callback) => admit_pure_calls(&callback.body),
+            })
+        }
+        Expr::UnaryNot(value) | Expr::UnaryMinus(value) | Expr::Paren(value) => admit_pure_calls(value),
+        Expr::Binary { left, right, .. } | Expr::Comparison { left, right, .. } | Expr::LogicalOr { left, right } => {
+            admit_pure_calls(left)?;
+            admit_pure_calls(right)
+        }
+        Expr::Index { base, index } => {
+            admit_pure_calls(base)?;
+            admit_pure_calls(index)
+        }
+        Expr::MemberAccess { base, .. } => admit_pure_calls(base),
+        Expr::Ternary { condition, then_branch, else_branch } => {
+            admit_pure_calls(condition)?;
+            admit_pure_calls(then_branch)?;
+            admit_pure_calls(else_branch)
+        }
+        Expr::ArrayLiteral(items) => items.iter().try_for_each(admit_pure_calls),
+        Expr::ObjectLiteral(entries) => entries.iter().try_for_each(|entry| admit_pure_calls(entry.value())),
+        Expr::Variable(_) | Expr::StringLiteral(_) | Expr::NumberLiteral(_) | Expr::BoolLiteral(_) => Ok(()),
+    }
 }
 
 /// The default [`EvaluationLookup::format_resolved`] rendering.
@@ -1079,6 +1149,13 @@ fn evaluate_callback_function<L: EvaluationLookup, O: MissingRootObserver>(
     budget: &iteration::IterationBudget,
 ) -> Result<Value, ExpressionError> {
     let name = name.to_ascii_lowercase();
+    if lookup.function_dispatch() == FunctionDispatch::PureBuiltins {
+        admit_pure_builtin(&name)?;
+        args.iter().try_for_each(|argument| match argument {
+            CallArgument::Value(value) => admit_pure_calls(value),
+            CallArgument::Callback(callback) => admit_pure_calls(&callback.body),
+        })?;
+    }
     admit_editor_call(&name, lookup)?;
     let registration = functions::function_registration(&name).ok_or_else(|| unknown_function_error(&name))?;
     registration.check_arity(args.len()).map_err(|error| ExpressionError::Call(Box::new(error)))?;
@@ -1151,6 +1228,9 @@ fn evaluate_function<L: EvaluationLookup, O: MissingRootObserver>(
         if O::OBSERVES { scope.call_argument(name, index, args.len()) } else { scope.operand() }
     };
     let name = name.to_ascii_lowercase();
+    if lookup.function_dispatch() == FunctionDispatch::PureBuiltins {
+        admit_pure_builtin(&name)?;
+    }
     admit_editor_call(&name, lookup)?;
     admit_list_call(&name, lookup)?;
     if let Some((registration, kind)) = functions::lazy_function(&name) {

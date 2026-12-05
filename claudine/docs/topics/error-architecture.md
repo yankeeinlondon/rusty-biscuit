@@ -27,6 +27,13 @@ Markdown `message`, UTC `at`, optional `origin`, `disposition`, `retry_at`,
 are always present. Unknown optional values are omitted. The cause has its
 own classification and detail and cannot contain another cause.
 
+Every event Claudine delivers has `app: claudine`, including one a Darkmatter
+check produced and its cause. Attribution happens wherever Claudine captures,
+selects, or delivers an occurrence (`diagnostics::user_events::attributed`,
+which calls Darkmatter's `EventOccurrence::with_app`), and keeps the event's
+observation time, facts, and single terminal delivery. A message template
+reads `err.app` to name Claudine's own commands; a handler can read it too.
+
 Each classification declares the fields that handlers can read in `err.detail`.
 For example, `agent/unsupported` can report the redacted forwarded `argument`,
 and `session/conflict` declares `interactive_origin` and `timeout_origin`.
@@ -72,6 +79,73 @@ Both expose the same record fields. Use explicit disposition equality for
 retry policy, such as `err.disposition == 'transient' || err.disposition ==
 'throttled'`. The producer's `retry_at` is a UTC bound; the retry directive
 still decides how long it may safely wait.
+
+## Refused lifecycle actions
+
+A lifecycle action Claudine cannot run where it was written is refused under
+`lifecycle/not-allowed`. Two refusals have their own child codes because
+their remedies differ:
+
+- **`lifecycle/not-allowed/resume`**: a `resume` would continue a live
+  session after the refreshed document changed what the session was launched
+  with. The remedy is `retry`, which starts a new session.
+- **`lifecycle/not-allowed/shell`**: a `shell` action reaches `initialize`,
+  written there or installed by a `proxy` overlay. The remedy is to move it to
+  `start` or later; no approval can allow it. When an overlay installed it,
+  the location names the document that wrote the overlay.
+
+Every other refusal stays on the parent, with a `detail.reason` token such as
+`no_live_session`, `defer_unsupported`, or `misplaced_when` (the full list is
+in [the shared event contract](darkmatter/docs/errors/user-events.md#refused-lifecycle-actions)).
+Classification follows the typed error, never its text: `classification`
+selects the shell child for a `LifecycleActionPlacement` whose action is
+`shell` at `initialize`, and the resume child for
+`CompositionError::LifecycleResumeIncompatible`.
+
+```yaml
+failure:
+  - when: "err.type == 'lifecycle' && err.subtype == 'not-allowed'"
+    warn: "An action was refused where it was written: {{ err.detail.reason }}"
+  - when: "err.code == 'lifecycle/not-allowed/resume'"
+    then:
+      - warn: "Launch settings changed: {{ err.detail.changed[0].property }}"
+      - retry: 1
+  - when: "err.code == 'lifecycle/not-allowed/shell'"
+    warn: "Move the shell action from initialize to start."
+```
+
+`err.code == 'lifecycle/not-allowed'` matches only the parent; the type and
+subtype test matches all three.
+
+### What a resume refusal publishes
+
+`LifecycleResumeIncompatible { source_path, changed }` carries the typed
+result of `SessionCompatibilityKey::incompatibilities`, which compares the
+key that opened the live session (`before`) with the refreshed plan's key
+(`after`). `err.detail.changed` lists one item per changed setting in the
+comparison's order: `property` is a token, and `before` and `after` appear
+only for values that are safe to show.
+
+| `property` | Values published |
+| --- | --- |
+| `provider`, `model`, `binary`, `resume_protocol`, `workspace_cwd`, `permission_mode`, `interactivity`, `structured_output` | `before` and `after`, masked by `secrets::mask_secrets`; a side with no model is omitted |
+| `system_prompt`, `mcp_servers`, `overlay`, `extra:<key>` | none: their encodings hold prompt digests, server arguments, or environment patches, so only the token is published |
+
+```json
+"detail": {
+  "reason": "resume_incompatible",
+  "changed": [
+    { "property": "model", "before": "claude-sonnet", "after": "claude-opus" },
+    { "property": "system_prompt" }
+  ]
+}
+```
+
+The message template owns the human labels ("the model", "the system
+prompt"); the native `Display` lists the tokens, and Claudine's status block
+keeps its labels through `SessionCompatibilityProperty::label`. The refusal
+still happens after `start` and before any second launch, then runs `failure`
+and exactly one `finalize`.
 
 ## Preserve typed evidence at the producer
 

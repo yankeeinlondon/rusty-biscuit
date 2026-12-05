@@ -115,6 +115,6 @@ example:
 
 The selected agent executable is unavailable.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Install the provider CLI or select an installed provider.

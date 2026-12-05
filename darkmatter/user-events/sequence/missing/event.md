@@ -114,6 +114,6 @@ example:
 
 A required sequence declaration, name, or executable is missing.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Supply the indicated key before running the sequence.

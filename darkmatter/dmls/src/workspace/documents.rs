@@ -48,9 +48,10 @@ pub struct DocumentEvents {
 }
 
 impl DocumentEvents {
+    /// The occurrence stored under `key`, captured once and attributed to `dmls`.
     pub(crate) fn capture(&self, key: String, build: impl FnOnce() -> darkmatter::user_events::catalog::EventOccurrence) -> darkmatter::user_events::catalog::EventOccurrence {
         self.occurrences.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(key).or_insert_with(build).clone()
+            .entry(key).or_insert_with(|| build().with_app(darkmatter::user_events::EventApp::Dmls)).clone()
     }
 
     pub(crate) fn occurrence_for(&self, event: &serde_json::Value) -> Option<darkmatter::user_events::catalog::EventOccurrence> {

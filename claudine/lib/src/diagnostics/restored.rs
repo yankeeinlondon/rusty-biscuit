@@ -97,7 +97,9 @@ impl RestoredDiagnostic {
             .map(|cause| Box::new(Self::from_captured_snapshot(snapshot_from_cause(cause), None)));
         Self {
             snapshot,
-            occurrence,
+            // Claudine delivers a restored failure; attributing once here keeps
+            // every later selection on the same prepared view.
+            occurrence: occurrence.as_ref().map(super::user_events::attributed),
             cause,
             context: None,
             spec,
@@ -114,7 +116,7 @@ impl RestoredDiagnostic {
     /// Carry the event selected at the capture boundary beside the native snapshot.
     #[must_use]
     pub fn with_occurrence(mut self, occurrence: EventOccurrence) -> Self {
-        self.occurrence = Some(occurrence);
+        self.occurrence = Some(super::user_events::attributed(&occurrence));
         self
     }
 

@@ -283,6 +283,14 @@ failure:
 
 `resume` needs a live agent session. It fails in `initialize` and anywhere else no agent has been launched yet.
 
+`resume` also re-reads the document first. If that refresh changed a launch setting the session was opened with (the agent, the model, interactivity, the MCP servers, …), the session cannot continue: the run fails with `lifecycle/not-allowed/resume`, and `err.detail.changed` lists what changed. Handle it with `retry`, which starts a new session:
+
+```yaml
+failure:
+  - when: "err.code == 'lifecycle/not-allowed/resume'"
+    retry: 1
+```
+
 | Parameter | Required | Meaning |
 |-----------|----------|---------|
 | `message` | **yes** | The follow-up prompt. This is the short-form value. |

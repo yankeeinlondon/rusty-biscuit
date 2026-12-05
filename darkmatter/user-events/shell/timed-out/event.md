@@ -112,6 +112,6 @@ example:
 
 The shell command exceeded its time limit.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
-{{ detail.consequence ? "The command output was " + detail.consequence + "." : "Inspect the command and time limit." }}
+{{ err.detail.consequence ? "The command output was " + err.detail.consequence + "." : "Inspect the command and time limit." }}

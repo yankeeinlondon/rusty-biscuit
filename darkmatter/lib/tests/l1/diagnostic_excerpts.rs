@@ -318,3 +318,157 @@ fn a_host_fills_only_missing_report_excerpts_without_changing_report_data() {
     let stale = before.filling_excerpts(|_| Some(DiagnosticExcerpt::of_line(Some(path.clone()), "wrong line", 99, Some(1), Some(0))));
     assert!(stale.diagnostics()[0].excerpt().is_none());
 }
+
+/// The primary captured site of `record`, which proves its location.
+fn captured_of(record: &Diagnostic) -> &darkmatter::user_events::source::CapturedSite {
+    record.captured().unwrap_or_else(|| panic!("a captured site: {record:#?}"))
+}
+
+fn marked_lines(site: &darkmatter::user_events::source::CapturedSite) -> Vec<String> {
+    darkmatter::user_events::source::excerpt(site, 2).lines.into_iter().filter(|line| line.marked).map(|line| line.text).collect()
+}
+
+#[test]
+fn a_schema_mismatch_captures_its_authored_property() {
+    let dir = TempDir::new().unwrap();
+    let (path, record) = failed(dir.path(), "---\ncount: hello\n$schema:\n  count: number(required)\n---\nbody\n");
+    let site = captured_of(&record);
+    assert_eq!(site.file(), Some(path.as_path()));
+    assert_eq!(site.value_text(), Some("hello"));
+    assert_eq!(marked_lines(site), ["count: hello"]);
+    let event = record.event.occurrence().expect("a classified event");
+    let shared = event.source_for(darkmatter::user_events::source::ExcerptTarget::Primary).expect("the event's site");
+    assert!(std::sync::Arc::ptr_eq(record.display.captured.as_ref().unwrap(), &shared) || *shared == *site);
+}
+
+#[test]
+fn a_supplied_value_captures_no_authored_site() {
+    let dir = TempDir::new().unwrap();
+    let (_, record) = failed_with(
+        dir.path(),
+        "---\ncount: 1\n$schema:\n  count: number(required)\n---\nbody\n",
+        |options| options.with_set_overrides(json!({ "count": "hello" })),
+    );
+    assert!(record.display.captured.is_none(), "{record:#?}");
+    let event = record.event.occurrence().expect("a classified event");
+    assert!(event.source_for(darkmatter::user_events::source::ExcerptTarget::Primary).is_none());
+}
+
+#[test]
+fn a_transcluded_document_value_is_captured_in_the_document_that_wrote_it() {
+    let dir = TempDir::new().unwrap();
+    let child = write(dir.path(), "child.md", "---\ncount: hello\n$schema:\n  count: number(required)\n---\nchild body\n");
+    let (_, result) = compose(dir.path(), "---\ntitle: parent\n---\n::file ./child.md\n", |options| options.with_fail_fast(true));
+    let failure = result.expect_err("the child's schema fails the run");
+    let records = error_diagnostics(&failure.error);
+    let record = records.iter().find(|record| record.display.captured.is_some()).unwrap_or_else(|| panic!("{records:#?}"));
+    let site = captured_of(record);
+    assert_eq!(site.file(), Some(child.as_path()));
+    assert_eq!(marked_lines(site), ["count: hello"]);
+    assert!(!site.source().contains("parent"), "the child's own text, never the including document's");
+}
+
+#[test]
+fn an_inherited_value_never_captures_the_receiving_documents_text() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "child.md", "---\n$schema:\n  count: number(required)\n---\nchild body\n");
+    let (_, result) = compose(dir.path(), "---\ncount: hello\n---\n::file ./child.md\n", |options| options);
+    let records = match result {
+        Ok((_, report)) => warning_diagnostics(report.warnings.iter()),
+        Err(failure) => error_diagnostics(&failure.error),
+    };
+    assert!(!records.is_empty(), "the inherited value fails the child's schema");
+    for record in records {
+        if let Some(site) = record.display.captured.as_ref() {
+            assert!(site.file().is_some_and(|file| file.ends_with("doc.md")), "an inherited value names its author: {record:#?}");
+        }
+    }
+}
+
+#[test]
+fn a_capture_survives_the_file_changing_or_disappearing() {
+    let dir = TempDir::new().unwrap();
+    let path = write(dir.path(), "doc.md", "---\ncount: hello\n$schema:\n  count: number(required)\n---\nbody\n");
+    let request = crate::request_support::request_at(dir.path(), options_in(dir.path(), &path));
+    let failure = Markdown::try_from(path.as_path()).unwrap().compose_with_warnings(&request).expect_err("fails");
+    std::fs::write(&path, "---\nother: 1\n---\n").unwrap();
+    let changed = error_diagnostics(&failure.error);
+    std::fs::remove_file(&path).unwrap();
+    let removed = error_diagnostics(&failure.error);
+    for records in [changed, removed] {
+        let [record] = records.as_slice() else { panic!("one record: {records:#?}") };
+        assert_eq!(marked_lines(captured_of(record)), ["count: hello"]);
+    }
+}
+
+#[test]
+fn a_lifecycle_placement_refusal_captures_the_property_that_authored_it() {
+    use darkmatter::lifecycle::md_host;
+    use darkmatter::markdown::compose::report_diagnostics::WithAuthoredSource;
+
+    let dir = TempDir::new().unwrap();
+    let path = write(dir.path(), "doc.md", "---\ntitle: x\ninitialize:\n  - shell: echo hi\n---\nbody\n");
+    let md = Markdown::try_from(path.as_path()).unwrap();
+    let frontmatter = json!({ "title": "x", "initialize": [{ "shell": "echo hi" }] });
+    let error = md_host::parse_lifecycle(&frontmatter, &path, Some(md.frontmatter())).expect_err("shell is refused at initialize");
+    let wrapped = WithAuthoredSource::new(error, &path, &md);
+    assert_eq!(wrapped.to_string(), wrapped.inner().to_string());
+    let records = error_diagnostics(&wrapped);
+    let record = records.iter().find(|record| record.event.occurrence().is_some()).unwrap_or_else(|| panic!("{records:#?}"));
+    let site = captured_of(record);
+    assert_eq!(site.file(), Some(path.as_path()));
+    assert_eq!(record.source.as_ref().and_then(|source| source.line), Some(4));
+    assert_eq!(marked_lines(site), ["  - shell: echo hi"]);
+    let event = record.event.occurrence().unwrap();
+    assert_eq!(event.facts().location.as_ref().and_then(|location| location.line).map(usize::from), Some(4));
+}
+
+#[test]
+fn moving_a_finding_drops_a_capture_that_no_longer_proves_its_site() {
+    let dir = TempDir::new().unwrap();
+    let (_, record) = failed(dir.path(), "---\ncount: hello\n$schema:\n  count: number(required)\n---\nbody\n");
+    let mut moved = record.clone();
+    moved.set_location(Some(DiagnosticSource::at(Some(dir.path().join("other.md")), 2, 1)));
+    assert!(moved.captured().is_none() && moved.display.captured.is_none(), "{moved:#?}");
+    let mut refined = record;
+    let source = refined.source.clone();
+    refined.set_location(source);
+    assert!(refined.captured().is_some(), "an unchanged site keeps its capture");
+}
+
+/// The shell refusal's template places `::code {{ err.location }}`: its
+/// entry draws the captured lines without a gutter and replaces the legacy
+/// one-line excerpt, while an unclassified record keeps its numbered line.
+#[test]
+fn a_classified_refusal_places_its_captured_excerpt_instead_of_the_legacy_line() {
+    use biscuit_terminal::components::renderable::TerminalRenderable;
+    use darkmatter::findings::DiagnosticEntry;
+    use darkmatter::lifecycle::md_host;
+    use darkmatter::markdown::compose::report_diagnostics::WithAuthoredSource;
+    use darkmatter::user_events::presentation::LogEntry;
+
+    let dir = TempDir::new().unwrap();
+    let path = write(dir.path(), "doc.md", "---\ntitle: x\ninitialize:\n  - shell: echo hi\n---\nbody\n");
+    let md = Markdown::try_from(path.as_path()).unwrap();
+    let frontmatter = json!({ "title": "x", "initialize": [{ "shell": "echo hi" }] });
+    let error = md_host::parse_lifecycle(&frontmatter, &path, Some(md.frontmatter())).expect_err("shell is refused at initialize");
+    let records = error_diagnostics(&WithAuthoredSource::new(error, &path, &md));
+    let record = records.iter().find(|record| record.event.occurrence().is_some()).unwrap_or_else(|| panic!("{records:#?}"));
+    let record = record.clone().with_excerpt(Some(DiagnosticExcerpt::of_line(Some(path.clone()), "  - shell: echo hi", 4, None, None)));
+    let occurrence = record.event.occurrence().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let entry = LogEntry::new(occurrence, Some(dir.path()));
+    for view in [entry.plain(), entry.markdown().replace("&#32;", " ")] {
+        assert_eq!(view.matches("doc.md:4").count(), 1, "{view}");
+        assert!(view.contains("▶   - shell: echo hi"), "{view}");
+        assert!(view.contains("  initialize:"), "{view}");
+        assert!(!view.contains("4 │"), "{view}");
+    }
+    let legacy = Diagnostic::projected("legacy/record", Severity::Error, "unclassified", None)
+        .with_source(DiagnosticSource::at(Some(path.clone()), 4, 3))
+        .with_excerpt(Some(DiagnosticExcerpt::of_line(Some(path.clone()), "  - shell: echo hi", 4, Some(3), Some(2))));
+    let rendered = DiagnosticEntry::new(&legacy, Some(dir.path())).render(&biscuit_terminal::terminal::Terminal::from_output_options(
+        &renderable::OutputOptions::new(renderable::Width::Unlimited, renderable::TerminalProfile::plain()),
+    ));
+    assert!(rendered.contains("4 │   - shell: echo hi"), "{rendered}");
+}

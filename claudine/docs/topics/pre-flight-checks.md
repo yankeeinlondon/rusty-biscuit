@@ -248,7 +248,8 @@ start:
 ### Phase 2: Lifecycle Shell Commands
 
 Shell actions in `initialize` are validation errors, including false branches;
-permissions, cached approvals, and `--yolo` cannot allow them.
+permissions, cached approvals, and `--yolo` cannot allow them. The error is
+`lifecycle/not-allowed/shell`, also when a `proxy` overlay installed the action.
 
 After composition, Claudine walks every reachable lifecycle stack in the effective frontmatter and discovers its `shell` actions — short-form `shell: "…"` and long-form `shell: { command: "…" }` actions, in every `then` and `else` body, across `start`, `success`, `blocked`, `failure`, `finalize`, and `loop` — and the commands of every `set` value written as a whole-value `$( … )`. Resolved-byte approval fixes early-binding bytes; shape approval retains the template and validator for execution; see [Reading a Command's Result](flow-control/lifecycle.md#reading-a-commands-result).
 

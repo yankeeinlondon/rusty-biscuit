@@ -33,6 +33,7 @@ event:
   type: interpolate
   subtype: undefined-untyped
   severity: warn
+  app: md
   at: '2026-12-03T10:04:56Z'
   origin: author
   disposition: correctable
@@ -54,7 +55,7 @@ event:
     let output = String::from_utf8(invalid.stdout).unwrap();
     assert!(output.contains("wrong-detail.md"), "{output}");
     assert!(output.contains("event/detail"), "{output}");
-    assert!(output.contains("line 14"), "the rejected authored value is on line 14: {output}");
+    assert!(output.contains("line 15"), "the rejected authored value is on line 15: {output}");
 }
 
 #[test]

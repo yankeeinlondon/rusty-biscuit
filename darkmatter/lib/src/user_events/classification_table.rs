@@ -225,11 +225,14 @@ macro_rules! classification_table {
                     Failed => "failed",
                     InvalidType => "invalid-type",
                     InvalidValue => "invalid-value",
-                    NotAllowed => "not-allowed",
                     Removed => "removed",
                     Unknown => "unknown",
                 }
                 optional {
+                    NotAllowed(LifecycleRefusalKind) => "not-allowed" {
+                        Resume => "resume",
+                        Shell => "shell",
+                    }
                 }
                 groups {
                 }

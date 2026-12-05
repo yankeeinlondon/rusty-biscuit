@@ -80,6 +80,6 @@ example:
         reason: Parameter failed its invalid-value check.
 ---
 
-{{ detail.reason }}
+{{ err.detail.reason }}
 
 Correct the indicated input or its declaration; check which source supplied the value.

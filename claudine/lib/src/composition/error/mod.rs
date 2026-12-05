@@ -1498,18 +1498,22 @@ pub enum CompositionError {
     /// longer matches the key of the freshly prepared plan.
     #[error(
         "lifecycle `resume` cannot reuse the live session: a canonical refresh \
-         changed incompatible launch propert{plural} ({facets}); retry instead \
+         changed incompatible launch propert{plural} ({properties}); retry instead \
          to start a fresh session ({source_path})",
-        plural = if facets.len() == 1 { "y" } else { "ies" },
-        facets = facets.join(", "),
+        plural = if changed.len() == 1 { "y" } else { "ies" },
+        properties = changed
+            .iter()
+            .map(|change| change.property.as_token())
+            .collect::<Vec<_>>()
+            .join(", "),
         source_path = biscuit_file::to_forward_slash_string(source_path)
     )]
     LifecycleResumeIncompatible {
         /// The prompt file whose stack requested resume.
         source_path: PathBuf,
-        /// The launch facets that changed across the refresh, named for the
-        /// operator.
-        facets: Vec<String>,
+        /// The launch facets that changed across the refresh, in comparison
+        /// order; nonempty.
+        changed: Vec<crate::composition::SessionCompatibilityChange>,
     },
 
     /// A flow-control action is valid in the event (placement is universal),

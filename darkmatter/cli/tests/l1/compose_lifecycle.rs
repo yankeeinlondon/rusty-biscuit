@@ -319,11 +319,11 @@ fn a_shell_reached_before_preflight_is_refused_naming_the_md_event_where_shells_
     assert_ne!(ran.status, Some(0), "{}", ran.stderr);
     assert_eq!(events(&ran.stderr), ["failed", "finalize"], "{}", ran.stderr);
     assert!(
-        ran.stderr.contains("move the command to composed or a later event"),
+        ran.stderr.contains("(lifecycle/not-allowed)") && ran.stderr.contains("Move the command to `composed` or a later event"),
         "{}",
         ran.stderr
     );
-    assert!(!ran.stderr.contains("move the command to start"), "{}", ran.stderr);
+    assert!(!ran.stderr.contains("`start`"), "{}", ran.stderr);
     assert!(!fixture.cwd().join("locked-marker").exists(), "the locked shell never ran");
 }
 

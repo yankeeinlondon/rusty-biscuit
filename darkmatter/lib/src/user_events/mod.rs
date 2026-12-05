@@ -9,7 +9,7 @@ mod record;
 
 pub use classification::{Classification, ClassificationPrefix};
 pub use record::{
-    EventDisposition, EventFacts, EventFactsError, EventLocation, EventOrigin,
+    EventApp, EventDisposition, EventFacts, EventFactsError, EventLocation, EventOrigin,
     EventRelated, EventSeverity, EventTrailFrame, EventTrailLabel, UserEvent,
     UserEventCause, calculate_retry_at,
 };
@@ -21,6 +21,10 @@ mod embedded_templates;
 pub mod inspection;
 /// Passive preparation and restricted message evaluation.
 pub mod template;
+/// Authored source captured with an occurrence.
+pub mod source;
+/// Which detail paths each real producer supplies.
+pub mod producer_contracts;
 
 /// Passive identification for schema and editor authoring routes.
 pub mod authoring;

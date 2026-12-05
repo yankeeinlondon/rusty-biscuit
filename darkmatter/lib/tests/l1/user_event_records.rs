@@ -35,7 +35,7 @@ fn typed_facts_derive_segments_and_omit_unavailable_fields() {
     let value = serde_json::to_value(warning()).unwrap();
     assert_eq!(value, json!({
         "code": "interpolate/undefined-untyped", "type": "interpolate", "subtype": "undefined-untyped",
-        "severity": "warn", "at": "2026-12-03T10:04:56.123456789Z", "origin": "author",
+        "severity": "warn", "app": "md", "at": "2026-12-03T10:04:56.123456789Z", "origin": "author",
         "disposition": "correctable", "trail": [], "related": [], "detail": {"name": "nmae"},
     }));
     let event = UserEvent::new(warning(), None, "Unknown name", "Use `name`.").unwrap();

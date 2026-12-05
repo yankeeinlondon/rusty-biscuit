@@ -154,7 +154,7 @@ live session.
 
 | Name | Where | Holds |
 |---|---|---|
-| `err` | `blocked`, `failure`, `cancelled`, `finalize` (`null` on success) | `code` (e.g. `agent/rate-limited`, `session/timed-out/wall-clock`), `message`, `type`, `subtype`, optional `kind`, `disposition`, optional `retry_at`, `location`, `trail`, `related`, typed `detail.*`, and optional `cause.*` |
+| `err` | `blocked`, `failure`, `cancelled`, `finalize` (`null` on success) | `code` (e.g. `agent/rate-limited`, `session/timed-out/wall-clock`), `message`, `type`, `subtype`, optional `kind`, `app` (always `claudine` here), `disposition`, optional `retry_at`, `location`, `trail`, `related`, typed `detail.*`, and optional `cause.*` |
 | `timing` | every event | `document_ms`, `total_ms`, `step_ms` |
 | `current` | every event | live `ctx` values, plus `claudine_pid` and `agent_pid` (below) |
 | `seq` | every event | sequence position and `seq.outputs` |
@@ -230,6 +230,31 @@ failure:
 The completion schema reports `output/invalid-value` with
 `detail.stage: completion`. `claudine errors` lists active codes and their
 detail declarations.
+
+### Refused actions: `lifecycle/not-allowed`
+
+An action written where it cannot run fails with `lifecycle/not-allowed` and
+a `detail.reason` token (`no_live_session`, `action_placement`,
+`misplaced_when`, …). Two refusals have their own child codes:
+
+- `lifecycle/not-allowed/resume`: the refresh before a `resume` changed a
+  launch setting (agent, model, interactivity, MCP servers, …), so the session
+  cannot continue. `err.detail.changed` lists `{property, before, after}` per
+  change; values of the system prompt, MCP servers, overlay, and
+  provider-specific settings are never shown. Use `retry`.
+- `lifecycle/not-allowed/shell`: a `shell` action reached `initialize`,
+  directly or through a `proxy` overlay. Move it to `start`.
+
+`err.code == 'lifecycle/not-allowed'` matches the parent only. Each `when`
+item is checked on its own, so a resume refusal here runs both items:
+
+```yaml
+failure:
+  - when: "err.type == 'lifecycle' && err.subtype == 'not-allowed'"
+    warn: "Refused: {{ err.detail.reason }}"
+  - when: "err.code == 'lifecycle/not-allowed/resume'"
+    retry: 1
+```
 
 ## `loop:`: repeat a document
 

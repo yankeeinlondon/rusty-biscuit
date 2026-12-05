@@ -112,6 +112,6 @@ example:
 
 A referenced shell policy file could not be found.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Correct the policy reference or create the intended policy file.

@@ -327,13 +327,14 @@ impl FrontmatterAnalysis {
         }
     }
 
-    /// Repeated publications of one snapshot retain the observation and finished message.
+    /// Repeated publications of one snapshot retain the observation and
+    /// finished message. The stored occurrence is attributed to `dmls`.
     pub(crate) fn user_event(
         &self,
         key: String,
         capture: impl FnOnce() -> darkmatter::user_events::catalog::EventOccurrence,
     ) -> darkmatter::user_events::catalog::EventOccurrence {
-        self.occurrences.get_or_insert_with(key, capture).0.clone()
+        self.occurrences.get_or_insert_with(key, || capture().with_app(darkmatter::user_events::EventApp::Dmls)).0.clone()
     }
 
     pub(crate) fn occurrence_for(&self, event: &Value) -> Option<darkmatter::user_events::catalog::EventOccurrence> {

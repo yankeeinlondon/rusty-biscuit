@@ -228,7 +228,7 @@ These rules hold whatever a host declares; no host can relax them.
 - **No shell in `initialize`.** A `shell` action, and a `set` whose whole value
   is a `$( … )` command, are parse errors in `initialize`, even in a branch
   that can never run. `shell-commands` rules, cached approvals, and `no_error` cannot grant
-  an exception.
+  an exception. The refusal is `lifecycle/not-allowed/shell`.
 
   ```yaml
   initialize:
@@ -240,7 +240,7 @@ These rules hold whatever a host declares; no host can relax them.
 - **No shell before preflight succeeded.** Shells unlock when `composed` is
   entered. A `failed`, `cancelled`, or `finalize` stack reached before that
   point cannot run one: the command is refused and the refusal is an error in
-  that stack.
+  that stack, `lifecycle/not-allowed` with `detail.reason: before_preflight`.
 - **`skip` only in `initialize`.** It ends the run: nothing else fires,
   `finalize` included. `skip` anywhere else is a parse error.
 

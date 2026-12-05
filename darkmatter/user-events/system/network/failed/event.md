@@ -113,6 +113,6 @@ example:
 
 A network request failed without a narrower cause being established.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Inspect the request failure before retrying; this occurrence does not establish a timeout or a connection failure.

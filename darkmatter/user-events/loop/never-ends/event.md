@@ -112,6 +112,6 @@ example:
 
 The loop reached its configured iteration limit before it could finish.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Inspect the loop state and stopping condition before raising the limit.

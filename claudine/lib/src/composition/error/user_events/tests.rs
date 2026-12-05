@@ -627,3 +627,122 @@ fn a_loop_without_an_occurrence_uses_its_runtime_verdict_before_a_saved_snapshot
     assert!(first.claim_terminal_delivery());
     assert!(!subsequent.claim_terminal_delivery());
 }
+
+mod lifecycle_refusals {
+    use std::path::Path;
+
+    use darkmatter::user_events::catalog::EventOccurrence;
+    use darkmatter::user_events::producer_contracts::check_occurrence;
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::composition::runtime_state::RuntimeMutationError;
+    use crate::composition::{SessionCompatibilityKey, parse_lifecycle_config};
+
+    const FALLBACK: &str = "The message for this event could not be prepared.";
+
+    /// The occurrence both the report and a lifecycle handler receive, proven
+    /// to satisfy the producer index and to render from its template.
+    fn delivered(error: &CompositionError, code: &str) -> EventOccurrence {
+        let record = failure_diagnostics(error, &ReportContext::default()).remove(0);
+        let occurrence = record.event.occurrence().cloned().expect("a classified refusal");
+        assert_eq!(occurrence.facts().classification.as_str(), code, "{error:?}");
+        check_occurrence("claudine.composition_error", &occurrence).unwrap_or_else(|mismatch| panic!("{error:?}: {mismatch}"));
+        let event = occurrence.finished();
+        assert_ne!(event.title(), code, "the title fell back to the bare code");
+        assert_ne!(event.message(), FALLBACK, "{:#?}", event.facts());
+        assert!(!event.message().contains(&error.to_string()), "the native message is not quoted: {}", event.message());
+        let report = serde_json::to_value(&record).unwrap();
+        assert_eq!(report["app"], "claudine");
+        let handler = LifecycleErrorInfo::from_composition_error(error).to_value();
+        assert_eq!(handler["app"], "claudine");
+        assert_eq!(handler["code"], code);
+        assert_eq!(handler["detail"], report["detail"]);
+        occurrence
+    }
+
+    fn parsed(frontmatter: Value) -> CompositionError {
+        parse_lifecycle_config(&frontmatter, Path::new("prompt.md")).expect_err("the lifecycle refuses the action")
+    }
+
+    #[test]
+    fn an_initialize_shell_selects_the_shell_child() {
+        let error = parsed(json!({"initialize": [{"shell": "echo hi"}]}));
+        let occurrence = delivered(&error, "lifecycle/not-allowed/shell");
+        assert_eq!(occurrence.facts().detail(), &json!({
+            "reason": "initialize_shell", "property": "initialize[0].shell", "action": "shell",
+            "event": "initialize", "certain": true,
+        }));
+        assert_eq!(occurrence.facts().location.as_ref().unwrap().file, "prompt.md");
+        assert!(occurrence.finished().message().contains("Initialization is shell-free"));
+    }
+
+    #[test]
+    fn other_placements_stay_on_the_raisable_parent() {
+        let error = parsed(json!({"start": [{"when": "fm.x", "then": [{"info": "a"}], "else": ["skip"]}]}));
+        let occurrence = delivered(&error, "lifecycle/not-allowed");
+        let detail = occurrence.facts().detail();
+        assert_eq!((detail["reason"].as_str(), detail["action"].as_str(), detail["event"].as_str()),
+            (Some("action_placement"), Some("skip"), Some("start")));
+        for absent in ["file", "target", "command", "hint", "notes"] {
+            assert!(detail.get(absent).is_none(), "{absent}: {detail:?}");
+        }
+    }
+
+    #[test]
+    fn every_parent_refusal_carries_its_typed_token() {
+        let file = std::path::PathBuf::from("prompt.md");
+        let cases = [
+            (CompositionError::LifecycleActionOrder { source_path: file.clone(), property: "success[0].stop".into() }, "action_order"),
+            (CompositionError::LifecycleWithUnsupported { source_path: file.clone(), property: "failure[0].resume".into(), verb: "resume".into() }, "with_unsupported"),
+            (CompositionError::LifecycleExpressionFunctionKeyValueUnsupported { source_path: file.clone(), property: "start[0].and".into(), verb: "and".into() }, "function_key_values_unsupported"),
+            (CompositionError::LifecycleResumeWithoutSession { source_path: file.clone() }, "no_live_session"),
+            (CompositionError::LifecycleSetupPhaseRecoveryUnsupported { source_path: file.clone(), event: "blocked".into(), action: "retry".into() }, "setup_recovery_unsupported"),
+            (CompositionError::LifecycleDeferNotImplemented { source_path: file.clone() }, "defer_unsupported"),
+            (CompositionError::LifecycleBreakWithoutLoop { source_path: file.clone(), property: "start[0].break".into() }, "break_outside_loop"),
+            (CompositionError::LifecyclePrepUnavailable { source_path: file.clone(), property: "start[0].prep".into() }, "prep_unavailable"),
+            (CompositionError::LifecycleProxyWithoutOwningCoordinator { source_path: file.clone(), property: "failure[0].proxy".into(), target: "next.md".into(), command: "claudine claude".into() }, "proxy_without_coordinator"),
+            (CompositionError::WhenMisplaced { source_path: file.clone(), property: "when".into(), hint: "guard a task instead".into() }, "misplaced_when"),
+            (CompositionError::LoopActionWriteRefused { source_path: file.clone(), property: "loop.action".into(), iteration: 2, source: RuntimeMutationError::ReservedKey { key: "seq".into() } }, "loop_write_refused"),
+        ];
+        for (error, reason) in cases {
+            let occurrence = delivered(&error, "lifecycle/not-allowed");
+            assert_eq!(occurrence.facts().detail()["reason"], reason);
+            assert_eq!(occurrence.facts().location.as_ref().map(|location| location.file.as_str()), Some("prompt.md"), "{reason}");
+            let message = occurrence.finished().message().to_string();
+            assert!(!message.contains("``"), "{reason} renders every fact it reads: {message}");
+        }
+    }
+
+    #[test]
+    fn a_resume_refusal_lists_the_compared_changes_and_withholds_unsafe_values() {
+        let opened = SessionCompatibilityKey {
+            provider: "claude".into(), model: Some("claude-sonnet".into()), binary: "/usr/bin/claude".into(),
+            system_prompt: "append:SENTINEL-PROMPT-CONTENT".into(), overlay: "env=API_KEY=sk-SENTINEL".into(),
+            ..Default::default()
+        };
+        let refreshed = SessionCompatibilityKey {
+            model: Some("claude-opus".into()), system_prompt: "append:OTHER".into(), overlay: "none".into(),
+            ..opened.clone()
+        };
+        let error = CompositionError::LifecycleResumeIncompatible {
+            source_path: "prompt.md".into(),
+            changed: opened.incompatibilities(&refreshed),
+        };
+        let occurrence = delivered(&error, "lifecycle/not-allowed/resume");
+        assert_eq!(occurrence.facts().detail()["reason"], "resume_incompatible");
+        assert_eq!(occurrence.facts().detail()["changed"], json!([
+            {"property": "model", "before": "claude-sonnet", "after": "claude-opus"},
+            {"property": "system_prompt"},
+            {"property": "overlay"},
+        ]));
+        let published = serde_json::to_string(&LifecycleErrorInfo::from_composition_error(&error).to_value()).unwrap();
+        for secret in ["SENTINEL-PROMPT-CONTENT", "sk-SENTINEL", "API_KEY"] {
+            assert!(!published.contains(secret), "{secret} leaked: {published}");
+        }
+        let message = occurrence.finished().message().to_string();
+        assert!(message.contains("`claude-sonnet` became `claude-opus`"), "{message}");
+        assert!(message.contains("the system prompt") && message.contains("the provider overlay"), "{message}");
+        assert!(message.contains("`retry`"), "{message}");
+    }
+}

@@ -19,31 +19,53 @@ fn shipped_template_prepares_without_evaluation_and_renders_optional_facts() {
 #[test]
 fn forbidden_operations_are_rejected_in_every_branch_and_operand() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
-    for expression in [
-        "read_file('secret')", "true ? detail.name : read_file('secret')", "false || env.HOME",
-        "false ? current.user : detail.name", "[detail.name, now()]", "{...read_file('secret')}",
-        "detail[detail.name]", "detail[0]", "detail.unknown", "unknown", "detail['unknown']",
-        "(detail).unknown", "ctx.cwd", "fm.title", "err.code",
+    for (expression, code, reason) in [
+        ("read_file('secret')", "expression/not-allowed", "host_call"),
+        ("true ? err.detail.name : read_file('secret')", "expression/not-allowed", "host_call"),
+        ("false ? load_data('secret.yaml') : err.detail.name", "expression/not-allowed", "effectful_call"),
+        ("[err.detail.name, now()]", "expression/not-allowed", "host_call"),
+        ("[err.detail.name, date()]", "expression/not-allowed", "effectful_call"),
+        ("{...read_file('secret')}", "expression/not-allowed", "host_call"),
+        ("false || env.HOME", "expression/unknown", "unknown_root"),
+        ("false ? current.user : err.detail.name", "expression/unknown", "unknown_root"),
+        ("err.detail[err.detail.name]", "expression/unknown", "undeclared_member"),
+        ("err.detail[0]", "expression/unknown", "undeclared_member"),
+        ("err.detail.unknown", "expression/unknown", "undeclared_member"),
+        ("unknown", "expression/unknown", "unknown_root"),
+        ("err.detail['unknown']", "expression/unknown", "undeclared_member"),
+        ("(err.detail).unknown", "expression/unknown", "undeclared_member"),
+        ("ctx.cwd", "expression/unknown", "unknown_root"),
+        ("fm.title", "expression/unknown", "unknown_root"),
+        ("detail.name", "expression/unknown", "unknown_root"),
+        ("i.name", "expression/unknown", "unknown_root"),
     ] {
         let text = format!("{}\n{{{{ {expression} }}}}", source);
         let error = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap_err();
-        assert!(matches!(error.classification.as_str(), "expression/not-allowed" | "expression/unknown"), "{expression}: {error}");
+        assert_eq!((error.classification.as_str(), reason_of(&error)), (code, reason), "{expression}: {error}");
         assert_eq!(error.path, "body");
-        assert!(error.offset >= text.find("\n---\n").unwrap());
+        assert_eq!(error.offset, text.rfind("{{").unwrap(), "{expression}");
     }
+    let text = format!("{source}\n{{{{ err.code }}}} {{{{ err.app }}}} {{{{ err.severity }}}}");
+    let template = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap();
+    assert!(template.render_value(template.example()).unwrap().message.contains("interpolate/undefined-untyped md warn"));
+}
+
+fn reason_of(error: &darkmatter::user_events::template::TemplateError) -> &'static str {
+    error.problem.as_ref().map_or("", |problem| problem.reason.as_str())
 }
 
 #[test]
 fn structural_substitutions_and_active_markdown_are_refused() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     for body in [
-        "[link](https://example.com/{{ detail.name }})", "![{{ detail.name }}](icon.png)",
-        "<span>{{ detail.name }}</span>", "::file secret.md", "::shell echo secret",
-        "```sh exec\necho secret\n```", "```{{ detail.name }}\ntext\n```", "{{!data:bad}}",
+        "[link](https://example.com/{{ err.detail.name }})", "![{{ err.detail.name }}](icon.png)",
+        "<span>{{ err.detail.name }}</span>",
+        "```sh exec\necho secret\n```", "```{{ err.detail.name }}\ntext\n```", "{{!data:bad}}",
     ] {
         let text = format!("{}\n{body}", source);
         let error = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap_err();
         assert_eq!(error.classification.as_str(), "expression/not-allowed", "{body}: {error}");
+        assert_eq!(reason_of(&error), "unsafe_substitution", "{body}");
     }
     let text = format!("{}\n```md\n::file secret.md\n{{{{ read_file('secret') }}}}\n```\n\n{{{{{{ env.HOME }}}}}}", source);
     let template = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap();
@@ -123,7 +145,7 @@ fn malicious_values_are_literal_in_markdown_terminal_and_html() {
     use biscuit_terminal::terminal::Terminal;
     use renderable::tree::{BrowserRenderOptions, RenderStrictness, render_browser_document};
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
-    let text = format!("{source}\n\nName: {{{{ detail.name }}}}\n\n`{{{{ detail.name }}}}`");
+    let text = format!("{source}\n\nName: {{{{ err.detail.name }}}}\n\n`{{{{ err.detail.name }}}}`");
     let template = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap();
     let mut facts = template.example().clone();
     facts["detail"]["name"] = json!("[click](https://evil.test) <script>bad()</script> ` {{ env.HOME }} \u{1b}[31m\nnext");
@@ -146,7 +168,7 @@ fn malicious_values_are_literal_in_markdown_terminal_and_html() {
 #[test]
 fn shared_nested_reads_and_child_inheritance_preserve_field_contracts() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
-    let text = format!("{source}\n{{{{ location.file }}}} {{{{ related[0].note }}}} {{{{ trail[0].frame }}}} {{{{ cause.code || '' }}}} {{{{ detail.suggestion != null ? detail.suggestion : '' }}}}");
+    let text = format!("{source}\n{{{{ err.location.file }}}} {{{{ err.related[0].note }}}} {{{{ err.trail[0].frame }}}} {{{{ err.cause.code || '' }}}} {{{{ err.detail.suggestion != null ? err.detail.suggestion : '' }}}}");
     let parent = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap();
     for expression in ["related[0].bogus", "trail[0].bogus", "detail['name.nope']"] {
         let bad = format!("{source}\n{{{{ {expression} }}}}");
@@ -212,7 +234,7 @@ fn empty_closed_detail_and_quoted_yaml_are_valid() {
     assert_eq!(normalized.example()["at"], "2026-11-30T09:34:00.123456789Z");
     data["$schema"]["detail"] = json!({"$constraints":{"closed":true},"name.nope":"string(required)"});
     data["example"]["detail"] = json!({"name.nope":"a literal key"});
-    let dotted_key = format!("---\n{}---\nKey: {{{{ detail['name.nope'] }}}}", serde_yaml_ng::to_string(&data).unwrap());
+    let dotted_key = format!("---\n{}---\nKey: {{{{ err.detail['name.nope'] }}}}", serde_yaml_ng::to_string(&data).unwrap());
     let template = PreparedTemplate::parse("interpolate/undefined-untyped", &dotted_key).unwrap();
     assert!(template.render_value(template.example()).unwrap().message.contains("a literal key"));
 }
@@ -221,12 +243,12 @@ fn empty_closed_detail_and_quoted_yaml_are_valid() {
 fn title_result_and_expression_syntax_fail_only_on_their_own_boundary() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let mut data: Value = serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap();
-    data["title"] = json!("{{ detail.suggestion ? '' : '' }}");
+    data["title"] = json!("{{ err.detail.suggestion ? '' : '' }}");
     let text = format!("---\n{}---\nBody", serde_yaml_ng::to_string(&data).unwrap());
     let template = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap();
     let error = template.render_value(template.example()).unwrap_err();
     assert_eq!(error.path, "title");
-    for body in ["{{ detail.name + }}", "{{ detail.name", "{{ }}"] {
+    for body in ["{{ err.detail.name + }}", "{{ err.detail.name", "{{ }}"] {
         let text = format!("{source}\n{body}");
         let error = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap_err();
         assert_eq!(error.classification.as_str(), "expression/malformed", "{body}: {error}");
@@ -234,7 +256,8 @@ fn title_result_and_expression_syntax_fail_only_on_their_own_boundary() {
     let title = source.replacen(source.lines().find(|line| line.starts_with("title:")).unwrap(), "title: '{{ env.HOME }}'", 1);
     let error = PreparedTemplate::parse("interpolate/undefined-untyped", &title).unwrap_err();
     assert_eq!(error.path, "title");
-    assert_eq!(error.classification.as_str(), "expression/not-allowed");
+    assert_eq!(error.classification.as_str(), "expression/unknown");
+    assert_eq!(reason_of(&error), "unknown_root");
     assert_eq!(error.offset, title.find("title:").unwrap());
     let escaped = source.replacen(source.lines().find(|line| line.starts_with("title:")).unwrap(), "title: \"Prefix\\u0020{{ env.HOME }}\"", 1);
     let error = PreparedTemplate::parse("interpolate/undefined-untyped", &escaped).unwrap_err();
@@ -246,7 +269,7 @@ fn example_cause_uses_own_classification_and_rejects_nested_cause_and_unknown_fi
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let mut data: Value = serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap();
     data["example"]["cause"] = json!({"code":"internal/bug","severity":"error","origin":"internal","disposition":"unrecoverable","at":"2026-11-30T09:34:00Z","detail":{"reason":"missing classification"}});
-    let text = format!("---\n{}---\nCause: {{{{ cause.code }}}}", serde_yaml_ng::to_string(&data).unwrap());
+    let text = format!("---\n{}---\nCause: {{{{ err.cause.code }}}}", serde_yaml_ng::to_string(&data).unwrap());
     let template = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap();
     assert!(template.render_value(template.example()).unwrap().message.contains("internal/bug"));
     for (key, value) in [("cause", json!({})), ("title", json!("unexpected")), ("origin", Value::Null), ("detail", json!([])), ("detail", json!({}))] {
@@ -276,4 +299,426 @@ fn passive_authoring_uses_the_cause_templates_detail_contract() {
     assert_eq!(error.classification.as_str(), "schema/malformed");
     assert!(error.path.starts_with("example.cause.detail"), "{error}");
     assert!(error.offset > 0, "the authored cause detail must be located");
+}
+
+// A strict template: its code is active, has producers, and is outside the
+// legacy migration set, so every declared leaf must be read or justified.
+const RESUME: &str = "lifecycle/not-allowed/resume";
+
+fn resume_detail() -> Value {
+    json!({
+        "$constraints": {"closed": true},
+        "reason": "string(required)",
+        "event": "string",
+        "changed": "{ property: string, before: string, after: string }[]",
+    })
+}
+
+fn resume_example() -> Value {
+    json!({"reason": "resume_incompatible", "event": "start", "changed": [
+        {"property": "model", "before": "a", "after": "b"},
+        {"property": "provider", "before": "c", "after": "d"},
+        {"property": "binary", "before": "e", "after": "f"},
+    ]})
+}
+
+fn strict_with(detail: Value, example: Value, usage: Option<Value>, body: &str) -> String {
+    let mut frontmatter = json!({
+        "title": "Resume refused",
+        "severity": "error",
+        "$schema": {"detail": detail},
+        "example": {
+            "code": RESUME, "origin": "author", "disposition": "correctable", "at": "2026-11-30T09:34:00Z",
+            "location": {"file": "doc.md", "line": 2}, "detail": example,
+        },
+    });
+    if let Some(usage) = usage { frontmatter["detail-usage"] = usage; }
+    format!("---\n{}---\n{body}", serde_yaml_ng::to_string(&frontmatter).unwrap())
+}
+
+const READS_ALL: &str = "Refused: {{ err.detail.reason }}.\n\n::map err.detail.changed\n- `{{ i.property }}`: {{ i.before }} to {{ i.after }}\n::end-map\n";
+
+fn strict(body: &str) -> String {
+    strict_with(resume_detail(), resume_example(), Some(json!({"event": "lifecycle"})), body)
+}
+
+fn refusal(text: &str) -> darkmatter::user_events::template::TemplateError {
+    PreparedTemplate::parse(RESUME, text).unwrap_err()
+}
+
+#[test]
+fn strict_templates_account_for_every_declared_leaf() {
+    let template = PreparedTemplate::parse(RESUME, &strict(READS_ALL)).unwrap();
+    assert!(template.migration_findings().is_empty());
+    let message = template.render_value(template.example()).unwrap().message;
+    let (model, provider, binary) = (message.find("`model`").unwrap(), message.find("`provider`").unwrap(), message.find("`binary`").unwrap());
+    assert!(model < provider && provider < binary, "{message}");
+
+    for (body, unread) in [
+        ("{{ err.detail.reason }}\n::map err.detail.changed\n{{ i.property }} {{ i.before }}\n::end-map", "changed[].after"),
+        ("{{ err.detail.reason }} {{ length(err.detail.changed) }} {{ err.detail.changed[0].property }} {{ err.detail.changed[1].before }}", "changed[].after"),
+        ("{{ err.detail.reason }} {{ first(map(err.detail.changed, item => item.property)) }} {{ first(map(err.detail.changed, { before } => before)) }}", "changed[].after"),
+        ("{{{ err.detail.reason }}}\n\n```md\n{{ err.detail.reason }}\n```\n::map err.detail.changed\n{{ i.property }} {{ i.before }} {{ i.after }}\n::end-map", "reason"),
+    ] {
+        let text = strict(body);
+        let error = refusal(&text);
+        assert_eq!((error.classification.as_str(), reason_of(&error)), ("schema/not-allowed", "unread_detail"), "{body}: {error}");
+        assert_eq!(error.problem.as_ref().unwrap().subject.as_deref(), Some(unread), "{body}");
+        assert!(error.offset > 0 && error.offset < text.find("\n---\n").unwrap(), "{body}: located in the declaration");
+    }
+
+    // Every branch counts: an inactive block and both arms of a ternary.
+    let branches = "::block when=\"false\"\n{{ err.detail.reason }}\n::end-block\n{{ true ? '' : err.detail.event }}\n::map err.detail.changed\n{{ false ? i.property : (i.before + i.after) }}\n::end-map";
+    PreparedTemplate::parse(RESUME, &strict_with(resume_detail(), resume_example(), None, branches)).unwrap();
+
+    let missing = refusal(&strict_with(resume_detail(), resume_example(), None, READS_ALL));
+    assert_eq!((reason_of(&missing), missing.problem.as_ref().unwrap().subject.as_deref()), ("unread_detail", Some("event")));
+}
+
+#[test]
+fn nested_objects_and_scalar_lists_are_accounted_by_leaf() {
+    let detail = json!({
+        "$constraints": {"closed": true},
+        "reason": "string(required)",
+        "options": {"$constraints": {"closed": true}, "property": "string", "action": "string"},
+        "names": "string[]",
+    });
+    let example = json!({"reason": "r", "options": {"property": "p", "action": "a"}, "names": ["x", "y"]});
+    let read = |body: &str| PreparedTemplate::parse(RESUME, &strict_with(detail.clone(), example.clone(), None, body));
+    read("{{ err.detail.reason }} {{ err.detail.options.property }} {{ err.detail['options'].action }} {{ err.detail.names[1] }}").unwrap();
+    read("{{ err.detail.reason }} {{ err.detail.options.property }} {{ err.detail.options.action }}\n::map err.detail.names\n- {{ i }}\n::end-map").unwrap();
+    let container = read("{{ err.detail.reason }} {{ err.detail.options }} {{ err.detail.options.property }} {{ err.detail.names }}").unwrap_err();
+    assert_eq!((reason_of(&container), container.problem.as_ref().unwrap().subject.as_deref()), ("unread_detail", Some("options.action")));
+}
+
+#[test]
+fn detail_usage_entries_are_checked_against_reads_declarations_and_producers() {
+    let mut detail = resume_detail();
+    detail["secret"] = json!("string");
+    let mut example = resume_example();
+    example["secret"] = json!("s");
+    for (usage, code, reason) in [
+        (json!({"event": "lifecycle", "reason": "report"}), "schema/not-allowed", "read_usage_entry"),
+        (json!({"event": "lifecycle", "bogus": "report"}), "schema/unknown", "unknown_usage_path"),
+        (json!({"event": "lifecycle", "changed": "report"}), "schema/unknown", "unknown_usage_path"),
+        (json!({"event": "lifecycle", "secret": "report"}), "schema/not-allowed", "unproven_usage_entry"),
+    ] {
+        let text = strict_with(detail.clone(), example.clone(), Some(usage.clone()), READS_ALL);
+        let error = refusal(&text);
+        assert_eq!((error.classification.as_str(), reason_of(&error)), (code, reason), "{usage}: {error}");
+        assert!(error.offset >= text.find("detail-usage").unwrap(), "{usage}: located at the usage entry");
+    }
+    let indexed = strict_with(resume_detail(), resume_example(), Some(json!({"event": "report", "changed[0].after": "lifecycle"})),
+        "{{ err.detail.reason }}\n::map err.detail.changed\n{{ i.property }} {{ i.before }}\n::end-map");
+    let template = PreparedTemplate::parse(RESUME, &indexed).unwrap();
+    assert_eq!(template.detail_usage().unwrap().len(), 2);
+}
+
+#[test]
+fn detail_usage_metadata_matrix_fails_whole_and_keeps_absent_distinct() {
+    let parse = |usage: &str| {
+        let text = strict(READS_ALL).replacen("detail-usage:\n  event: lifecycle\n", usage, 1);
+        assert!(usage.is_empty() || text.contains(usage.trim_end()), "{usage}");
+        PreparedTemplate::parse(RESUME, &text)
+    };
+    let declared = |usage: &str| {
+        let text = strict(READS_ALL).replacen("detail-usage:\n  event: lifecycle\n", usage, 1);
+        PreparedTemplate::parse_declaration(RESUME, &text)
+    };
+    assert!(declared("").unwrap().detail_usage().is_none());
+    assert!(declared("detail-usage: {}\n").unwrap().detail_usage().unwrap().is_empty());
+    for usage in ["", "detail-usage: {}\n"] {
+        assert_eq!(reason_of(&parse(usage).unwrap_err()), "unread_detail", "{usage:?}");
+    }
+    for consumer in ["lifecycle", "report"] {
+        parse(&format!("detail-usage:\n  event: {consumer}\n")).unwrap();
+    }
+    for (usage, code, reason) in [
+        ("detail-usage:\n", "schema/invalid-type", "invalid_detail_usage_shape"),
+        ("detail-usage: null\n", "schema/invalid-type", "invalid_detail_usage_shape"),
+        ("detail-usage: lifecycle\n", "schema/invalid-type", "invalid_detail_usage_shape"),
+        ("detail-usage: [event]\n", "schema/invalid-type", "invalid_detail_usage_shape"),
+        ("detail-usage:\n  event: null\n", "schema/invalid-type", "invalid_consumer_type"),
+        ("detail-usage:\n  event:\n", "schema/invalid-type", "invalid_consumer_type"),
+        ("detail-usage:\n  event: 3\n", "schema/invalid-type", "invalid_consumer_type"),
+        ("detail-usage:\n  event: {who: lifecycle}\n", "schema/invalid-type", "invalid_consumer_type"),
+        ("detail-usage:\n  event: [lifecycle]\n", "schema/invalid-type", "invalid_consumer_type"),
+        ("detail-usage:\n  event: ''\n", "schema/invalid-type", "invalid_consumer_type"),
+        ("detail-usage:\n  event: handler\n", "schema/unknown", "unknown_consumer"),
+        ("detail-usage:\n  event: lifecycle\n  reason: 3\n", "schema/invalid-type", "invalid_consumer_type"),
+    ] {
+        let error = parse(usage).unwrap_err();
+        assert_eq!((error.classification.as_str(), reason_of(&error)), (code, reason), "{usage:?}: {error}");
+        assert!(error.offset > 0, "{usage:?}");
+    }
+    // The single YAML-map loader refuses a non-string or empty key and a
+    // duplicate key before any field is read; nothing is stringified.
+    for usage in ["detail-usage:\n  1: lifecycle\n  event: lifecycle\n", "detail-usage:\n  event: lifecycle\n  event: report\n", "detail-usage:\n  event: lifecycle\n  : report\n"] {
+        let error = parse(usage).unwrap_err();
+        assert_eq!(error.classification.as_str(), "schema/malformed", "{usage:?}: {error}");
+        assert!(error.offset > 0, "{usage:?}");
+    }
+    let boundary = strict(&format!("{READS_ALL}\n---\ntitle: not frontmatter\n---\n"));
+    let template = PreparedTemplate::parse(RESUME, &boundary).unwrap();
+    assert_eq!(template.render_value(template.example()).unwrap().title, "Resume refused");
+}
+
+#[test]
+fn legacy_templates_report_unread_declarations_and_strict_ones_fail() {
+    let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
+    let legacy = PreparedTemplate::parse("interpolate/undefined-untyped", source).unwrap();
+    let unread = legacy.migration_findings().iter().map(|finding| finding.problem.as_ref().unwrap().subject.clone().unwrap()).collect::<Vec<_>>();
+    assert!(unread.contains(&"hint".to_string()) && unread.contains(&"reference_details.searched".to_string()), "{unread:?}");
+    assert!(!unread.contains(&"name".to_string()));
+    assert!(legacy.migration_findings().iter().all(|finding| finding.classification.as_str() == "schema/not-allowed" && finding.offset > 0));
+    assert!(PreparedTemplate::parse_declaration("interpolate/undefined-untyped", source).unwrap().migration_findings().is_empty());
+    let invalid_usage = source.replacen("severity: warn", "severity: warn\ndetail-usage:\n    name: report", 1);
+    assert_eq!(reason_of(&PreparedTemplate::parse("interpolate/undefined-untyped", &invalid_usage).unwrap_err()), "read_usage_entry");
+}
+
+#[test]
+fn block_conditions_choose_wording_and_refuse_malformed_headers() {
+    let body = format!("{READS_ALL}\n::block when=\"err.app == 'claudine'\"\n- Run `claudine context --expressions`.\n::block when=\"err.detail.event\"\nNested {{{{ err.detail.event }}}}.\n::end-block\n::end-block\n::block when=\"err.app == 'md'\"\n- Run `md compose`.\n::end-block\n");
+    let template = PreparedTemplate::parse(RESUME, &strict_with(resume_detail(), resume_example(), None, &body)).unwrap();
+    let md = template.render_value(template.example()).unwrap().message;
+    assert!(md.contains("md compose") && !md.contains("claudine context"), "{md}");
+    let mut facts = template.example().clone();
+    facts["app"] = json!("claudine");
+    let claudine = template.render_value(&facts).unwrap().message;
+    assert!(claudine.contains("claudine context") && claudine.contains("Nested start") && !claudine.contains("md compose"), "{claudine}");
+
+    for (directive, code, reason) in [
+        ("::block\nx\n::end-block", "directive/invalid-option", "missing_condition"),
+        ("::block when=\"true\" other=\"x\"\nx\n::end-block", "directive/invalid-option", "unknown_option"),
+        ("::block when=\"true\" when=\"false\"\nx\n::end-block", "directive/invalid-option", "duplicate_option"),
+        ("::block when=\"err.detail.reason +\"\nx\n::end-block", "expression/malformed", "invalid_expression"),
+        ("::block when=\"read_file('x')\"\nx\n::end-block", "expression/not-allowed", "host_call"),
+        ("::block when=\"true\"\nx", "directive/unclosed", "unclosed"),
+        ("::end-block", "directive/unopened", "unopened"),
+        ("::map err.detail.changed\nx\n::end-block", "directive/unopened", "unopened"),
+        ("::file secret.md", "directive/not-allowed", "forbidden_directive"),
+        ("::shell echo secret", "directive/not-allowed", "forbidden_directive"),
+        ("::filter err.detail.changed\nx\n::end-filter", "directive/not-allowed", "forbidden_directive"),
+        ("::disclosure Summary\nx\n::end-disclosure", "directive/not-allowed", "forbidden_directive"),
+        ("::frobnicate now", "directive/unknown", "unknown_directive"),
+    ] {
+        let text = strict(&format!("{READS_ALL}\nBefore.\n\n{directive}\n"));
+        let error = refusal(&text);
+        assert_eq!((error.classification.as_str(), reason_of(&error)), (code, reason), "{directive}: {error}");
+        assert_eq!(error.path, "body");
+        let at = text.find("Before.").unwrap();
+        assert!(error.offset > at && error.offset < at + 9 + directive.len(), "{directive}: offset {} outside the directive", error.offset);
+    }
+    let fenced = strict(&format!("{READS_ALL}\n```md\n::block when=\"read_file('x')\"\n::frobnicate {{{{ now() }}}}\n::code {{{{ err.detail.reason }}}}\n```\n"));
+    let template = PreparedTemplate::parse(RESUME, &fenced).unwrap();
+    let message = template.render_value(template.example()).unwrap().message;
+    assert!(message.contains("::frobnicate {{ now() }}") && message.contains("::code {{ err.detail.reason }}"), "{message}");
+    let title = strict(READS_ALL).replacen("title: Resume refused", "title: '::code {{ err.location }}'", 1);
+    let error = refusal(&title);
+    assert_eq!((error.path.as_str(), reason_of(&error)), ("title", "forbidden_directive"));
+}
+
+#[test]
+fn map_renders_each_item_in_order_and_refuses_other_shapes() {
+    let template = PreparedTemplate::parse(RESUME, &strict(READS_ALL)).unwrap();
+    let mut facts = template.example().clone();
+    for (count, expected) in [(0usize, 0usize), (1, 1), (3, 3)] {
+        facts["detail"]["changed"] = Value::Array(resume_example()["changed"].as_array().unwrap()[..count].to_vec());
+        let message = template.render_value(&facts).unwrap().message;
+        assert_eq!(message.matches(" to ").count(), expected, "{message}");
+    }
+    let related = strict(&format!("{READS_ALL}\n::map err.related\n- {{{{ i.note }}}} in {{{{ i.file }}}}\n::end-map\n"));
+    let template = PreparedTemplate::parse(RESUME, &related).unwrap();
+    let mut facts = template.example().clone();
+    facts["related"] = json!([{"file": "a.md", "line": 3, "note": "first"}, {"file": "b.md", "note": "second"}]);
+    let message = template.render_value(&facts).unwrap().message;
+    assert!(message.find("first in a.md").unwrap() < message.find("second in b.md").unwrap(), "{message}");
+
+    for (map, code, reason) in [
+        ("::map err.detail.changed\n{{ i.bogus }}\n::end-map", "expression/unknown", "undeclared_member"),
+        ("::map err.detail.changed\n::block when=\"true\"\n::map err.related\nx\n::end-map\n::end-block\n::end-map", "directive/not-allowed", "nested_map"),
+        ("::map err.detail.changed \"x => x.property\"\nx\n::end-map", "directive/not-allowed", "map_callback"),
+        ("::map err.detail.changed as=item\nx\n::end-map", "directive/not-allowed", "map_callback"),
+        ("::map err.detail.reason\nx\n::end-map", "directive/invalid-option", "invalid_source"),
+        ("::map err.detail.bogus\nx\n::end-map", "directive/invalid-option", "invalid_source"),
+        ("::map err.trail\nx\n::end-map", "directive/invalid-option", "invalid_source"),
+        ("::map\nx\n::end-map", "directive/invalid-option", "invalid_source"),
+        ("::map err.related\n{{ i.line }}\n::end-map", "expression/not-allowed", "coordinate_read"),
+        ("::map err.related\n{{ i }}\n::end-map", "expression/not-allowed", "coordinate_read"),
+    ] {
+        let text = strict(&format!("{READS_ALL}\n{map}\n"));
+        let error = refusal(&text);
+        assert_eq!((error.classification.as_str(), reason_of(&error)), (code, reason), "{map}: {error}");
+        assert!(error.offset > text.rfind(READS_ALL).unwrap() + READS_ALL.len(), "{map}");
+    }
+}
+
+#[test]
+fn excerpt_placements_compile_to_the_plan_and_refuse_other_targets() {
+    use darkmatter::user_events::source::ExcerptTarget;
+    use darkmatter::user_events::template::PlanBlock;
+    let body = format!("{READS_ALL}\nFirst.\n::code {{{{ err.location }}}}\nSecond.\n\n::code {{{{ err.related[1] }}}} context=0\n::code {{{{ err.cause.location }}}}   context=12\nLast.\n");
+    let template = PreparedTemplate::parse(RESUME, &strict(&body)).unwrap();
+    let message = template.render_value(template.example()).unwrap();
+    assert!(!message.message.contains("::code") && message.message.contains("First.") && message.message.contains("Last."), "{}", message.message);
+    let shape = message.plan.blocks.iter().map(|block| match block {
+        PlanBlock::Prose(_) => None,
+        PlanBlock::Excerpt { target, context } => Some((*target, *context)),
+    }).collect::<Vec<_>>();
+    assert_eq!(shape, [None, Some((ExcerptTarget::Primary, 2)), None, Some((ExcerptTarget::Related(1), 0)), Some((ExcerptTarget::Cause, 12)), None]);
+
+    for directive in [
+        "::code {{ err.detail.reason }}", "::code {{ err.related[i] }}", "::code {{ err.related[-1] }}", "::code {{ err.related[0.5] }}",
+        "::code {{ err.related }}", "::code {{ err.location.file }}", "::code {{ upper(err.location) }}", "::code ./secret.md",
+        "::code", "::code {{ err.location",
+    ] {
+        let error = refusal(&strict(&format!("{READS_ALL}\n{directive}\n")));
+        assert_eq!((error.classification.as_str(), reason_of(&error)), ("directive/invalid-option", "invalid_target"), "{directive}: {error}");
+    }
+    for (options, reason) in [
+        ("context=-1", "invalid_context"), ("context=1.5", "invalid_context"), ("context=99999999999999999999999", "invalid_context"),
+        ("context={{ err.detail.reason }}", "invalid_context"), ("context=", "invalid_context"), ("context=\"2\"", "invalid_context"),
+        ("context=1 context=2", "duplicate_option"), ("lines=3", "unknown_option"), ("extra", "unknown_option"),
+    ] {
+        let text = strict(&format!("{READS_ALL}\n::code {{{{ err.location }}}} {options}\n"));
+        let error = refusal(&text);
+        assert_eq!((error.classification.as_str(), reason_of(&error)), ("directive/invalid-option", reason), "{options}: {error}");
+        assert!(error.offset >= text.find(&format!("}}}} {options}")).unwrap() + 3, "{options}: located at the option");
+    }
+}
+
+#[test]
+fn template_value_quotes_captured_text_unevaluated() {
+    use darkmatter::user_events::source::{CapturedSite, CapturedSources, EventAnchor};
+    let body = format!("{READS_ALL}\nYou wrote `{{{{ template_value(err.location) }}}}`{{{{ template_value(err.location) == '' ? ' (nothing captured)' : '' }}}}.\n");
+    let template = PreparedTemplate::parse(RESUME, &strict(&body)).unwrap();
+    let source: std::sync::Arc<str> = "---\nmodel: '{{ ctx.cwd }}'\n---\n".into();
+    let value = source.find("'{{").unwrap()..source.find("}}'").unwrap() + 3;
+    let site = CapturedSite::new(None, source.clone(), EventAnchor::Text { written: "model".into(), span: 4..9 }, 0..source.len(), 4..value.end)
+        .unwrap().with_value(value);
+    let sources = CapturedSources { primary: Some(std::sync::Arc::new(site)), related: Vec::new() };
+    let quoted = template.render_with_sources(template.example(), &sources).unwrap().message;
+    assert!(quoted.contains("`'{{ ctx.cwd }}'`") && !quoted.contains("nothing captured"), "{quoted}");
+    let empty = template.render_value(template.example()).unwrap().message;
+    assert!(empty.contains("You wrote `` (nothing captured)") || empty.contains("(nothing captured)"), "{empty}");
+    for (call, code) in [
+        ("template_value()", "expression/arguments/missing"),
+        ("template_value(err.location, 1)", "expression/arguments/too-many"),
+        ("template_value(err.detail.reason)", "expression/arguments/invalid-value"),
+        ("template_value('err.location')", "expression/arguments/invalid-value"),
+    ] {
+        let error = refusal(&strict(&format!("{READS_ALL}\n{{{{ {call} }}}}\n")));
+        assert_eq!((error.classification.as_str(), reason_of(&error)), (code, "invalid_arguments"), "{call}: {error}");
+    }
+}
+
+#[test]
+fn coordinates_are_never_read_or_printed() {
+    let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
+    for expression in [
+        "err.location.line", "err.location.column", "err.related[0].line", "err.related[0]['column']", "err.trail[0].line",
+        "err.cause.location.line", "err.location", "err.related", "err.related[0]", "err.trail", "err.trail[0]", "err.cause",
+        "err.cause.location", "err", "'at ' + err.location", "upper(err.related[0])",
+        "first(map(err.related, site => site.line))", "first(map(err.related, site => site))",
+    ] {
+        let text = format!("{source}\n{{{{ {expression} }}}}");
+        let error = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap_err();
+        assert_eq!((error.classification.as_str(), reason_of(&error)), ("expression/not-allowed", "coordinate_read"), "{expression}: {error}");
+    }
+    let allowed = format!("{source}\n{{{{ err.location.file }}}} {{{{ err.location.section }}}} {{{{ err.related[0].note }}}} {{{{ err.related[0].file }}}} {{{{ err.cause ? 'caused' : 'direct' }}}} {{{{ err.location == null ? '' : 'here' }}}} {{{{ length(err.related) }}}} {{{{ first(map(err.related, site => site.note)) }}}}\n::block when=\"err.location\"\nplaced\n::end-block\n");
+    let template = PreparedTemplate::parse("interpolate/undefined-untyped", &allowed).unwrap();
+    let message = template.render_value(template.example()).unwrap().message;
+    assert!(message.contains("doc.md") && message.contains("direct here 0") && message.contains("placed"), "{message}");
+}
+
+#[test]
+fn cause_detail_reads_need_an_exact_code_guard() {
+    let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
+    let _cause = include_str!("../../../user-events/internal/bug/event.md");
+    let mut data: Value = serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap();
+    data["example"]["cause"] = json!({"code":"internal/bug","origin":"internal","disposition":"unrecoverable","at":"2026-11-30T09:34:00Z","detail":{"reason":"missing classification"}});
+    let with = |body: &str| PreparedTemplate::parse("interpolate/undefined-untyped", &format!("---\n{}---\n{body}", serde_yaml_ng::to_string(&data).unwrap()));
+    let guarded = with("{{ err.cause.code == 'internal/bug' ? err.cause.detail.reason : '' }}\n::block when=\"('internal/bug' == err.cause.code)\"\nBlock: {{ err.cause.detail.reason }}\n::end-block").unwrap();
+    let message = guarded.render_value(guarded.example()).unwrap().message;
+    assert!(message.matches("missing classification").count() == 2 && message.contains("Block: missing classification"), "{message}");
+    with("{{ err.cause.code }} {{ err.cause.severity }} {{ err.cause.detail ? 'detail' : '' }}").unwrap();
+    for body in [
+        "{{ err.cause.detail.reason }}",
+        "{{ err.cause.code == 'internal/bug' ? '' : err.cause.detail.reason }}",
+        "{{ err.cause.code != 'internal/bug' ? err.cause.detail.reason : '' }}",
+        "{{ err.cause.code == 'internal/bug' ? err.cause.detail.bogus : '' }}",
+        "{{ err.cause.code == 'not/a-code' ? err.cause.detail.reason : '' }}",
+        "::block when=\"err.cause.type == 'internal'\"\n{{ err.cause.detail.reason }}\n::end-block",
+    ] {
+        let error = with(body).unwrap_err();
+        assert_eq!((error.classification.as_str(), reason_of(&error)), ("expression/unknown", "undeclared_member"), "{body}: {error}");
+    }
+}
+
+#[test]
+fn pure_built_ins_evaluate_and_bind_like_ordinary_calls() {
+    let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
+    let text = format!("{source}\n{{{{ upper(err.detail.name) }}}} {{{{ UPPER('x') }}}} {{{{ isdate('2026-01-01') }}}} {{{{ first(map(['a', 'b'], letter => upper(letter))) }}}} {{{{ and(true, length(err.related) == 0) }}}}");
+    let template = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap();
+    assert!(template.render_value(template.example()).unwrap().message.contains("NMAE X true A true"));
+    for (call, code) in [
+        ("upper()", "expression/arguments/missing"),
+        ("upper('a', 'b')", "expression/arguments/too-many"),
+        ("false ? upper() : ''", "expression/arguments/missing"),
+        ("first(map(['a'], letter => load_data(letter)))", "expression/not-allowed"),
+        ("first(map(['a'], letter => frobnicate(letter)))", "expression/not-allowed"),
+    ] {
+        let error = PreparedTemplate::parse("interpolate/undefined-untyped", &format!("{source}\n{{{{ {call} }}}}")).unwrap_err();
+        assert_eq!(error.classification.as_str(), code, "{call}: {error}");
+    }
+    let failing = format!("{source}\n{{{{ upper(err.detail.suggestion == 'name' ? ['list'] : 'text') }}}}");
+    let template = PreparedTemplate::parse("interpolate/undefined-untyped", &failing).unwrap();
+    let error = template.render_value(template.example()).unwrap_err();
+    assert!(error.classification.as_str().starts_with("expression/arguments/"), "{error}");
+}
+
+#[cfg(feature = "effects-instrumentation")]
+#[test]
+fn pure_builtin_dispatch_refuses_test_and_effectful_functions_before_their_handlers() {
+    use std::sync::Arc;
+    use darkmatter::markdown::compose::expression::call_binding::FunctionRegistration;
+    use darkmatter::markdown::compose::expression::{EvaluationLookup, FunctionDispatch, evaluate, function_test_hooks, parse};
+    struct Lookup(FunctionDispatch);
+    impl EvaluationLookup for Lookup {
+        fn get(&self, _: &str) -> Option<Value> { None }
+        fn function_dispatch(&self) -> FunctionDispatch { self.0 }
+    }
+    let registration = FunctionRegistration::builder("pure_dispatch_probe", "function(parameters(x: number); returns(number))").build().unwrap();
+    let _guard = function_test_hooks::register(registration, Arc::new(|call| Ok(json!(call.args().number(0).unwrap() * 2.0))));
+    function_test_hooks::reset_handler_entries();
+    let standard = Lookup(FunctionDispatch::Standard);
+    let pure = Lookup(FunctionDispatch::PureBuiltins);
+    assert_eq!(evaluate(&parse("pure_dispatch_probe(2)").unwrap(), &standard).unwrap(), json!(4.0));
+    assert_eq!(function_test_hooks::handler_entries("pure_dispatch_probe"), 1);
+    for expression in ["pure_dispatch_probe(2)", "first(map([1], n => pure_dispatch_probe(n)))", "load_data('x.yaml')", "date()", "join('a', 'b')"] {
+        let error = evaluate(&parse(expression).unwrap(), &pure).unwrap_err();
+        assert!(error.to_string().contains("only pure built-in functions"), "{expression}: {error}");
+    }
+    assert_eq!(function_test_hooks::handler_entries("pure_dispatch_probe"), 1, "a refused call never enters its handler");
+    assert_eq!(evaluate(&parse("upper('a')").unwrap(), &pure).unwrap(), json!("A"));
+    assert_eq!(evaluate(&parse("first(filter([1, 2], n => n > 1))").unwrap(), &pure).unwrap().as_f64(), Some(2.0));
+}
+
+
+#[test]
+fn completion_queries_offer_only_admitted_names() {
+    let functions = darkmatter::user_events::template::admitted_functions();
+    assert!(functions.contains(&"upper") && functions.contains(&"template_value"), "{functions:?}");
+    assert!(!functions.iter().any(|name| matches!(*name, "load_data" | "file_exists" | "find_files")), "{functions:?}");
+    let source = include_str!("../../../user-events/lifecycle/not-allowed/resume/event.md");
+    let prepared = darkmatter::user_events::template::PreparedTemplate::parse_declaration("lifecycle/not-allowed/resume", source).unwrap();
+    let inside = source.find("::block when=\"i.before").unwrap();
+    assert_eq!(prepared.completion_roots(source, inside), ["err", "i"]);
+    assert_eq!(prepared.completion_roots(source, source.len()), ["err"]);
+    assert_eq!(prepared.completion_members(source, inside, "i"), ["property", "before", "after"]);
+    assert!(prepared.completion_members(source, source.len(), "i").is_empty());
+    assert!(prepared.completion_members(source, inside, "err.detail.changed").is_empty(), "a list has no members");
+    let location = prepared.completion_members(source, source.len(), "err.location");
+    assert!(location.contains(&"file".to_string()) && !location.iter().any(|name| name == "line" || name == "column"), "{location:?}");
+    assert!(prepared.detail_leaves().contains(&"changed[].property".to_string()));
 }

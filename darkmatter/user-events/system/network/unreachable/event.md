@@ -134,6 +134,6 @@ example:
 
 The network connection to the requested service failed.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check the service address and network connection before retrying.

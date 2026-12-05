@@ -112,8 +112,8 @@ example:
 
 The shell command ran and failed.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
-{{ detail.stderr ? "The command reported:\n\n" + detail.stderr : "" }}
+{{ err.detail.stderr ? "The command reported:\n\n" + err.detail.stderr : "" }}
 
 Inspect the command and its exit status before retrying.

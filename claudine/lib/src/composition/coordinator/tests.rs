@@ -435,6 +435,8 @@ mod active_document_state {
 
 mod session_compatibility_key {
     use super::*;
+    use crate::composition::{SessionCompatibilityChange, SessionCompatibilityProperty as P};
+    use serde_json::json;
 
     /// A fully populated key; each facet test clones this and flips one field.
     fn base_key() -> SessionCompatibilityKey {
@@ -454,6 +456,13 @@ mod session_compatibility_key {
         }
     }
 
+    fn tokens(changes: &[SessionCompatibilityChange]) -> Vec<String> {
+        changes
+            .iter()
+            .map(|change| change.property.as_token().into_owned())
+            .collect()
+    }
+
     #[test]
     fn an_unchanged_key_is_compatible_with_itself() {
         let key = base_key();
@@ -462,45 +471,170 @@ mod session_compatibility_key {
     }
 
     /// Each launch facet, flipped in isolation, must flip the key to
-    /// incompatible and name exactly that facet.
+    /// incompatible and name exactly that facet's token.
     #[test]
     fn each_facet_change_is_named_in_isolation() {
         type Mutate = fn(&mut SessionCompatibilityKey);
         let cases: &[(&str, Mutate)] = &[
             ("provider", |k| k.provider = "codex".to_string()),
             ("model", |k| k.model = Some("gpt-5".to_string())),
-            ("profile/binary", |k| k.binary = "codex@/usr/bin/codex".to_string()),
-            ("resume protocol", |k| k.resume_protocol = "claude:false".to_string()),
-            ("workspace CWD", |k| k.workspace_cwd = "/other".to_string()),
-            ("permission mode", |k| k.permission_mode = "bypass".to_string()),
+            ("binary", |k| k.binary = "codex@/usr/bin/codex".to_string()),
+            ("resume_protocol", |k| k.resume_protocol = "claude:false".to_string()),
+            ("workspace_cwd", |k| k.workspace_cwd = "/other".to_string()),
+            ("permission_mode", |k| k.permission_mode = "bypass".to_string()),
             ("interactivity", |k| k.interactivity = "interactive".to_string()),
-            ("structured-output mode", |k| k.structured_output = "false:false".to_string()),
-            ("system prompt", |k| k.system_prompt = "digest-2".to_string()),
-            ("MCP server set", |k| k.mcp_servers = vec!["fs".to_string()]),
-            ("provider overlay", |k| {
+            ("structured_output", |k| k.structured_output = "false:false".to_string()),
+            ("system_prompt", |k| k.system_prompt = "digest-2".to_string()),
+            ("mcp_servers", |k| k.mcp_servers = vec!["fs".to_string()]),
+            ("overlay", |k| {
                 k.overlay = "reasons=repo_resources;root=/home/u/.claudine/.codex".to_string()
             }),
         ];
-        for (facet, mutate) in cases {
+        for (token, mutate) in cases {
             let base = base_key();
             let mut changed = base.clone();
             mutate(&mut changed);
-            let named = base.incompatibilities(&changed);
             assert_eq!(
-                named,
-                vec![facet.to_string()],
-                "changing `{facet}` must name exactly that facet",
+                tokens(&base.incompatibilities(&changed)),
+                vec![token.to_string()],
+                "changing `{token}` must name exactly that facet",
             );
             assert!(!base.is_compatible(&changed));
         }
     }
 
+    /// Every facet changed at once yields every token in the comparison's
+    /// fixed order, followed by the provider-specific keys.
     #[test]
-    fn dropping_a_pinned_model_is_an_incompatibility() {
+    fn all_facets_changed_are_named_in_comparison_order() {
+        let base = base_key();
+        let changed = SessionCompatibilityKey {
+            provider: "codex".to_string(),
+            model: Some("gpt-5".to_string()),
+            binary: "codex@/usr/bin/codex".to_string(),
+            resume_protocol: "codex:true".to_string(),
+            workspace_cwd: "/other".to_string(),
+            permission_mode: "bypass".to_string(),
+            interactivity: "interactive".to_string(),
+            structured_output: "false:false".to_string(),
+            system_prompt: "digest-2".to_string(),
+            mcp_servers: vec!["fs".to_string()],
+            overlay: "reasons=mcp".to_string(),
+            extra: [("trust".to_string(), "off".to_string())].into(),
+        };
+        assert_eq!(
+            tokens(&base.incompatibilities(&changed)),
+            [
+                "provider",
+                "model",
+                "binary",
+                "resume_protocol",
+                "workspace_cwd",
+                "permission_mode",
+                "interactivity",
+                "structured_output",
+                "system_prompt",
+                "mcp_servers",
+                "overlay",
+                "extra:trust",
+            ],
+        );
+    }
+
+    /// Provider-specific keys are visited in the earlier key's order, then
+    /// the keys only the later key adds, each named once.
+    #[test]
+    fn provider_specific_keys_follow_the_earlier_key_then_the_later() {
+        let mut before = base_key();
+        before.extra = [
+            ("b".to_string(), "1".to_string()),
+            ("d".to_string(), "1".to_string()),
+        ]
+        .into();
+        let mut after = base_key();
+        after.extra = [
+            ("a".to_string(), "1".to_string()),
+            ("b".to_string(), "2".to_string()),
+            ("c".to_string(), "1".to_string()),
+        ]
+        .into();
+        assert_eq!(
+            tokens(&before.incompatibilities(&after)),
+            ["extra:b", "extra:d", "extra:a", "extra:c"],
+        );
+    }
+
+    #[test]
+    fn dropping_a_pinned_model_omits_the_absent_side() {
         let base = base_key();
         let mut changed = base.clone();
         changed.model = None;
-        assert_eq!(base.incompatibilities(&changed), vec!["model".to_string()]);
+        assert_eq!(
+            base.incompatibilities(&changed),
+            vec![SessionCompatibilityChange {
+                property: P::Model,
+                before: Some(json!("claude-sonnet")),
+                after: None,
+            }],
+        );
+        assert_eq!(
+            serde_json::to_value(changed.incompatibilities(&base)).unwrap(),
+            json!([{ "property": "model", "after": "claude-sonnet" }]),
+        );
+    }
+
+    #[test]
+    fn plain_settings_publish_both_sides() {
+        let base = base_key();
+        let mut changed = base.clone();
+        changed.workspace_cwd = "/elsewhere".to_string();
+        changed.permission_mode = "bypass".to_string();
+        assert_eq!(
+            serde_json::to_value(base.incompatibilities(&changed)).unwrap(),
+            json!([
+                { "property": "workspace_cwd", "before": "/repo", "after": "/elsewhere" },
+                { "property": "permission_mode", "before": "prompt", "after": "bypass" },
+            ]),
+        );
+    }
+
+    /// Credentials in a disclosed setting are masked, and the composite
+    /// facets never publish a value at all, whatever they hold.
+    #[test]
+    fn published_values_never_carry_a_credential() {
+        const TOKEN: &str = "sk-ant-api03-SENTINELabcdefghijklmnop";
+        const ASSIGNED: &str = "SENTINEL_ASSIGNED_VALUE";
+        let base = base_key();
+        let changed = SessionCompatibilityKey {
+            provider: format!("claude {TOKEN}"),
+            model: Some(format!("API_KEY={ASSIGNED}")),
+            binary: format!("claude@/opt/{TOKEN}/claude"),
+            resume_protocol: format!("claude:true --token {ASSIGNED}"),
+            workspace_cwd: format!("/repo/API_KEY={ASSIGNED}"),
+            permission_mode: format!("prompt;write={TOKEN}"),
+            interactivity: format!("interactive SECRET={ASSIGNED}"),
+            structured_output: format!("true:{TOKEN}"),
+            system_prompt: format!("inline:{TOKEN}:{ASSIGNED}"),
+            mcp_servers: vec![format!("fs --api-key {TOKEN}")],
+            overlay: format!("CODEX_HOME=<overlay>;API_KEY={ASSIGNED}"),
+            extra: [("auth".to_string(), TOKEN.to_string())].into(),
+        };
+        let changes = base.incompatibilities(&changed);
+        assert_eq!(changes.len(), 12);
+
+        let published = serde_json::to_string(&changes).unwrap();
+        assert!(!published.contains("SENTINEL"), "{published}");
+        for change in &changes {
+            let withheld = matches!(
+                change.property,
+                P::SystemPrompt | P::McpServers | P::Overlay | P::Extra(_)
+            );
+            assert_eq!(
+                (change.before.is_none(), change.after.is_none()),
+                (withheld, withheld),
+                "{change:?}",
+            );
+        }
     }
 
     #[test]
@@ -523,22 +657,13 @@ mod session_compatibility_key {
         changed
             .extra
             .insert("workspace_trust".to_string(), "off".to_string());
+        let changes = base.incompatibilities(&changed);
+        assert_eq!(changes[0].property, P::Extra("workspace_trust".to_string()));
         assert_eq!(
-            base.incompatibilities(&changed),
-            vec!["provider identity `workspace_trust`".to_string()],
+            serde_json::to_value(&changes).unwrap(),
+            json!([{ "property": "extra:workspace_trust" }]),
         );
-    }
-
-    #[test]
-    fn multiple_changed_facets_are_all_named() {
-        let base = base_key();
-        let mut changed = base.clone();
-        changed.model = Some("other".to_string());
-        changed.workspace_cwd = "/elsewhere".to_string();
-        let named = base.incompatibilities(&changed);
-        assert!(named.contains(&"model".to_string()));
-        assert!(named.contains(&"workspace CWD".to_string()));
-        assert_eq!(named.len(), 2);
+        assert_eq!(changes[0].property.to_string(), "extra:workspace_trust");
     }
 }
 

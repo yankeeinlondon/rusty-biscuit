@@ -112,6 +112,6 @@ example:
 
 The run finished without the expected repository changes.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check what the task was expected to change before accepting the result.

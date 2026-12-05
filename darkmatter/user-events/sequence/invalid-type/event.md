@@ -112,6 +112,6 @@ example:
 
 A sequence declaration or target has the wrong shape or kind.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Correct the sequence list, step, or referenced document kind.

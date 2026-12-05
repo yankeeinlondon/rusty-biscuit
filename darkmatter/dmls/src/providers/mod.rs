@@ -95,7 +95,7 @@ impl DocumentContext<'_> {
     pub(crate) fn user_event(&self, key: String, capture: impl FnOnce() -> darkmatter::user_events::catalog::EventOccurrence) -> darkmatter::user_events::catalog::EventOccurrence {
         if let Some(overlay) = self.overlay { overlay.analysis.user_event(key, capture) }
         else if let Some(events) = self.events { events.capture(key, capture) }
-        else { capture() }
+        else { capture().with_app(darkmatter::user_events::EventApp::Dmls) }
     }
 
     pub(crate) fn occurrence_for(&self, event: &serde_json::Value) -> Option<darkmatter::user_events::catalog::EventOccurrence> {

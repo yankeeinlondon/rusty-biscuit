@@ -437,6 +437,13 @@ finalize:
 - `initialize` runs before schema validation, so its effects stay done when
   the frontmatter is then refused (the run goes on to `failed`, `finalize`).
   Put effects that must not happen for an invalid document in `composed`.
+- `err` in `failed`/`finalize` is the classified record: `err.code`,
+  `err.type`/`err.subtype`, `err.app` (`md` here), `err.message`, typed
+  `err.detail.*`. Exact equality never matches a child code: a refused action
+  is `lifecycle/not-allowed` (with a `detail.reason` token such as
+  `before_preflight`) or its child `lifecycle/not-allowed/shell` (a shell in
+  `initialize`, refused before any event runs). Match the family with
+  `when: "err.type == 'lifecycle' && err.subtype == 'not-allowed'"`.
 
 ## Style (rendering)
 

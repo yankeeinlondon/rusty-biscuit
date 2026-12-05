@@ -112,6 +112,6 @@ example:
 
 Lifecycle actions conflict in this position.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Keep one compatible action or correct the action order.

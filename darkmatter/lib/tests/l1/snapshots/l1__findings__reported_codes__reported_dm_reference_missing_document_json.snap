@@ -9,6 +9,7 @@ expression: "portable(&json, &root)"
       "type": "sequence",
       "subtype": "missing-file",
       "severity": "error",
+      "app": "md",
       "at": "<at>",
       "origin": "author",
       "disposition": "correctable",

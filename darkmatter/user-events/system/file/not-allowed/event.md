@@ -112,6 +112,6 @@ example:
 
 The operating system refused a file operation.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check permissions for the reported path. This occurrence does not establish whether the attempted operation was a read or a write.

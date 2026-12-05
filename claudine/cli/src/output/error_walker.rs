@@ -218,6 +218,7 @@ pub(crate) fn capture_cli_error(
         .expect("typed CLI failure facts");
     facts.origin = Some(origin);
     facts.disposition = Some(EventDisposition::Correctable);
+    facts.app = darkmatter::user_events::EventApp::Claudine;
     EventOccurrence::new(facts).expect("CLI failure has action metadata")
 }
 

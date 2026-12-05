@@ -202,11 +202,9 @@ impl FindingSink {
             .and_then(|id| self.entries.get(id.0))
             .and_then(|entry| {
                 let diagnostic = &entry.diagnostic;
-                let message = diagnostic.event.occurrence()
-                    .and_then(|event| event.facts().detail().get("reason"))
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or(&diagnostic.message);
-                diagnostic.source.clone().map(|source| (source, message.to_string()))
+                let message = diagnostic.event.occurrence().and_then(blocking_reason)
+                    .unwrap_or_else(|| diagnostic.message.clone());
+                diagnostic.source.clone().map(|source| (source, message))
             })
             .map(|(source, message)| DiagnosticRelated { message, source })
         {
@@ -245,6 +243,24 @@ impl FindingSink {
     pub fn finish(self) -> FindingReport {
         FindingReport::new(self.subjects, self.entries)
     }
+}
+
+/// The explanation a "not checked" record quotes for the finding that blocked
+/// it. A migrated template's `detail.reason` is a token for lifecycle
+/// handlers, so its first rendered paragraph explains instead; an unmigrated
+/// template's `detail.reason` (a code under a legacy prefix) is still the
+/// producer's sentence.
+fn blocking_reason(event: &crate::user_events::catalog::EventOccurrence) -> Option<String> {
+    let code = event.facts().classification.as_str();
+    let legacy = crate::user_events::catalog::LEGACY_DETAIL_USAGE.iter()
+        .any(|prefix| code == *prefix || code.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/')));
+    if legacy {
+        return event.facts().detail().get("reason")
+            .and_then(serde_json::Value::as_str).map(str::to_string);
+    }
+    let finished = event.finished();
+    let paragraph = finished.message().split("\n\n").next().unwrap_or_default().trim();
+    (!paragraph.is_empty()).then(|| paragraph.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// Whether `new` is the problem `held` reports: the same identity when both

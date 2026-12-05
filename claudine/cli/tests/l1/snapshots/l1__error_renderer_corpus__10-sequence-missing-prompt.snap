@@ -43,6 +43,7 @@ dry JSON:
       "type": "sequence",
       "subtype": "missing-file",
       "severity": "error",
+      "app": "claudine",
       "at": "[TIME]",
       "origin": "author",
       "disposition": "correctable",

@@ -1,5 +1,5 @@
 ---
-title: 'Unavailable Host Value: {{ detail.name }}'
+title: 'Unavailable Host Value: {{ err.detail.name }}'
 severity: warn
 $schema:
     detail:
@@ -31,7 +31,7 @@ example:
 ---
 
 While substituting values into the document, Darkmatter could not read
-{{ detail.name }} from {{ detail.host }} because {{ detail.reason }}.
+{{ err.detail.name }} from {{ err.detail.host }} because {{ err.detail.reason }}.
 
 Run the document through the host that supplies this value, or supply a
 value that is available in this composition.

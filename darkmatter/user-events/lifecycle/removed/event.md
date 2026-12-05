@@ -112,6 +112,6 @@ example:
 
 The document uses lifecycle syntax that has been removed.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Use the supported replacement described by the reported reason.

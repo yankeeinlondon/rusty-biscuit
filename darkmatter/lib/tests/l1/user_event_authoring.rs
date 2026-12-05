@@ -86,3 +86,56 @@ fn unregistered_template_path_still_blocks_document_schema_reads() {
     assert!(!report.valid);
     assert!(report.problems.iter().any(|problem| problem.message.contains("not-registered")), "{:?}", report.problems);
 }
+
+const STRICT_RESUME: &str = "---
+title: Resume refused
+severity: error
+$schema:
+    detail:
+        $constraints: {closed: true}
+        reason: string(required)
+        event: string
+detail-usage:
+    event: lifecycle
+example:
+    code: lifecycle/not-allowed/resume
+    origin: author
+    disposition: correctable
+    at: '2026-11-30T09:34:00Z'
+    detail:
+        reason: resume_incompatible
+        event: start
+---
+Refused: {{ err.detail.reason }}.
+";
+
+#[test]
+fn authoring_route_prepares_detail_usage_and_locates_its_refusals() {
+    let trigger = include_str!("../../../schemas/user-event-template.trigger.yaml");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    std::fs::create_dir(dir.path().join("schemas")).unwrap();
+    std::fs::write(dir.path().join("schemas/user-event-template.trigger.yaml"), trigger.replace("user_event_template@./partials/user-event-template.yaml", "user_event_template@darkmatter:user-event-template")).unwrap();
+    let file = dir.path().join("user-events/lifecycle/not-allowed/resume/event.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let context = FileResolutionContext::from_snapshot(dir.path().to_path_buf(), None, HashMap::new()).with_repository_root(dir.path());
+    let api = DarkmatterSchemas::new(context).with_trigger_discovery().unwrap();
+    std::fs::write(&file, STRICT_RESUME).unwrap();
+    let md = Markdown::try_from(file.as_path()).unwrap();
+    let prepared = api.prepare_user_event_template(&md).unwrap().unwrap();
+    assert_eq!(prepared.detail_usage().unwrap().len(), 1);
+    assert!(api.validate(&md).unwrap().valid);
+    let null = STRICT_RESUME.replace("detail-usage:\n    event: lifecycle", "detail-usage: null");
+    assert_ne!(null, STRICT_RESUME);
+    std::fs::write(&file, &null).unwrap();
+    let error = api.prepare_user_event_template(&Markdown::try_from(file.as_path()).unwrap()).unwrap_err();
+    assert_eq!(error.classification.as_str(), "schema/invalid-type", "{error}");
+    assert_eq!(error.problem.as_ref().map(|problem| problem.reason.as_str()), Some("invalid_detail_usage_shape"));
+    assert!(null[error.offset..].starts_with("detail-usage"), "{error} at {}", error.offset);
+    // The document loader refuses a duplicate usage key before the template
+    // route sees it, at the duplicate's line.
+    let duplicate = STRICT_RESUME.replace("    event: lifecycle\n", "    event: lifecycle\n    event: report\n");
+    std::fs::write(&file, &duplicate).unwrap();
+    let error = Markdown::try_from(file.as_path()).unwrap_err().to_string();
+    assert!(error.contains("duplicate entry with key \"event\""), "{error}");
+}

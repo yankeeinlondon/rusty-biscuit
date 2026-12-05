@@ -80,7 +80,9 @@ pub(super) fn root_lifecycle(
     }
     md_host::parse_lifecycle(&frontmatter, source_path, Some(md.frontmatter()))
         .map(Some)
-        .map_err(Report::new)
+        // The refusal's records capture the property it names from the text
+        // already loaded, never by reading the file again.
+        .map_err(|error| Report::new(darkmatter::markdown::compose::report_diagnostics::WithAuthoredSource::new(error, source_path, md)))
 }
 
 /// Rejects a lifecycle call the design-time check proves wrong, against the

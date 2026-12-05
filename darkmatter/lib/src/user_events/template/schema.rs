@@ -130,6 +130,11 @@ pub(super) fn normalize_example(value: &mut Value, severity: EventSeverity, caus
         map.insert("kind".into(), json!(kind));
     } else if map.contains_key("kind") { return Err(TemplateError::schema("example.kind", "code has no kind")); }
     map.entry("severity").or_insert(json!(severity));
+    match map.get("app") {
+        None => { map.insert("app".into(), json!("md")); }
+        Some(Value::String(app)) if matches!(app.as_str(), "md" | "claudine" | "dmls") => {}
+        Some(_) => return Err(TemplateError::schema("example.app", "expected md, claudine, or dmls")),
+    }
     for key in ["trail", "related"] { map.entry(key).or_insert(json!([])); }
     for key in ["at", "retry_at"] {
         if let Some(time) = map.get(key) {
@@ -190,17 +195,25 @@ pub(super) fn validation_error(error: simplified_schema::ValidationFailure, pref
         TemplateError::schema(&path, &problem.message)
     } else { TemplateError::schema(prefix, format!("{error:?}")) }
 }
-pub(super) fn locate(mut error: TemplateError, source: &str) -> TemplateError {
-    let Ok(Some(extracted)) = biscuit_file::frontmatter::extract_frontmatter_block(source) else { return error; };
-    if error.path == "body" { error.offset += extracted.body_span.start; return error; }
-    let mut path = error.path.split('.').map(|key| biscuit_file::yaml::YamlPathSegment::Key(key.into())).collect::<Vec<_>>();
+pub(super) fn locate(error: TemplateError, source: &str) -> TemplateError {
+    locate_all(vec![error], source).pop().expect("one located error")
+}
+
+/// [`locate`] for several errors of one source, parsing its frontmatter once.
+pub(super) fn locate_all(mut errors: Vec<TemplateError>, source: &str) -> Vec<TemplateError> {
+    if errors.is_empty() { return errors; }
+    let Ok(Some(extracted)) = biscuit_file::frontmatter::extract_frontmatter_block(source) else { return errors; };
     let locations = biscuit_file::yaml::YamlLocations::new(extracted.yaml);
-    error.offset = extracted.yaml_span.start;
-    while !path.is_empty() {
-        if let Some(offset) = locations.key_offset(&path) { error.offset = extracted.yaml_span.start + offset; break; }
-        path.pop();
+    for error in &mut errors {
+        if error.path == "body" { error.offset += extracted.body_span.start; continue; }
+        let mut path = error.path.split('.').map(|key| biscuit_file::yaml::YamlPathSegment::Key(key.into())).collect::<Vec<_>>();
+        error.offset = extracted.yaml_span.start;
+        while !path.is_empty() {
+            if let Some(offset) = locations.key_offset(&path) { error.offset = extracted.yaml_span.start + offset; break; }
+            path.pop();
+        }
     }
-    error
+    errors
 }
 
 fn explicit_null(definition: &simplified_schema::PropertyDef) -> bool {
@@ -280,4 +293,29 @@ pub(super) fn normalized_field(schema: &SimplifiedSchema, key: &str) -> Result<V
     let mut field = json["properties"][key].clone();
     remove_descriptions(&mut field);
     Ok(field)
+}
+
+/// The shape of `detail-usage`: a mapping from declaration path to a
+/// consumer. Whether each path is declared, read, or proven is decided later
+/// by usage accounting.
+pub(super) fn detail_usage(value: &Value) -> Result<std::collections::BTreeMap<String, super::UsageConsumer>, TemplateError> {
+    use super::{TemplateReason, UsageConsumer};
+    let Value::Object(entries) = value else {
+        return Err(TemplateError::typed("schema/invalid-type", "detail-usage", TemplateReason::InvalidDetailUsageShape, None,
+            "detail-usage must be a mapping from detail path to consumer"));
+    };
+    let mut usage = std::collections::BTreeMap::new();
+    for (path, consumer) in entries {
+        let at = format!("detail-usage.{path}");
+        let consumer = match consumer {
+            Value::String(text) if text == "lifecycle" => UsageConsumer::Lifecycle,
+            Value::String(text) if text == "report" => UsageConsumer::Report,
+            Value::String(text) if !text.trim().is_empty() => return Err(TemplateError::typed("schema/unknown", &at, TemplateReason::UnknownConsumer, Some(text.clone()),
+                "expected consumer lifecycle or report")),
+            _ => return Err(TemplateError::typed("schema/invalid-type", &at, TemplateReason::InvalidConsumerType, Some(path.clone()),
+                "a consumer is the text lifecycle or report")),
+        };
+        usage.insert(path.clone(), consumer);
+    }
+    Ok(usage)
 }

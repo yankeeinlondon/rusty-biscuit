@@ -114,6 +114,6 @@ example:
 
 The agent process could not be started.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check the selected executable, permissions, and launch arguments.

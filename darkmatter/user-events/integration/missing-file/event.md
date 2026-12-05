@@ -112,6 +112,6 @@ example:
 
 A registered integration file could not be found.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check the manifest reference or reinstall the host integration.

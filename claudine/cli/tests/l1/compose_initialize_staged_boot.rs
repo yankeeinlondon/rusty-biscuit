@@ -415,7 +415,8 @@ fn an_unapproved_initialize_shell_is_refused_before_the_body_is_discovered() {
     let (success, output) = staged.run(&["compose", doc.to_str().unwrap(), "--claude"]);
 
     assert!(!success, "{output}");
-    assert!(output.contains("is not valid in") && output.contains("initialize"), "{output}");
+    let words = common::report_words(&output);
+    assert!(words.contains("(lifecycle/not-allowed/shell)") && words.contains("Initialization is shell-free"), "{output}");
     assert_no_early_discovery(&output);
     assert!(!effect.exists(), "the unapproved command ran:\n{output}");
     assert!(
@@ -448,7 +449,8 @@ fn initialize_shells_are_forbidden_even_with_yolo_across_entry_paths() {
         let entry = if command == "sequence" { "seq.yaml" } else if proxy { "router.md" } else { "target.md" };
         let (success, output) = staged.run(&[command, entry, "--claude", "-y"]);
         assert!(!success, "{command}, proxy={proxy}, looping={looping}: {output}");
-        assert!(output.contains("is not valid in") && output.contains("initialize"), "{output}");
+        let words = common::report_words(&output);
+        assert!(words.contains("(lifecycle/not-allowed/shell)") && words.contains("Initialization is shell-free"), "{output}");
         assert!(!effect.exists(), "{output}");
         assert!(!staged.prompt.exists(), "provider launched: {output}");
     }
@@ -521,7 +523,7 @@ mod early_catch_shells_cannot_run_or_enable_another_catch_shell {
             if yolo { args.push("-y"); }
             let (success, output) = staged.run(&args);
             assert!(!success, "{trigger}, yolo={yolo}: {output}");
-            assert!(common::report_words(&output).contains("shell commands are forbidden"), "{trigger}: {output}");
+            assert!(common::report_words(&output).contains("before the shell preflight approved any command"), "{trigger}: {output}");
             for event in ["blocked", "failure", "finalize"] {
                 assert!(!staged.fixture.workspace_path().join(format!("{event}-shell")).exists(), "{trigger}: {output}");
                 assert!(staged.events().iter().filter(|value| *value == event).count() <= 1, "catch repeated: {output}");
@@ -569,7 +571,7 @@ fn the_reviewed_early_catch_shell_trigger_is_refused_on_every_entry_path() {
 
             let case = format!("{entry}, looping={looping}, yolo={yolo}");
             assert!(!success, "{case}: {output}");
-            assert_eq!(common::report_words(&output).matches("shell commands are forbidden").count(), 2, "{case}: {output}");
+            assert_eq!(common::report_words(&output).matches("before the shell preflight approved any command").count(), 2, "{case}: {output}");
             assert!(!blocked.exists() && !finalize.exists(), "{case}: a catch shell ran:\n{output}");
             assert_eq!(staged.events(), ["blocked", "finalize"], "{case}: {output}");
             assert!(!staged.prompt.exists(), "{case}: provider launched:\n{output}");

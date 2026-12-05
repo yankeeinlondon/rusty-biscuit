@@ -1,6 +1,5 @@
 ---
 source: claudine/cli/tests/l1/error_renderer_corpus.rs
-assertion_line: 317
 expression: report
 ---
 real entries:
@@ -54,6 +53,7 @@ dry JSON:
       "type": "expression",
       "subtype": "malformed",
       "severity": "error",
+      "app": "claudine",
       "at": "[TIME]",
       "origin": "author",
       "disposition": "correctable",

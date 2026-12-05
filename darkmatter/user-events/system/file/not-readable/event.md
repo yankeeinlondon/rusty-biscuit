@@ -1,5 +1,5 @@
 ---
-title: '{{ detail.stream ? "Approval Input Could Not Be Read" : "File Could Not Be Read" }}'
+title: '{{ err.detail.stream ? "Approval Input Could Not Be Read" : "File Could Not Be Read" }}'
 severity: error
 $schema:
     detail:
@@ -145,8 +145,8 @@ example:
         reason: The operation reported this problem.
 ---
 
-{{ detail.stream ? "The approval prompt could not read an answer from " + detail.stream + "." : "A file could not be read for the requested operation." }}
+{{ err.detail.stream ? "The approval prompt could not read an answer from " + err.detail.stream + "." : "A file could not be read for the requested operation." }}
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
-{{ detail.stream ? "Check that the terminal can supply an answer before retrying." : "Check that the file exists and that its permissions allow the operation." }}
+{{ err.detail.stream ? "Check that the terminal can supply an answer before retrying." : "Check that the file exists and that its permissions allow the operation." }}

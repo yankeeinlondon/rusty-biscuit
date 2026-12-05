@@ -1,5 +1,5 @@
 ---
-title: 'Conflicting Heading{{ detail.name ? ": " + detail.name : detail.property ? ": " + detail.property : detail.reference ? ": " + detail.reference : detail.option ? ": " + detail.option : "" }}'
+title: 'Conflicting Heading{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: error
 $schema:
     detail:
@@ -81,6 +81,6 @@ example:
         reason: Heading failed its conflict check.
 ---
 
-{{ detail.reason }}
+{{ err.detail.reason }}
 
 Correct the heading levels or conflicting top-level headings.

@@ -112,6 +112,6 @@ example:
 
 The run produced repository changes outside the expected result.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Review the listed files or commits before keeping the result.

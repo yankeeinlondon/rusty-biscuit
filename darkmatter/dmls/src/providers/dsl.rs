@@ -512,7 +512,7 @@ pub(crate) fn with_site_scope<R>(
     if let Some(prefix) = crate::overlay::schema::user_event_template_prefix(ctx)
         && let Ok(prepared) = darkmatter::user_events::template::PreparedTemplate::parse_declaration(&prefix, ctx.text)
     {
-        let root = simplified_schema::SchemaRoot::Single(prepared.facts_shape().clone());
+        let root = prepared.expression_root();
         let declared = DeclaredTypes::new(Some(&root));
         return analyze(&TypeScope::unguarded(&declared));
     }

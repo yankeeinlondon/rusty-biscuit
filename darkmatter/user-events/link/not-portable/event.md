@@ -21,6 +21,6 @@ example:
         consequence: preserved
 ---
 
-{{ detail.reason }}
+{{ err.detail.reason }}
 
 To make the link portable, choose a destination under a repository, home, or portable environment anchor. If the original destination is intentional, keep the link as it is.

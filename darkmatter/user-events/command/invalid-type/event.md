@@ -112,6 +112,6 @@ example:
 
 A command argument has the wrong type.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Use the command help to check the accepted argument form.

@@ -49,6 +49,7 @@ dry JSON:
       "type": "directive",
       "subtype": "unclosed",
       "severity": "error",
+      "app": "claudine",
       "at": "[TIME]",
       "origin": "author",
       "disposition": "correctable",

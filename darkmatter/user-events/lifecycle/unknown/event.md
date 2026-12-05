@@ -112,6 +112,6 @@ example:
 
 A lifecycle event, verb, or effect is not recognized.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check its name and which host owns the document.

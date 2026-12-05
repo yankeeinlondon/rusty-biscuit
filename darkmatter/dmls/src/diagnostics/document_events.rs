@@ -82,8 +82,9 @@ pub(crate) fn project(ctx: &DocumentContext, mut diagnostic: Diagnostic, project
     diagnostic
 }
 
+/// `diagnostic` carrying `record`'s finished event, attributed to `dmls`.
 pub(crate) fn record(mut diagnostic: Diagnostic, record: &Finding) -> Diagnostic {
-    if let Some(event) = record.user_event() {
+    if let Some(event) = record.event.occurrence().map(|occurrence| occurrence.with_app(darkmatter::user_events::EventApp::Dmls).finished()) {
         let data = diagnostic.data.get_or_insert_with(|| serde_json::json!({}));
         if let Some(data) = data.as_object_mut() {
             data.insert("user_event".to_string(), serde_json::to_value(event.as_ref()).expect("admitted document event"));

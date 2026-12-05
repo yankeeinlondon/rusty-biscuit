@@ -18,10 +18,10 @@
     "reference": "code merely names a provider (fixtures, constructor arguments); nothing to migrate"
   },
   "totals": {
-    "sites": 1957,
-    "provider_refs": 2214,
+    "sites": 1958,
+    "provider_refs": 2215,
     "by_form": {
-      "direct-ref": 1876,
+      "direct-ref": 1877,
       "eq-comparison": 20,
       "match-provider": 9,
       "matches-macro": 23,
@@ -30,7 +30,7 @@
     },
     "by_dispatch_class": {
       "conditional": 81,
-      "reference": 1876
+      "reference": 1877
     }
   },
   "sites": [
@@ -2607,7 +2607,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs",
-      "line": 644,
+      "line": 655,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2617,7 +2617,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs",
-      "line": 648,
+      "line": 659,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2627,7 +2627,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs",
-      "line": 665,
+      "line": 676,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2637,7 +2637,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs",
-      "line": 767,
+      "line": 786,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2647,7 +2647,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs",
-      "line": 813,
+      "line": 832,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2747,7 +2747,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/session_key/tests.rs",
-      "line": 198,
+      "line": 207,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2757,7 +2757,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/session_key/tests.rs",
-      "line": 199,
+      "line": 208,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2767,7 +2767,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/session_key/tests.rs",
-      "line": 337,
+      "line": 346,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2777,7 +2777,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/session_key/tests.rs",
-      "line": 401,
+      "line": 410,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2787,7 +2787,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/session_key/tests.rs",
-      "line": 418,
+      "line": 427,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2797,7 +2797,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/session_key/tests.rs",
-      "line": 425,
+      "line": 434,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2807,7 +2807,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/session_key/tests.rs",
-      "line": 426,
+      "line": 435,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2817,11 +2817,21 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/session_key/tests.rs",
-      "line": 437,
+      "line": 446,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
         "Gemini"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/cli/src/commands/wrap/harness_orch/session_key/tests.rs",
+      "line": 490,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Codex"
       ],
       "exempt_candidate": true
     },
@@ -7449,39 +7459,29 @@
     },
     {
       "path": "claudine/lib/src/composition/error/tests.rs",
-      "line": 3796,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Claude",
-        "Codex"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/error/tests.rs",
-      "line": 3802,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Claude",
-        "Codex"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/error/tests.rs",
       "line": 3812,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
-        "Claude"
+        "Claude",
+        "Codex"
       ],
       "exempt_candidate": true
     },
     {
       "path": "claudine/lib/src/composition/error/tests.rs",
-      "line": 4160,
+      "line": 3818,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Claude",
+        "Codex"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/error/tests.rs",
+      "line": 3828,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -7491,7 +7491,17 @@
     },
     {
       "path": "claudine/lib/src/composition/error/tests.rs",
-      "line": 4175,
+      "line": 4176,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Claude"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/error/tests.rs",
+      "line": 4191,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [

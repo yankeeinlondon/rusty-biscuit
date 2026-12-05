@@ -9,6 +9,7 @@ expression: "portable(&json, &root)"
       "type": "parameters",
       "subtype": "removed",
       "severity": "error",
+      "app": "md",
       "at": "<at>",
       "origin": "author",
       "disposition": "correctable",

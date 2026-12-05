@@ -112,6 +112,6 @@ example:
 
 The host identification rule is too broad to distinguish its documents.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Narrow the identifying rule to the document properties that establish this host.

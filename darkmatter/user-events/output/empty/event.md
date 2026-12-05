@@ -112,6 +112,6 @@ example:
 
 The agent produced no usable document content.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Ask the agent to produce the required document before accepting the result.

@@ -113,6 +113,6 @@ example:
 
 The session exceeded a configured time limit.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check the provider activity and configured deadline before retrying.

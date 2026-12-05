@@ -112,6 +112,6 @@ example:
 
 A sequence step declares conflicting executable actions.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Keep the intended executable action for this step.

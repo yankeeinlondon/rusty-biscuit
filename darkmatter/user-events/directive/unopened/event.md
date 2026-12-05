@@ -1,5 +1,5 @@
 ---
-title: 'Unexpected Close for Directive{{ detail.name ? ": " + detail.name : detail.property ? ": " + detail.property : detail.reference ? ": " + detail.reference : detail.option ? ": " + detail.option : "" }}'
+title: 'Unexpected Close for Directive{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: error
 $schema:
     detail:
@@ -80,6 +80,6 @@ example:
         reason: Directive failed its unopened check.
 ---
 
-{{ detail.reason }}
+{{ err.detail.reason }}
 
 Correct the directive at the indicated position and check its options and closing marker.

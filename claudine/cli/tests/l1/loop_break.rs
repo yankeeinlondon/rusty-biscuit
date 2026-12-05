@@ -192,7 +192,9 @@ fn a_break_with_no_enclosing_loop_is_a_typed_runtime_error() {
     assert_eq!(run.code(), Some(1), "stderr:\n{}", run.stderr);
     assert!(run.prompts.is_empty());
     let prose: String = run.stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(prose.contains("lifecycle `break` at `start[0].break` fired outside any loop"), "stderr:\n{}", run.stderr);
+    assert!(prose.contains("(lifecycle/not-allowed)"), "stderr:\n{}", run.stderr);
+    assert!(prose.contains("`break` stops a `loop`, but this document is not running inside one"), "stderr:\n{}", run.stderr);
+    assert!(prose.contains("in `start[0].break` (start event)"), "stderr:\n{}", run.stderr);
 }
 
 /// A document's own loop is the nearest one: a `break` in a pass ends it, and

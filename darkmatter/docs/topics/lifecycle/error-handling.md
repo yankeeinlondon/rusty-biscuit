@@ -291,6 +291,7 @@ Darkmatter names the event `failed`; Claudine uses `failure`.
 | `type`, `subtype`, `kind` | derived segments; `kind` is omitted for two-segment codes |
 | `title`, `message` | prepared title and Markdown explanation |
 | `severity` | `error`, `warn`, `info` or `debug`, independent of whether policy stops the run |
+| `app` | the tool reporting the event: `md` under `md`, `claudine` under Claudine |
 | `origin`, `disposition` | who can act and how the problem can resolve |
 | `at`, `retry_at` | UTC observation time and optional advised retry bound |
 | `location` | proven file and optional one-based line, column and section |
@@ -311,6 +312,23 @@ failed:
     - when: "err.code == 'lifecycle/failed' && err.cause.code == 'shell/failed'"
       warn: "Command failed: {{ err.cause.message }}"
 ```
+
+A refused lifecycle action is `lifecycle/not-allowed`, with a `detail.reason`
+token such as `before_preflight` for a `shell` reached before shells unlock.
+Exact equality does not match its children (`lifecycle/not-allowed/shell`,
+and Claudine's `lifecycle/not-allowed/resume`); test the type and subtype to
+handle the family:
+
+```yaml
+finalize:
+    - when: "err.type == 'lifecycle' && err.subtype == 'not-allowed'"
+      warn: "Refused here: {{ err.detail.reason }}"
+    - when: "err.code == 'lifecycle/not-allowed' && err.detail.reason == 'before_preflight'"
+      warn: "A shell ran before composed; move it to composed or later."
+```
+
+See [user events — Refused lifecycle actions](darkmatter/docs/errors/user-events.md#refused-lifecycle-actions)
+for every token and each child's facts.
 
 `err.message` is the full prepared explanation. For a short speech or
 notification, supply fixed text or use `err.title`. A delivery channel decides

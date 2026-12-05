@@ -57,7 +57,7 @@ fn lifecycle_parser_shapes_placement_and_conflict_keep_authored_properties() {
     for (input, code) in [
         (json!({"composed": 1}), "lifecycle/invalid-type"),
         (json!({"composed": "1"}), "lifecycle/invalid-type"),
-        (json!({"initialize": [{"shell": "echo hi"}]}), "lifecycle/not-allowed"),
+        (json!({"initialize": [{"shell": "echo hi"}]}), "lifecycle/not-allowed/shell"),
         (json!({"composed": [{"info": {"text": null}}]}), "lifecycle/invalid-type"),
         (json!({"composed": [{"info": {"text": "{{ ( }}"}}]}), "expression/malformed"),
         (json!({"composed": [{"when": "(", "then": [{"info": "hello"}]}]}), "expression/malformed"),

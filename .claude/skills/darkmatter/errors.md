@@ -200,7 +200,9 @@ not from `BlockError`s:
 - **Sink.** `FindingSink::register_subject` (authored order), `push`
   (dedups equivalent findings per subject), `not_checked` (one
   `dm.check.not_checked` info row, `related` = the blocking finding when
-  located), `finish` → `FindingReport` (`counts`, `has_problems`,
+  located; its message is the blocker's legacy `detail.reason` sentence, or,
+  for a migrated template whose `reason` is a token, the first paragraph of
+  the rendered message (`sink.rs::blocking_reason`)), `finish` → `FindingReport` (`counts`, `has_problems`,
   `render_human`, `presentation`). Severity is the producer's; policy and
   exit codes read it and never rewrite it.
 - **Codes.** A code `md compose` emits goes in `COMPOSE_DIAGNOSTIC_CODES`; a
@@ -227,8 +229,13 @@ repeating an unchanged placement keeps its finished entry.
 `findings/presentation/entry.rs::DiagnosticEntry::new(&Diagnostic, launch_dir)`
 is a `TerminalRenderable`: a biscuit-terminal `StatusBlock` with
 `with_rectangle_marker()` and `body_nodes(…)`. `LogEntry` takes its body from
-the occurrence's finished template and reuses `DiagnosticEntry` for captured
-evidence. Its header includes severity, title and classification; timestamp
+the finished event's retained `PresentationPlan` (`UserEvent::plan`; prose
+blocks, and each `::code` placement cut by `EventOccurrence::source_for` into
+an `entry.rs::PlacedExcerpt`: no gutter, `▶` on marked lines, the site's link
+once) and reuses `DiagnosticEntry` for captured evidence; a rendered placement
+drops the legacy excerpt (`without_excerpt`) and the evidence link of each
+placed site (`without_location`, `without_related_location`). A fallback
+event has no plan and shows its message as literal text. Its header includes severity, title and classification; timestamp
 display follows the command's policy. Routine entries retain their header
 (severity as recorded, even when `--deny` made it blocking); body: message,
 evidence (`notes`, then `display.notes`, then `reference_evidence`: the
@@ -259,7 +266,13 @@ never Prose markup. The entry has no outer margins; the report indents it.
   (`unknown_identifiers.rs`, line only, no caret); schema problems through
   `ProblemOrigins::located_in` (the loaded text their positions index). A
   supplied value (`SourceRef::Supplied`), an inserted construct, or a
-  position proven only in rewritten text gets none.
+  position proven only in rewritten text gets none. A template-placed
+  excerpt (`::code`) instead comes from an anchored `CapturedSite`
+  (`source::excerpt` → `CapturedExcerpt { link_line, lines }`): captured at
+  schema-problem seams, transcluded children's own values, `md compose`
+  lifecycle refusals (`report_diagnostics::WithAuthoredSource`), and
+  Claudine single-property frontmatter refusals. See
+  [user-events.md](./user-events.md) for the source types.
 - **Drawing rules.** Tabs expand to four-cell stops, control characters
   show as escapes (`\e`, `\x07`), the caret aligns to shown cells, and a
   line wider than the entry shows one slice holding the caret with `…` at

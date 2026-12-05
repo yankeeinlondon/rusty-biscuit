@@ -175,6 +175,21 @@ pub fn failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportCon
                 source.file.clone(), text, line, source.column, source.column.map(|column| column.saturating_sub(1)),
             ));
         }
+        // The anchored property, kept only on a record its own document
+        // located at that property (a supplied value has no authored site).
+        if context.supplied.is_none() && let (Some(site), Some(file)) = (excerpt.captured(), document) {
+            // An excerpt captured without its file is this document's, as
+            // the retained lines above are.
+            let site = if site.file().is_some() { std::sync::Arc::clone(site) } else {
+                std::sync::Arc::new(site.as_ref().clone().in_file(file.to_path_buf()))
+            };
+            for record in records.iter_mut().filter(|record| record.display.captured.is_none()) {
+                let proven = record.source.as_ref().is_some_and(|source| {
+                    !source.inserted && document.is_some() && source.file.as_deref() == document && site.proves(document, source.line)
+                });
+                if proven { record.display.captured = Some(std::sync::Arc::clone(&site)); }
+            }
+        }
     }
     attach_events(error, &mut records);
     records

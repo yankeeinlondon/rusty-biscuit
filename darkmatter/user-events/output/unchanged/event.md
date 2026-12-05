@@ -112,6 +112,6 @@ example:
 
 The output did not change where a change was required.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check the task and expected result before accepting the unchanged output.

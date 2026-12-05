@@ -113,6 +113,6 @@ example:
 
 The agent output did not satisfy the required document or completion contract.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Inspect the failed properties and revise the agent output before accepting it.

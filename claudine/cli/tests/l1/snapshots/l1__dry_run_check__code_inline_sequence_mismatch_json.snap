@@ -1,6 +1,5 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-assertion_line: 836
 expression: envelope
 ---
 {
@@ -12,6 +11,7 @@ expression: envelope
       "type": "command",
       "subtype": "invalid-value",
       "severity": "error",
+      "app": "claudine",
       "at": "[TIME]",
       "origin": "caller",
       "disposition": "correctable",

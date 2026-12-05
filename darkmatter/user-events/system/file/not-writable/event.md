@@ -1,5 +1,5 @@
 ---
-title: '{{ detail.stream ? "Approval Output Could Not Be Written" : "File Could Not Be Written" }}'
+title: '{{ err.detail.stream ? "Approval Output Could Not Be Written" : "File Could Not Be Written" }}'
 severity: error
 $schema:
     detail:
@@ -110,8 +110,8 @@ example:
         reason: The operation reported this problem.
 ---
 
-{{ detail.stream ? "The approval prompt could not write to " + detail.stream + "." : "A file could not be written for the requested operation." }}
+{{ err.detail.stream ? "The approval prompt could not write to " + err.detail.stream + "." : "A file could not be written for the requested operation." }}
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
-{{ detail.stream ? "Check that the terminal can display prompts before retrying." : "Check the destination and its permissions before retrying." }}
+{{ err.detail.stream ? "Check that the terminal can display prompts before retrying." : "Check the destination and its permissions before retrying." }}

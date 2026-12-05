@@ -12,6 +12,16 @@ pub(super) struct ModelPreview {
     pub(super) source: String,
 }
 
+/// `finding` as Claudine delivers it: its occurrence (and immediate cause)
+/// attributed to Claudine, whichever library classified it.
+fn attributed(finding: &Diagnostic) -> Diagnostic {
+    let mut finding = finding.clone();
+    if let Some(occurrence) = finding.event.occurrence() {
+        finding.event = claudine::diagnostics::user_events::attributed(occurrence).into();
+    }
+    finding
+}
+
 /// The finished dry run.
 pub(crate) struct Outcome {
     pub(super) file: Option<PathBuf>,
@@ -28,7 +38,7 @@ impl Outcome {
         serde_json::json!({
             "file": self.file.as_deref().map(to_forward_slash_string),
             "outcome": if self.report.has_problems() { "failure" } else { "success" },
-            "diagnostics": self.report.diagnostics(),
+            "diagnostics": self.report.diagnostics().into_iter().map(attributed).collect::<Vec<_>>(),
             "summary": counts,
             "models": self.models,
         })

@@ -1,5 +1,5 @@
 ---
-title: 'Malformed Frontmatter{{ detail.name ? ": " + detail.name : detail.property ? ": " + detail.property : detail.reference ? ": " + detail.reference : detail.option ? ": " + detail.option : "" }}'
+title: 'Malformed Frontmatter{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: error
 $schema:
     detail:
@@ -80,6 +80,6 @@ example:
         reason: The frontmatter is not valid YAML.
 ---
 
-{{ detail.reason }}
+{{ err.detail.reason }}
 
 Correct the YAML frontmatter before retrying this operation.

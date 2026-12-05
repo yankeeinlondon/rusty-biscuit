@@ -457,7 +457,8 @@ pub trait LifecycleEmitter: Sync {
     /// Deliver a captured classified occurrence without changing its public facts.
     fn emit_user_event(&self, _signal: LifecycleSignal, occurrence: &darkmatter::user_events::catalog::EventOccurrence, term: &Terminal) {
         if !occurrence.claim_terminal_delivery() { return; }
-        let entry = darkmatter::user_events::presentation::LogEntry::new(occurrence, None).with_timestamps(true);
+        let occurrence = crate::diagnostics::user_events::attributed(occurrence);
+        let entry = darkmatter::user_events::presentation::LogEntry::new(&occurrence, None).with_timestamps(true);
         crate::render::console::write_stderr_line(&entry.render(term));
     }
 

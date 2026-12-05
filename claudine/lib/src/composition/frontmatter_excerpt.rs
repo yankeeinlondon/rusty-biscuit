@@ -49,6 +49,9 @@ pub struct FrontmatterExcerpt {
     document: Option<PathBuf>,
     primary_lines: std::collections::BTreeMap<String, usize>,
     schema_pointer_lines: std::collections::BTreeMap<String, usize>,
+    /// The one property [`Self::capture`] focused, anchored by its path, for
+    /// a template's placed excerpt.
+    captured: Option<std::sync::Arc<darkmatter::user_events::source::CapturedSite>>,
 }
 
 /// One contiguous run of frontmatter source lines.
@@ -71,7 +74,12 @@ impl FrontmatterExcerpt {
     /// `None` when `source_text` has no well-formed frontmatter block or the
     /// property cannot be located in it.
     pub fn capture(source_text: &str, property: &str, stderr_is_tty: bool) -> Option<Self> {
-        Self::capture_properties(source_text, &[property], stderr_is_tty)
+        use darkmatter::user_events::source::{CapturedSite, authored_path};
+        let mut excerpt = Self::capture_properties(source_text, &[property], stderr_is_tty)?;
+        excerpt.captured = authored_path(property)
+            .and_then(|path| CapturedSite::frontmatter_property(None, std::sync::Arc::from(source_text), &path))
+            .map(std::sync::Arc::new);
+        Some(excerpt)
     }
 
     /// Capture the union of the excerpts for several dotted frontmatter
@@ -260,12 +268,22 @@ impl FrontmatterExcerpt {
             document: None,
             primary_lines: Default::default(),
             schema_pointer_lines: Default::default(),
+            captured: None,
         })
     }
 
     pub(crate) fn in_document(mut self, path: &std::path::Path) -> Self {
         if self.document.is_none() { self.document = Some(path.to_path_buf()); }
+        if let Some(site) = self.captured.take() {
+            let document = self.document.clone().unwrap_or_else(|| path.to_path_buf());
+            self.captured = Some(std::sync::Arc::new(std::sync::Arc::unwrap_or_clone(site).in_file(document)));
+        }
         self
+    }
+
+    /// The authored site of the one property [`Self::capture`] focused.
+    pub(crate) fn captured(&self) -> Option<&std::sync::Arc<darkmatter::user_events::source::CapturedSite>> {
+        self.captured.as_ref()
     }
 
     pub(crate) fn document(&self) -> Option<&std::path::Path> {

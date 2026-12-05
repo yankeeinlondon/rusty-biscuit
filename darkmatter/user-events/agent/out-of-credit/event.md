@@ -114,6 +114,6 @@ example:
 
 The provider reported that billing credit is exhausted.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check billing or add credit before retrying. Waiting for a usage window does not replenish billing credit.

@@ -1,5 +1,5 @@
 ---
-title: 'Missing Function Arguments{{ detail.name ? ": " + detail.name : detail.property ? ": " + detail.property : detail.reference ? ": " + detail.reference : detail.option ? ": " + detail.option : "" }}'
+title: 'Missing Function Arguments{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: error
 $schema:
     detail:
@@ -80,6 +80,6 @@ example:
         reason: Function Arguments failed its missing check.
 ---
 
-{{ detail.reason }}
+{{ err.detail.reason }}
 
 Check the function name, argument types, and required arguments.

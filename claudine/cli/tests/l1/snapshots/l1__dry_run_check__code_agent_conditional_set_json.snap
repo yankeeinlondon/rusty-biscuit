@@ -29,6 +29,7 @@ expression: envelope
       "type": "agent",
       "subtype": "missing",
       "severity": "warn",
+      "app": "claudine",
       "at": "[TIME]",
       "origin": "author",
       "disposition": "correctable",

@@ -126,6 +126,11 @@ fn malformed_root(
     report["diagnostics"].as_array().unwrap().clone()
 }
 
+/// The `lifecycle/not-allowed` refusal of a root `when:` that guards nothing.
+fn is_misplaced_when(row: &Value) -> bool {
+    row["code"] == "lifecycle/not-allowed" && row["detail"]["reason"] == "misplaced_when"
+}
+
 macro_rules! unread_shape_cases {
     ($($name:ident: $file:literal, $value:literal, $kind:literal, $line:literal;)*) => {$(
         #[test]
@@ -133,7 +138,7 @@ macro_rules! unread_shape_cases {
             let rows = malformed_root(stringify!($name), $file, concat!("sequence:", $value, "\n"), "when: true\n", "", &[]);
             let errors: Vec<_> = rows.iter().filter(|row| row["severity"] == "error").collect();
             assert_eq!(errors.len(), 2, "{rows:#?}");
-            let placement = errors.iter().find(|row| row["detail"]["reason"].as_str().unwrap().contains("takes no guard")).unwrap();
+            let placement = errors.iter().find(|row| is_misplaced_when(row)).unwrap();
             assert_eq!(placement["location"]["line"], $line + 1, "{rows:#?}");
             let shape = errors.iter().find(|row| row["code"] == "sequence/invalid-type").unwrap();
             assert_eq!(shape["detail"]["actual_type"], $kind, "{rows:#?}");
@@ -190,7 +195,7 @@ macro_rules! other_list_cases {
             let rows = malformed_root(stringify!($name), "seq.md", $list, "when: true\n", "Do it.\n", &[]);
             let errors: Vec<_> = rows.iter().filter(|row| row["severity"] == "error").collect();
             assert_eq!(errors.len(), $errors, "{rows:#?}");
-            assert!(errors.iter().any(|row| row["detail"]["reason"].as_str().unwrap().contains("takes no guard")), "{rows:#?}");
+            assert!(errors.iter().any(|row| is_misplaced_when(row)), "{rows:#?}");
             for row in errors.iter().filter(|row| row["code"] == "sequence/invalid-type") {
                 assert_eq!(row["detail"]["property"], "sequence[0]", "{rows:#?}");
                 assert_eq!(row["trail"][0]["frame"], "task", "{rows:#?}");
@@ -569,7 +574,8 @@ fn authored_identity_root_grammar_survives_an_independent_guard() {
     let errors: Vec<_> = rows.iter().filter(|row| row["severity"] == "error").collect();
     assert_eq!(errors.len(), 5, "{rows:#?}");
     assert_eq!(errors[0]["location"]["line"], 4, "{rows:#?}");
-    assert!(errors[0]["detail"]["reason"].as_str().unwrap().contains("takes no guard"), "{rows:#?}");
+    assert_eq!(errors[0]["code"], "lifecycle/not-allowed", "{rows:#?}");
+    assert_eq!(errors[0]["detail"]["reason"], "misplaced_when", "{rows:#?}");
     for (key, line) in [("template", 5), ("$state", 6)] {
         assert!(errors.iter().any(|row| row["location"]["line"] == line
             && row["detail"]["reason"].as_str().unwrap().contains(&format!("`{key}` declares the document's own inline"))), "{rows:#?}");

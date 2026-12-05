@@ -25,6 +25,7 @@ use renderable::tree::RenderNode;
 
 use super::super::report::{launch_relative, reference_evidence};
 use super::super::{Diagnostic, DiagnosticSource, Severity};
+use crate::user_events::source::{CapturedSite, excerpt};
 
 /// The cells a tab advances to, measured from the start of the shown line.
 const TAB_STOP: usize = 4;
@@ -48,7 +49,7 @@ pub struct DiagnosticEntry {
     descriptions: Vec<String>,
     location: Option<EntryLocation>,
     excerpt: Option<PreparedExcerpt>,
-    related: Vec<String>,
+    related: Vec<RelatedRow>,
     context: Vec<String>,
     hint: Option<Vec<String>>,
     layout: Layout,
@@ -62,6 +63,36 @@ struct EntryLocation {
     destination: Option<(String, QueryParams)>,
     portable_destination: Option<(String, QueryParams)>,
 }
+
+/// A related location and why it matters; `at` is left out once a placed
+/// excerpt already links that site.
+#[derive(Debug, Clone)]
+struct RelatedRow {
+    at: Option<String>,
+    message: String,
+}
+
+impl RelatedRow {
+    fn rows(&self) -> Vec<String> {
+        match &self.at {
+            Some(at) => visible_rows(&format!("{at}: {}", self.message)),
+            None => visible_rows(&self.message),
+        }
+    }
+}
+
+/// An excerpt a user-event template placed: no line-number gutter, every
+/// marked line flagged, and the site's location link above it unless an
+/// earlier placement of the same site already showed it.
+#[derive(Debug, Clone)]
+pub(crate) struct PlacedExcerpt {
+    location: Option<EntryLocation>,
+    lines: Vec<(bool, PreparedExcerpt)>,
+}
+
+/// The flag on a marked line of a placed excerpt; other lines keep its width.
+const MARKED: &str = "▶ ";
+const UNMARKED: &str = "  ";
 
 /// An authored line ready to draw: each shown character's cells, with the
 /// caret's cell when the column is proven.
@@ -105,12 +136,12 @@ impl DiagnosticEntry {
         }
         let primary = diagnostic.source.as_ref().and_then(|source| location(source, label));
         let excerpt = diagnostic.excerpt().map(|excerpt| PreparedExcerpt::new(excerpt.line(), excerpt.text(), excerpt.caret()));
-        let related: Vec<String> = diagnostic
+        let related = diagnostic
             .related
             .iter()
-            .map(|related| match location(&related.source, label) {
-                Some(at) => format!("{}: {}", at.label, related.message),
-                None => related.message.clone(),
+            .map(|related| RelatedRow {
+                at: location(&related.source, label).map(|at| at.label),
+                message: related.message.clone(),
             })
             .collect();
         let context = inclusion_context(diagnostic, label);
@@ -122,7 +153,7 @@ impl DiagnosticEntry {
             descriptions: diagnostic.display.descriptions.iter().flat_map(|text| visible_rows(text)).collect(),
             location: primary,
             excerpt,
-            related: related.iter().flat_map(|line: &String| visible_rows(line)).collect(),
+            related,
             context,
             hint: diagnostic.hint.as_deref().map(|hint| visible_rows(&format!("hint: {hint}"))),
             layout: Layout { margin: Edges::default(), ..Layout::default() },
@@ -134,6 +165,32 @@ impl DiagnosticEntry {
     #[must_use]
     pub(crate) fn without_context(mut self) -> Self {
         self.context.clear();
+        self
+    }
+
+    /// Leaves out the primary location link, which a placed excerpt of the
+    /// same site already shows.
+    #[must_use]
+    pub(crate) fn without_location(mut self) -> Self {
+        self.location = None;
+        self
+    }
+
+    /// Leaves out the legacy one-line excerpt, which a template's placed
+    /// excerpt replaces.
+    #[must_use]
+    pub(crate) fn without_excerpt(mut self) -> Self {
+        self.excerpt = None;
+        self
+    }
+
+    /// Shows related row `index` as its note alone, once a placed excerpt
+    /// links its site.
+    #[must_use]
+    pub(crate) fn without_related_location(mut self, index: usize) -> Self {
+        if let Some(row) = self.related.get_mut(index) {
+            row.at = None;
+        }
         self
     }
 
@@ -195,7 +252,7 @@ impl DiagnosticEntry {
             blocks.push(RenderNode::paragraph(children));
         }
         if !self.related.is_empty() {
-            blocks.push(rows_block(&self.related));
+            blocks.push(rows_block(&self.related.iter().flat_map(RelatedRow::rows).collect::<Vec<_>>()));
         }
         if !self.context.is_empty() {
             blocks.push(rows_block(&self.context));
@@ -281,11 +338,15 @@ impl PreparedExcerpt {
     /// than `width`.
     fn rows(&self, width: Option<usize>) -> Vec<String> {
         let number = self.line.to_string();
-        let gutter = format!("{number} │ ");
-        let blank = format!("{} │ ", " ".repeat(number.len()));
+        self.framed_rows(width, &format!("{number} │ "), &format!("{} │ ", " ".repeat(number.len())))
+    }
+
+    /// The rows of [`Self::rows`] behind `gutter`, with `blank` before the
+    /// caret row.
+    fn framed_rows(&self, width: Option<usize>, gutter: &str, blank: &str) -> Vec<String> {
         let cells: Vec<usize> = self.units.iter().map(|unit| visible_width(unit) as usize).collect();
         let total: usize = cells.iter().sum();
-        let budget = width.map(|width| width.saturating_sub(visible_width(&gutter) as usize).max(MIN_EXCERPT_CELLS));
+        let budget = width.map(|width| width.saturating_sub(visible_width(gutter) as usize).max(MIN_EXCERPT_CELLS));
         let (start, end) = match budget {
             Some(budget) if total > budget => self.window(&cells, budget),
             _ => (0, self.units.len()),
@@ -337,6 +398,51 @@ impl PreparedExcerpt {
             end += 1;
         }
         (start, end)
+    }
+}
+
+impl PlacedExcerpt {
+    /// `context` lines around `site`, with paths under `launch_dir` shown
+    /// relative to it; `linked` says whether to show the site's location.
+    pub(crate) fn new(site: &CapturedSite, context: usize, launch_dir: Option<&Path>, linked: bool) -> Self {
+        let cut = excerpt(site, context);
+        let location = linked
+            .then(|| {
+                let source = DiagnosticSource {
+                    file: site.file().map(Path::to_path_buf),
+                    line: Some(cut.link_line),
+                    column: None,
+                    section: None,
+                    inserted: false,
+                };
+                location(&source, &|path| launch_relative(path, launch_dir))
+            })
+            .flatten();
+        let lines = cut
+            .lines
+            .iter()
+            .map(|line| (line.marked, PreparedExcerpt::new(0, &line.text, line.caret)))
+            .collect();
+        Self { location, lines }
+    }
+
+    /// One block: the location link, then each line behind its flag, clipped
+    /// to a body `width` cells wide.
+    pub(crate) fn node(&self, width: Option<usize>, portable: bool) -> RenderNode {
+        let mut children = Vec::new();
+        if let Some(location) = &self.location {
+            children.push(location.node(portable));
+        }
+        for (marked, line) in &self.lines {
+            let gutter = if *marked { MARKED } else { UNMARKED };
+            for row in line.framed_rows(width, gutter, UNMARKED) {
+                if !children.is_empty() {
+                    children.push(RenderNode::hard_break());
+                }
+                children.push(RenderNode::text(row));
+            }
+        }
+        RenderNode::paragraph(children)
     }
 }
 

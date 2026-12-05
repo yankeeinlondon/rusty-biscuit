@@ -225,7 +225,8 @@ nothing on stderr after argument parsing.
 | `code` | exact slash-separated raisable classification, such as `link/missing-file` |
 | `type`, `subtype`, `kind` | derived segments; `kind` is omitted on a two-segment code |
 | `severity` | `error`, `warn`, `info` or `debug`, independent of the command verdict |
-| `title`, `message` | prepared single-line title and Markdown explanation |
+| `app` | the reporting tool: `md`, `claudine` or `dmls` |
+| `title`, `message` | prepared single-line title and Markdown explanation, without any source excerpt |
 | `at`, `retry_at` | UTC observation time and optional advised retry bound |
 | `origin`, `disposition` | who can address the problem and how it can resolve |
 | `location` | proven file, with optional one-based line, column and section |

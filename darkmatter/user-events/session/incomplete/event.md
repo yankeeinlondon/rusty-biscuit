@@ -112,6 +112,6 @@ example:
 
 The provider session ended before its work was complete.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Review the incomplete work and resume or retry as appropriate.

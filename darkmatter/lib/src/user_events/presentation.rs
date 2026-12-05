@@ -13,14 +13,16 @@ use biscuit_terminal::utils::color::{Color, Tailwind};
 use chrono::{FixedOffset, Local};
 use renderable::browser::BrowserRenderable;
 use renderable::browser::fragment::{BrowserFragment, Ready};
-use renderable::tree::{MarkdownRenderOptions, RenderNode, TreeRenderable, render_markdown_node};
+use renderable::tree::{MarkdownRenderOptions, NodeKind, RenderNode, TreeRenderable, render_markdown_node};
 use renderable::{OutputOptions, TerminalProfile, Width};
 use serde::{Serialize, Serializer};
 
 use super::catalog::EventOccurrence;
+use super::source::CapturedSite;
+use super::template::PlanBlock;
 use super::{EventSeverity, UserEvent};
+use crate::findings::presentation::PlacedExcerpt;
 use crate::findings::{Diagnostic, DiagnosticEntry, DiagnosticRelated, DiagnosticSource, Severity};
-use crate::markdown::Markdown;
 
 /// A finished event and the display evidence captured by its producer.
 ///
@@ -29,15 +31,27 @@ use crate::markdown::Markdown;
 #[derive(Debug, Clone)]
 pub struct LogEntry {
     event: Arc<UserEvent>,
-    body: Vec<RenderNode>,
+    body: Vec<BodyPart>,
     evidence: DiagnosticEntry,
     timestamps: bool,
     time_offset: Option<FixedOffset>,
     layout: Layout,
 }
 
+/// One step of the entry body, in the order the template wrote it.
+#[derive(Debug, Clone)]
+enum BodyPart {
+    Prose(Vec<RenderNode>),
+    Excerpt(PlacedExcerpt),
+}
+
 impl LogEntry {
     /// Reuse the occurrence's prepared message and captured authored evidence.
+    ///
+    /// A template's presentation plan supplies the body: its prose, and each
+    /// placed excerpt cut from the occurrence's captured site. A placement
+    /// replaces the legacy one-line excerpt, and the location it links is
+    /// not linked again in the evidence below.
     pub fn new(occurrence: &EventOccurrence, launch_dir: Option<&Path>) -> Self {
         let event = occurrence.finished();
         let facts = event.facts();
@@ -53,13 +67,41 @@ impl LogEntry {
         let iteration = diagnostic.iteration_path();
         if !iteration.is_empty() { diagnostic.notes.push(format!("at {iteration}")); }
         if let Some(source) = diagnostic.source.as_mut() { source.inserted = occurrence.evidence().inserted; }
-        // The Markdown writer escaped substituted values as literal text. Parse
-        // that finished body, never compose it or run its expressions again.
-        let body = crate::markdown::render_tree::to_render_document(&Markdown::from(event.message()))
-            .map(|(document, _)| document.root.children().to_vec())
-            .unwrap_or_else(|_| vec![RenderNode::paragraph(vec![RenderNode::text(event.message())])]);
+        let mut evidence = DiagnosticEntry::new(&diagnostic, launch_dir);
+        let body = match event.plan() {
+            Some(plan) => {
+                let mut linked: Vec<Arc<CapturedSite>> = Vec::new();
+                let mut body = Vec::new();
+                for block in &plan.blocks {
+                    match block {
+                        PlanBlock::Prose(nodes) => {
+                            body.push(BodyPart::Prose(nodes.iter().filter(|node| !is_blank_paragraph(node)).cloned().collect()));
+                        }
+                        PlanBlock::Excerpt { target, context } => {
+                            let Some(site) = occurrence.source_for(*target) else { continue };
+                            let first = !linked.iter().any(|shown| Arc::ptr_eq(shown, &site) || **shown == *site);
+                            body.push(BodyPart::Excerpt(PlacedExcerpt::new(&site, *context, launch_dir, first)));
+                            if first { linked.push(site); }
+                        }
+                    }
+                }
+                if !linked.is_empty() {
+                    let shown = |source: &DiagnosticSource| linked.iter().any(|site| site.proves(source.file.as_deref(), source.line));
+                    evidence = evidence.without_excerpt();
+                    if diagnostic.source.as_ref().is_some_and(|source| !source.inserted && shown(source)) {
+                        evidence = evidence.without_location();
+                    }
+                    for (index, related) in diagnostic.related.iter().enumerate() {
+                        if shown(&related.source) { evidence = evidence.without_related_location(index); }
+                    }
+                }
+                body
+            }
+            // A fallback record's text is literal: it never passes a Markdown parser.
+            None => vec![BodyPart::Prose(vec![literal_paragraph(event.message())])],
+        };
         Self {
-            event, body, evidence: DiagnosticEntry::new(&diagnostic, launch_dir),
+            event, body, evidence,
             timestamps: false, time_offset: None,
             layout: Layout { margin: Edges::default(), ..Layout::default() },
         }
@@ -89,8 +131,15 @@ impl LogEntry {
             EventSeverity::Info => (StatusState::Info, "Info"),
             EventSeverity::Debug => (StatusState::Info, "Debug"),
         };
-        let mut body = self.body.clone();
-        body.extend(self.evidence.evidence_nodes(width.map(|columns| columns.saturating_sub(2).max(1) as usize), portable));
+        let body_width = width.map(|columns| columns.saturating_sub(2).max(1) as usize);
+        let mut body = Vec::new();
+        for part in &self.body {
+            match part {
+                BodyPart::Prose(nodes) => body.extend(nodes.iter().cloned()),
+                BodyPart::Excerpt(excerpt) => body.push(excerpt.node(body_width, portable)),
+            }
+        }
+        body.extend(self.evidence.evidence_nodes(body_width, portable));
         let title = format!("{severity}: {} ({})", self.event.title(), self.event.facts().classification);
         let rows = match width {
             Some(width) => biscuit_terminal::utils::word_wrap::word_wrap(title, biscuit_terminal::utils::wrap_policy::WordWrap::BespokeProse(None, vec![' '], None), width.saturating_sub(2).max(1)),
@@ -129,6 +178,25 @@ impl LogEntry {
         render_markdown_node(&self.render_tree(), &MarkdownRenderOptions::default())
             .map(|rendered| rendered.output).unwrap_or_else(|_| self.plain())
     }
+}
+
+/// A paragraph left empty by a value or block that evaluated to nothing;
+/// the Markdown `message` drops it, so the human views do too.
+fn is_blank_paragraph(node: &RenderNode) -> bool {
+    matches!(&node.kind, NodeKind::Paragraph { children } if children.iter().all(|child| match &child.kind {
+        NodeKind::Text { value } => value.trim().is_empty(),
+        NodeKind::SoftBreak | NodeKind::HardBreak => true,
+        _ => false,
+    }))
+}
+
+fn literal_paragraph(text: &str) -> RenderNode {
+    let mut children = Vec::new();
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 { children.push(RenderNode::hard_break()); }
+        children.push(RenderNode::text(line));
+    }
+    RenderNode::paragraph(children)
 }
 
 fn source(location: &super::EventLocation) -> DiagnosticSource {

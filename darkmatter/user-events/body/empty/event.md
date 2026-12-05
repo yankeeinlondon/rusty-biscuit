@@ -1,5 +1,5 @@
 ---
-title: 'Empty Document Body{{ detail.name ? ": " + detail.name : detail.property ? ": " + detail.property : detail.reference ? ": " + detail.reference : detail.option ? ": " + detail.option : "" }}'
+title: 'Empty Document Body{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: error
 $schema:
     detail:
@@ -80,6 +80,6 @@ example:
         reason: The operation requires nonempty body text.
 ---
 
-{{ detail.reason }}
+{{ err.detail.reason }}
 
 Add the body text this operation needs.

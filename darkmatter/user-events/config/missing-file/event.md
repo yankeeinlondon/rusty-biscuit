@@ -112,6 +112,6 @@ example:
 
 A referenced configuration file could not be found.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check the reference and make sure the intended configuration file exists.

@@ -113,6 +113,6 @@ example:
 
 The session was interrupted by a signal or cancellation.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Review any partial result before resuming the work.

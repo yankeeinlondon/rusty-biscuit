@@ -1,5 +1,5 @@
 ---
-title: 'Missing File for Schema{{ detail.name ? ": " + detail.name : detail.property ? ": " + detail.property : detail.reference ? ": " + detail.reference : detail.option ? ": " + detail.option : "" }}'
+title: 'Missing File for Schema{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: error
 $schema:
     detail:
@@ -84,6 +84,6 @@ example:
         reason: Schema failed its missing-file check.
 ---
 
-{{ detail.reason }}
+{{ err.detail.reason }}
 
 Correct the schema declaration or its referenced source before retrying validation.

@@ -888,9 +888,22 @@ fn missing_properties_hint_appears_inside_block_quote_border() {
 fn resume_incompatible_status_block_names_each_changed_facet() {
     use biscuit_terminal::utils::escape_codes::strip_escape_codes;
 
+    use crate::composition::{SessionCompatibilityChange, SessionCompatibilityProperty};
+
     let err = CompositionError::LifecycleResumeIncompatible {
         source_path: PathBuf::from("prompts/deploy.md"),
-        facets: vec!["model".to_string(), "workspace CWD".to_string()],
+        changed: vec![
+            SessionCompatibilityChange {
+                property: SessionCompatibilityProperty::Model,
+                before: Some(serde_json::json!("opus")),
+                after: None,
+            },
+            SessionCompatibilityChange {
+                property: SessionCompatibilityProperty::WorkspaceCwd,
+                before: Some(serde_json::json!("/repo")),
+                after: Some(serde_json::json!("/elsewhere")),
+            },
+        ],
     };
     let term = Terminal::new_optimistic(80);
     let rendered = strip_escape_codes(err.report_block_error(&term));
@@ -903,8 +916,11 @@ fn resume_incompatible_status_block_names_each_changed_facet() {
         rendered.to_lowercase().contains("retry"),
         "the diagnostic must recommend retry: {rendered}"
     );
-    // `Display` (the log/JSON surface) must also carry the facets.
-    assert!(err.to_string().contains("model"));
+    // `Display` (the log/JSON surface) names the properties by token.
+    assert!(
+        err.to_string().contains("(model, workspace_cwd)"),
+        "{err}"
+    );
 }
 
 #[test]

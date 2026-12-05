@@ -118,6 +118,6 @@ example:
 
 The selected session settings cannot be used together.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Choose compatible settings before starting the session.

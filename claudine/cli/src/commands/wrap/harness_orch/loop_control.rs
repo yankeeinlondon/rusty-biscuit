@@ -2197,8 +2197,8 @@ fn execute_attempt_phase(
     if resume_session.is_some()
         && let Some(prior) = state.active.iteration().attempt().compat_key()
     {
-        let facets = prior.incompatibilities(&launch_key);
-        if !facets.is_empty() {
+        let changed = prior.incompatibilities(&launch_key);
+        if !changed.is_empty() {
             return Err(route_incompatible_resume(
                 lifecycle_guard,
                 &materialized,
@@ -2208,7 +2208,7 @@ fn execute_attempt_phase(
                 effect_engine,
                 CompositionError::LifecycleResumeIncompatible {
                     source_path: prompt_state.source_path.clone(),
-                    facets,
+                    changed,
                 },
                 loop_start,
             ));

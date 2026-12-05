@@ -81,7 +81,8 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
             }
             if let Some(shell) = error.downcast_ref::<ShellRunError>() {
                 match shell {
-                    ShellRunError::BeforePreflight => attach(record, "lifecycle/not-allowed", json!({"reason": shell.to_string(), "action": "shell"})),
+                    // No initialize event is proven here, so this stays on the raisable parent.
+                    ShellRunError::BeforePreflight => attach(record, "lifecycle/not-allowed", json!({"reason": "before_preflight", "action": "shell"})),
                     ShellRunError::Value { source } => shell_error(record, source),
                     ShellRunError::Spawn { command, source } => attach(record, "shell/failed", json!({"reason": source.to_string(), "command": command})),
                     ShellRunError::Context { .. } => attach(record, "internal/bug", json!({"reason": shell.to_string()})),
@@ -416,6 +417,8 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         | LifecycleWithDynamicKey { property, source_path, .. } => ("lifecycle/invalid-value", property.as_str(), Some(source_path.as_path())),
         LifecycleWrongArity { property, source_path, .. }
         | LifecycleInvalidArgs { property, source_path, .. } => ("expression/arguments/invalid-value", property.as_str(), Some(source_path.as_path())),
+        LifecycleActionPlacement { property, source_path, action, event }
+            if action == "shell" && event == "initialize" => ("lifecycle/not-allowed/shell", property.as_str(), Some(source_path.as_path())),
         LifecycleWithUnsupported { property, source_path, .. }
         | LifecycleExpressionFunctionKeyValueUnsupported { property, source_path, .. }
         | LifecycleActionPlacement { property, source_path, .. }
@@ -424,8 +427,19 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         LifecycleCallRejected { .. } => unreachable!("rejected calls keep their classified record"),
     };
     if record.source.is_none() { record.source = file.map(|file| DiagnosticSource::file_only(Some(file.to_path_buf()))); }
-    let mut detail = json!({"reason": error.to_string(), "property": property});
+    // The refusal family carries a typed reason token; its template writes
+    // the explanation. Other families still carry native text until migrated.
+    let refusal = match error {
+        LifecycleActionPlacement { action, event, .. } if action == "shell" && event == "initialize" => Some("initialize_shell"),
+        LifecycleActionPlacement { .. } => Some("action_placement"),
+        LifecycleActionOrder { .. } => Some("action_order"),
+        LifecycleWithUnsupported { .. } => Some("with_unsupported"),
+        LifecycleExpressionFunctionKeyValueUnsupported { .. } => Some("function_key_values_unsupported"),
+        _ => None,
+    };
+    let mut detail = json!({"reason": refusal.map_or_else(|| error.to_string(), str::to_string), "property": property});
     match error {
+        LifecycleWithUnsupported { verb, .. } | LifecycleExpressionFunctionKeyValueUnsupported { verb, .. } => detail["action"] = verb.clone().into(),
         LifecycleUnknownVerb { verb, .. } => detail["action"] = verb.clone().into(),
         LifecycleUnknownEffect(_, name) => detail["name"] = name.clone().into(),
         LifecycleSetNotMapping { actual, .. } | LifecycleWithNotMapping { actual, .. } => detail["actual_type"] = actual.clone().into(),
@@ -486,7 +500,8 @@ pub fn attach_run_failure(failure: &LifecycleRunFailure, info: &mut LifecycleErr
             ("lifecycle/invalid-value", Some(source_path.as_path()), property, json!({"reason": info.msg}))
         }
         UnknownEffect { event, name } => ("lifecycle/unknown", None, Some(event.as_str()), json!({"reason": info.msg, "name": name})),
-        BreakWithoutLoop { source_path, property } | PrepUnavailable { source_path, property } => ("lifecycle/not-allowed", Some(source_path.as_path()), Some(property.as_str()), json!({"reason": info.msg})),
+        BreakWithoutLoop { source_path, property } => ("lifecycle/not-allowed", Some(source_path.as_path()), Some(property.as_str()), json!({"reason": "break_outside_loop"})),
+        PrepUnavailable { source_path, property } => ("lifecycle/not-allowed", Some(source_path.as_path()), Some(property.as_str()), json!({"reason": "prep_unavailable"})),
         PrepFailed { source_path, property, target, event, .. } => {
             if event.occurrence().is_some() { info.event = event.clone(); return; }
             ("lifecycle/failed", Some(source_path.as_path()), Some(property.as_str()), json!({"reason": info.msg, "target": target}))
@@ -497,9 +512,12 @@ pub fn attach_run_failure(failure: &LifecycleRunFailure, info: &mut LifecycleErr
                 EditError::Unsupported => "lifecycle/not-allowed",
                 _ => "lifecycle/failed",
             };
-            (code, Some(source_path.as_path()), Some(property.as_str()), json!({"reason": info.msg, "target": biscuit_file::to_forward_slash_string(target)}))
+            let reason = if code == "lifecycle/not-allowed" { "edit_unsupported".to_string() } else { info.msg.clone() };
+            let mut detail = json!({"reason": reason});
+            if code != "lifecycle/not-allowed" { detail["target"] = biscuit_file::to_forward_slash_string(target).into(); }
+            (code, Some(source_path.as_path()), Some(property.as_str()), detail)
         }
-        CancellationRecovery { source_path, action } => ("lifecycle/not-allowed", Some(source_path.as_path()), None, json!({"reason": info.msg, "action": action})),
+        CancellationRecovery { source_path, action } => ("lifecycle/not-allowed", Some(source_path.as_path()), None, json!({"reason": "cancellation_recovery", "action": action})),
     };
     if let Some(property) = property { detail["property"] = property.into(); }
     let mut record = record(info.msg.clone(), file);

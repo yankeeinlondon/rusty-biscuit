@@ -115,6 +115,6 @@ example:
 
 The provider refused authorization for this request.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Check the provider credentials and account permissions. Sign in or correct the credentials before retrying.

@@ -1,117 +1,87 @@
 ---
-title: Lifecycle Action Is Not Allowed Here
+title: '{{ err.detail.action ? "Lifecycle Action Not Allowed: " + err.detail.action : "Lifecycle Action Not Allowed" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string
-        property: string
-        file: string
-        event: string
-        action: string
-        command: string
-        actual_type: string
-        expected_type: string
-        reference: string
-        key: string
-        target: string
-        name: string
-        via: string
-        consequence: string
-        failure: string
-        host: string
-        permission: string
-        operation: string
-        path: string
-        provider: string
-        plan: string
-        window: string
-        reset_at: string
-        signal: string
-        pattern: string
-        scope: string
-        version: string
-        prompt: string
-        auth_kind: string
-        model: string
-        session_id: string
-        option: string
-        source: string
-        stage: string
-        what: string
-        url: string
-        executable: string
-        authored: string
-        expression: string
-        selector: string
-        next_action: string
-        replacement: string
-        rule: string
-        stderr: string
-        stream: string
-        raw: string
-        source_path: string
-        step: string
-        class: string
-        limit_kind: string
-        status: string
-        exit_code: number
-        timeout_ms: number
-        status_code: number
-        retry_after_ms: number
-        attempts: number
-        elapsed_ms: number
-        limit_ms: number
-        count: number
-        cycle_len: number
-        repeats: number
-        lines: number
-        bytes: number
-        limit: number
-        line: number
-        column: number
-        delay_ms: number
-        incomplete_count: number
-        used: number
-        requested: number
-        minimum: number
-        maximum: number
-        argument_count: number
-        supported: string[]
-        suggestions: string[]
-        executables: string[]
-        properties: string[]
-        files: string[]
-        commits: string[]
-        targets: string[]
-        chain: string[]
-        signatures: string[]
-        certain: boolean
-        expired: boolean
-        value: any
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(action_placement, action_order, with_unsupported, function_key_values_unsupported, before_preflight, break_outside_loop, prep_unavailable, edit_unsupported, cancellation_recovery, no_live_session, setup_recovery_unsupported, defer_unsupported, proxy_without_coordinator, misplaced_when, loop_write_refused, resume_incompatible, initialize_shell; required) -> the refusal, as a token a lifecycle handler can match
+        property: string -> the authored path of the refused action
+        action: string -> the refused action verb
+        event: string -> the lifecycle event holding the action
+        certain: boolean -> whether the refusal is proven rather than inferred
 example:
     code: lifecycle/not-allowed
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     detail:
-        reason: The operation reported this problem.
+        reason: action_placement
+        property: start[1].retry
+        action: retry
+        event: start
+        certain: true
 ---
 
-A lifecycle action is not allowed in this position.
+::block when="err.detail.reason == 'action_placement'"
+The `{{ err.detail.action }}` action cannot run in the `{{ err.detail.event }}` event. Each event accepts only some actions; move this one to an event that supports it, such as `failure` for a recovery.
+::end-block
 
-{{ detail.reason ? detail.reason : "" }}
+::block when="err.detail.reason == 'action_order'"
+The `{{ err.detail.property }}` action ends its stack, so no action may follow it. Move it to the end of the list, or remove the actions after it.
+::end-block
 
-Move the action to a supported event or position.
+::block when="err.detail.reason == 'with_unsupported'"
+The `{{ err.detail.action }}` action does not accept a `with:` overlay. Set the values in the target document, or use `proxy` with `with:` instead.
+::end-block
+
+::block when="err.detail.reason == 'function_key_values_unsupported'"
+The `{{ err.detail.action }}` action takes its arguments as a list, not as named values. Write its arguments positionally.
+::end-block
+
+::block when="err.detail.reason == 'before_preflight'"
+A `shell` command was asked to run before the shell preflight approved any command. Move the command to `{{ err.app == "md" ? "composed" : "start" }}` or a later event.
+::end-block
+
+::block when="err.detail.reason == 'break_outside_loop'"
+`break` stops a `loop`, but this document is not running inside one. Remove the `break`, or add a `loop` to the document.
+::end-block
+
+::block when="err.detail.reason == 'prep_unavailable'"
+`prep` cannot run here because this run has no coordinator to prepare another document. Run the document directly, or move the `prep` to a document the coordinator starts.
+::end-block
+
+::block when="err.detail.reason == 'edit_unsupported'"
+The `{{ err.detail.action ? err.detail.action : "edit" }}` action at `{{ err.detail.property }}` names a file that cannot be edited from a lifecycle event. Edit it from a command instead.
+::end-block
+
+::block when="err.detail.reason == 'cancellation_recovery'"
+The run was cancelled, and the `{{ err.detail.action }}` action would continue it. Remove the recovery from the cancellation handler; only cleanup actions run after a cancellation.
+::end-block
+
+::block when="err.detail.reason == 'no_live_session'"
+`resume` needs a live provider session, and this run has none. Use `retry` to start a new session.
+::end-block
+
+::block when="err.detail.reason == 'setup_recovery_unsupported'"
+The `{{ err.detail.action }}` action cannot recover the `{{ err.detail.event }}` event, which runs before the provider starts. Move the recovery to `failure`, `success`, or `finalize`.
+::end-block
+
+::block when="err.detail.reason == 'defer_unsupported'"
+`defer` cannot run yet: deferred re-execution, which runs the document again later, is not available. Use `retry` or `resume` to recover within this run.
+::end-block
+
+::block when="err.detail.reason == 'proxy_without_coordinator'"
+`proxy` hands the run to another document, but nothing in this run can start it. Run the document from a command that coordinates documents, or remove the `proxy` at `{{ err.detail.property }}`.
+::end-block
+
+::block when="err.detail.reason == 'misplaced_when'"
+A `when:` condition is written where it does not guard an action. Put `when:` beside the action it decides.
+::end-block
+
+::block when="err.detail.reason == 'loop_write_refused'"
+The `loop` action at `{{ err.detail.property }}` wrote a key the run refuses: a reserved name, or a key that is not a plain property name. Nothing the action wrote was kept; write a plain property name instead.
+::end-block
+
+::code {{ err.location }}

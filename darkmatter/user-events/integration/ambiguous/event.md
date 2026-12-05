@@ -112,6 +112,6 @@ example:
 
 More than one host integration matches this document.
 
-{{ detail.reason ? detail.reason : "" }}
+{{ err.detail.reason ? err.detail.reason : "" }}
 
 Select the intended host or narrow the identifying declarations.

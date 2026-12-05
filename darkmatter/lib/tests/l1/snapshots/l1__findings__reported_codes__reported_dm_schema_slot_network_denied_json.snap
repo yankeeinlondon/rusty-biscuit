@@ -10,6 +10,7 @@ expression: "portable(&json, &root)"
       "subtype": "not-approved",
       "kind": "rejected",
       "severity": "error",
+      "app": "md",
       "at": "<at>",
       "origin": "author",
       "disposition": "correctable",
