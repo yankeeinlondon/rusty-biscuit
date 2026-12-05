@@ -20,6 +20,7 @@ mod dependency_direction_guard;
 mod dynamic_slots;
 mod envelope_admission;
 mod envelope_null_carriers;
+mod exact_ranges;
 mod isolated_constraint;
 mod expression_regions;
 mod expression_scanner;
