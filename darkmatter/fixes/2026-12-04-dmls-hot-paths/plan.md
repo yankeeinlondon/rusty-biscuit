@@ -1,0 +1,680 @@
+---
+kind: plan
+total-phases: 5
+created: 2026-12-04
+status: planned
+phase: 1
+agent: codex/gpt-6.1-sol
+yolo: true
+---
+
+# DMLS hot-path implementation plan
+
+## Summary and Definition of Done
+
+Reduce document-open, indexing, and editing work by preparing embedded event
+detail declarations independently of messages, sharing immutable built-in host
+inventories, scanning HTML once per extraction operation, and borrowing schema
+definitions during frontmatter classification. Preserve reference records,
+source locations, rendered events, host inventories, and editor behavior.
+
+Successful completion means:
+
+- Clean Markdown and valid Claudine failure handlers open, edit, and complete
+  typed `err.detail` fields with zero full-template preparations, measured
+  from before their first open in fresh nextest test processes.
+- Embedded detail declarations share schemas only when their entire parsed,
+  order-preserving declarations match. Embedded full preparation additionally
+  shares the facts schema and shape lazily. Caller-supplied template sources
+  remain independent of the process-wide embedded storage.
+- Built-in inventories are borrowed, stable maps, and DMLS reuses one
+  `Arc<KnownCodes>` per built-in host without sequence-state overrides.
+  Sequence states retain their current override precedence and document scope.
+- Reference extraction performs exactly one HTML-node parse for text
+  containing HTML and zero for text without `<`. Graph extraction and each
+  composition link stage reuse that traversal's inactive ranges. Markdown
+  link/image parser options and all output ordering remain unchanged.
+- The HTML-node source is pulldown-cmark, with correct original-source byte
+  offsets, line numbers, UTF-8 boundaries, container prefixes, and CRLF
+  handling. Complete record baselines, CLI reports, masking, and destination
+  rewrites agree with the captured behavior.
+- Frontmatter classification borrows the root and single inline-object
+  definitions, merges multiple object alternatives in their existing order,
+  and opens recursive definitions one path step at a time.
+- The catalog verifier, relevant L1 suites, builds, and lint pass; current
+  documentation and repo/caller skills describe the resulting APIs. A short
+  release-build Linux measurement report includes every requested metric and
+  its comparison with the specification's local targets.
+
+Implement every phase without an intermediate human gate. Checkpoints are
+automated correctness checks; a failed check is repaired before dependent work
+continues. Finish as implementation complete, ready for review. Keep the spec
+in its active directory and leave its historical decisions intact.
+
+## Phase 1: Establish contracts and capture baselines
+
+### Necessary Rules
+
+1. **Use the current worktree as the implementation baseline.** The inspected
+   tree has HEAD `fe83af2ca4bfdb2392218b24cf7452c89f2e37ec` and substantial
+   existing changes. Preserve those changes and work in this branch. The
+   prototype was built from `a27d291b2`; its runtime switches, leaked statics,
+   and `spike_*` APIs are evidence only. Evidence: `spikes/README.md` and
+   `sniff repo state`. No commits, branch creation, or worktree creation belong
+   to this plan.
+
+2. **Do not schedule a spike.** S1 already establishes detail-only preparation
+   and schema sharing, S2 settles pulldown-cmark, and S4 measures analysis
+   rebuilding at 1–2 ms. Drop the analysis-cache follow-up measurement and
+   whole-analysis caching. The final Linux sample is validation of the finished
+   implementation, not another parser or architecture selection experiment.
+   Keep allocator tuning, private effective-schema ownership, refresh
+   scheduling, and queued-edit coalescing outside scope. Evidence: the spec's
+   “Outside this fix” section and `spikes/S1-catalog-off-the-open-path.md`,
+   `spikes/S2-one-pass-html-extraction.md`, and
+   `spikes/S4-borrow-in-def-at-path.md`.
+
+3. **Add one borrowed public detail accessor.** In
+   `darkmatter/lib/src/user_events/catalog.rs`, add
+   `embedded_detail(classification: Classification) ->
+   Result<Option<&'static EmbeddedDetail>, TemplateError>`. Define
+   `EmbeddedDetail` there with private storage and methods
+   `prefix() -> &str`, `field_names() -> &[String]`, and
+   `detail_schema() -> &SimplifiedSchema`. The returned reference lends all
+   three values for the process lifetime. `None` means no matching embedded
+   template; malformed selected detail returns the existing located
+   `TemplateError`. Reuse `embedded_index` for longest whole-segment prefix
+   selection, including inherited `agent/plan-capped/5-hour` and the distinct
+   weekly template. Evidence: `catalog.rs::{embedded_index, PreparedCatalog::select}`
+   and `inspection.rs::EventTypeCatalog::insert`, whose schema references
+   already require `'static`.
+
+4. **Share declarations through bounded embedded-only storage.** Put the
+   common declaration reader and `SharedTemplateSchemas` in a new
+   `darkmatter/lib/src/user_events/template/declaration.rs`. Each shared entry
+   owns the complete parsed detail `Value`, ordered non-`$` field names,
+   prepared detail schema, and a lazy facts-preparation cell. Use per-template
+   `OnceLock<Result<EmbeddedDetail, TemplateError>>` slots and an embedded-only
+   mutex-protected interner of `Arc<SharedTemplateSchemas>`, bounded by
+   `embedded_sources().len()`. Intern using compact
+   `serde_json::to_string` of the complete detail declaration, without key
+   sorting or hashing; all nested order, values, types, and constraints enter
+   the key. Detail compilation may run under this interner lock because the
+   detail reader does not call the catalog; release that lock before preparing
+   facts or messages. Evidence: `darkmatter/lib/Cargo.toml` enables
+   `serde_json/preserve_order`; `template/schema.rs::{check_detail, compile}`
+   prepare concrete detail declarations without example/cause processing.
+
+5. **Keep full preparation lazy and source-specific.** A shared entry's
+   `OnceLock<Result<Arc<PreparedFacts>, TemplateError>>` holds the facts schema
+   and facts shape. `PreparedTemplate` holds shared schema handles while its
+   existing public schema accessors continue returning references. Each
+   template retains its own prefix, severity, example, expressions, render
+   tree, and source locations. A private embedded construction path supplies
+   the shared entry to `embedded_template_at`; `embedded_catalog` uses the
+   same cached embedded templates and the catalog's existing cross-template
+   checks. Preserve `PreparedCatalog::templates()` as a slice of
+   `PreparedTemplate`, cloning shared handles when assembling that slice.
+   `PreparedCatalog::parse`, `PreparedTemplate::parse`, and
+   `PreparedTemplate::parse_declaration` continue parsing supplied text into
+   private entries and never insert into the embedded interner. Evidence:
+   `catalog.rs::{embedded_catalog, embedded_template_at, PreparedCatalog::parse}`
+   and `template/mod.rs::PreparedTemplate` currently separate template-local
+   content from the three costly schema fields.
+
+6. **Use one detail reader and preserve all validation.** Extract the current
+   `$schema`/`detail` envelope checks from `declaration_unlocated`; run
+   `check_detail` and `compile` through that reader for both full and detail-only
+   preparation. Cache schema errors before source location is attached, then
+   locate them against the template being read. Route
+   `schema::validate_embedded_cause_detail` through `embedded_detail`, preserving
+   its `example.cause.detail` path and optional-null checks. It must never call
+   `embedded_catalog` or `embedded_template_at`. Continue checking template
+   headers, inheritance, deepest example selection, every expression, immediate
+   causes, and rendered examples in the full pipeline and verifier. Evidence:
+   `template/schema.rs::{locate, validate_embedded_cause_detail}` and
+   `PreparedCatalog::{parse, verify}`. This dependency direction prevents
+   reentrant initialization of the full catalog.
+
+7. **Borrow each built-in inventory independently.** Change
+   `host_profile::builtin_error_codes(host: &str)` to return
+   `&'static BTreeMap<String, Vec<String>>`, with separate lazy maps for `md`
+   and `claudine` and one shared empty map for every other name. Build names
+   through `embedded_detail`; retain the exact current first-segment exclusion
+   list for `md` and Claudine's `composition.cancelled` detail order
+   `group, leg, cause`. Update
+   `host_profile::lifecycle_artifact_with_errors`,
+   `dmls::overlay::error_codes::KnownCodes::builtin_with_states`, and
+   `claudine/cli/src/commands/errors.rs::inventory` to iterate the borrowed
+   map. Existing tests using `.keys()` or `.len()` need no ownership changes.
+   Keep `errors::inventory` using the full catalog for template-derived
+   severity; that explicit reporting command is an allowed full-catalog
+   consumer. Evidence: the complete `builtin_error_codes` caller search and
+   the three production call sites above.
+
+8. **Cache only the built-in DMLS base tables.** Give `KnownCodes` separate
+   `OnceLock<Arc<KnownCodes>>` cells for `md` and `claudine`. `builtin` and
+   `builtin_with_states` reuse those cells when `states` is absent or its
+   `errors` map is empty: `from_metadata` reads only that map. Nonempty states
+   create a document-specific table through the existing builder, with state
+   fields replacing a matching built-in code and clearing that code's template
+   schema as today. Replace `template_detail`'s full-catalog lookup with
+   `embedded_detail`. Preserve `KnownCodes::open`, external published metadata,
+   legacy list-field precedence, classification guards, and independent error
+   and cause proofs. Leave `EventTypeCatalog`'s ownership API unchanged.
+   Evidence: `error_codes.rs::{from_metadata, template_detail, open}` and
+   `event_views.rs::LifecycleHost::{md, of_with_states}`.
+
+9. **Use a grouped HTML collector with fixed call-site orders.** Add the
+   private-to-crate `HtmlClassifier` function-pointer alias,
+   `GRAPH_CLASSIFIERS`, `COMPOSE_CLASSIFIERS`, and
+   `extract_html_groups(content, source, classifiers) ->
+   (Vec<Vec<ReferenceRecord>>, Vec<Range<usize>>)` in `reference/html.rs`.
+   Apply the requested classifiers during one `visit_html_elements` traversal
+   and return groups in request order. Graph order is anchors, images, video,
+   audio, sources, iframes, scripts, link tags, meta tags, styles. Composition
+   order is anchors, images, video, audio, sources, iframes, link tags, scripts.
+   Retain one-kind wrappers by delegating to this collector. Evidence:
+   `graph.rs::extract_all_references`, `link_resolve.rs::link_resolve_with_edits`,
+   and `link_normalization.rs::normalize_links` have those distinct orders.
+
+10. **Reuse inactive ranges without changing Markdown parsing.** Add
+    `extract_markdown_links_with_inert` and
+    `extract_markdown_images_with_inert` in `reference/local.rs`, taking
+    `&[Range<usize>]`. Their common `extract_inline_refs` receives
+    `Option<&[Range<usize>]>`: the new entry points pass `Some`, including an
+    explicitly empty slice; the existing one-kind wrappers pass `None` and
+    derive ranges only after finding records, preserving their lazy scan.
+    `graph::extract_all_references` and each composition link stage run the
+    grouped HTML collector first and pass its ranges to both readers. Append
+    Markdown links and images before HTML groups. Keep Markdown reader options
+    at tables plus strikethrough, and suppress only records whose starting byte
+    lies in a half-open inactive range. Keep graph's stable `(line, span.start)`
+    sort, each style block's CSS imports followed by font references, and style
+    block records after those derived records. Scan the two composition stages
+    separately because their input text changes. Evidence:
+    `local.rs::extract_inline_refs` and the three consumers in Rule 9.
+
+11. **Replace only the HTML-node parser.** Phase 2 keeps
+    `output::parse_mdast`; Phase 3 changes the node source to pulldown-cmark
+    with tables, strikethrough, task lists, and footnotes enabled. Accumulate
+    the `Html` event text inside each `Start(HtmlBlock)`/`End(HtmlBlock)` pair
+    into one node; standalone `Html` and `InlineHtml` events remain separate
+    nodes. Store node text as `Cow<str>`. Keep `scan_elements`, raw-text closer
+    discovery, and active-element classification authoritative. Put the no-`<`
+    fast path before parser construction in `visit_html_elements`, so it also
+    protects `inert_ranges`, masking, and one-kind callers. Evidence:
+    `html.rs::{collect_html_nodes, visit_html_elements, scan_elements}` and
+    the spec's explicit author ruling.
+
+12. **Map block boundaries from original source.** Match the existing node's
+    first nonblank start after its parser-admitted indentation (at most three
+    bytes), and strip trailing CR/LF from its original-source end. Derive that
+    end from the final contributing event's offset range, with trailing line
+    ends removed from the corresponding source slice, never from accumulated
+    event-text length. Retain event-derived starts and use `LineMap` for node
+    text positions on continuation lines; extend that mapping at CRLF and
+    end-of-node boundaries so normalized text newlines cannot advance a byte
+    into a container prefix or UTF-8 scalar. Keep CSS's `LineMap` consumer
+    compatible. Evidence: `html.rs::{HtmlNode, LineMap, closer_in_later_node}`,
+    `reference/css.rs`, and S2's confirmed quoted/listed-block end defect.
+
+13. **Preserve existing behavior and index compatibility.** S2 reports zero
+    complete-record differences across 7,290 documents; its known source-end
+    bug is an adapter defect, not a requested product change. The inspected
+    evidence identifies no public-behavior mismatch requiring a ruling.
+    Preserve current reference records and index format/version; repair
+    adapter discrepancies against the Phase 1 fixtures rather than updating
+    their expected outputs. Keep CLI reference-report goldens unchanged.
+    Evidence: S2's record comparison and
+    `darkmatter/cli/tests/l1/reference_report_baselines.rs`.
+    The test snapshot helper must explicitly include every `ReferenceRecord`
+    field and the complete `origin`, including `span`; its production
+    `Serialize` implementation intentionally omits source spans and cannot
+    serve as a complete-record baseline.
+
+14. **Borrow through a scoped callback.** Replace only the overlay's private
+    lookup with
+    `with_def_at_path<R>(shape: &SchemaShape, path: &[&str],
+    definitions: &dyn DefinitionLookup, read: impl FnOnce(&PropertyDef) -> R)
+    -> Option<R>`. Its `inline_shape` helper returns
+    `Option<Cow<'a, SchemaShape>>`: no inline object yields `None`, one is
+    borrowed, and multiple objects merge into a default shape using the
+    existing `merge_shape`/`merge_defs` order and deduplication. Recurse through
+    the remaining path while an owned merge is alive. Update
+    `frontmatter_authoring` to compute both `meta_schema_kinds` and
+    `is_schema_table` inside the callback. Preserve empty/missing paths,
+    non-object ancestors, authored literal dotted keys, and one-level
+    `resolved_alternatives` expansion per path step. Leave
+    `providers/frontmatter.rs::def_at_path` unchanged: it deliberately descends
+    the first matching inline alternative. Evidence: the overlay lookup's
+    single production caller, its merge helpers, the provider's separate
+    lookup, and S4.
+
+15. **Count actual work, not requests.** Add
+    `Work::{UserEventFullPreparation, UserEventDetailPreparation,
+    UserEventFactsPreparation, HtmlReferenceParse}` to the existing test-only
+    counter facility and its `ALL` list. Increment at the shared full
+    declaration-construction entry, actual detail preparation, actual facts
+    preparation, and HTML parser construction respectively. Cache hits must
+    increment none of the preparation counters. Keep production builds free
+    of these counters through `note_work!`. Evidence:
+    `darkmatter/lib/src/work_counters.rs`, `template/mod.rs::declaration_unlocated`,
+    and DMLS's existing `darkmatter/work-counters` dev-dependency. No production
+    configuration switch or counter transport is required.
+
+16. **Use L1 and fresh in-process protocol sessions.** Add clean-open/edit
+    scenarios to `dmls/tests/l1/registered_error_codes.rs`, using the existing
+    `Session`, `Fixture`, and `LspFixture` helpers. Each cold scenario is a
+    separate nextest test, starts its work snapshot before fixture/server
+    setup, performs no full-catalog warmup, waits for versioned diagnostics,
+    flushes the server, and asserts its work delta after shutdown. The fixture
+    copies the committed lifecycle artifact rather than generating a full
+    catalog. Use separate unit tests for `Arc::ptr_eq` base-table identity and
+    state-view isolation. No added L2/L3/browser test or focused window is
+    necessary. Evidence: `registered_error_codes.rs::Session`,
+    `claudine_schema_discovery.rs::Fixture::install`,
+    `tests/common/mod.rs::LspFixture`, and nextest's process-per-test contract.
+
+17. **Keep compatibility checks independent of the cache under test.** Build
+    the expected full catalog with
+    `PreparedCatalog::parse(embedded_sources().iter().copied())`. Compare every
+    active classification's selected prefix, ordered field names, and lowered
+    detail schema to `embedded_detail`. Also compare facts schemas and facts
+    shapes for every embedded template. Preserve full verifier/gallery tests
+    and published-event range/payload tests. Use pointer equality and work
+    deltas to prove sharing, not just equal schema values. Evidence:
+    `lib/tests/l1/{user_event_catalog, user_event_gallery}.rs` and
+    `dmls/tests/l1/user_event_occurrences.rs` already provide these boundaries.
+
+18. **Make the final sample small and reproducible.** Run release measurements
+    only on the current Linux host, using the review's `latency-driver.py`
+    directly, with two fresh sessions per document, `--no-index`, 30 edits,
+    and distinct temporary cache/output directories. Use the lifecycle and
+    large documents named in the spec. The historical tiny fixture is absent
+    from the committed measurement files, so create the fixed 14-line fixture
+    below and `b.md` containing `# Guide\n\nA local reference target.\n` in a
+    temporary two-file Git repository. Report that fixture substitution and
+    actual document sizes. Run one repository cold-index sample through
+    `dmls::bench::bench_cold`, the public function used by `--bench-index`;
+    collect CPU using the review's `cpu-time.py`. A temporary Cargo example
+    calls that function and writes its JSON report to the requested output
+    path. Archive the helper source under `measurements/` and remove its
+    temporary example target after sampling. This excludes the benchmark
+    command's separate warm process from cold CPU totals without changing
+    shipped code or adding a permanent Cargo target. Do not run heap profiling,
+    allocator instrumentation, watch storms, extra-open-document scaling, or
+    cross-OS performance experiments. Evidence: `spikes/measure/run.sh` uses
+    an uncommitted `$SCRATCH/tiny`; the review driver and CPU wrapper expose
+    all requested measures.
+
+    ```markdown
+    ---
+    title: Tiny
+    tags:
+      - dmls
+    ---
+
+    # Tiny
+
+    Clean prose for document-open measurements.
+
+    [Guide](./b.md)
+
+    A final paragraph.
+
+    ```
+
+19. **Treat timings as local evidence and work bounds as regression gates.**
+    Compare the finished sample to 120 ms first diagnostics, 90 MB first-open
+    tiny RSS, 3.5 ms tiny edit, 8 CPU-seconds repository cold index, 30 ms large
+    edit, and 6 ms each lifecycle completion/semantic tokens. Report each
+    target as met or missed, along with raw samples and server stage times;
+    timing misses remain explicit results, without adding a timed CI gate or
+    expanding this fix's architecture. Deterministic work bounds, correctness,
+    and required repository checks remain mandatory. The historical file
+    count and shared-host wall times are context, not assertions. Evidence:
+    the spec calls these a “local check” and explicitly excludes timed CI
+    benchmarks.
+
+20. **Update current docs without rewriting history.** Update
+    `darkmatter/docs/errors/user-events.md`, `darkmatter/docs/lsp/indexing.md`,
+    and `.claude/skills/darkmatter/{SKILL.md, user-events.md, dmls.md}`.
+    The caller's `docs/use-skills/use-darkmatter/library.md` already transcludes
+    the user-event guide with `interpolate=false`; retain that mechanism and
+    publish the refreshed caller skills with `just publish-skills`, without
+    copying internals into them. Leave the README overviews unchanged: the
+    inspected Darkmatter overview already links the user-event guide, and
+    Claudine's overview already promises the preserved classified reports.
+    The new API and performance architecture belong in the topic pages.
+    No dependency, schema source, generated registration artifact, or inventory
+    format change is part of this fix. Evidence: the spec's documentation
+    list, the caller library skill's existing user-event transclusion, and
+    repository documentation conventions.
+
+### Input Robustness Matrix
+
+The Markdown and HTML grammars and schema walker do not need configuration
+matrices. The factored YAML declaration reader does: keep the existing YAML
+loader and field validators, and extend their existing tests once at the public
+`PreparedTemplate::{parse, parse_declaration}` boundary. Every invalid shape
+returns the existing classified, located `TemplateError`, yields no prepared
+template/catalog, evaluates nothing, and publishes nothing. Assert the
+classification, field path, and source offset rather than message text alone.
+
+- **Shared declaration validator:** cover absent, explicit null, wrong scalar
+  or collection type, and empty mapping/string for `$schema` and its `detail`;
+  absent/null/wrong-type/empty `$constraints`; and absent/null/non-boolean/false
+  `closed`. The valid exception is an empty *closed* detail object
+  (`$constraints: { closed: true }` with no data properties), which produces
+  an empty ordered field list. Unknown/extra declaration-envelope keys remain
+  errors. Retain concrete nested types, constraints, and inherited-field
+  checks. Extend `declaration_refuses_imports_slots_defaults_and_missing_closure`
+  and `empty_closed_detail_and_quoted_yaml_are_valid` in
+  `lib/tests/l1/user_event_templates.rs` rather than creating parallel readers.
+- **Existing header validators:** preserve the current title, severity, and
+  example shape tests, adding a positive control and located-error assertions.
+  Defaults inserted by `normalize_example` remain unchanged; no new absent or
+  null fallback is introduced. Retain the existing list-element validation
+  tests for example facts; do not multiply them across templates.
+- **One YAML loader:** extend
+  `yaml_duplicate_trailing_and_unclosed_documents_are_rejected` to assert
+  locations for duplicate top-level and nested keys, invalid/trailing YAML,
+  and a second YAML document inside frontmatter. Include `detail:` as explicit
+  null, a quoted valid declaration, and a valid empty closed object as controls.
+  Markdown following the closing fence is the template body, not trailing
+  YAML. These cases use the existing
+  `template/schema.rs::frontmatter` →
+  `markdown::parse_yaml_map_rejecting_duplicates` →
+  `simplified_schema::numeric::load_admitted_yaml` loader chain.
+- **CLI wiring:** extend the existing template-authoring public-path coverage
+  in `lib/tests/l1/user_event_authoring.rs` and
+  `cli/tests/l1/schema_validate_shipped_artifacts.rs::event_template_authoring_uses_the_shipped_passive_contract`
+  with one control and two refusals
+  (null detail and duplicate key). Assert rendered location and no evaluated
+  template content. Keep the exhaustive matrix in-process.
+- **Smell audit:** search the edited reader for `#[serde(default)]`, `Option<T>`
+  presence conflation, `filter_map(...as_str())`, `unwrap_or_default()`, and
+  parse `.ok()` fallbacks. Existing optional cause/severity control and boolean
+  RFC 3339 rejection checks do not supply default detail declarations. Preserve
+  that distinction and record the matrix's complete row/column coverage in
+  the implementation log.
+
+### Wave 1
+
+The following tasks may run concurrently. Assign disjoint files; the coordinator
+owns shared test-root registration and runs validation once after the wave.
+
+- [ ] **1.1 Reference baselines**
+  - Extend `darkmatter/lib/tests/l1/reference_html_discovery.rs` with a compact
+    fixed corpus and complete serialized reference-record expectations captured
+    from the current parser before changes. Keep fixture input and expected
+    records under `lib/tests/fixtures/reference_hot_paths/`, loaded explicitly
+    through `include_str!` so repository test-input discovery sees them.
+  - Cover multiple tags in one node, multiline attributes, tables, footnotes,
+    quoted and listed multiline HTML with CRLF and non-ASCII text, style imports
+    and fonts, and raw-text elements spanning nodes and paragraphs. Include a
+    fake closing tag in inline code, the real closer, and an active reference
+    after it; also retain a Markdown reference beginning before an inactive
+    range. Pin order, IDs, attributes, source spans, and source slices.
+  - Add composition assertions in the existing link-stage test modules for an
+    active relative HTML destination that is rewritten, a raw-text-contained
+    tag left byte-identical, and offset-preserving masking. Capture the existing
+    CLI reference-report goldens without blessing or rewriting them.
+
+- [ ] **1.2 Work instrumentation**
+  - Add the four counter kinds from Rule 15 and instrument the existing full
+    declaration, detail compile, facts preparation, and HTML-node parser sites.
+    Establish that a direct template parse and an HTML reference extraction
+    actually move their counters; these positive controls prevent a disconnected
+    counter from making later zero-work checks pass.
+  - Pin the current host artifact/CLI JSON contract through the existing
+    `lib/tests/l1/user_event_catalog.rs`, Claudine
+    `lib/tests/l1/host_catalog.rs`, and `cli/tests/l1/errors_command.rs` checks.
+    Add an expected full-inventory comparison built from the uncached source
+    catalog, including every severity and ordered detail array.
+  - Use `darkmatter/cli/tests/l1/schema_validate_shipped_artifacts.rs::event_template_authoring_uses_the_shipped_passive_contract`
+    for CLI template admission coverage; retain its `CliProcessFixture`,
+    shipped trigger, repository initialization, and existing test module.
+
+Checkpoint: run focused `just test-slice` selections for the new baselines,
+counter controls, and existing catalog/template tests. All expectations must
+pass on the original behavior before Phase 2 begins. Keep these fixtures fixed
+through the parser switch.
+
+## Phase 2: Implement independent work reductions
+
+### Wave 2
+
+All three tasks depend on Phase 1 and may run concurrently. The catalog task
+owns `user_events/`; the traversal task owns `reference/` and composition link
+stages; the borrowing task owns `dmls/src/overlay/schema.rs`. Do not edit the
+central counter registry concurrently; its kinds were established in Phase 1.
+
+- [ ] **2.1 Shared declarations**
+  - Implement Rules 3–6 in `catalog.rs`, `template/mod.rs`, the new
+    `template/declaration.rs`, and `template/schema.rs`. Separate the detail
+    reader from header/example/message preparation and make embedded full
+    preparation reuse the lazy shared facts bundle.
+  - Keep a common catalog admission/verification pipeline with separate
+    uncached-source and embedded-template construction entry points. Preserve
+    partial-catalog refusal, parent checks, and cause validation; keep all
+    embedded-only interning inaccessible from caller-source parse entry points.
+  - Extend catalog tests to compare all active selections and all embedded
+    detail/facts schemas and shapes against direct-source preparation. Prove
+    matching declarations share schema addresses, differing nested types or
+    constraints do not alias, and mapping-order differences do not alias.
+    Preserve ordered field names with `$` metadata excluded. Use an internal
+    local interner fixture for differing declarations without exposing a new
+    public caching API.
+  - Prove a detail lookup performs zero full/facts preparations, a repeated
+    lookup performs no new detail work, and first full use of one shared
+    declaration prepares its facts once. Add concurrent-reader coverage for
+    stable identity and complete initialization. Execute the scoped YAML
+    robustness checks, plus the existing inheritance, cause, and message tests.
+
+- [ ] **2.2 Shared HTML traversal**
+  - Implement Rules 9–10 while retaining the mdast HTML-node parser. Route
+    graph extraction and both link stages through the grouped collector;
+    retain all existing one-kind APIs and stable sort/input order.
+  - Move inactive-range filtering into the Markdown reader path accepting a
+    borrowed slice. Ensure that passing an empty supplied slice never triggers
+    another HTML traversal. Keep standalone wrappers' behavior intact.
+  - Assert exactly one `HtmlReferenceParse` through public
+    `extract_document_references` for text containing HTML plus Markdown links
+    and images, and zero for Markdown-only text. Assert one traversal per
+    direct composition link-stage invocation, and separate scans for the two
+    stages' different text. Keep these counters valid for the later parser
+    replacement.
+  - Correct the existing `graph.rs::extract_all_references` comment claiming
+    the old implementation already used one pass. Describe the achieved scope
+    precisely: one HTML traversal, with the Markdown-native readers unchanged.
+
+- [ ] **2.3 Borrowed schema walk**
+  - Implement Rule 14, remove the overlay's obsolete owned-leaf lookup/helper,
+    and classify the leaf inside the callback in `frontmatter_authoring`.
+  - Add focused unit tests asserting pointer identity for a root leaf and a
+    nested single-object leaf. Cover empty/missing paths and non-object
+    ancestors without allocating a fallback shape.
+  - Exercise `frontmatter_authoring` with overlapping inline union properties
+    whose `schema` and `type-definition` contributions must both survive,
+    mapping/table constraints, and a recursive reference reached after an
+    owned merge. Retain tests for literal keys containing dots. Assert the
+    actual `SchemaAuthoringState`/`FrontmatterSchemaValue` classification.
+  - Run existing recursive-schema editor and frontmatter provider cases to
+    prove the separate completion lookup's behavior stayed intact. Review the
+    changed lookup's docs/comments alongside its implementation.
+
+Checkpoint: run the catalog verifier and focused reference/link-stage,
+template/catalog/gallery, overlay schema, and recursive-editor tests. This
+checkpoint is the distinct reviewable one-traversal implementation on the old
+HTML parser; record its passing evidence before Phase 3 changes the node source.
+
+## Phase 3: Integrate shared readers and replace HTML nodes
+
+### Wave 3
+
+Both tasks depend on Phase 2 and may run concurrently in their separate source
+areas. Their finished code is the input to the protocol tests and documentation
+in Phase 4.
+
+- [ ] **3.1 Borrowed host inventories**
+  - Implement Rules 7–8 in `lib/src/lifecycle/host_profile.rs` and
+    `dmls/src/overlay/error_codes.rs`; update
+    `claudine/cli/src/commands/errors.rs` to borrow map entries. Preserve its
+    current template-derived severity and terminal rendering components.
+  - Verify artifact bytes against the existing generated lifecycle artifacts
+    and complete JSON inventory expectations, with `composition.cancelled`
+    retained. Do not regenerate artifacts to accommodate an output difference.
+  - Add identity tests for the library maps and both DMLS base tables, distinct
+    host identities, empty-state reuse, and nonempty state views. Assert a
+    state's matching-code override, unrelated built-in typed fields, and
+    isolation from another document. Retain unknown-host/open fallback and
+    external-host published-field precedence tests.
+  - Search production DMLS and the built-in inventory builder for full-catalog
+    calls; remove both identified hot-path calls. The explicit Claudine
+    inventory report and catalog authoring tools remain allowed full readers.
+
+- [ ] **3.2 Offset HTML adapter**
+  - Implement Rules 11–13 in `reference/html.rs`. Replace mdast node collection
+    with pulldown-cmark offset events and remove its now-unused node imports
+    and traversal. Retain the grouped collector and counter boundary from
+    Phase 2.
+  - Build block starts/ends and continuation-line mapping from the original
+    input. Correct CRLF end boundaries and container-prefix gaps in the shared
+    mapping without changing CSS import/font provenance. Keep raw-text closer
+    searches restricted to HTML nodes, with the current no-real-closer behavior.
+  - Run the fixed full-record corpus and source-slice assertions from Phase 1.
+    Add a direct block-end regression where a quoted/listed opener's HTML block
+    ends before a later-node closer; assert the inactive interval begins at
+    the original block end and active content after the closer remains visible.
+  - Exercise `Markdown::{links, image_references, inline_html_links,
+    inline_html_image_references}` and `html::blank_raw_text_bodies` consumers
+    as well as graph extraction. Keep masked text's byte length and whitespace
+    unchanged, rewrite only active destinations, and retain CLI report bytes.
+
+Checkpoint: pass focused inventory/known-code/registered-state tests, all
+reference baseline and masking cases, composition link tests, and CLI reference
+report baselines. Confirm the same one/zero HTML work assertions pass with the
+new node parser. Repair adapter mismatches while retaining baseline outputs.
+
+## Phase 4: Complete protocol coverage and current documentation
+
+### Wave 4
+
+These tasks depend on Phase 3 and can run concurrently: one owns tests, the
+other owns docs and skill sources. The coordinator serializes test execution
+and caller-skill publication after their edits are integrated.
+
+- [ ] **4.1 Cold editor contracts**
+  - Add separate fresh-process L1 tests in
+    `dmls/tests/l1/registered_error_codes.rs` for a clean Markdown document and
+    a valid installed-Claudine document using
+    `when: "err.code == 'agent/exited'"` and `err.detail.native_line`.
+    Take counter snapshots before constructing fixtures or initializing the
+    server, not after host selection has warmed a cache.
+  - Open, edit, close/reopen, and request completion in each scenario. Require
+    zero full-template and facts preparations throughout; the Claudine
+    completion must include `err.detail.native_line`, and its valid read must
+    produce no diagnostic. Assert versioned publication completion before
+    reading counters; consume the latest buffered publication correctly.
+  - Retain the existing negative member/code, partial guard, nested detail,
+    independent-cause, registered sequence-state, and rendered-event tests.
+    Keep a separate rendered-warning case proving real event publication
+    still lazily prepares a message and preserves its range and payload.
+  - Complete the public-result YAML matrix and CLI wiring checks from Phase 1;
+    perform the parse-default smell audit on the final reader implementation.
+
+- [ ] **4.2 Document shared lifetimes**
+  - Update the user-event guide with a small Rust example borrowing
+    `embedded_detail`, its typed error/absence result, ordered names, and
+    the distinction between detail-only and explicit full preparation. Keep
+    the guarded `err.detail` authoring example, full verifier instructions,
+    custom-source isolation, and lazy real-event behavior.
+  - Update the DMLS indexing guide to explain the one HTML scan per current
+    document text, unchanged Markdown readers, and source-offset preservation
+    for editor navigation/rewrites. Include a compact Mermaid flow from HTML
+    nodes to grouped records and inactive ranges, without claiming all index
+    parsing occurs once.
+  - Update the three repo skill references in Rule 20 with accessor names,
+    bounded cache ownership, callback lifetime rules, built-in table reuse,
+    and the separate provider lookup contract. Retain the existing caller
+    skill transclusion and verify the new public API passage reaches it on
+    publication. Keep docs standalone and free of feature/fix references.
+
+Checkpoint: run focused protocol/work-bound tests and `just publish-skills`
+from `darkmatter/`. Inspect the composed user-event passage for intact Rust
+examples and literal expression syntax. No installed skill is edited directly.
+
+## Phase 5: Validate the implementation and record evidence
+
+The following tasks run sequentially. Run one test/build workload at a time;
+performance sampling begins after those workloads have stopped.
+
+- [ ] **5.1 Required validation**
+  - From `darkmatter/`, run `just build`, `just test`, `just lint`, and
+    `just user-event-catalog --check`. Use canonical nextest recipes; do not
+    invoke `cargo test` or a formatting rewrite. During iteration use anchored
+    `just test-slice` filters split into selections of at most 200 tests.
+  - From `claudine/`, run `just test-library host_catalog::` and
+    `just test-cli errors_command::`, plus
+    `just test-cli commands::errors::tests::` for the CLI unit inventory
+    comparison. Compile the affected
+    library and CLI from the root with
+    `just _build claudine 'Claudine Library'` and
+    `just _build claudine-cli 'Claudine CLI'`, and lint them with the
+    package-scoped shared recipes
+    `just _lint claudine` and `just _lint claudine-cli`.
+  - Retain normal repository cross-platform verification for macOS, Linux,
+    native Windows, and WSL2; do not add a CI matrix, timed gate, platform
+    exclusion, or new tier. Record which environments have local evidence and
+    which remain for the repository's existing verification. Load the `os`
+    skill before diagnosing platform-only failures or claiming an environment
+    cannot be tested. All new tests remain portable L1.
+  - Confirm the user-event inventory, lifecycle registration artifacts,
+    gallery, CLI report goldens, and index format/version are unchanged.
+    Record actual commands, results, work counts, and remaining failures in
+    `./implementation.md`. A failing deterministic contract is unfinished
+    implementation work, not a deferred ruling.
+
+- [ ] **5.2 Release measurements**
+  - Build `cargo build --release --locked -p darkmatter-lsp --bin dmls` and use
+    that exact binary for every sample. Resolve Cargo's configured target
+    directory from `cargo metadata --no-deps --format-version 1`; do not assume
+    an unconfigured `target/release` location. Record host facts through Sniff,
+    binary/tree identity, actual document sizes, and cache isolation.
+  - Run the six latency-driver sessions fixed in Rule 18, invoking
+    `darkmatter/reviews/2026-12-04-dmls-perf/measure/latency-driver.py` with
+    `--dmls`, `--root`, `--doc`, `--out`, `--cache`, `--no-index`, and
+    `--edits 30`. For the cold-only sample, temporarily add
+    `darkmatter/dmls/examples/cold_index_sample.rs`, accepting repository,
+    fresh store, and output paths as its three arguments. It calls
+    `dmls::bench::bench_cold` once and writes `{ files, cold }` as JSON directly
+    to the output file, using existing dependencies. Build it with
+    `cargo build --release --locked -p darkmatter-lsp --example cold_index_sample`
+    and run it once under
+    `darkmatter/reviews/2026-12-04-dmls-perf/measure/cpu-time.py -n 1 --`.
+    This wrapper suppresses child stdout, so the helper writes its own report
+    file. Archive the helper source under `measurements/cold-index.rs`, then
+    remove the temporary example source; retain no new manifest entry.
+  - Save raw JSON, the fixed tiny fixture, commands, stage-time extracts, and
+    a table comparing all targets under this fix's `measurements/` directory.
+    Use medians across the two first-open/RSS samples and each driver's edit
+    and request medians. Report the CPU wrapper's user-plus-system time for
+    the cold-only process alongside the cold-fill counts and times from its
+    JSON report. Do not run a second cold pass through `--bench-index`.
+
+- [ ] **5.3 Completion record**
+  - Re-read changed comments and docs against the final behavior, review
+    cache initialization paths for reentrancy and supplied-source insertion,
+    and confirm both independent `err` subjects and state overrides remain
+    covered. Confirm each baseline still checks complete records and source
+    spans rather than only target URLs.
+  - Finish `./implementation.md` with phase/check results, the local target
+    table including misses, the tiny-fixture substitution, API ownership
+    changes, and any concrete spec departures. Check off completed tasks in
+    this plan. Leave historical specs unchanged and do not move lifecycle
+    directories or run `just complete`.
+  - Report implementation complete, ready for review only after required
+    correctness checks pass. Keep timing observations explicit and do not
+    add an approval step before completing dependent work.
