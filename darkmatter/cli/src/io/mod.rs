@@ -303,7 +303,7 @@ impl DocumentArgumentError {
         };
         self.event.get_or_init(|| {
             darkmatter::user_events::document::attach(&mut diagnostic, code, serde_json::json!({
-                "reason": self.to_string(), "reference": self.argument,
+                "reason": "document_argument", "reference": self.argument,
                 "failure": resolution_failure_name(self.failure), "via": "caller",
             }), true);
             diagnostic.event.occurrence().expect("argument failure captured").clone()

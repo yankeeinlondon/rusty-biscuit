@@ -252,6 +252,8 @@ struct Fields {
     row: Option<usize>,
     id: Option<String>,
     key: Option<String>,
+    suggestion: Option<String>,
+    validator_message: Option<String>,
     reason: Option<ListReason>,
     document: Option<PathBuf>,
     trail: Vec<PathBuf>,
@@ -274,6 +276,8 @@ impl ListError {
             row: None,
             id: None,
             key: None,
+            suggestion: None,
+            validator_message: None,
             reason: None,
             document: None,
             trail: Vec::new(),
@@ -320,6 +324,22 @@ impl ListError {
     #[must_use]
     pub fn with_key(mut self, key: impl Into<String>) -> Self {
         self.inner.key = Some(key.into());
+        self
+    }
+
+    /// The key the author meant: the rows property a registered list kind
+    /// keeps its rows under, for a [`ListReason::WrongRowsKey`].
+    #[must_use]
+    pub fn with_suggestion(mut self, suggestion: impl Into<String>) -> Self {
+        self.inner.suggestion = Some(suggestion.into());
+        self
+    }
+
+    /// The JSON Schema validator's own words for a requirement or `$state`
+    /// refusal, quoted by the event.
+    #[must_use]
+    pub fn with_validator_message(mut self, message: impl Into<String>) -> Self {
+        self.inner.validator_message = Some(message.into());
         self
     }
 
@@ -410,6 +430,16 @@ impl ListError {
     #[must_use]
     pub fn key(&self) -> Option<&str> {
         self.inner.key.as_deref()
+    }
+
+    #[must_use]
+    pub fn suggestion(&self) -> Option<&str> {
+        self.inner.suggestion.as_deref()
+    }
+
+    #[must_use]
+    pub fn validator_message(&self) -> Option<&str> {
+        self.inner.validator_message.as_deref()
     }
 
     #[must_use]

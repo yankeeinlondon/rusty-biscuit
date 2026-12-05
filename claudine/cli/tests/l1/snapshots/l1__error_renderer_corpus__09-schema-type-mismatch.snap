@@ -5,10 +5,14 @@ expression: report
 real entries:
 ■ Warning: Wrong Type for Parameter: count (parameters/invalid-type)
   [TIME]
-┃ "abc" is not of type "number"
+┃ `count` has the wrong type for its declaration. Change the value to the
+┃ declared type.
 ┃
-┃ Correct the indicated input or its declaration; check which source supplied
-┃ the value.
+┃ The validator reported: `"abc" is not of type "number"`
+┃
+┃ The run discarded this optional value and goes on without it.
+┃
+┃ The value comes from the document's frontmatter.
 ┃
 ┃ dropped optional schema property `count` (from frontmatter, at pre-
 ┃ validation): "abc" is not of type "number"
@@ -24,10 +28,14 @@ Dry run of doc.md (no commands run)
 doc.md
   ■ Warning: Wrong Type for Parameter: count (parameters/invalid-type)
     [TIME]
-  ┃ "abc" is not of type "number"
+  ┃ `count` has the wrong type for its declaration. Change the value to the
+  ┃ declared type.
   ┃
-  ┃ Correct the indicated input or its declaration; check which source supplied
-  ┃ the value.
+  ┃ The validator reported: `"abc" is not of type "number"`
+  ┃
+  ┃ The run discarded this optional value and goes on without it.
+  ┃
+  ┃ The value comes from the document's frontmatter.
   ┃
   ┃ dropped optional schema property `count` (from frontmatter, at pre-
   ┃ validation): "abc" is not of type "number"
@@ -68,15 +76,15 @@ dry JSON:
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "\"abc\" is not of type \"number\"",
+        "reason": "type_mismatch",
         "property": "count",
         "consequence": "dropped",
         "via": "frontmatter",
-        "certain": true,
-        "hint": "give `count` a value its schema accepts, or remove it"
+        "validator_message": "\"abc\" is not of type \"number\"",
+        "certain": true
       },
       "title": "Wrong Type for Parameter: count",
-      "message": "\"abc\" is not of type \"number\"\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+      "message": "`count` has the wrong type for its declaration. Change the value to the declared type.\n\nThe validator reported: `\"abc\" is not of type \"number\"`\n\nThe run discarded this optional value and goes on without it.\n\nThe value comes from the document's frontmatter."
     }
   ],
   "summary": {

@@ -1,8 +1,10 @@
 ■ Error: Malformed Frontmatter (frontmatter/malformed)
-┃ did not find expected ',' or ']' at line 3 column 1, while parsing a flow
-┃ sequence at line 2 column 8
+┃ The frontmatter is not valid YAML, so none of its properties could be read.
+┃ The YAML parser reported: `did not find expected ',' or ']' at line 3 column
+┃ 1, while parsing a flow sequence at line 2 column 8`
 ┃
-┃ Correct the YAML frontmatter before retrying this operation.
+┃ A plain value that contains `: ` or ` #`, or starts with a character such as
+┃ `@` or `*`, must be quoted.
 ┃
 ┃ check the YAML between the leading `---` markers for syntax errors
 ┃

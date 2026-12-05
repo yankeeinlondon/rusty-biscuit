@@ -117,7 +117,7 @@ fn a_bare_compose_root_with_a_candidate_is_a_pending_choice() {
     let json = run(&fixture, TERMINAL, &["compose", "spec.md", "--dry-run", "--json"]);
     assert_eq!(json.code, Some(1), "{}", json.stderr);
     assert_eq!(json.rows(), [pending()]);
-    assert_eq!(json.row("parameters/ambiguous")["detail"]["notes"], serde_json::json!(["~/.claudine/prompts/spec.md"]));
+    assert_eq!(json.row("parameters/ambiguous")["detail"]["suggestions"], serde_json::json!(["~/.claudine/prompts/spec.md"]));
     let human = run(&fixture, TERMINAL, &["compose", "spec.md", "--dry-run"]);
     let words = crate::common::report_words(&human.stderr);
     assert!(words.contains("Warning:") && words.contains("parameters/ambiguous"), "{}", human.stderr);
@@ -131,7 +131,7 @@ fn a_bare_inline_compose_root_with_a_candidate_is_a_pending_choice() {
     let json = run(&fixture, TERMINAL, &["inline-compose", "brief.md", "--dry-run", "--json"]);
     assert_eq!(json.code, Some(1), "{}", json.stderr);
     assert_eq!(json.rows(), [pending()]);
-    assert_eq!(json.row("parameters/ambiguous")["detail"]["notes"], serde_json::json!(["~/.claudine/prompts/brief.md"]));
+    assert_eq!(json.row("parameters/ambiguous")["detail"]["suggestions"], serde_json::json!(["~/.claudine/prompts/brief.md"]));
 }
 
 #[test]
@@ -140,7 +140,7 @@ fn a_bare_sequence_root_with_a_candidate_is_a_pending_choice() {
     let json = run(&fixture, TERMINAL, &["sequence", "flow.md", "--dry-run", "--json"]);
     assert_eq!(json.code, Some(1), "{}", json.stderr);
     assert_eq!(json.rows(), [pending(), ("dm.check.not_checked".into(), "info".into())]);
-    assert_eq!(json.row("parameters/ambiguous")["detail"]["notes"], serde_json::json!(["~/.claudine/prompts/flow.md"]));
+    assert_eq!(json.row("parameters/ambiguous")["detail"]["suggestions"], serde_json::json!(["~/.claudine/prompts/flow.md"]));
     let unchecked = json.row("dm.check.not_checked");
     assert_eq!(unchecked["message"], "not checked: tasks (the sequence document could not be loaded)");
     assert!(unchecked["related"].is_null(), "a pending choice has no authored source: {unchecked:#}");
@@ -154,8 +154,10 @@ fn a_bare_root_on_a_redirected_run_is_the_pickers_refusal() {
     let fixture = fixture("dry-run-choice-redirected");
     let redirected = run(&fixture, REDIRECTED, &["compose", "spec.md", "--dry-run", "--json"]);
     assert_eq!(redirected.rows(), [("parameters/missing-file".into(), "error".into())]);
-    let notes = redirected.row("parameters/missing-file")["detail"]["notes"].to_string();
-    assert!(notes.contains("autocomplete requires an interactive terminal"), "{notes}");
+    assert_eq!(redirected.row("parameters/missing-file")["detail"]["reason"], "missing_document");
+    // The refusal is the record's supporting note, shown beside the event.
+    let human = run(&fixture, REDIRECTED, &["compose", "spec.md", "--dry-run"]);
+    assert!(crate::common::report_words(&human.stderr).contains("autocomplete requires an interactive terminal"), "{}", human.stderr);
     let silent = run(&fixture, TERMINAL, &["compose", "spec.md", "--silent", "--dry-run", "--json"]);
     assert_eq!(silent.rows(), [pending()]);
 }
@@ -183,8 +185,8 @@ fn anchored_misses_and_bare_names_without_a_candidate_stay_errors() {
     assert!(anchored.row("parameters/missing-file")["detail"]["notes"].as_array().is_none_or(Vec::is_empty));
     let unmatched = run(&fixture, TERMINAL, &["compose", "nomatch.md", "--dry-run", "--json"]);
     assert_eq!(unmatched.rows(), [("parameters/missing-file".into(), "error".into())]);
-    let notes = unmatched.row("parameters/missing-file")["detail"]["notes"].to_string();
-    assert!(notes.contains("no files matched autocomplete query `nomatch.md`"), "{notes}");
+    let human = run(&fixture, TERMINAL, &["compose", "nomatch.md", "--dry-run"]);
+    assert!(crate::common::report_words(&human.stderr).contains("no files matched autocomplete query `nomatch.md`"), "{}", human.stderr);
 }
 
 /// R1-F13.2: a supplied eager partial the chooser would offer a file for is
@@ -195,7 +197,7 @@ fn a_supplied_eager_partial_is_a_pending_choice_on_compose() {
     let json = run(&fixture, TERMINAL, &["compose", "eager.md", "spec=spec", "--dry-run", "--json"]);
     assert_eq!(json.code, Some(1), "{}", json.stderr);
     assert_eq!(json.rows(), [pending()]);
-    assert_eq!(json.row("parameters/ambiguous")["detail"]["notes"], serde_json::json!(["deep/spec.md"]));
+    assert_eq!(json.row("parameters/ambiguous")["detail"]["suggestions"], serde_json::json!(["deep/spec.md"]));
     let human = run(&fixture, TERMINAL, &["compose", "eager.md", "spec=spec", "--dry-run"]);
     assert_eq!(human.stdout.trim(), "Review {{ spec }} [missing input].", "{}", human.stderr);
 }

@@ -159,7 +159,7 @@ pub(crate) fn selected_occurrence(root: &(dyn StdError + 'static)) -> Option<dar
         let captured = if let Some(error) = error.downcast_ref::<crate::argv::PartitionError>() {
             use crate::argv::PartitionError::*;
             let (code, mut detail, shown) = match error {
-                RemovedSequenceFailFast => ("parameters/removed", serde_json::json!({"property":"--fail-fast", "via":"caller"}), error.clone()),
+                RemovedSequenceFailFast => ("parameters/removed", serde_json::json!({"reason":"removed_option", "option":"--fail-fast", "via":"caller"}), error.clone()),
                 SwitchBeforeFile { subcommand, switch } => {
                     let option = switch.split('=').next().unwrap_or(switch);
                     ("command/invalid-value", serde_json::json!({"command":subcommand, "option":option}),
@@ -168,10 +168,12 @@ pub(crate) fn selected_occurrence(root: &(dyn StdError + 'static)) -> Option<dar
                 SeparatorBeforeFile { subcommand } => ("command/invalid-value", serde_json::json!({"command":subcommand}), error.clone()),
                 NonUtf8Argument { position } => ("command/invalid-value", serde_json::json!({"position":position}), error.clone()),
             };
-            detail["reason"] = claudine::secrets::mask_secrets(&shown.to_string()).into_owned().into();
+            if detail.get("reason").is_none() {
+                detail["reason"] = claudine::secrets::mask_secrets(&shown.to_string()).into_owned().into();
+            }
             Some((code, detail))
         } else if let Some(error) = error.downcast_ref::<crate::commands::wrap::flags::RetiredCompositionFlag>() {
-            Some(("parameters/removed", serde_json::json!({"reason":error.to_string(), "option":error.flag, "property":error.flag, "via":"caller"})))
+            Some(("parameters/removed", serde_json::json!({"reason":"removed_option", "option":error.flag, "via":"caller"})))
         } else if let Some(error) = error.downcast_ref::<crate::commands::mcp::RepoScopeRequired>() {
             Some(("command/invalid-value", serde_json::json!({"reason":error.to_string(), "command":error.command, "option":error.option})))
         } else if let Some(error) = error.downcast_ref::<crate::commands::wrap::flags::WrapperArgumentError>() {
@@ -198,7 +200,7 @@ pub(crate) fn selected_occurrence(root: &(dyn StdError + 'static)) -> Option<dar
             }
             Some(("command/invalid-value", detail))
         } else { error.downcast_ref::<crate::argv::MissingWrapperOptionValue>().map(|error|
-            ("parameters/missing", serde_json::json!({"reason":error.to_string(), "option":error.option, "property":error.option, "via":"caller"}))) };
+            ("parameters/missing", serde_json::json!({"reason":"missing_option_value", "option":error.option, "via":"caller"}))) };
         if let Some((code, detail)) = captured {
             return Some(capture_cli_error(code, detail, EventOrigin::Caller));
         }

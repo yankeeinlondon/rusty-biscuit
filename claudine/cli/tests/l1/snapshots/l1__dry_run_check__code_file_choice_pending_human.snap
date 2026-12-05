@@ -5,12 +5,15 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Warning: Ambiguous Parameter (parameters/ambiguous)          [TIME]
-  ┃ `spec=spec` names no file, so an interactive run asks which file to use; 1
-  ┃ file matches
+  ■ Warning: Ambiguous Parameter: spec (parameters/ambiguous)    [TIME]
+  ┃ `spec` names no file, so an interactive run asks which file to use. Pass
+  ┃ the file's path to run without the choice.
   ┃
-  ┃ Correct the indicated input or its declaration; check which source supplied
-  ┃ the value.
+  ┃ The candidates are:
+  ┃
+  ┃ - `deep/spec.md`
+  ┃
+  ┃ The value comes from the caller.
   ┃
   ┃ pass the file's path, such as `spec=deep/spec.md`, to run without the choice
   ┃ deep/spec.md

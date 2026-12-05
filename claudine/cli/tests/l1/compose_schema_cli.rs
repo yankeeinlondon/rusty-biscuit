@@ -116,8 +116,7 @@ mod compose_and_inline_reject_a_bare_sidecar_without_a_schema_property {
                 "{subcommand} (silent={silent}) must name the sidecar; output:\n{output}"
             );
             assert!(
-                squashed.contains(&squash("is not a valid schema definition"))
-                    && squashed.contains(&squash("no `$schema` property")),
+                squashed.contains(&squash("cannot serve as a schema here: it has no top-level $schema")),
                 "{subcommand} (silent={silent}) must explain the rejection; output:\n{output}"
             );
             assert!(
@@ -718,7 +717,7 @@ fn inline_compose_wrong_type_prompt_takes_precedence_over_schema_scrub() {
     // string }` and a non-string `prompt`, the inline-specific
     // PromptPropertyWrongType contract must surface BEFORE the schema
     // scrub silently drops `prompt` as an invalid optional. The user
-    // needs to see "must be a string, got number" — not "prompt missing".
+    // needs to see "must be string, but it is number" — not "prompt missing".
     let fixture = CliProcessFixture::named("compose-schema-cli");
     let count_path = fixture.cwd().join("call-count.txt");
 
@@ -751,11 +750,11 @@ ignored body
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("must be a string"),
+        plain.contains("`prompt` must be string"),
         "expected PromptPropertyWrongType message; stderr:\n{plain}"
     );
     assert!(
-        plain.contains("got number"),
+        plain.contains("but it is number"),
         "expected the wrong type name in the message; stderr:\n{plain}"
     );
     assert!(
@@ -2232,8 +2231,8 @@ mod compose_late_caller_file_verdict_names_the_launch_directory {
         let launch_dir = biscuit_file::canonicalize_simplified(fixture.cwd()).unwrap();
         let body: String = plain.replace('┃', "").split_whitespace().collect();
         let expected: String = format!(
-            "no existing file matched reference `fix` while resolving from `{}`",
-            launch_dir.display()
+            "`/spec` names `fix`, and no file exists there (resolved from {})",
+            biscuit_file::to_forward_slash_string(&launch_dir)
         ).split_whitespace().collect();
         assert!(
             has_user_entry(&plain, "Error", "parameters/missing-file") && body.contains(&expected),
@@ -2308,8 +2307,8 @@ mod compose_unresolved_caller_file_fails_before_initialize_when_non_interactive 
         assert!(!output.status.success(), "{label}: stderr:\n{plain}");
         let body: String = plain.replace('┃', "").split_whitespace().collect();
         let expected: String = format!(
-            "no existing file matched reference `no-such-spec` while resolving from `{}`",
-            biscuit_file::canonicalize_simplified(fixture.cwd()).unwrap().display()
+            "names `no-such-spec`, and no file exists there (resolved from {})",
+            biscuit_file::to_forward_slash_string(&biscuit_file::canonicalize_simplified(fixture.cwd()).unwrap())
         ).split_whitespace().collect();
         assert!(has_user_entry(&plain, "Error", "parameters/missing-file"), "{label}: {plain}");
         assert!(!body.contains("/spec/spec"), "{label}: the parameter path must not repeat: {plain}");

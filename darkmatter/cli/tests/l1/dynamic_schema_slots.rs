@@ -212,7 +212,7 @@ fn compose_without_a_terminal_never_prompts_and_reports_the_approval_needed() {
     let output = fixture.command().args(["compose", DOCUMENT_FILE]).write_stdin("1\n").output().expect("md runs");
     assert_eq!(output.status.code(), Some(1), "{}", stderr_of(&output));
     let stderr = stderr_of(&output);
-    assert!(stderr.contains("the read needs approval"), "{stderr}");
+    assert!(stderr.contains("(schema/not-approved/non-interactive)") && stderr.contains("there is no terminal to ask on"), "{stderr}");
     assert!(!stderr.contains("Allow"), "no prompt was shown: {stderr}");
 }
 

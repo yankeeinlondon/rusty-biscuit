@@ -12,8 +12,8 @@ required-rulings:
 - Decide how sequence and group documents without a prompt enforce non-eager requirements.
 - Decide how md schema validate exposes Claudine's completion analysis.
 reviewed: true
-reviewed-by: "codex/gpt-6.2-sol"
-reviewed-on: "2026-12-05"
+reviewed-by: codex/gpt-6.2-sol
+reviewed-on: 2026-12-05
 review-iterations: 0
 implemented: false
 $schema:

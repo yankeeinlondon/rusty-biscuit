@@ -29,15 +29,20 @@ expression: envelope
       ],
       "related": [],
       "detail": {
-        "reason": "Additional properties are not allowed ('whem' was unexpected)",
+        "reason": "unknown_key",
         "property": "/whem",
         "via": "frontmatter",
         "schema_path": "/additionalProperties",
-        "certain": false,
-        "hint": "did you mean `when`?"
+        "suggestions": [
+          "when"
+        ],
+        "offending_properties": [
+          "whem"
+        ],
+        "certain": false
       },
       "title": "Unknown Parameter: /whem",
-      "message": "Additional properties are not allowed ('whem' was unexpected)\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+      "message": "The schema does not declare whem (at `/whem`). Remove each undeclared key, or rename it to a key the schema declares.\n\nDid you mean:\n\n- `when`\n\nThe value comes from the document's frontmatter."
     },
     {
       "code": "dm.check.not_checked",
@@ -50,7 +55,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "Additional properties are not allowed ('whem' was unexpected)",
+          "message": "The schema does not declare whem (at `/whem`). Remove each undeclared key, or rename it to a key the schema declares.",
           "source": {
             "file": "/work/t.yaml",
             "line": 3,
@@ -79,7 +84,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "Additional properties are not allowed ('whem' was unexpected)",
+          "message": "The schema does not declare whem (at `/whem`). Remove each undeclared key, or rename it to a key the schema declares.",
           "source": {
             "file": "/work/t.yaml",
             "line": 3,

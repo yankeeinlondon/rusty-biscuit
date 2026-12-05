@@ -47,6 +47,7 @@ impl Check {
                     format!("`{file}` names no file, so an interactive run asks which file to use"),
                     &candidates,
                     "pass the file's path to run without the choice",
+                    serde_json::json!({"reference":file}),
                 );
                 let row = match &missing.record().reference_details {
                     Some(details) => row.with_reference_details(ReferenceDetails { suggestions: None, ..details.clone() }),
@@ -102,6 +103,7 @@ impl Check {
                 format!("`{property}={provided}` names no file, so an interactive run asks which file to use"),
                 &candidates,
                 &format!("pass the file's path, such as `{property}={}`, to run without the choice", candidates[0]),
+                serde_json::json!({"reference":provided, "property":property}),
             )
             .with_source(DiagnosticSource::file_only(Some(root.resolved_path.clone())));
             self.sink.push(subject, row);
@@ -164,7 +166,7 @@ impl Check {
 }
 
 /// A `composition.file_choice_pending` warning listing `candidates`.
-fn pending_choice(message: String, candidates: &[String], hint: &str) -> Diagnostic {
+fn pending_choice(message: String, candidates: &[String], hint: &str, facts: Value) -> Diagnostic {
     let count = match candidates.len() {
         1 => "1 file matches".to_string(),
         n => format!("{n} files match"),
@@ -176,7 +178,8 @@ fn pending_choice(message: String, candidates: &[String], hint: &str) -> Diagnos
     if candidates.len() > LISTED {
         row = row.with_note(format!("… and {} more", candidates.len() - LISTED));
     }
-    let detail = serde_json::json!({"reason":row.message, "suggestions":candidates, "via":"caller"});
+    let mut detail = serde_json::json!({"reason":"file_choice_pending", "suggestions":candidates, "via":"caller"});
+    detail.as_object_mut().expect("typed choice facts").extend(facts.as_object().cloned().unwrap_or_default());
     darkmatter::user_events::document::attach(&mut row, "parameters/ambiguous", detail, false);
     row
 }

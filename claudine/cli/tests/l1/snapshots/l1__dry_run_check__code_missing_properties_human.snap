@@ -6,11 +6,8 @@ Dry run of doc.md (no commands run)
 
 doc.md
   ■ Error: Missing Parameter: topic (parameters/missing)         [TIME]
-  ┃ `topic` (string) is required and has no value; a non-interactive run fails
-  ┃ here
-  ┃
-  ┃ Correct the indicated input or its declaration; check which source supplied
-  ┃ the value.
+  ┃ `topic` (string) is required and has no value. A non-interactive run fails
+  ┃ here. Pass `topic=<value>` after the file, or give it a default.
   ┃
   ┃ pass `topic=<value>` after the file, or give it a default
   ┃

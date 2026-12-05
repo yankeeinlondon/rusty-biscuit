@@ -322,17 +322,30 @@ fn assert_input_failure(
     stderr
 }
 
-fn assert_compose_baseline_failure(baseline: &[u8], code: &str, message: &str) -> String {
+/// Runs a compose with `baseline` as its baseline schema, asserts the one
+/// failure, and proves its event against the CLI producer's index claim.
+fn assert_compose_baseline_failure(baseline: &[u8], code: &str, reason: &str, message: &str) -> String {
+    use darkmatter::user_events::producer_contracts::{PRODUCER_CONTRACTS, observed_paths};
     let fixture = fixture_with("ercbaseline", "---\nname: World\n---\nHello {{ nmae }}.\n");
     let path = fixture.cwd().join("baseline.yaml");
     std::fs::write(&path, baseline).unwrap();
-    let path = biscuit_file::canonicalize_simplified(&path).unwrap();
+    let args = ["compose", "doc.md", "--baseline-schema", "baseline.yaml"];
+    let data = fixture.command_builder().plain_terminal(80, 40).build()
+        .args(args).args(["--output", "json"]).output().expect("md runs");
+    let record = one_value(&text_of(&data.stdout))["diagnostics"][0].clone();
+    assert_eq!(record["detail"]["reason"], reason, "{record:#}");
+    let contract = PRODUCER_CONTRACTS.iter().find(|contract| contract.id == "darkmatter_cli.baseline_schema").unwrap();
+    assert!(contract.codes.contains(&code), "{record:#}");
+    for leaf in observed_paths(&record["detail"]) {
+        assert!(contract.supplies.contains(&leaf.as_str()), "unclaimed `{leaf}`: {record:#}");
+    }
+    assert!(!record["message"].as_str().unwrap().contains("could not be prepared"), "{record:#}");
     assert_input_failure(
         &fixture,
-        &["compose", "doc.md", "--baseline-schema", "baseline.yaml"],
+        &args,
         b"",
         code,
-        &format!("{message}: {}", path.display()),
+        message,
         serde_json::json!({
             "file": biscuit_file::to_forward_slash_string(&path),
             "line": (code == "schema/malformed").then_some(3),
@@ -347,14 +360,15 @@ fn malformed_compose_baseline_is_a_document_failure() {
     let stderr = assert_compose_baseline_failure(
         b"$schema:\n  name: [\n",
         "schema/malformed",
-        "Failed to parse baseline schema YAML",
+        "baseline_yaml",
+        "The baseline schema file is not valid YAML.",
     );
     assert!(stderr.contains("baseline.yaml:3:1"), "{stderr}");
 }
 
 #[test]
 fn unreadable_compose_baseline_is_a_document_failure() {
-    assert_compose_baseline_failure(b"\xff", "schema/not-readable", "Failed to read baseline schema");
+    assert_compose_baseline_failure(b"\xff", "schema/not-readable", "baseline_unreadable", "The baseline schema file cannot be read.");
 }
 
 #[test]
@@ -767,7 +781,7 @@ fn md_compose_05_frontmatter_yaml_syntax_json() {
         &[Record {
             code: "frontmatter/malformed",
             severity: "error",
-            message: "did not find expected ',' or '\\]' at line 3 column 1, while parsing a flow sequence at line 2 column 8\n\nCorrect the YAML frontmatter before retrying this operation.",
+            message: "The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: `did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 8`\n\nA plain value that contains `: ` or ` #`, or starts with a character such as `@` or `*`, must be quoted.",
             line: 4,
             column: Some(1),
             hint: Some("check the YAML between the leading `---` markers for syntax errors"),

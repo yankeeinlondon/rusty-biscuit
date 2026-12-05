@@ -185,7 +185,14 @@ fn load_diagnostic(ctx: &DocumentContext, error: &SchemaError) -> Diagnostic {
             message: "the key is first written here".to_string(),
         }]);
     }
-    super::document_events::attach(ctx, out, "frontmatter/malformed", serde_json::json!({"reason": error.to_string()}))
+    // The loader's message is the YAML parser's own words.
+    let parser_message = match error {
+        SchemaError::SchemaDocument { message, .. } => message.clone(),
+        other => other.to_string(),
+    };
+    super::document_events::attach(ctx, out, "frontmatter/malformed", serde_json::json!({
+        "reason": "yaml_syntax", "parser_message": parser_message,
+    }))
 }
 
 /// A callable catalog's failed callable check, ranged where the library
@@ -234,7 +241,7 @@ fn catalog_diagnostic(
     if !related.is_empty() {
         out.related_information = Some(related);
     }
-    super::document_events::attach(ctx, out, "schema/malformed", serde_json::json!({"reason": message}))
+    super::document_events::attach(ctx, out, "schema/malformed", serde_json::json!({"reason": "callable_catalog"}))
 }
 
 /// A `kind` that cannot select a definition, on the `kind` value, with each

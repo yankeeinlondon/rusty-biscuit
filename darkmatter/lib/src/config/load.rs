@@ -47,7 +47,7 @@ pub use entries::{
 };
 pub use error::{
     CONFIG_CREATED_CODE, CONFIG_INVALID_CODE, CONFIG_MIGRATION_CODE, CONFIG_MISSING_CODE, CONFIG_NOT_SAVED_CODE, CONFIG_REFERENCE_CODE,
-    ConfigDiagnostic, ConfigError, ConfigErrorKind, ConfigProblem, ConfigRevision,
+    ConfigDiagnostic, ConfigError, ConfigErrorKind, ConfigProblem, ConfigReason, ConfigRevision, TargetFailure,
 };
 
 /// The committed tree a request's capture took of its repository, or the
@@ -486,6 +486,7 @@ impl ConfigSnapshot {
                     ConfigErrorKind::RepositorySnapshotRequired,
                     &root.join(CONFIG_FILE_NAME),
                     ConfigRevision::RepositoryHead,
+                    ConfigReason::SnapshotRequired,
                     format!(
                         "the context names the repository `{}` but no committed tree was captured for it",
                         root.display()
@@ -635,8 +636,8 @@ impl Observe<'_> {
         revision: ConfigRevision,
         scope: ConfigScope,
     ) -> Result<ConfigFile, ConfigError> {
-        let located = |message: String, pointer: &str, range: Option<Range<usize>>, text: &str| {
-            problem_at(path, revision, pointer, range.map(|range| line_column(text, range.start)), message)
+        let located = |reason: ConfigReason, message: String, pointer: &str, range: Option<Range<usize>>, text: &str| {
+            problem_at(path, revision, pointer, range.map(|range| line_column(text, range.start)), reason, message)
         };
         let (text, loaded) = match bytes {
             None => (String::new(), None),
@@ -646,7 +647,7 @@ impl Observe<'_> {
                     let text = String::from_utf8_lossy(bytes).into_owned();
                     ConfigError::one(
                         ConfigErrorKind::Syntax,
-                        located("the file is not valid UTF-8".into(), "", Some(at..at), &text),
+                        located(ConfigReason::NotUtf8, "the file is not valid UTF-8".into(), "", Some(at..at), &text),
                     )
                 })?;
                 let loaded = load_yaml_document(&text, path).map_err(|error| {
@@ -654,7 +655,8 @@ impl Observe<'_> {
                         SchemaError::SchemaDocument { message, span, .. } => (message, span),
                         other => (other.to_string(), None),
                     };
-                    ConfigError::one(ConfigErrorKind::Syntax, located(message, "", span, &text))
+                    let reason = ConfigReason::YamlSyntax { parser_message: message.clone() };
+                    ConfigError::one(ConfigErrorKind::Syntax, located(reason, message, "", span, &text))
                 })?;
                 (text, Some(loaded))
             }
@@ -669,7 +671,11 @@ impl Observe<'_> {
             None => serde_json::Map::new(),
             Some(Value::Object(map)) => map.clone(),
             Some(other) => {
-                let what = if other.is_null() { "is empty" } else { "is not a mapping" };
+                let (what, reason) = if other.is_null() {
+                    ("is empty", ConfigReason::EmptyDocument)
+                } else {
+                    ("is not a mapping", ConfigReason::NotAMapping)
+                };
                 return Err(ConfigError::one(
                     ConfigErrorKind::NotAMapping,
                     problem_at(
@@ -677,6 +683,7 @@ impl Observe<'_> {
                         revision,
                         "",
                         Some(SourcePosition::START),
+                        reason,
                         format!("the configuration {what}; write `{{}}` for one that keeps every default"),
                     ),
                 ));
@@ -694,7 +701,8 @@ impl Observe<'_> {
                         problem.offending_properties.iter().collect()
                     };
                     if keys.is_empty() {
-                        root.push(problem_at(path, revision, "", Some(SourcePosition::START), message(problem)));
+                        let (reason, message) = message(problem);
+                        root.push(problem_at(path, revision, "", Some(SourcePosition::START), reason, message));
                     }
                     for key in keys {
                         let at = std::slice::from_ref(key);
@@ -703,6 +711,7 @@ impl Observe<'_> {
                             revision,
                             &pointer_of(at),
                             locate(at),
+                            ConfigReason::UnknownSetting { name: key.clone() },
                             format!("`{key}` is not a configuration setting"),
                         ));
                     }
@@ -733,14 +742,14 @@ impl Observe<'_> {
                 // the mapping-or-reference union; judge it as the block it
                 // is meant to be.
                 if let Some(block @ Value::Object(_)) = document.get("permissions")
-                    && problems.iter().any(|(segments, _)| segments.len() == 1)
+                    && problems.iter().any(|(segments, _, _)| segments.len() == 1)
                     && let Err(failure) = permissions_contract(scope).validate_strict(block)
                 {
                     problems = failure_problems(&failure)
                         .into_iter()
-                        .map(|(mut segments, message)| {
+                        .map(|(mut segments, reason, message)| {
                             segments.insert(0, "permissions".to_string());
-                            (segments, message)
+                            (segments, reason, message)
                         })
                         .collect();
                 }
@@ -763,16 +772,16 @@ impl Observe<'_> {
                 let mut whole = Vec::new();
                 let mut by_entry: BTreeSet<usize> = BTreeSet::new();
                 let mut findings = Vec::new();
-                for (segments, message) in problems {
+                for (segments, reason, message) in problems {
                     match segments.get(1).and_then(|index| index.parse::<usize>().ok()) {
                         Some(index) => {
                             by_entry.insert(index);
                             findings.push(ConfigError::one(
                                 ConfigErrorKind::InvalidSetting,
-                                context.problem(&segments, message),
+                                context.problem(&segments, reason, message),
                             ));
                         }
-                        None => whole.push(context.problem(&segments, message)),
+                        None => whole.push(context.problem(&segments, reason, message)),
                     }
                 }
                 if whole.is_empty() {
@@ -809,10 +818,10 @@ impl Observe<'_> {
         if let Value::String(reference) = value {
             return entries::permissions_reference(reference, context.path, context.scope)
                 .map(PermissionsSetting::Reference)
-                .map_err(|message| {
+                .map_err(|(reason, message)| {
                     ConfigError::one(
                         ConfigErrorKind::InvalidReference,
-                        context.problem(&["permissions".to_string()], message),
+                        context.problem(&["permissions".to_string()], reason, message),
                     )
                 });
         }
@@ -822,14 +831,14 @@ impl Observe<'_> {
         for (index, entry) in strings(&value["file-read"]) {
             match entries::file_read_entry(entry, context.scope, self.context, self.portable) {
                 Ok(entry) => file_read.push(entry),
-                Err(message) => problems.push(context.problem(&entry_path("file-read", index), message)),
+                Err((reason, message)) => problems.push(context.problem(&entry_path("file-read", index), reason, message)),
             }
         }
         let mut shell_commands = Vec::new();
         for (index, entry) in strings(&value["shell-commands"]) {
             match entries::shell_command_entry(entry) {
                 Ok(entry) => shell_commands.push(entry),
-                Err(message) => problems.push(context.problem(&entry_path("shell-commands", index), message)),
+                Err((reason, message)) => problems.push(context.problem(&entry_path("shell-commands", index), reason, message)),
             }
         }
         if !problems.is_empty() {
@@ -936,12 +945,14 @@ pub(crate) fn read_working_file(
             ConfigErrorKind::Read,
             &PathBuf::from("~").join(CONFIG_FILE_NAME),
             revision,
+            ConfigReason::NoHomeDirectory,
             "there is no home directory, so the user configuration cannot be read".into(),
         ),
         ConfigScope::Repository => ConfigError::unlocated(
             ConfigErrorKind::Read,
             &context.cwd().join(CONFIG_FILE_NAME),
             revision,
+            ConfigReason::NotInRepository,
             format!("`{}` is not inside a repository, so there is no repository configuration", context.cwd().display()),
         ),
     })?;
@@ -1008,16 +1019,21 @@ pub(crate) fn committed_layer(
     let bytes = match bytes {
         Some(bytes) if !whole_config => {
             let text = std::str::from_utf8(bytes).map_err(|_| {
-                ConfigError::unlocated(ConfigErrorKind::Syntax, path, revision, "the file is not valid UTF-8".into())
+                ConfigError::unlocated(ConfigErrorKind::Syntax, path, revision, ConfigReason::NotUtf8, "the file is not valid UTF-8".into())
             })?;
             let loaded = load_yaml_document(text, path).map_err(|error| {
-                ConfigError::unlocated(ConfigErrorKind::Syntax, path, revision, error.to_string())
+                let parser_message = match &error {
+                    SchemaError::SchemaDocument { message, .. } => message.clone(),
+                    other => other.to_string(),
+                };
+                ConfigError::unlocated(ConfigErrorKind::Syntax, path, revision, ConfigReason::YamlSyntax { parser_message }, error.to_string())
             })?;
             let Value::Object(document) = loaded.json else {
                 return Err(ConfigError::unlocated(
                     ConfigErrorKind::NotAMapping,
                     path,
                     revision,
+                    ConfigReason::NotAMapping,
                     "the configuration is not a mapping".into(),
                 ));
             };
@@ -1070,6 +1086,7 @@ pub(crate) fn typed_block(
             ConfigErrorKind::InvalidSetting,
             path,
             ConfigRevision::RepositoryHead,
+            ConfigReason::DefaultIsReference,
             "the default `permissions` is a reference, not a block".into(),
         )),
     }
@@ -1091,11 +1108,11 @@ pub(crate) fn check_permissions_text(
     context: &FileResolutionContext,
 ) -> Result<ScopePermissions, String> {
     let loaded = load_yaml_document(text, path).map_err(|error| error.to_string())?;
-    let first = |problems: Vec<(Vec<String>, String)>| {
+    let first = |problems: Vec<SettingProblem>| {
         problems
             .into_iter()
             .next()
-            .map_or_else(|| "the configuration is invalid".to_string(), |(segments, message)| format!("{}: {message}", pointer_of(&segments)))
+            .map_or_else(|| "the configuration is invalid".to_string(), |(segments, _, message)| format!("{}: {message}", pointer_of(&segments)))
     };
     if whole_config && let Err(failure) = contract(scope).validate_strict(&loaded.json) {
         return Err(first(failure_problems(&failure)));
@@ -1120,6 +1137,10 @@ pub(crate) fn check_permissions_text(
 /// Where the value at a path is written, when it has a position.
 type Locate<'a> = dyn Fn(&[String]) -> Option<SourcePosition> + 'a;
 
+/// A setting's refusal: the path segments of the refused value, its
+/// reason, and its message.
+type SettingProblem = (Vec<String>, ConfigReason, String);
+
 /// Where a setting's problems are located.
 struct SettingContext<'a> {
     path: &'a Path,
@@ -1129,16 +1150,17 @@ struct SettingContext<'a> {
 }
 
 impl SettingContext<'_> {
-    fn problem(&self, segments: &[String], message: String) -> ConfigProblem {
-        problem_at(self.path, self.revision, &pointer_of(segments), (self.locate)(segments), message)
+    fn problem(&self, segments: &[String], reason: ConfigReason, message: String) -> ConfigProblem {
+        problem_at(self.path, self.revision, &pointer_of(segments), (self.locate)(segments), reason, message)
     }
 
-    fn problems(&self, problems: Vec<(Vec<String>, String)>, authored: Option<&Value>) -> Vec<ConfigProblem> {
+    fn problems(&self, problems: Vec<SettingProblem>, authored: Option<&Value>) -> Vec<ConfigProblem> {
         problems
             .into_iter()
-            .map(|(segments, message)| {
-                let message = if segments.len() == 1 { describe_permissions(message, authored) } else { message };
-                self.problem(&segments, message)
+            .map(|(segments, reason, message)| {
+                let (reason, message) =
+                    if segments.len() == 1 { describe_permissions(reason, message, authored) } else { (reason, message) };
+                self.problem(&segments, reason, message)
             })
             .collect()
     }
@@ -1151,7 +1173,7 @@ fn judge_setting(
     scope: ConfigScope,
     document: &serde_json::Map<String, Value>,
     key: &str,
-) -> Result<Vec<AppliedDefault>, Vec<(Vec<String>, String)>> {
+) -> Result<Vec<AppliedDefault>, Vec<SettingProblem>> {
     let mut alone = serde_json::Map::new();
     if let Some(value) = document.get(key) {
         alone.insert(key.to_string(), value.clone());
@@ -1166,14 +1188,25 @@ fn judge_setting(
     }
 }
 
-/// `(instance path segments, message)` of every problem in `failure`.
-fn failure_problems(failure: &ValidationFailure) -> Vec<(Vec<String>, String)> {
+/// `(instance path segments, reason, message)` of every problem in `failure`.
+fn failure_problems(failure: &ValidationFailure) -> Vec<SettingProblem> {
+    let quoted = |message: String| (ConfigReason::SchemaViolation { validator_message: message.clone() }, message);
     match failure {
-        ValidationFailure::InvalidData { problems } | ValidationFailure::UnavailableCheck { problems } => {
-            problems.iter().map(|problem| (segments(problem), message(problem))).collect()
+        ValidationFailure::InvalidData { problems } | ValidationFailure::UnavailableCheck { problems } => problems
+            .iter()
+            .map(|problem| {
+                let (reason, message) = message(problem);
+                (segments(problem), reason, message)
+            })
+            .collect(),
+        ValidationFailure::Unprepared { error } => {
+            let (reason, message) = quoted(error.to_string());
+            vec![(Vec::new(), reason, message)]
         }
-        ValidationFailure::Unprepared { error } => vec![(Vec::new(), error.to_string())],
-        other => vec![(Vec::new(), format!("{other:?}"))],
+        other => {
+            let (reason, message) = quoted(format!("{other:?}"));
+            vec![(Vec::new(), reason, message)]
+        }
     }
 }
 
@@ -1181,22 +1214,25 @@ fn segments(problem: &ValidationProblem) -> Vec<String> {
     problem.instance_path.segments().to_vec()
 }
 
-fn message(problem: &ValidationProblem) -> String {
+/// The reason and native wording of one validator problem; the validator's
+/// own message is quoted only where no typed key identifies the problem.
+fn message(problem: &ValidationProblem) -> (ConfigReason, String) {
     match &problem.offending_property {
         Some(key) if problem.message.contains("Additional properties") => {
-            format!("`{key}` is not a setting here")
+            (ConfigReason::UnknownNestedSetting { name: key.clone() }, format!("`{key}` is not a setting here"))
         }
-        _ => problem.message.clone(),
+        _ => (ConfigReason::SchemaViolation { validator_message: problem.message.clone() }, problem.message.clone()),
     }
 }
 
 /// A union failure at `permissions` itself, worded for the value written.
-fn describe_permissions(message: String, authored: Option<&Value>) -> String {
+fn describe_permissions(reason: ConfigReason, message: String, authored: Option<&Value>) -> (ConfigReason, String) {
     match authored {
-        Some(Value::String(_)) => "the `permissions` reference is blank".to_string(),
-        Some(Value::Object(_)) => message,
-        Some(_) => "`permissions` must be a mapping or a file reference".to_string(),
-        None => message,
+        Some(Value::String(_)) => (ConfigReason::BlankReference, "the `permissions` reference is blank".to_string()),
+        Some(Value::Object(_)) | None => (reason, message),
+        Some(_) => {
+            (ConfigReason::PermissionsNotMappingOrReference, "`permissions` must be a mapping or a file reference".to_string())
+        }
     }
 }
 
@@ -1215,16 +1251,20 @@ fn registrations(
             continue;
         }
         let refused = match FileReference::new(reference) {
-            Err(error) => Some(format!("`{reference}` is not a file reference: {error}")),
-            Ok(parsed) if parsed.class().kind == FileReferenceKind::Url => {
-                Some(format!("`{reference}` is remote; a manifest must be a local file"))
-            }
+            Err(error) => Some((
+                ConfigReason::NotAFileReference { value: reference.clone() },
+                format!("`{reference}` is not a file reference: {error}"),
+            )),
+            Ok(parsed) if parsed.class().kind == FileReferenceKind::Url => Some((
+                ConfigReason::RemoteRegistration { value: reference.clone() },
+                format!("`{reference}` is remote; a manifest must be a local file"),
+            )),
             Ok(_) => None,
         };
         match refused {
-            Some(message) => findings.push(ConfigError::one(
+            Some((reason, message)) => findings.push(ConfigError::one(
                 ConfigErrorKind::InvalidSetting,
-                context.problem(&entry_path("register", index), message),
+                context.problem(&entry_path("register", index), reason, message),
             )),
             None => valid.push(Registration {
                 reference: reference.clone(),
@@ -1313,6 +1353,7 @@ fn captured_tree<'a>(
                 ConfigErrorKind::Read,
                 &path,
                 ConfigRevision::RepositoryHead,
+                ConfigReason::CommittedTreeUnreadable,
                 format!("the committed tree cannot be read: {error}"),
             ))
         }
@@ -1326,7 +1367,10 @@ fn dependency(revision: ConfigRevision, path: &Path, bytes: Option<&[u8]>) -> Co
 /// The working-copy bytes at `path`, or `None` when nothing is there.
 fn read_worktree(path: &Path, revision: ConfigRevision) -> Result<Option<Vec<u8>>, ConfigError> {
     read_working_bytes(path)
-        .map_err(|error| ConfigError::unlocated(ConfigErrorKind::Read, path, revision, format!("cannot be read: {error}")))
+        .map_err(|error| {
+            let reason = ConfigReason::Unreadable { os_error: error.to_string() };
+            ConfigError::unlocated(ConfigErrorKind::Read, path, revision, reason, format!("cannot be read: {error}"))
+        })
 }
 
 /// The working-copy bytes at `path`, or `None` when nothing is there; the
@@ -1342,18 +1386,19 @@ pub(crate) fn read_working_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>
 /// The committed bytes of the repository file, or `None` when `HEAD` has
 /// none (an unborn `HEAD` included).
 fn read_committed(tree: &CommittedTreeSnapshot, path: &Path) -> Result<Option<Vec<u8>>, ConfigError> {
-    let refuse = |message: String| {
-        Err(ConfigError::unlocated(ConfigErrorKind::Read, path, ConfigRevision::RepositoryHead, message))
+    let refuse = |reason: ConfigReason, message: String| {
+        Err(ConfigError::unlocated(ConfigErrorKind::Read, path, ConfigRevision::RepositoryHead, reason, message))
     };
+    let not_a_file = ConfigReason::CommittedEntryNotAFile;
     match tree.read_file(CONFIG_FILE_NAME) {
         Ok(CommittedEntry::Blob { bytes, .. }) => Ok(Some(bytes)),
         Ok(CommittedEntry::Absent) => Ok(None),
-        Ok(CommittedEntry::Symlink { .. }) => refuse("is committed as a symbolic link, which is never followed".into()),
+        Ok(CommittedEntry::Symlink { .. }) => refuse(not_a_file, "is committed as a symbolic link, which is never followed".into()),
         Ok(CommittedEntry::Directory | CommittedEntry::Submodule { .. }) => {
-            refuse("is committed as a directory or submodule, not a file".into())
+            refuse(not_a_file, "is committed as a directory or submodule, not a file".into())
         }
-        Ok(_) => refuse("is committed as an entry this version cannot read".into()),
-        Err(error) => refuse(format!("the committed tree cannot be read: {error}")),
+        Ok(_) => refuse(not_a_file, "is committed as an entry this version cannot read".into()),
+        Err(error) => refuse(ConfigReason::CommittedTreeUnreadable, format!("the committed tree cannot be read: {error}")),
     }
 }
 
@@ -1403,6 +1448,7 @@ fn problem_at(
     revision: ConfigRevision,
     pointer: &str,
     at: Option<SourcePosition>,
+    reason: ConfigReason,
     message: String,
 ) -> ConfigProblem {
     ConfigProblem {
@@ -1412,6 +1458,7 @@ fn problem_at(
         line: at.as_ref().map(|at| at.line),
         column: at.as_ref().map(|at| at.column),
         message,
+        reason,
         reference_target: None,
     }
 }

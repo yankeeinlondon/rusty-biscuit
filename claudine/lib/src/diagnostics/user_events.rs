@@ -123,7 +123,11 @@ fn selected_unattributed(error: &(dyn Error + 'static)) -> Option<EventOccurrenc
                 CurrentDirectory { .. } => ("system/file/not-readable", EventOrigin::Environment,
                     json!({"operation": "capture launch directory"})),
             };
-            detail["reason"] = failure.to_string().into();
+            detail["reason"] = match failure {
+                NonAbsoluteHookValue { .. } => "non_absolute_hook_value".into(),
+                NonAbsoluteEntryDirectory { .. } => "non_absolute_entry_directory".into(),
+                CurrentDirectory { .. } => failure.to_string().into(),
+            };
             return Some(capture(code, detail, Utc::now(), origin, EventDisposition::Correctable, EventSeverity::Error));
         }
         current = cause.source();
@@ -154,18 +158,36 @@ pub fn from_claudine_error(error: &ClaudineError) -> EventOccurrence {
         }
         UrlError(_) => ("command/malformed-url", Caller, Correctable, json!({})),
         Io(source) => (if source.kind() == std::io::ErrorKind::PermissionDenied { "system/file/not-allowed" } else { "system/file/not-readable" }, Environment, Correctable, json!({})),
-        ConfigNotFound(path) => ("config/missing-file", Caller, Correctable, json!({"file":biscuit_file::to_forward_slash_string(path)})),
-        JsonParse(_) | TomlParse(_) | YamlParse(_) | PolicyNativeParse { .. } | PolicyCliParse { .. }
-        | RegexError(_) | ProtectRuleParse { .. } | TemplateErrorWithCause { .. } => ("config/malformed", Caller, Correctable, json!({})),
-        ConfigValidationWithCause { source, .. } => (match source {
-            crate::error::ConfigCause::Read(_) => "system/file/not-readable",
-            crate::error::ConfigCause::Json(_) | crate::error::ConfigCause::Json5(_) => "config/malformed",
-            crate::error::ConfigCause::Path(_) => "config/malformed-path",
-        }, Caller, Correctable, json!({})),
-        ConfigValidation(_) | ConfigInvalid { .. } | ConfigConversion { .. }
-        | ConfigEditRefused { .. } | ChronoParse(_) | ProtectInvalidPolicy(_) | ProtectEnforcementMapping(_)
-        | PolicyBackendUnavailable(_) | PolicySourceDiscovery(_) | PolicyAmbiguousContext(_)
-        | InvalidReportingDateRange { .. } => ("config/invalid-value", Caller, Correctable, json!({})),
+        ConfigNotFound(path) => ("config/missing-file", Caller, Correctable, json!({"reason":"config_not_found", "file":biscuit_file::to_forward_slash_string(path)})),
+        JsonParse(source) => ("config/malformed", Caller, Correctable, json!({"reason":"json_parse", "parser_message":safe(&source.to_string())})),
+        TomlParse(source) => ("config/malformed", Caller, Correctable, json!({"reason":"toml_parse", "parser_message":safe(&source.to_string())})),
+        YamlParse(source) => ("config/malformed", Caller, Correctable, json!({"reason":"yaml_parse", "parser_message":safe(&source.to_string())})),
+        PolicyNativeParse { source_id, source, .. } => ("config/malformed", Caller, Correctable, json!({"reason":"policy_native_parse",
+            "policy_source":safe(source_id), "parser_message":source.as_ref().map(|cause| safe(&cause.to_string()))})),
+        PolicyCliParse { provider, source, .. } => ("config/malformed", Caller, Correctable, json!({"reason":"policy_cli_parse",
+            "provider":provider.as_slug(), "parser_message":source.as_ref().map(|cause| safe(&cause.to_string()))})),
+        RegexError(source) => ("config/malformed", Caller, Correctable, json!({"reason":"regex_invalid", "parser_message":safe(&source.to_string())})),
+        ProtectRuleParse { pattern, source } => ("config/malformed", Caller, Correctable, json!({"reason":"protect_rule_invalid",
+            "value":safe(pattern), "parser_message":safe(&source.to_string())})),
+        TemplateErrorWithCause { source, .. } => ("config/malformed", Caller, Correctable, json!({"reason":"template_invalid", "parser_message":safe(&source.to_string())})),
+        ConfigValidationWithCause { source, .. } => match source {
+            crate::error::ConfigCause::Read(_) => ("system/file/not-readable", Caller, Correctable, json!({})),
+            crate::error::ConfigCause::Json(cause) => ("config/malformed", Caller, Correctable, json!({"reason":"json_parse", "parser_message":safe(&cause.to_string())})),
+            crate::error::ConfigCause::Json5(cause) => ("config/malformed", Caller, Correctable, json!({"reason":"json5_parse", "parser_message":safe(&cause.to_string())})),
+            crate::error::ConfigCause::Path(_) => ("config/malformed-path", Caller, Correctable, json!({"reason":"invalid_property_path"})),
+        },
+        // These carry no typed facts and no location, so their description
+        // is quoted whole until each site gets a typed variant.
+        ConfigValidation(description) => ("config/invalid-value", Caller, Correctable, json!({"reason":"config_validation", "description":safe(description)})),
+        ConfigInvalid { .. } | ConfigConversion { .. } | ConfigEditRefused { .. } =>
+            ("config/invalid-value", Caller, Correctable, json!({"reason":"config_invalid"})),
+        ChronoParse(source) => ("config/invalid-value", Caller, Correctable, json!({"reason":"date_parse", "parser_message":source.to_string()})),
+        ProtectInvalidPolicy(description) => ("config/invalid-value", Caller, Correctable, json!({"reason":"protect_policy_invalid", "description":safe(description)})),
+        ProtectEnforcementMapping(description) => ("config/invalid-value", Caller, Correctable, json!({"reason":"protect_enforcement_mapping", "description":safe(description)})),
+        PolicyBackendUnavailable(provider) => ("config/invalid-value", Caller, Correctable, json!({"reason":"policy_backend_unavailable", "provider":provider.as_slug()})),
+        PolicySourceDiscovery(description) => ("config/invalid-value", Caller, Correctable, json!({"reason":"policy_source_discovery", "description":safe(description)})),
+        PolicyAmbiguousContext(description) => ("config/invalid-value", Caller, Correctable, json!({"reason":"policy_ambiguous_context", "description":safe(description)})),
+        InvalidReportingDateRange { from, to } => ("config/invalid-value", Caller, Correctable, json!({"reason":"invalid_date_range", "from":from, "to":to})),
         ConfigWrite { path, .. } | LockError { path } | PolicyApplyFailed { path, .. } =>
             ("system/file/not-writable", Environment, Correctable, json!({"path":biscuit_file::to_forward_slash_string(path), "operation":"write"})),
         LinkingError(_) => ("system/file/not-writable", Environment, Correctable, json!({"operation":"write"})),
@@ -178,7 +200,8 @@ pub fn from_claudine_error(error: &ClaudineError) -> EventOccurrence {
                 biscuit_file::ResolutionFailure::InvalidReference | biscuit_file::ResolutionFailure::MissingContext
                 | biscuit_file::ResolutionFailure::UnsupportedRemote => "parameters/malformed-path",
             };
-            (code, Caller, Correctable, json!({"reference":reference, "via":"caller"}))
+            (code, Caller, Correctable, json!({"reference":reference, "via":"caller",
+                "failure":darkmatter::markdown::errors::resolution_failure_name(source.resolution_failure())}))
         }
         ProviderNotAvailable(provider) => ("agent/not-installed", Environment, Correctable, json!({"provider":provider})),
         Adapter(_) => ("agent/malformed", Provider, Transient, json!({})),
@@ -186,24 +209,44 @@ pub fn from_claudine_error(error: &ClaudineError) -> EventOccurrence {
         ProviderOverlayFailed { provider, stage, .. } => ("agent/launch-failed", Environment, Correctable, json!({"provider":provider.as_slug(), "operation":stage.as_str()})),
         ConfigCreationNotSupported { .. } | McpProviderNotSupported { .. } | PolicyUnsupportedQuery { .. }
         | PolicyUnsupportedMutation { .. } => ("command/invalid-value", Caller, Correctable, json!({})),
-        McpCatalogNotFound => ("config/missing-file", Caller, Correctable, json!({})),
-        McpServerNotFound { .. } => ("config/invalid-value", Caller, Correctable, json!({})),
-        McpAliasConflict { .. } | McpAmbiguousMatch { .. } | McpImportConflict { .. } => ("config/invalid-value", Caller, Correctable, json!({})),
+        McpCatalogNotFound => ("config/missing-file", Caller, Correctable, json!({"reason":"mcp_catalog_not_found"})),
+        McpServerNotFound { id } => ("config/invalid-value", Caller, Correctable, json!({"reason":"mcp_server_not_found", "name":id})),
+        McpAliasConflict { alias, existing_id } => ("config/invalid-value", Caller, Correctable, json!({"reason":"mcp_alias_conflict", "name":alias, "other":existing_id})),
+        McpAmbiguousMatch { query, candidates } => ("config/invalid-value", Caller, Correctable, json!({"reason":"mcp_ambiguous_match", "name":safe(query), "candidates":candidates})),
+        McpImportConflict { name, providers } => ("config/invalid-value", Caller, Correctable, json!({"reason":"mcp_import_conflict", "name":name, "providers":providers})),
         LaunchContextDetection(_) => ("system/file/not-readable", Environment, Correctable, json!({"operation":"discover-repository"})),
         TemplateError(_) | ReportingPathUnavailable(_) => ("internal/bug", Internal, Unrecoverable, json!({})),
         SystemPromptComposition(_) => ("internal/bug", Internal, Unrecoverable, json!({})),
     };
-    detail["reason"] = safe(&error.to_string()).into();
+    // The parameters and config templates write the explanation from typed facts.
+    if !code.starts_with("config/") {
+        detail["reason"] = match error {
+            SystemPromptFileNotFound(_) => "system_prompt_file_not_found".into(),
+            SystemPromptFileUnresolvable { .. } if code.starts_with("parameters/") => "system_prompt_file_unresolvable".into(),
+            _ => safe(&error.to_string()).into(),
+        };
+    }
+    if !code.starts_with("parameters/") && let SystemPromptFileUnresolvable { .. } = error {
+        detail.as_object_mut().expect("library facts are an object").remove("failure");
+    }
     capture(code, detail, Utc::now(), origin, disposition, EventSeverity::Error)
 }
 
 /// Keep one configuration problem's own verdict and authored position.
 pub fn from_config_problem(problem: &crate::config::load::ConfigProblem, at: DateTime<Utc>) -> EventOccurrence {
-    let code = if problem.kind == crate::config::load::ConfigProblemKind::Syntax { "config/malformed" } else { "config/invalid-value" };
-    let reason = if problem.pointer.is_empty() { safe(&problem.message) }
-        else { format!("`{}`: {}", problem.pointer, safe(&problem.message)) };
-    let occurrence = capture(code, json!({"reason":reason, "property":problem.pointer,
-        "file":problem.file.as_deref().map(biscuit_file::to_forward_slash_string)}), at,
+    use crate::config::load::ConfigProblemKind;
+    // The problem's message is Claudine's own prose; its kind, key, and
+    // location are the facts.
+    let (code, reason) = match problem.kind {
+        // The legacy `config.json` is JSON5; every other configuration is YAML.
+        ConfigProblemKind::Syntax if problem.file.as_deref().and_then(std::path::Path::extension).is_some_and(|extension| extension == "json") =>
+            ("config/malformed", "json5_parse"),
+        ConfigProblemKind::Syntax => ("config/malformed", "syntax"),
+        ConfigProblemKind::UnknownKey => ("config/invalid-value", "unknown_setting"),
+        _ => ("config/invalid-value", "invalid_setting"),
+    };
+    let property = (!problem.pointer.is_empty()).then(|| problem.pointer.clone());
+    let occurrence = capture(code, json!({"reason":reason, "property":property, "name":problem.unknown_key()}), at,
         EventOrigin::Caller, EventDisposition::Correctable, EventSeverity::Error);
     let mut facts = occurrence.facts().clone();
     facts.location = problem.file.as_deref().map(|file| darkmatter::user_events::EventLocation {
@@ -218,27 +261,35 @@ pub fn from_config_problem(problem: &crate::config::load::ConfigProblem, at: Dat
 pub fn from_harness_error(error: &HarnessError) -> EventOccurrence {
     use HarnessError::*;
     let (code, mut detail) = match error {
-        InvalidFrontmatter { source_path, property, .. } => ("parameters/invalid-type", json!({"file":biscuit_file::to_forward_slash_string(source_path), "property":property})),
-        InvalidTimeout { source_path, raw, .. } => ("parameters/invalid-value", json!({"file":biscuit_file::to_forward_slash_string(source_path), "value":raw})),
+        InvalidFrontmatter { source_path, property, .. } => ("parameters/invalid-type", json!({"reason":"invalid_frontmatter", "file":biscuit_file::to_forward_slash_string(source_path), "property":property})),
+        InvalidTimeout { source_path, raw, .. } => ("parameters/invalid-value", json!({"reason":"invalid_timeout", "file":biscuit_file::to_forward_slash_string(source_path), "value":raw})),
         ShellCommandExecutionFailed { source, .. } => (if matches!(source, ShellExecCause::Timeout(_)) { "shell/timed-out" } else { "shell/failed" }, json!({})),
         ShellApprovalUnavailable { command } => ("shell/not-approved/non-interactive", json!({"command":safe(command)})),
         ShellCommandDenied { command } | ShellCommandBlacklisted { command, .. } => ("shell/not-approved/rejected", json!({"command":safe(command)})),
         ShellPermissionsInvalid { source } => {
             if let Some(occurrence) = darkmatter::markdown::compose::report_diagnostics::config_error_diagnostics(source)
                 .into_iter().find_map(|record| record.event.occurrence().cloned()) { return attributed(&occurrence); }
-            ("config/invalid-value", json!({}))
+            ("config/invalid-value", json!({"reason":"shell_permissions_invalid"}))
         }
-        RepoRootRequired { path } => ("parameters/malformed-path", json!({"reference":path})),
-        PathResolutionFailed { raw, failure, .. } => (if *failure == crate::harness::PathResolutionFailure::TargetMissing { "parameters/missing-file" } else { "parameters/malformed-path" }, json!({"reference":raw, "failure":failure.as_str()})),
+        RepoRootRequired { path } => ("parameters/malformed-path", json!({"reason":"repo_root_required", "reference":path})),
+        PathResolutionFailed { raw, failure, .. } => (if *failure == crate::harness::PathResolutionFailure::TargetMissing { "parameters/missing-file" } else { "parameters/malformed-path" }, json!({"reason":"path_resolution_failed", "reference":raw, "failure":failure.as_str()})),
         FileReferenceUnresolvable { reference, source, .. } => (match source.resolution_failure() {
             biscuit_file::ResolutionFailure::NoMatch => "parameters/missing-file",
             biscuit_file::ResolutionFailure::Io => "system/file/not-readable",
             biscuit_file::ResolutionFailure::InvalidReference | biscuit_file::ResolutionFailure::MissingContext
             | biscuit_file::ResolutionFailure::UnsupportedRemote => "parameters/malformed-path",
-        }, json!({"reference":reference})),
+        }, json!({"reference":reference, "failure":crate::harness::error::file_reference_failure_slug(source)})),
         ShellAuditParseError { .. } => ("shell/malformed", json!({})),
     };
-    detail["reason"] = safe(&error.to_string()).into();
+    // A parameters verdict names its native variant; the template writes the
+    // explanation.
+    if code.starts_with("parameters/") {
+        if detail.get("reason").is_none() { detail["reason"] = "file_reference_unresolvable".into(); }
+    } else if !code.starts_with("config/") {
+        // The resolver class is a parameters fact only.
+        detail.as_object_mut().expect("harness facts are an object").remove("failure");
+        detail["reason"] = safe(&error.to_string()).into();
+    }
     capture(code, detail, Utc::now(), EventOrigin::Author, EventDisposition::Correctable, EventSeverity::Error)
 }
 
@@ -300,7 +351,12 @@ fn snapshot_occurrence(code: &str, origin: &str, disposition: &str, severity: &s
     let code = persisted_classification(code, detail)?;
     let mut detail = detail.clone();
     if !detail.is_object() { detail = json!({}); }
-    detail["reason"] = safe(message).into();
+    if code.starts_with("parameters/") {
+        // A restored file-reference verdict keeps only the typed facts the
+        // snapshot proves; its message was rendered from them.
+        let text = |key: &str| detail.get(key).and_then(Value::as_str).map(safe);
+        detail = json!({"reason":"invalid_file_reference", "reference":text("reference"), "property":text("property"), "failure":text("failure")});
+    } else { detail["reason"] = safe(message).into(); }
     let origin = match origin { "author" => EventOrigin::Author, "caller" => EventOrigin::Caller, "environment" => EventOrigin::Environment, "provider" => EventOrigin::Provider, _ => EventOrigin::Internal };
     let disposition = match disposition { "transient" => EventDisposition::Transient, "throttled" => EventDisposition::Throttled, "needs_input" => EventDisposition::NeedsInput, "correctable" => EventDisposition::Correctable, _ => EventDisposition::Unrecoverable };
     let severity = match severity { "warn" | "warning" => EventSeverity::Warn, "info" => EventSeverity::Info, "debug" => EventSeverity::Debug, _ => EventSeverity::Error };
@@ -460,6 +516,9 @@ pub fn from_runtime_kind(kind: &str, mut detail: Value, at: DateTime<Utc>) -> Op
         _ => return None,
     };
     if !detail.is_object() { detail = json!({}); }
+    // A parameters verdict's reason is the runtime's own kind token; its
+    // message is the provider's (`native_line`) or the template's.
+    if code.starts_with("parameters/") { detail["reason"] = normalized.clone().into(); }
     if detail.get("reason").is_none_or(Value::is_null) { detail["reason"] = format!("The run reported {kind}.").into(); }
     let disposition = if matches!(code, "agent/rate-limited" | "agent/plan-capped") { EventDisposition::Throttled }
         else if code.starts_with("session/timed-out") || code.starts_with("system/network/") || matches!(code, "agent/exited" | "agent/malformed") { EventDisposition::Transient }

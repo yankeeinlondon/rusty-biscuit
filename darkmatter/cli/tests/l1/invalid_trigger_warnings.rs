@@ -77,11 +77,15 @@ fn compact(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace() && *c != '-').collect()
 }
 
+/// The `schema/malformed` template's account of a malformed trigger
+/// envelope.
+const ENVELOPE_KEYS: &str = "The file may hold only `kind`, `name`, `description`, `match`, `$schema`, and `types`";
+
 /// The stderr warning names the trigger, says it was ignored, and gives the
 /// envelope's reason, never blaming a document's `$schema`.
 fn assert_incident_warning(stderr: &str) {
     assert_eq!(stderr.matches(&compact(&format!("({CODE})"))).count(), 1, "exactly one trigger warning: {stderr}");
-    for fragment in ["memory.yaml", "found unknown keys: title, notes"] {
+    for fragment in ["memory.yaml", ENVELOPE_KEYS] {
         assert!(stderr.contains(&compact(fragment)), "`{fragment}` not in {stderr}");
     }
     assert!(!stderr.contains("CompositionError"), "{stderr}");
@@ -193,7 +197,7 @@ fn compose_json_output_carries_the_warning_as_a_diagnostic_and_not_on_stderr() {
         report["diagnostics"].as_array().unwrap().iter().filter(|row| row["code"] == CODE).collect();
     assert_eq!(rows.len(), 1, "{report:#}");
     assert_eq!(rows[0]["severity"], "warn", "{report:#}");
-    assert!(rows[0]["detail"]["reason"].as_str().unwrap().contains("found unknown keys: title, notes"), "{report:#}");
+    assert_eq!(rows[0]["detail"]["reason"], "trigger_match", "{report:#}");
     // Unsupported keys have no position, and the file is still known.
     assert!(rows[0]["location"]["file"].as_str().unwrap().ends_with("memory.yaml"), "{report:#}");
     assert_eq!(rows[0]["location"]["line"], Value::Null, "{report:#}");
@@ -229,7 +233,7 @@ fn compose_json_output_places_a_malformed_envelope_at_its_yaml_error() {
     assert!(ordinary.status.success(), "{ordinary:?}");
     let stderr = stderr_of(&ordinary);
     assert_eq!(stderr.matches(WARNING).count(), 1, "{stderr}");
-    assert!(stderr.contains(&compact("not valid YAML at line 3, column 1")) && stderr.contains(&compact("schemas/broken.yaml:3:1")), "{stderr}");
+    assert!(stderr.contains(&compact("The schema-trigger file is not valid YAML.")) && stderr.contains(&compact("schemas/broken.yaml:3:1")), "{stderr}");
 }
 
 /// A validation failure under a valid neighboring trigger still fails, and
@@ -276,7 +280,7 @@ fn compose_deny_of_the_code_or_all_stops_before_writing_the_document() {
         assert!(!stdout_of(&output).contains("Prompt body"), "--deny {deny}: {output:?}");
         let stderr = stderr_of(&output);
         assert!(
-            stderr.contains(&compact("memory.yaml")) && stderr.contains(&compact("found unknown keys")),
+            stderr.contains(&compact("memory.yaml")) && stderr.contains(&compact(ENVELOPE_KEYS)),
             "--deny {deny}: {stderr}"
         );
         assert!(!stderr.contains(&compact("schema load failed")), "--deny {deny}: {stderr}");
@@ -1075,7 +1079,7 @@ fn compose_deny_of_a_childs_warning_stops_before_an_approved_shell(
     match mode {
         ComposeOutput::Text => {
             let stderr = stderr_of(&output);
-            assert!(stderr.contains(&compact("memory.yaml")) && stderr.contains(&compact("found unknown keys")), "{stderr}");
+            assert!(stderr.contains(&compact("memory.yaml")) && stderr.contains(&compact(ENVELOPE_KEYS)), "{stderr}");
             // A denied warning stops the run (exit 1) and keeps its grade.
             assert!(stderr.contains(&format!("({CODE})")) && !stderr.contains("■Error"), "the policy stop: {stderr}");
             assert_eq!(stderr.matches(WARNING).count(), 1, "shown once: {stderr}");
@@ -1089,7 +1093,7 @@ fn compose_deny_of_a_childs_warning_stops_before_an_approved_shell(
             let row = report["diagnostics"].as_array().unwrap().iter().find(|row| row["code"] == CODE).unwrap();
             assert_eq!(row["severity"], "warn", "{report:#}");
             let message = row["detail"]["reason"].as_str().unwrap();
-            assert!(row["location"]["file"].as_str().is_some_and(|file| biscuit_file::canonicalize_simplified(std::path::Path::new(file)).unwrap() == biscuit_file::canonicalize_simplified(&trigger).unwrap()) && message.contains("found unknown keys"), "{report:#}");
+            assert!(row["location"]["file"].as_str().is_some_and(|file| biscuit_file::canonicalize_simplified(std::path::Path::new(file)).unwrap() == biscuit_file::canonicalize_simplified(&trigger).unwrap()) && message == "trigger_match", "{report:#}");
         }
     }
     assert!(!marker.exists(), "the approved shell ran before the stop");

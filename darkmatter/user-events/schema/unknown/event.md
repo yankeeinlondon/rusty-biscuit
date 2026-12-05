@@ -1,85 +1,56 @@
 ---
-title: 'Unknown Schema{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Unknown Schema Type{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(unknown_named_type, unresolved_reference, unknown_usage_path, unknown_consumer; required) -> the failure, as a token a lifecycle handler can match
+        name: string -> the named type, kind, function, or trigger label involved
+        property: string -> the authored path of the failing declaration
+        reference: string -> the reference as written
+        schema_path: string -> the JSON Pointer of the failing keyword in the lowered schema
+        file: string -> the schema file involved, when it is not the location itself
+        key: string -> the list key that declares this schema
+        certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: schema/unknown
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     location:
-        file: doc.md
+        file: schemas/task.yaml
         line: 3
     detail:
-        reason: Schema failed its unknown check.
+        reason: unknown_named_type
+        name: Priorty
+        property: priority
+        certain: true
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.reason == 'unknown_named_type'"
+`{{ err.detail.name }}`, used at `{{ err.detail.property }}`, is not a named type the schema defines or imports. Correct the name, define the type, or import it with `Name@file`.
+::end-block
 
-Correct the schema declaration or its referenced source before retrying validation.
+::block when="err.detail.reason == 'unresolved_reference'"
+The `$ref` `{{ err.detail.reference }}` at `{{ err.detail.schema_path }}` names no definition in its schema. Point it at an existing `#/$defs/…` entry.
+::end-block
+
+::block when="err.detail.reason == 'unknown_usage_path'"
+The `detail-usage` entry `{{ err.detail.property }}` names `{{ err.detail.name }}`, which is not a declared detail field. Declare the field, or remove the entry.
+::end-block
+
+::block when="err.detail.reason == 'unknown_consumer'"
+The `detail-usage` entry `{{ err.detail.property }}` names the consumer `{{ err.detail.name }}`; use `lifecycle` or `report`.
+::end-block
+
+::block when="err.detail.file"
+The schema file involved is `{{ err.detail.file }}`.
+::end-block
+
+::block when="err.detail.key"
+The list declares this schema under its `{{ err.detail.key }}` key.
+::end-block
+
+::code {{ err.location }}

@@ -21,19 +21,17 @@ expression: envelope
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "`spec=spec` names no file, so an interactive run asks which file to use; 1 file matches",
+        "reason": "file_choice_pending",
         "suggestions": [
           "deep/spec.md"
         ],
         "via": "caller",
-        "certain": false,
-        "hint": "pass the file's path, such as `spec=deep/spec.md`, to run without the choice",
-        "notes": [
-          "deep/spec.md"
-        ]
+        "reference": "spec",
+        "property": "spec",
+        "certain": false
       },
-      "title": "Ambiguous Parameter",
-      "message": "\\`spec=spec\\` names no file, so an interactive run asks which file to use; 1 file matches\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+      "title": "Ambiguous Parameter: spec",
+      "message": "`spec` names no file, so an interactive run asks which file to use. Pass the file's path to run without the choice.\n\nThe candidates are:\n\n- `deep/spec.md`\n\nThe value comes from the caller."
     }
   ],
   "summary": {

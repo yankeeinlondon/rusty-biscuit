@@ -194,7 +194,7 @@ mod boundaries {
         )],
         facets = "parameters/missing parameters correctable author",
         cause = ("`topic` (string) is required and has no value", "sequence schema validation failed for 1 step(s) or document(s); missing required properties"),
-        rows = &["seq.md", "`topic` (string) is required and has no value; a non-interactive run fails here"];
+        rows = &["seq.md", "`topic` (string) is required and has no value. A non-interactive run fails here."];
     }
 
     /// The root's missing input is reported once: its body is not also
@@ -272,7 +272,7 @@ fn a_retry_that_stops_at_preflight_reports_once() {
         panic!("the first attempt's task, `blocked` once, then `finalize` once: {:?}", outcome.facets);
     };
     assert_eq!([first.as_str(), blocked.as_str(), facets.as_str()], ["child", "blocked", "frontmatter/malformed frontmatter correctable author"]);
-    assert!(message_words(msg).contains("child.yaml` is not valid YAML:") && msg.contains("YAML parse error"), "{msg}");
+    assert!(message_words(msg).contains("The file is not valid YAML") && msg.contains("The YAML parser reported:"), "{msg}");
     assert_eq!(outcome.stderr.matches(REPORT_HEADING).count(), 1, "stderr:\n{}", outcome.stderr);
     let stderr = flat(&outcome.stderr);
     assert!(stderr.contains("task nested (sequence[0])"), "stderr:\n{}", outcome.stderr);
@@ -363,7 +363,7 @@ fn an_all_invalid_list_keeps_its_primary_failure_and_each_authored_item() {
     let outcome = run(&[("seq.yaml", &source)]);
     assert_baseline(&outcome, 1, "sequence/invalid-type sequence correctable author",
         ("sequence item 1 is null", "sequence item 1 is null"),
-        &["/mode:", "seq.yaml:3:7", "sequence item 1 is null", "seq.yaml:5:5", "sequence item 2 is null", "seq.yaml:6:5"]);
+        &["`/mode` breaks a rule", "seq.yaml:3:7", "sequence item 1 is null", "seq.yaml:5:5", "sequence item 2 is null", "seq.yaml:6:5"]);
     let stderr = flat(&outcome.stderr);
     assert!(stderr.contains("Sequence preflight found 3 errors and 0 warnings; no task ran"), "{stderr}");
     assert!(!stderr.contains("/sequence/"), "{stderr}");

@@ -138,11 +138,11 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
                 use crate::markdown::MarkdownError;
                 match markdown.without_iteration() {
                     MarkdownError::CtxMerge(crate::markdown::compose::context::merge::CtxMergeError::InvalidUserCtx { kind }) => {
-                        attach(record, "parameters/invalid-type", json!({"reason": markdown.to_string(), "property": "ctx", "actual_type": kind, "expected_type": "object"}));
+                        attach(record, "parameters/invalid-type", json!({"reason": "invalid_user_ctx", "property": "ctx", "actual_type": kind, "expected_type": "object"}));
                         break;
                     }
                     MarkdownError::MalformedStoredHash { property, .. } => {
-                        attach(record, "parameters/invalid-value", json!({"reason": markdown.to_string(), "property": property}));
+                        attach(record, "parameters/invalid-value", json!({"reason": "malformed_stored_hash", "property": property}));
                         break;
                     }
                     MarkdownError::DeferredKeyRead { property, dependency } => {
@@ -206,9 +206,12 @@ fn effect_error(record: &mut Diagnostic, error: &crate::effects::EffectError) {
     use crate::effects::EffectError;
     let mut detail = json!({"reason": error.to_string()});
     let code = match error {
-        EffectError::InvalidFilePath(_) => "parameters/malformed-path",
+        EffectError::InvalidFilePath(path) => {
+            detail = json!({"reason": "effect_invalid_file_path", "reference": path});
+            "parameters/malformed-path"
+        }
         EffectError::InvalidKey(key) => {
-            detail["property"] = key.clone().into();
+            detail = json!({"reason": "effect_invalid_key", "property": key});
             "parameters/invalid-value"
         }
         EffectError::OutsideMutationRoot { path, .. } => {
@@ -229,8 +232,7 @@ fn effect_error(record: &mut Diagnostic, error: &crate::effects::EffectError) {
             post_failure(source, &mut detail)
         }
         EffectError::PropertyType { op, prop } => {
-            detail["property"] = prop.clone().into();
-            detail["operation"] = (*op).into();
+            detail = json!({"reason": "effect_property_type", "property": prop, "operation": op});
             "parameters/invalid-type"
         }
         EffectError::Read { path, source } => {
@@ -305,6 +307,14 @@ pub fn config_error(record: &mut Diagnostic, error: &crate::config::load::Config
 pub fn config_problem(record: &mut Diagnostic, error: &crate::config::load::ConfigError, index: usize) {
     let code = error.event_classification(index);
     let problem = error.problems().get(index);
+    if code.starts_with("config/") && let Some(problem) = problem {
+        let mut detail = json!({"reason": problem.reason.token(), "revision": problem.revision.token()});
+        if !problem.pointer.is_empty() { detail["property"] = problem.pointer.clone().into(); }
+        if let Some(target) = &problem.reference_target { detail["target"] = biscuit_file::to_forward_slash_string(target).into(); }
+        for (name, value) in problem.reason.facts() { detail[name] = value.into(); }
+        attach(record, code, detail);
+        return;
+    }
     let mut detail = json!({"reason": record.message});
     if let Some(problem) = problem {
         detail["property"] = problem.pointer.clone().into();
@@ -346,7 +356,20 @@ pub fn shell_error(record: &mut Diagnostic, error: &ShellExpansionError) {
             return;
         }
     };
-    let mut detail = json!({"reason": error.to_string()});
+    use crate::markdown::compose::shell_expansion::template::RejectReason;
+    // A refused placeholder value names its native rejection; the template
+    // writes the explanation.
+    let reason = match error {
+        ShellExpansionError::MissingValue { .. } => Value::from("shell_value_missing"),
+        ShellExpansionError::TemplateValueRejected { reason, .. } => Value::from(match reason {
+            RejectReason::NotScalar => "shell_value_not_scalar",
+            RejectReason::DeclaredType => "shell_value_declared_type",
+            RejectReason::EmbeddedNul => "shell_value_embedded_nul",
+            RejectReason::GuardRefinement => "shell_value_guard_refinement",
+        }),
+        _ => error.to_string().into(),
+    };
+    let mut detail = json!({"reason": reason});
     if let Some(command) = error.command() { detail["command"] = command.into(); }
     if let Some(crate::markdown::compose::ShellCommandOrigin::Frontmatter { key, .. }) = error.origin() {
         detail["property"] = key.clone().into();

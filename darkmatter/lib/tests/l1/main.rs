@@ -458,6 +458,9 @@ mod document_data_events;
 mod execution_user_events;
 
 mod user_event_lifecycle_refusals;
+mod user_event_schema_producers;
+mod user_event_parameters_producers;
+mod user_event_config_producers;
 
 mod user_event_migration;
 

@@ -1195,6 +1195,19 @@ impl Check {
                     } else {
                         self.locate_path(authored_file, &field, false)
                     };
+                    // Where the selection belongs, as the token and file the template words.
+                    let (placement, placed_in) = match (executables.as_slice(), task.referenced_task.as_ref()) {
+                        ([], _) => ("composed_document", None),
+                        ([ExecutableField::Compose | ExecutableField::InlineCompose | ExecutableField::Prompt], _) => ("task_with", None),
+                        ([ExecutableField::Task], Some((ExecutableField::Compose | ExecutableField::InlineCompose | ExecutableField::Prompt, _))) => {
+                            ("referenced_task_with", referenced_prompt.map(|path| super::outcome::shown(path, self.launch_dir.as_deref())))
+                        }
+                        ([ExecutableField::Group | ExecutableField::Sequence], _)
+                        | ([ExecutableField::Task], Some((ExecutableField::Group | ExecutableField::Sequence, _))) => ("child_with", None),
+                        _ => ("unread", None),
+                    };
+                    let mut facts = serde_json::json!({"reason":"selection_key_as_data", "property":key, "value":value, "placement":placement});
+                    if let Some(file) = placed_in { facts["file"] = file.into(); }
                     let finding = classified(Diagnostic::actionable(
                         SELECTION_KEY_AS_DATA,
                         Severity::Warning,
@@ -1212,7 +1225,7 @@ impl Check {
                             }
                             _ => format!("remove `{key}:` if the sequence does not read `seq.{key}`"),
                         },
-                    ), "parameters/invalid-value", serde_json::json!({"property":key, "value":value}))
+                    ), "parameters/invalid-value", facts)
                     .with_source(source)
                     .with_trail(task_field_trail(task, &trail, authored_file, &field));
                     self.sink.push(subject, finding);

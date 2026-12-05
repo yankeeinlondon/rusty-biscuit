@@ -23,15 +23,15 @@ expression: envelope
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "\"python\" is not one of \"rust\" or \"go\"",
+        "reason": "constraint_violation",
         "property": "topic",
         "consequence": "dropped",
         "via": "frontmatter",
-        "certain": true,
-        "hint": "give `topic` a value its schema accepts, or remove it"
+        "validator_message": "\"python\" is not one of \"rust\" or \"go\"",
+        "certain": true
       },
       "title": "Invalid Value for Parameter: topic",
-      "message": "\"python\" is not one of \"rust\" or \"go\"\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+      "message": "`topic` breaks a rule its declaration sets. Change the value so it meets the rule.\n\nThe validator reported: `\"python\" is not one of \"rust\" or \"go\"`\n\nThe run discarded this optional value and goes on without it.\n\nThe value comes from the document's frontmatter."
     }
   ],
   "summary": {

@@ -898,10 +898,14 @@ fn root_indent(line: &str) -> usize {
     line.len() - line.trim_start_matches(' ').len()
 }
 
+/// The opening of the indented-root refusal, which
+/// [`MarkdownError::frontmatter_root_indent`] reads the count back from.
+pub(crate) const ROOT_INDENT_PREFIX: &str = "frontmatter root mapping is indented by ";
+
 fn indented_root_error(indent: usize) -> MarkdownError {
     let unit = if indent == 1 { "space" } else { "spaces" };
     text_edit_error(format!(
-        "frontmatter root mapping is indented by {indent} {unit}; text-preserving edits \
+        "{ROOT_INDENT_PREFIX}{indent} {unit}; text-preserving edits \
          require top-level keys at column 0 (run `md clean --save <file>` to fix)"
     ))
 }

@@ -86,12 +86,9 @@ pub(super) fn populate_package_changes(cap: &ContextCapture, values: &mut Map<St
 
     let pkgs = packages.unwrap();
 
-    // Helper: check if a repo-relative path belongs to a package
-    let path_in_package = |path: &Path, pkg: &Package| -> bool {
-        let pkg_rel = &pkg.relative;
-        let path_str = path.to_string_lossy();
-        path_str.starts_with(pkg_rel)
-    };
+    // Compared by path component: a change under `app-extra/` is not one under `app/`.
+    let path_in_package =
+        |path: &Path, pkg: &Package| -> bool { path.starts_with(&pkg.relative) };
 
     // Dirty packages
     let mut dirty_pkg_names: Vec<String> = pkgs
@@ -165,3 +162,28 @@ pub(super) fn populate_package_changes(cap: &ContextCapture, values: &mut Map<St
 }
 
 // ── Programming language and package manager ──────────────────────
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use serde_json::{Map, json};
+
+    use super::*;
+
+    #[test]
+    fn a_change_is_not_attributed_to_a_package_whose_path_is_only_a_name_prefix() {
+        let mut cap = ContextCapture::for_test_monorepo_with_packages(&[
+            ("app", "app"),
+            ("app-extra", "app-extra"),
+        ]);
+        cap.dirty_paths = vec![PathBuf::from("app-extra/src/lib.rs")];
+        cap.staged_paths = cap.dirty_paths.clone();
+
+        let mut values = Map::new();
+        populate_package_changes(&cap, &mut values);
+
+        assert_eq!(values["dirty_packages"], json!(["app-extra"]));
+        assert_eq!(values["staged_packages"], json!(["app-extra"]));
+    }
+}

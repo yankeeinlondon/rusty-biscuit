@@ -2494,6 +2494,13 @@ pub(crate) fn annotate_key_problems_with_authored(
                             .unwrap_or_else(|| removal_hint(std::slice::from_ref(key), &[]));
                         (key, hint)
                     }).collect();
+                    if let [key] = problem.offending_properties.as_slice()
+                        && problem.evidence.is_none()
+                        && let Some(near) = suggest::nearest(key, declared.iter().copied())
+                        && map.is_some_and(|map| placement.admits_rename(map, defaults, key, near))
+                    {
+                        problem.evidence = Some(ValidationEvidence::NearMissKey { candidate: near.to_string() });
+                    }
                     problem.hint = match hints.as_slice() {
                         [] => None,
                         [(_, hint)] => Some(hint.clone()),
@@ -2509,6 +2516,14 @@ pub(crate) fn annotate_key_problems_with_authored(
                         Some((key.clone(), near))
                     })
                     .collect();
+                // The one key it could mean, typed, so a surface need not
+                // parse the hint.
+                if let [(_, only)] = pairs.as_slice()
+                    && problem.offending_properties.len() == 1
+                    && problem.evidence.is_none()
+                {
+                    problem.evidence = Some(ValidationEvidence::NearMissKey { candidate: (*only).to_string() });
+                }
                 problem.hint = match pairs.as_slice() {
                     [] if problem.offending_properties.is_empty() => None,
                     [] => {

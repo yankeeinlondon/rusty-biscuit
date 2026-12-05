@@ -1,117 +1,63 @@
 ---
-title: Conflicting Host Integrations
+title: '{{ err.detail.reason == "host_conflict" ? "Two Manifests Claim One Host" : "Host Integration Names Conflict" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string
-        property: string
-        file: string
-        event: string
-        action: string
-        command: string
-        actual_type: string
-        expected_type: string
-        reference: string
-        key: string
-        target: string
-        name: string
-        via: string
-        consequence: string
-        failure: string
-        host: string
-        permission: string
-        operation: string
-        path: string
-        provider: string
-        plan: string
-        window: string
-        reset_at: string
-        signal: string
-        pattern: string
-        scope: string
-        version: string
-        prompt: string
-        auth_kind: string
-        model: string
-        session_id: string
-        option: string
-        source: string
-        stage: string
-        what: string
-        url: string
-        executable: string
-        authored: string
-        expression: string
-        selector: string
-        next_action: string
-        replacement: string
-        rule: string
-        stderr: string
-        stream: string
-        raw: string
-        source_path: string
-        step: string
-        class: string
-        limit_kind: string
-        status: string
-        exit_code: number
-        timeout_ms: number
-        status_code: number
-        retry_after_ms: number
-        attempts: number
-        elapsed_ms: number
-        limit_ms: number
-        count: number
-        cycle_len: number
-        repeats: number
-        lines: number
-        bytes: number
-        limit: number
-        line: number
-        column: number
-        delay_ms: number
-        incomplete_count: number
-        used: number
-        requested: number
-        minimum: number
-        maximum: number
-        argument_count: number
-        supported: string[]
-        suggestions: string[]
-        executables: string[]
-        properties: string[]
-        files: string[]
-        commits: string[]
-        targets: string[]
-        chain: string[]
-        signatures: string[]
-        certain: boolean
-        expired: boolean
-        value: any
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(host_conflict, function_name_conflict, duplicate_name, functions_incomplete; required) -> the conflict that refused the registration
+        reference: string -> the `register` entry as written
+        name: string -> the display label of the refused member
+        property: string -> the bundle member the conflict is about
+        host: string -> the host both manifests claim
+        manifests: string[] -> the other manifests that claim the host
+        function: string -> the expression function name both catalogs claim, without letter case
+        declared_name: string -> the name declared more than once
+        functions: string[] -> the expression functions left incomplete by the conflict
+        certain: boolean -> whether the verdict is proven rather than inferred
 example:
     code: integration/conflict
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     detail:
-        reason: The operation reported this problem.
+        reason: host_conflict
+        reference: ./hosts/claude/host.yaml
+        host: claude
+        manifests:
+            - vendor/claude/host.yaml
+        certain: true
 ---
 
-Host integration declarations conflict.
+The host registration{{ err.detail.reference ? " `" + err.detail.reference + "`" : "" }} conflicts with another declaration{{ err.detail.property ? " at `" + err.detail.property + "`" : "" }}{{ err.detail.name ? " (`" + err.detail.name + "`)" : "" }}.
 
-{{ err.detail.reason ? err.detail.reason : "" }}
+::block when="err.detail.reason == 'host_conflict'"
+It claims the host `{{ err.detail.host }}`, which these manifests also claim with different content:
 
-Keep one compatible registration for the affected host or declaration.
+::map err.detail.manifests
+- `{{ i }}`
+::end-map
+
+Neither manifest's triggers apply to Markdown documents. Each one's YAML kinds stay available, but a kind both define differently cannot be selected. Register only one of them.
+::end-block
+
+::block when="err.detail.reason == 'function_name_conflict'"
+The expression function name `{{ err.detail.function }}` is already claimed by another catalog of this host. A host's catalogs share one namespace, compared without letter case; rename one of the functions.
+::end-block
+
+::block when="err.detail.reason == 'duplicate_name'"
+The name `{{ err.detail.declared_name }}` is declared more than once. Names are unique within a registration; rename one of them.
+::end-block
+
+::block when="err.detail.reason == 'functions_incomplete'"
+These expression functions are incomplete because two declarations of them conflict:
+
+::map err.detail.functions
+- `{{ i }}`
+::end-map
+
+Keep one declaration of each.
+::end-block
+
+::code {{ err.location }}

@@ -1473,28 +1473,32 @@ fn compose_baseline(baseline_schema: Option<&PathBuf>, no_baseline_schema: bool,
         let resolved = resolve_file_path(path, request.launch_context()?)?;
         // Read as the schema resolver reads a source, so a completion's read-once
         // accounting sees it.
-        let baseline_failure = |error: color_eyre::eyre::Report, code: &str, position: Option<(usize, usize)>| {
+        // The record's location names the baseline file; the detail carries a
+        // typed token and the OS's or YAML parser's own words.
+        let baseline_failure = |error: color_eyre::eyre::Report, code: &str, detail: serde_json::Value, position: Option<(usize, usize)>| {
             use darkmatter::findings::{Diagnostic, DiagnosticSource, Severity};
             let mut record = Diagnostic::projected("dm.schema.baseline", Severity::Error, error.to_string(), None);
             record.source = Some(DiagnosticSource {
                 file: Some(resolved.clone()), line: position.map(|at| at.0), column: position.map(|at| at.1),
                 section: None, inserted: false,
             });
-            darkmatter::user_events::document::attach(&mut record, code, serde_json::json!({
-                "reason": format!("{error:#}"), "file": biscuit_file::to_forward_slash_string(&resolved),
-            }), true);
+            darkmatter::user_events::document::attach(&mut record, code, detail, true);
             ClassifiedFailure::about_document(ClassifiedFailure::located(error, vec![record]))
         };
         let raw = simplified_schema::resolve::buffers::read_to_string(&resolved)
-            .map_err(|error| baseline_failure(
-                eyre!(error).wrap_err(format!("Failed to read baseline schema: {}", resolved.display())),
-                "schema/not-readable", None,
-            ))?;
+            .map_err(|error| {
+                let detail = serde_json::json!({"reason": "baseline_unreadable", "os_error": error.to_string()});
+                baseline_failure(
+                    eyre!(error).wrap_err(format!("Failed to read baseline schema: {}", resolved.display())),
+                    "schema/not-readable", detail, None,
+                )
+            })?;
         let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(&raw).map_err(|error: serde_yaml_ng::Error| {
             let position = error.location().map(|at| (at.line(), at.column()));
+            let detail = serde_json::json!({"reason": "baseline_yaml", "parser_message": error.to_string()});
             baseline_failure(
                 eyre!(error).wrap_err(format!("Failed to parse baseline schema YAML: {}", resolved.display())),
-                "schema/malformed", position,
+                "schema/malformed", detail, position,
             )
         })?;
         let schema_value = yaml.get("$schema").unwrap_or(&yaml);

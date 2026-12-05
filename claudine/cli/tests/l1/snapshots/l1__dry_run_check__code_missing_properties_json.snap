@@ -21,14 +21,13 @@ expression: envelope
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "`topic` (string) is required and has no value; a non-interactive run fails here",
+        "reason": "missing_input",
         "property": "topic",
         "expected_type": "string",
-        "certain": true,
-        "hint": "pass `topic=<value>` after the file, or give it a default"
+        "certain": true
       },
       "title": "Missing Parameter: topic",
-      "message": "\\`topic\\` (string) is required and has no value; a non-interactive run fails here\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+      "message": "`topic` (string) is required and has no value. A non-interactive run fails here. Pass `topic=<value>` after the file, or give it a default."
     }
   ],
   "summary": {

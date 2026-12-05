@@ -47,7 +47,11 @@ fn check_json(fixture: &CliProcessFixture, root: &str) -> (Option<i32>, Value) {
 struct Row {
     code: String,
     severity: String,
+    /// A parameters row's reason token and the keys it names, as
+    /// `token (key, …)`; any other row's reason or message.
     reason: String,
+    /// A parameters row's typed remedy: the schema's replacement for a
+    /// removed key, or the declared keys an unknown key may mean.
     hint: Option<String>,
     /// The file name, line, and column of the row's source.
     at: Option<(String, Option<u64>, Option<u64>)>,
@@ -66,8 +70,10 @@ fn rows(envelope: &Value) -> Vec<Row> {
             reason: if row["code"] == "dm.check.not_checked" || row["code"] == "composition.no_executable" {
                 assert_eq!(row["severity"], "info", "{row:#}");
                 row["message"].as_str().unwrap().to_string()
+            } else if is_parameters(row) {
+                parameter_reason(row)
             } else { row["detail"]["reason"].as_str().unwrap_or_else(|| panic!("a typed key finding reason: {row:#}")).to_string() },
-            hint: row["detail"]["hint"].as_str().map(ToString::to_string),
+            hint: if is_parameters(row) { parameter_remedy(&row["detail"]) } else { row["detail"]["hint"].as_str().map(ToString::to_string) },
             at: row["location"]["file"].as_str().map(|file| {
                 let name = file.replace('\\', "/").rsplit('/').next().unwrap().to_string();
                 (name, row["location"]["line"].as_u64(), row["location"]["column"].as_u64())
@@ -82,6 +88,28 @@ fn rows(envelope: &Value) -> Vec<Row> {
         .collect()
 }
 
+fn is_parameters(row: &Value) -> bool {
+    row["code"].as_str().is_some_and(|code| code.starts_with("parameters/"))
+}
+
+/// `token (key, …)`: the undeclared keys an unknown-key row lists, or else
+/// the last segment of the property it names.
+fn parameter_reason(row: &Value) -> String {
+    let detail = &row["detail"];
+    let token = detail["reason"].as_str().unwrap_or_else(|| panic!("a typed key finding reason: {row:#}"));
+    let keys: Vec<&str> = match detail["offending_properties"].as_array() {
+        Some(keys) => keys.iter().filter_map(Value::as_str).collect(),
+        None => detail["property"].as_str().and_then(|property| property.rsplit('/').next()).into_iter().collect(),
+    };
+    format!("{token} ({})", keys.join(", "))
+}
+
+fn parameter_remedy(detail: &Value) -> Option<String> {
+    detail["replacement"].as_str().map(ToString::to_string).or_else(|| {
+        detail["suggestions"].as_array().map(|keys| keys.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
+    })
+}
+
 /// The rows of `envelope` that are errors or warnings.
 fn findings(envelope: &Value) -> Vec<Row> {
     rows(envelope).into_iter().filter(|row| row.severity != "info").collect()
@@ -91,10 +119,12 @@ fn at(file: &str, line: u64, column: u64) -> Option<(String, Option<u64>, Option
     Some((file.to_string(), Some(line), Some(column)))
 }
 
-const WHEM_MESSAGE: &str = "Additional properties are not allowed ('whem' was unexpected)";
-const WHEM_HINT: &str = "did you mean `when`?";
-const WTH_MESSAGE: &str = "key `wth` is not a declared field, so it is kept as data";
-const WTH_HINT: &str = "did you mean `with`?";
+const WHEM_MESSAGE: &str = "unknown_key (whem)";
+const WHEM_HINT: &str = "when";
+const WTH_MESSAGE: &str = "near_miss_key (wth)";
+const WTH_HINT: &str = "with";
+/// The near-miss advisory as a report renders it.
+const WTH_TEXT: &str = "wth` is not a declared key, so its value is kept";
 
 fn whem(at: Option<(String, Option<u64>, Option<u64>)>, trail: &[&str]) -> Row {
     Row {
@@ -413,6 +443,28 @@ fn the_cli_reports_the_referenced_parity_fixture_findings() {
     assert_parity_rows(&parity_fixture(), "ref.md");
 }
 
+/// A native key finding in the `token (key)` shape of [`parameter_reason`].
+fn native_reason(finding: &Value) -> String {
+    let code = finding["code"].as_str().unwrap();
+    let message = finding["message"].as_str().unwrap();
+    let keys: Vec<&str> = if code == "dm.schema.unknown_key" {
+        message.split('\'').skip(1).step_by(2).collect()
+    } else {
+        message.split('`').nth(1).into_iter().collect()
+    };
+    format!("{} ({})", code.trim_start_matches("dm.schema."), keys.join(", "))
+}
+
+/// The typed remedy a native hint becomes: a removed key's replacement, or
+/// the one key a "did you mean" hint names.
+fn native_remedy(finding: &Value) -> Option<String> {
+    let hint = finding["hint"].as_str()?;
+    if finding["code"] == "dm.schema.removed_key" {
+        return Some(hint.to_string());
+    }
+    hint.strip_prefix("did you mean `").and_then(|rest| rest.strip_suffix("`?")).map(ToString::to_string)
+}
+
 fn assert_parity_rows(fixture: &CliProcessFixture, root: &str) {
     let (_, envelope) = check_json(fixture, root);
     let expected: Vec<Value> = serde_json::from_str(PARITY_EXPECTED).unwrap();
@@ -427,8 +479,8 @@ fn assert_parity_rows(fixture: &CliProcessFixture, root: &str) {
                     other => panic!("unexpected native key fixture code: {other}"),
                 }.to_string(),
                 match finding["severity"].as_str().unwrap() { "warning" => "warn", value => value }.to_string(),
-                finding["message"].as_str().unwrap().to_string(),
-                finding["hint"].as_str().map(ToString::to_string),
+                native_reason(finding),
+                native_remedy(finding),
                 at("sequence.yaml", finding["line"].as_u64().unwrap(), finding["column"].as_u64().unwrap()),
             )
         })
@@ -455,14 +507,13 @@ fn an_already_authored_group_option_is_never_a_rename_target() {
     let findings = findings(&envelope);
     assert_eq!(findings.len(), 1, "{envelope:#}");
     assert_eq!(findings[0].code, "parameters/unknown");
-    let hint = findings[0].hint.as_deref().unwrap();
-    assert!(hint.starts_with("remove `max_paralel`"), "{hint}");
-    assert!(!hint.contains("`max_parallel`"), "{hint}");
+    assert_eq!(findings[0].reason, "unknown_key (max_paralel)");
+    assert_eq!(findings[0].hint, None, "an authored key is never offered as the rename");
 
     fs::write(fixture.cwd().join("seq.yaml"), sequence("")).unwrap();
     let (_, control) = check_json(&fixture, "seq.yaml");
     let control = rows(&control);
-    assert_eq!(control.iter().find(|row| row.code == "parameters/unknown").unwrap().hint.as_deref(), Some("did you mean `max_parallel`?"));
+    assert_eq!(control.iter().find(|row| row.code == "parameters/unknown").unwrap().hint.as_deref(), Some("max_parallel"));
 }
 
 #[test]
@@ -523,7 +574,7 @@ fn an_existing_companion_option_suppresses_an_incompatible_executable_rename() {
     let rows = findings(&envelope);
     assert_eq!(rows.len(), 1, "{envelope:#}");
     assert_eq!(rows[0].code, "parameters/unknown");
-    assert_eq!(rows[0].hint.as_deref(), Some("did you mean `shell`?"));
+    assert_eq!(rows[0].hint.as_deref(), Some("shell"));
 }
 
 fn root_reference(reference: &str) -> String {
@@ -673,7 +724,7 @@ fn selecting_the_formal_list_as_data_ignores_its_owner_template() {
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert!(stdout.contains("Selected data body."), "{stdout}");
     assert!(!stdout.contains("Template prompt body."), "{stdout}");
-    assert!(!stderr.contains(WTH_MESSAGE), "{stderr}");
+    assert!(!stderr.contains(WTH_TEXT), "{stderr}");
 }
 
 macro_rules! operator_key_case {
@@ -699,8 +750,8 @@ macro_rules! operator_key_case {
     };
 }
 
-operator_key_case!(map_consumes_the_source_key, "map(wth, with)", "did you mean `name`?");
-operator_key_case!(map_supplies_the_destination_key, "map(alt, with)", "did you mean `name`?");
+operator_key_case!(map_consumes_the_source_key, "map(wth, with)", "name");
+operator_key_case!(map_supplies_the_destination_key, "map(alt, with)", "name");
 operator_key_case!(name_reads_the_source_key, "name(nmae)", WTH_HINT);
 operator_key_case!(template_reads_the_source_key, "template(nmae)", WTH_HINT);
 
@@ -812,11 +863,11 @@ macro_rules! markdown_closed_reference {
                 assert_eq!(code, Some(2), "{envelope:#}");
                 assert_eq!(key_rows.len(), 1, "{envelope:#}");
                 assert_eq!(key_rows[0].code, "parameters/unknown");
-                assert_eq!(key_rows[0].reason, "Additional properties are not allowed ('whem', 'wth' were unexpected)");
+                assert_eq!(key_rows[0].reason, "unknown_key (whem, wth)");
                 assert_eq!(key_rows[0].at, at("child.md", $line, $column));
                 assert_eq!(key_rows[0].trail, $trail);
-                let hint = key_rows[0].hint.as_deref().unwrap();
-                assert!(hint.contains("`when`") && hint.contains("`with`"), "{envelope:#}");
+                // A typed suggestion names one key; two typos send none.
+                assert_eq!(key_rows[0].hint, None, "{envelope:#}");
             }
 
             #[test]
@@ -827,7 +878,7 @@ macro_rules! markdown_closed_reference {
                 assert_eq!(code, Some(2), "{envelope:#}");
                 assert_eq!(key_rows.len(), 1, "{envelope:#}");
                 assert_eq!(key_rows[0].code, "parameters/unknown");
-                assert_eq!(key_rows[0].reason, "Additional properties are not allowed ('wth' was unexpected)");
+                assert_eq!(key_rows[0].reason, "unknown_key (wth)");
                 assert_eq!(key_rows[0].hint.as_deref(), Some(WTH_HINT));
                 assert_eq!(key_rows[0].at, at("child.md", $line + 1, $column));
             }
@@ -856,7 +907,7 @@ macro_rules! markdown_closed_reference {
                 let stopped = run();
                 let stderr = String::from_utf8_lossy(&stopped.stderr);
                 assert_eq!(stopped.status.code(), Some(1), "{stderr}");
-                let shared = stderr.find("Additional properties are not allowed").unwrap_or_else(|| panic!("{stderr}"));
+                let shared = stderr.find("The schema does not declare").unwrap_or_else(|| panic!("{stderr}"));
                 let cause = stderr.find("is not a field of a").unwrap_or_else(|| panic!("{stderr}"));
                 assert!(shared < cause && stderr[shared..cause].contains("wth"), "{stderr}");
                 assert!(!marker.exists());
@@ -865,7 +916,7 @@ macro_rules! markdown_closed_reference {
                 let live = run();
                 let stderr = String::from_utf8_lossy(&live.stderr);
                 assert!(live.status.success(), "{stderr}");
-                assert!(!stderr.contains("Additional properties are not allowed"), "{stderr}");
+                assert!(!stderr.contains("The schema does not declare"), "{stderr}");
                 assert_eq!(fs::read_to_string(&marker).unwrap().lines().count(), 1);
             }
         }
@@ -923,7 +974,7 @@ macro_rules! markdown_group_capacity {
                 assert_eq!(rows.len(), 2, "{rows:#?}");
                 let typo = rows.iter().find(|row| row.code == "parameters/unknown").unwrap();
                 assert_eq!(typo.at, at("child.md", $line, $column));
-                assert_eq!(typo.hint.as_deref(), Some("did you mean `max_parallel`?"));
+                assert_eq!(typo.hint.as_deref(), Some("max_parallel"));
                 let removed = rows.iter().find(|row| row.code == "parameters/removed").unwrap();
                 assert_eq!(removed.at, at("child.md", $line + 1, $column));
                 assert_eq!(removed.hint.as_deref(), Some("omit execution; use a nested sequence for ordered work"));
@@ -984,7 +1035,7 @@ fn markdown_task_container_schema_cannot_admit_a_task_key() {
     assert_eq!(code, Some(2), "{envelope:#}");
     assert_eq!(key_rows.len(), 1, "{envelope:#}");
     assert_eq!(key_rows[0].code, "parameters/unknown");
-    assert_eq!(key_rows[0].reason, "Additional properties are not allowed ('wth' was unexpected)");
+    assert_eq!(key_rows[0].reason, "unknown_key (wth)");
     assert_eq!(key_rows[0].at, at("child.md", 9, 1));
 }
 
@@ -1012,7 +1063,7 @@ fn markdown_group_schema_cannot_admit_a_group_key() {
     assert_eq!(code, Some(2), "{envelope:#}");
     assert_eq!(key_rows.len(), 2, "{envelope:#}");
     let unknown = key_rows.iter().find(|row| row.code == "parameters/unknown").unwrap();
-    assert_eq!(unknown.reason, "Additional properties are not allowed ('max_paralel', '$schema' were unexpected)");
+    assert_eq!(unknown.reason, "unknown_key (max_paralel, $schema)");
     assert_eq!(unknown.at, at("child.md", 3, 1));
     assert!(key_rows.iter().any(|row| row.reason.contains("a group object takes no `$schema`")));
 }
@@ -1070,13 +1121,13 @@ fn whole_file_root_advice_reaches_human_dry_run_and_live_reports() {
     let dry = run(&["--dry-run"]);
     let dry_text = String::from_utf8_lossy(&dry.stderr);
     assert_eq!(dry.status.code(), Some(1), "{dry_text}");
-    assert!(dry_text.contains(WTH_MESSAGE), "{dry_text}");
+    assert!(dry_text.contains(WTH_TEXT), "{dry_text}");
     assert!(!marker.exists());
 
     let live = run(&[]);
     let live_text = String::from_utf8_lossy(&live.stderr);
     assert!(live.status.success(), "{live_text}");
-    assert!(live_text.contains(WTH_MESSAGE), "{live_text}");
+    assert!(live_text.contains(WTH_TEXT), "{live_text}");
     assert_eq!(fs::read_to_string(&marker).unwrap().lines().count(), 1);
     fs::remove_file(&marker).unwrap();
 
@@ -1086,7 +1137,7 @@ fn whole_file_root_advice_reaches_human_dry_run_and_live_reports() {
     let stopped = run(&[]);
     let stopped_text = String::from_utf8_lossy(&stopped.stderr);
     assert_eq!(stopped.status.code(), Some(1), "{stopped_text}");
-    assert!(stopped_text.contains(WTH_MESSAGE) && stopped_text.contains("missing.md"), "{stopped_text}");
+    assert!(stopped_text.contains(WTH_TEXT) && stopped_text.contains("missing.md"), "{stopped_text}");
     assert!(!marker.exists());
 }
 
@@ -1169,12 +1220,12 @@ fn a_consumed_authored_key_supplies_the_prompt_without_unsafe_advice() {
     let dry = command(&["--dry-run"]);
     assert!(dry.status.success(), "{}", String::from_utf8_lossy(&dry.stderr));
     assert!(String::from_utf8_lossy(&dry.stdout).contains("Topic is safe."));
-    assert!(!String::from_utf8_lossy(&dry.stderr).contains(WTH_MESSAGE));
+    assert!(!String::from_utf8_lossy(&dry.stderr).contains(WTH_TEXT));
     assert!(!marker.exists());
 
     let live = command(&[]);
     assert!(live.status.success(), "{}", String::from_utf8_lossy(&live.stderr));
-    assert!(!String::from_utf8_lossy(&live.stderr).contains(WTH_MESSAGE));
+    assert!(!String::from_utf8_lossy(&live.stderr).contains(WTH_TEXT));
     assert_eq!(fs::read_to_string(&marker).unwrap().lines().count(), 1);
 }
 
@@ -1391,7 +1442,7 @@ fn selected_group_leg_keeps_its_authored_refusal(#[case] field: &str, #[case] op
     assert_eq!(findings(&report), [Row {
         code: "parameters/unknown".into(),
         severity: "error".into(),
-        reason: "Additional properties are not allowed ('wth' was unexpected)".into(),
+        reason: "unknown_key (wth)".into(),
         hint: Some(WTH_HINT.into()),
         at: at("rows", 6, 9),
         trail: vec!["outer@[0]".into(), trail],
@@ -1452,7 +1503,7 @@ fn live_selected_group_removal_reports_the_authored_key_and_typed_stop() {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     let (report, cause) = stderr.split_once("The run stopped at:").unwrap_or_else(|| panic!("{stderr}"));
     assert!(report.contains("rows:6:9"), "{stderr}");
-    assert!(report.contains("`setup` has been removed"), "{stderr}");
+    assert!(report.contains("/setup` has been removed"), "{stderr}");
     assert!(cause.contains("rows") && cause.contains("uses the removed `setup` grammar"), "{stderr}");
     let selected: Value = serde_json::from_slice(&fs::read(snapshot).unwrap()).unwrap();
     assert_eq!(selected["code"], "composition.lifecycle_invalid", "{selected:#}");
@@ -1550,7 +1601,7 @@ fn a_mapped_group_key_covers_its_containers_parser_refusal() {
     assert_eq!(findings(&report), [Row {
         code: "parameters/removed".into(),
         severity: "error".into(),
-        reason: "key `execution` has been removed".into(),
+        reason: "removed_key (execution)".into(),
         hint: Some("omit execution; use a nested sequence for ordered work".into()),
         at: at("rows", 3, 5),
         trail: vec!["outer@[0].incoming.execution".into()],

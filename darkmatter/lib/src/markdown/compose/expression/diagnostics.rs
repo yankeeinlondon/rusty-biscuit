@@ -328,7 +328,11 @@ impl Diagnostic {
     pub fn with_note(mut self, note: impl Into<String>) -> Self {
         let note = note.into();
         self.notes.push(note.clone());
-        if let Some(occurrence) = self.event.occurrence() {
+        // A template that does not declare `notes` writes its own text; the
+        // note stays report evidence and never closes the detail against it.
+        if let Some(occurrence) = self.event.occurrence()
+            && crate::user_events::document::declares_detail(occurrence.facts().classification.as_str(), "notes")
+        {
             let mut notes = occurrence.facts().detail().get("notes").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
             notes.push(note.into());
             self.event = occurrence.with_detail_fields(serde_json::json!({"notes":notes}).as_object().expect("typed supporting notes").clone()).into();

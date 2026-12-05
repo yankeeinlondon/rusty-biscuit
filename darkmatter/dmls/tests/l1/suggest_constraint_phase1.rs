@@ -69,6 +69,8 @@ fn assert_invalid_suggestion(diagnostic: &Value, line: u32, start: u32, end: u32
     assert_eq!(diagnostic["severity"], json!(2));
     assert_eq!(diagnostic["source"], json!("darkmatter.schema"));
     assert_eq!(diagnostic["code"], json!("schema/malformed"));
+    crate::common::assert_claimed("dmls.schema_documents", diagnostic);
+    assert_eq!(diagnostic["data"]["user_event"]["detail"]["reason"], json!("invalid_suggestion"));
     assert_eq!(
         diagnostic["range"],
         json!({

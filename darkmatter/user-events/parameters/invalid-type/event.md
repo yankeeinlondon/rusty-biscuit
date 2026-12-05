@@ -1,85 +1,57 @@
 ---
-title: 'Wrong Type for Parameter{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Wrong Type for Parameter{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
+    schema_path: report
+    schema_default.path: report
+    validation_problems[].code: lifecycle
+    validation_problems[].origin: lifecycle
+    validation_problems[].schema_path: report
+    validation_problems[].location.file: report
+    validation_problems[].location.line: report
+    validation_problems[].location.column: report
+    validation_problems[].location.section: report
+    validation_problems[].arm_index: report
+    validation_problems[].union_rules[].arm: report
+    validation_problems[].union_rules[].kind: report
+    validation_problems[].union_rules[].expected_type: report
+    validation_problems[].union_rules[].minimum: report
+    validation_problems[].union_rules[].pattern: report
+    validation_problems[].schema_default.path: report
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        operation: string
-        command: string
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        validation_problems: >-
-            { code: string(required), property: string(required), reason: string(required),
-            schema_path: string, via: string, origin: enum(author, caller, provider, environment, internal),
-            location: { file: string(required), line: number, column: number, section: string },
-            hint: string, arm_index: number, offending_properties: string[], suggestions: string[],
-            reference: string, failure: string, minimum_items: number, minimum: number, pattern: string,
-            missing_key: string, union_type_mismatch: boolean,
-            union_rules: { arm: number(required), kind: enum(type, minimum, pattern; required),
-            expected_type: string, minimum: number, pattern: string }[],
-            schema_default: { path: string(required), schema_location: string(required), schema_file: string } }[]
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
+        reason: enum(type_mismatch, caller_file_classification_changed, ancestor_not_container, parent_not_container, section_shape, ctx_override, invalid_user_ctx, effect_property_type, shell_value_not_scalar, shell_value_declared_type, prompt_wrong_type, agent_hint_wrong_type, model_hint_wrong_type, interactive_hint_wrong_type, yolo_hint_wrong_type, provider_hint_wrong_type, increment_type, decrement_type, invalid_frontmatter; required) -> what was wrong, as a token a lifecycle handler can match
+        property: string -> the property whose value has the wrong type
+        via: string -> where the value came from
+        consequence: string -> what the run did with the value instead of failing
+        expected_type: string -> the type the property takes
+        actual_type: string -> the type the value has
+        value: any -> the value as the caller wrote it
+        name: string -> the placeholder a shell command fills
+        command: string -> the shell command as authored
+        operation: string -> the effect that refused the value
+        file: string -> the document whose frontmatter holds the property
+        validator_message: string -> the schema validator's own wording
+        certain: boolean -> whether the problem is proven rather than inferred
+        schema_path: string -> where the failing rule sits in the compiled schema
         schema_default:
             $constraints: {closed: true}
             path: string(required)
             schema_location: string(required)
             schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        validation_problems: >-
+            { code: string(required), reason: enum(missing_required, type_mismatch, constraint_violation, kind_check, unknown_key, near_miss_key, removed_key, invalid_file_reference, default_preparation_failed; required),
+            property: string(required), via: string, origin: enum(author, caller, provider, environment, internal),
+            schema_path: string, location: { file: string(required), line: number, column: number, section: string },
+            arm_index: number, description: string, validator_message: string, replacement: string,
+            offending_properties: string[], suggestions: string[], reference: string, failure: string,
+            minimum_items: number, minimum: number, pattern: string, missing_key: string, union_type_mismatch: boolean,
+            union_rules: { arm: number(required), kind: enum(type, minimum, pattern; required),
+            expected_type: string, minimum: number, pattern: string }[],
+            schema_default: { path: string(required), schema_location: string(required), schema_file: string } }[]
+            -> every problem the schema check found, in order, when it found more than one
 example:
     code: parameters/invalid-type
     origin: author
@@ -89,9 +61,91 @@ example:
         file: doc.md
         line: 3
     detail:
-        reason: Parameter failed its invalid-type check.
+        reason: type_mismatch
+        property: /count
+        via: frontmatter
+        validator_message: '"three" is not of type "integer"'
+        certain: true
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.reason == 'type_mismatch'"
+`{{ err.detail.property ? err.detail.property : "/" }}` has the wrong type for its declaration. Change the value to the declared type.
 
-Correct the indicated input or its declaration; check which source supplied the value.
+::block when="err.detail.validator_message"
+The validator reported: `{{ err.detail.validator_message }}`
+::end-block
+::end-block
+
+::block when="err.detail.reason == 'caller_file_classification_changed'"
+The path passed for `{{ err.detail.property ? err.detail.property : "/" }}` changed between a file and a directory while the run prepared it. Pass a path that stays the same kind of entry.
+::end-block
+
+::block when="err.detail.reason == 'ancestor_not_container'"
+The setter for `{{ err.detail.property ? err.detail.property : "/" }}` cannot apply: an earlier setter gave one of its parents a single value, which has no keys to set. Remove the earlier setter, or set the parent as a whole.
+::end-block
+
+::block when="err.detail.reason == 'parent_not_container'"
+The setter for `{{ err.detail.property ? err.detail.property : "/" }}` cannot apply because its parent holds a single value, not a mapping or a list. Set the parent as a whole, or change the path.
+::end-block
+
+::block when="err.detail.reason == 'section_shape'"
+`{{ err.detail.property ? err.detail.property : "/" }}` must be a section name or a list of section names{{ err.detail.expected_type ? " (" + err.detail.expected_type + ")" : "" }}. Write the name of a section, or a list of names.
+::end-block
+
+::block when="err.detail.reason == 'ctx_override'"
+The document's `ctx` is not a mapping{{ err.detail.actual_type ? " but " + err.detail.actual_type : "" }}, so it replaced the built-in context instead of adding to it. Write `ctx` as a mapping of keys.
+::end-block
+
+::block when="err.detail.reason == 'invalid_user_ctx'"
+The document's `ctx` must be a mapping ({{ err.detail.expected_type }}), but it is {{ err.detail.actual_type }}. Write `ctx` as a mapping of keys.
+::end-block
+
+::block when="err.detail.reason == 'effect_property_type'"
+The `{{ err.detail.operation }}` effect cannot change `{{ err.detail.property ? err.detail.property : "/" }}`, because the property holds a value of another type. Point the effect at a property of the type it changes.
+::end-block
+
+::block when="err.detail.reason == 'shell_value_not_scalar'"
+A shell command fills `{{ err.detail.name }}` with a list or a mapping, but only a single value can go into a command{{ err.detail.command ? ": " + err.detail.command : "" }}. Pass one value, or join the values before the command runs.
+::end-block
+
+::block when="err.detail.reason == 'shell_value_declared_type'"
+A shell command fills `{{ err.detail.name }}` with a value that is not the declared type `{{ err.detail.expected_type }}`{{ err.detail.command ? ": " + err.detail.command : "" }}. Supply a value of that type.
+::end-block
+
+::block when="err.detail.reason == 'prompt_wrong_type' || err.detail.reason == 'agent_hint_wrong_type' || err.detail.reason == 'model_hint_wrong_type' || err.detail.reason == 'interactive_hint_wrong_type' || err.detail.reason == 'yolo_hint_wrong_type' || err.detail.reason == 'provider_hint_wrong_type'"
+`{{ err.detail.property ? err.detail.property : "/" }}` must be {{ err.detail.expected_type }}, but it is {{ err.detail.actual_type }}. Write a value of that type.
+::end-block
+
+::block when="err.detail.reason == 'increment_type' || err.detail.reason == 'decrement_type'"
+`{{ err.detail.reason == "increment_type" ? "increment" : "decrement" }}` changes only a number, but `{{ err.detail.property ? err.detail.property : "/" }}` is {{ err.detail.actual_type }}. Point it at a numeric property.
+::end-block
+
+::block when="err.detail.reason == 'invalid_frontmatter'"
+The `{{ err.detail.property ? err.detail.property : "/" }}` property{{ err.detail.file ? " in " + err.detail.file : "" }} has a value of a type Claudine cannot use. Correct the value in the document's frontmatter.
+::end-block
+
+::block when="err.detail.consequence == 'dropped'"
+The run discarded this optional value and goes on without it.
+::end-block
+
+::block when="err.detail.value"
+The value given was `{{ err.detail.value }}`.
+::end-block
+
+::block when="err.detail.via"
+The value comes from {{ err.detail.via == "caller" ? "the caller" : err.detail.via == "setter" ? "a setter" : err.detail.via == "with" ? "a task's with: values" : err.detail.via == "parent" ? "the parent document" : err.detail.via == "state" ? "a value set while the document ran" : err.detail.via == "default" ? "a default the caller supplied" : err.detail.via == "schema-default" ? "the schema default" : err.detail.via == "frontmatter" ? "the document's frontmatter" : err.detail.via == "file" ? "a style file" : err.detail.via == "composition" ? "composition" : err.detail.via == "environment" ? "the environment" : err.detail.via == "config" ? "the configuration" : err.detail.via }}.
+::end-block
+
+::block when="err.detail.schema_default"
+The value is the schema default declared at `{{ err.detail.schema_default.schema_location }}`{{ err.detail.schema_default.schema_file ? " in " + err.detail.schema_default.schema_file : "" }}. Fix the default in the schema, or supply a value that replaces it.
+::end-block
+
+::block when="err.detail.validation_problems"
+The schema check found these problems, in order:
+
+::map err.detail.validation_problems
+- `{{ i.property ? i.property : "/" }}` {{ i.reason == "missing_required" ? "is required but has no value" : i.reason == "type_mismatch" ? "has the wrong type" : i.reason == "constraint_violation" ? "breaks a rule of its declaration" : i.reason == "kind_check" ? "fails a check this kind of document adds" : i.reason == "unknown_key" ? "holds keys the schema does not declare" : i.reason == "near_miss_key" ? "holds a key the schema does not declare" : i.reason == "removed_key" ? "holds a key the schema has removed" : i.reason == "invalid_file_reference" ? "names a file that cannot be used" : "could not receive its schema default" }}{{ i.offending_properties ? ": " + as_csv(i.offending_properties) : "" }}{{ i.missing_key ? "; it lacks the key " + i.missing_key : "" }}{{ i.pattern ? "; it must match the pattern " + i.pattern : "" }}{{ is_number(i.minimum) ? "; the least value allowed is " : "" }}{{ i.minimum }}{{ is_number(i.minimum_items) ? "; the fewest items allowed is " : "" }}{{ i.minimum_items }}{{ i.union_type_mismatch ? "; no alternative of its declared type accepts a value of this type" : "" }}{{ i.suggestions ? "; did you mean " + first(i.suggestions) + "?" : "" }}{{ i.replacement ? "; the schema says to use instead: " + i.replacement : "" }}{{ i.reference ? "; the reference " + i.reference + " failed with " + i.failure : "" }}{{ i.validator_message ? "; the validator reported: " + i.validator_message : "" }}{{ i.schema_default ? "; the value is the schema default at " + i.schema_default.schema_location : "" }}{{ i.schema_default.schema_file ? " in " + i.schema_default.schema_file : "" }}{{ i.via ? " (from " + (i.via == "caller" ? "the caller" : i.via == "setter" ? "a setter" : i.via == "with" ? "a task's with: values" : i.via == "parent" ? "the parent document" : i.via == "state" ? "a value set while the document ran" : i.via == "default" ? "a default the caller supplied" : i.via == "schema-default" ? "the schema default" : i.via == "frontmatter" ? "the document's frontmatter" : i.via == "file" ? "a style file" : i.via == "composition" ? "composition" : i.via == "environment" ? "the environment" : i.via == "config" ? "the configuration" : i.via) + ")" : "" }}{{ i.description ? ". Its declaration describes it as: " + i.description : "" }}
+::end-map
+::end-block
+
+::code {{ err.location }}

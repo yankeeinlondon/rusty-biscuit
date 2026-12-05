@@ -183,7 +183,7 @@ fn an_indented_baseline_is_refused_before_anything_runs() {
     assert!(!run.stderr.contains("internal/bug"), "{}", run.stderr);
     run.assert_mentions("notes.md");
     run.assert_mentions("indented by 2 spaces");
-    run.assert_mentions("md clean --save <file>");
+    run.assert_mentions("run `md clean --save` on the file to move them");
     assert!(!inline.fixture.audio_spool().exists(), "audio was published");
 }
 
@@ -198,9 +198,9 @@ fn an_indented_baseline_is_refused_by_a_dry_run_too() {
     assert_eq!(inline.text(), INDENTED);
     assert!(!inline.command_ran(), "the frontmatter command ran");
     assert!(!inline.guardrails_written(), "the guardrail file was written");
-    run.assert_mentions("Cannot edit frontmatter text safely");
+    run.assert_mentions("so it could not be edited safely in place and nothing was written");
     run.assert_mentions("indented by 2 spaces");
-    run.assert_mentions("md clean --save <file>");
+    run.assert_mentions("run `md clean --save` on the file to move them");
     run.assert_mentions("Dry run found 1 error");
 }
 

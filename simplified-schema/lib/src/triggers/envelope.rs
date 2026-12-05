@@ -279,9 +279,7 @@ fn match_semantics(match_value: &YamlValue) -> Result<MatchConditions, SchemaErr
 /// match expression, and the document root otherwise.
 pub(crate) fn trigger_error_segments(error: &SchemaError) -> Vec<String> {
     let field = match error {
-        SchemaError::TriggerMatch { message, .. } => {
-            message.strip_prefix('`').and_then(|rest| rest.split_once("`:")).map(|(field, _)| field)
-        }
+        SchemaError::TriggerMatch { .. } => error.trigger_match_field(),
         SchemaError::TriggerRenamed { field, .. }
         | SchemaError::TriggerMixedMapping { field, .. }
         | SchemaError::TriggerForbiddenConstraint { field, .. } => Some(field.as_str()),

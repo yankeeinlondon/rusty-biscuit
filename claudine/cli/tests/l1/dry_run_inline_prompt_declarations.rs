@@ -69,9 +69,9 @@ fn type_refusal(report: &Value, file: &str, line: u64, actual: &str) {
     assert_eq!(row["code"], "parameters/invalid-type", "{row}");
     assert_eq!(row["detail"]["expected_type"], "string", "{row}");
     assert_eq!(row["detail"]["actual_type"], actual, "{row}");
-    assert!(row["detail"]["reason"].as_str().unwrap().contains(&format!("`prompt` must be a string, got {actual}")), "{row}");
+    assert_eq!(row["detail"]["reason"], "prompt_wrong_type", "{row}");
+    assert!(row["message"].as_str().unwrap().contains(&format!("`prompt` must be string, but it is {actual}")), "{row}");
     located(row, file, Some(line), Some(9));
-    assert_eq!(row["detail"]["hint"], format!("write a string such as `{REPAIR}`"), "{row}");
 }
 
 fn live_refused(fixture: &CliProcessFixture, command: &str, file: &str, message: &str) {
@@ -117,7 +117,7 @@ fn live_preflight_gives_a_bodyless_root_the_string_edit(#[case] file: &str, #[ca
     assert!(output.stdout.is_empty(), "{output:?}");
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     let stderr = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
-    let message = format!("frontmatter `prompt` must be a string, got {actual}");
+    let message = format!("`prompt` must be string, but it is {actual}");
     assert_eq!(stderr.matches(&message).count(), 1, "{stderr}");
     assert!(stderr.contains(&format!("{file}:3:9")), "{stderr}");
     assert!(stderr.contains(&format!("write a string such as `{REPAIR}`")), "{stderr}");
@@ -166,7 +166,7 @@ fn sequence_root_optional_schema_cannot_erase_the_mode_refusal() {
     let fixture = fixture("root.md", &markdown(&format!("prompt: [review]\n$schema: {{prompt: string}}\n{WRAPPED_STEP}")));
     let report = dry(&fixture, "sequence", "root.md", &[], 2);
     type_refusal(&report, "root.md", 3, "array");
-    live_refused(&fixture, "sequence", "root.md", "frontmatter `prompt` must be a string, got array");
+    live_refused(&fixture, "sequence", "root.md", "`prompt` must be string, but it is array");
 }
 
 #[test]
@@ -196,7 +196,7 @@ fn sequence_prompt_refusal_keeps_the_live_lifecycle_code() {
     let fixture = fixture("root.md", &markdown(&format!(
         "prompt: [review]\n{WRAPPED_STEP}finalize:\n  - append_line: [\"events.log\", \"{{{{ err.code }}}}\"]\n",
     )));
-    live_refused(&fixture, "sequence", "root.md", "frontmatter `prompt` must be a string, got array");
+    live_refused(&fixture, "sequence", "root.md", "`prompt` must be string, but it is array");
     let cause = fs::read_to_string(fixture.cwd().join("events.log")).unwrap();
     assert_eq!(cause.trim(), "parameters/invalid-type");
 }
@@ -224,7 +224,7 @@ fn direct_inline_wrong_type_preserves_an_independent_schema_problem() {
     let report = dry(&fixture, "inline-compose", "doc.md", &[], 2);
     let rows = problems(&report);
     assert_eq!(rows.len(), 2, "{report:#}");
-    assert!(rows.iter().any(|row| row["detail"]["reason"].as_str().unwrap().contains("`prompt` must be a string, got array")), "{report:#}");
+    assert!(rows.iter().any(|row| row["detail"]["reason"] == "prompt_wrong_type"), "{report:#}");
     assert!(rows.iter().any(|row| row["message"].as_str().unwrap().contains("many") && row["location"]["line"] == 4), "{report:#}");
     assert!(rows.iter().all(|row| row["severity"] == "error"), "{report:#}");
 }
@@ -247,7 +247,7 @@ fn direct_inline_wrong_type_preserves_an_independent_section_refusal() {
     let report = dry(&fixture, "inline-compose", "doc.md", &[], 2);
     let rows = problems(&report);
     assert_eq!(rows.len(), 2, "{report:#}");
-    assert!(rows.iter().any(|row| row["detail"]["reason"].as_str().unwrap().contains("`prompt` must be a string, got array")), "{report:#}");
+    assert!(rows.iter().any(|row| row["detail"]["reason"] == "prompt_wrong_type"), "{report:#}");
     assert!(rows.iter().any(|row| row["code"] == "transclude/missing-file" && row["location"]["line"] == 4), "{report:#}");
 }
 
@@ -273,9 +273,9 @@ fn direct_inline_missing_names_its_file_without_inventing_a_position() {
     assert_eq!(rows.len(), 1, "{report:#}");
     let row = rows[0];
     assert_eq!(row["code"], "parameters/missing", "{row}");
-    assert!(row["detail"]["reason"].as_str().unwrap().contains("missing a `prompt` property"), "{row}");
+    assert_eq!(row["detail"]["reason"], "prompt_missing", "{row}");
     located(row, "doc.md", None, None);
-    assert!(row["detail"]["hint"].as_str().is_some_and(|hint| hint.contains("prompt:") && hint.contains("prompt=")), "{row}");
+    assert!(row["message"].as_str().is_some_and(|message| message.contains("prompt:") && message.contains("prompt=")), "{row}");
 }
 
 #[test]

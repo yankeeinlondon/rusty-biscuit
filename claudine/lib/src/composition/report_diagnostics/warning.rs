@@ -59,13 +59,18 @@ pub fn dropped_optional_diagnostic(
         ValidationProblemCode::RemovedKey => "parameters/removed",
     };
     let mut detail = serde_json::json!({
-        "reason": drop.reason, "property": drop.property, "consequence": "dropped",
+        "reason": darkmatter::user_events::document_schema::problem_reason(drop.code),
+        "property": drop.property, "consequence": "dropped",
         "via": match drop.source {
             DroppedOptionalSource::Frontmatter => "frontmatter",
             DroppedOptionalSource::Override => "caller",
             DroppedOptionalSource::Composed => "composition",
         },
     });
+    // The validator's own wording, quoted where no typed operand states the rule.
+    if matches!(drop.code, ValidationProblemCode::TypeMismatch | ValidationProblemCode::ConstraintViolation) && !drop.reason.is_empty() {
+        detail["validator_message"] = drop.reason.clone().into();
+    }
     if let Some(reference) = &drop.file_reference {
         let raw = match reference {
             FileReferenceDiagnostic::InvalidSyntax { raw } | FileReferenceDiagnostic::NoMatch { raw, .. }

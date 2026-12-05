@@ -22,7 +22,7 @@ fn handle_rejects_present_non_absolute_agent_cwd() {
         .clone();
     let stderr = common::strip_ansi(&String::from_utf8_lossy(&output.stderr));
     let prose = stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(prose.contains("AGENT_CWD must be an absolute path for `claudine handle`; got `relative/path`"), "{stderr}");
+    assert!(prose.contains("`AGENT_CWD` must be an absolute path, but it is `relative/path`"), "{stderr}");
     assert!(stderr.contains("(parameters/malformed-path)"), "{stderr}");
     assert!(!stderr.contains("(internal/bug)"), "a caller's path is a typed argument refusal: {stderr}");
 }

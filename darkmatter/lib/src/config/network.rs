@@ -207,6 +207,7 @@ mod tests {
             ConfigErrorKind::InvalidSetting,
             std::path::Path::new(".darkmatter.yaml"),
             ConfigRevision::User,
+            crate::config::load::ConfigReason::PermissionsNotMappingOrReference,
             "network: invalid".to_string(),
         );
         let invalid = NetworkPermission::Invalid(error).fetch_policy(["a.test"]);

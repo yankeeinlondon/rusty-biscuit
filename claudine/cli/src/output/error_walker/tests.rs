@@ -622,3 +622,43 @@ fn duration_and_retired_flags_are_caller_entries_at_the_parse_boundary() {
         assert!(value.get("location").is_none());
     }
 }
+
+mod parameters_proofs {
+    use darkmatter::user_events::producer_contracts::check_occurrence;
+
+    use super::*;
+
+    /// The walker's occurrence for `error`: its token, its producer claim,
+    /// and a message from its template rather than the native sentence.
+    fn proven(error: &(dyn StdError + 'static), code: &str, reason: &str) -> serde_json::Value {
+        let occurrence = selected_occurrence(error).expect("a classified CLI argument failure");
+        assert_eq!(occurrence.facts().classification.as_str(), code, "{error}");
+        assert_eq!(occurrence.facts().detail()["reason"], reason, "{error}");
+        check_occurrence("claudine.cli_arguments", &occurrence).unwrap_or_else(|mismatch| panic!("{error}: {mismatch}"));
+        let event = occurrence.finished();
+        assert_ne!(event.title(), code, "the title fell back to the bare code");
+        assert_ne!(event.message(), "The message for this event could not be prepared.", "{:#?}", event.facts());
+        assert!(!event.message().contains(&error.to_string()), "the native message is not quoted: {}", event.message());
+        occurrence.facts().detail().clone()
+    }
+
+    #[test]
+    fn a_removed_fail_fast_switch_names_the_option() {
+        let detail = proven(&crate::argv::PartitionError::RemovedSequenceFailFast, "parameters/removed", "removed_option");
+        assert_eq!(detail["option"], "--fail-fast");
+    }
+
+    #[test]
+    fn a_retired_composition_flag_names_the_flag() {
+        let error = crate::commands::wrap::flags::RetiredCompositionFlag { flag: "--compose", replacement: "pass the file as the first argument" };
+        let detail = proven(&error, "parameters/removed", "removed_option");
+        assert_eq!(detail["option"], "--compose");
+    }
+
+    #[test]
+    fn an_option_without_its_value_names_the_option() {
+        let error = crate::argv::MissingWrapperOptionValue { option: "-m".into() };
+        let detail = proven(&error, "parameters/missing", "missing_option_value");
+        assert_eq!(detail["option"], "-m");
+    }
+}

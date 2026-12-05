@@ -164,7 +164,7 @@ fn a_wrapped_nonlocal_reference_preserves_the_pre_probe_failure() {
     }.capture_user_event();
     let public = LifecycleErrorInfo::from_composition_error(&error).to_value();
     assert_eq!(public["code"], "schema/malformed-path");
-    assert_eq!(public["detail"]["failure"], "unsupported_remote");
+    assert_eq!(public["detail"]["reason"], "unsupported_remote");
     assert_eq!(public["detail"]["reference"], authored);
     assert_eq!(public["detail"]["property"], "$schema");
     assert!(public["detail"].get("event").is_none());
@@ -744,5 +744,252 @@ mod lifecycle_refusals {
         assert!(message.contains("`claude-sonnet` became `claude-opus`"), "{message}");
         assert!(message.contains("the system prompt") && message.contains("the provider overlay"), "{message}");
         assert!(message.contains("`retry`"), "{message}");
+    }
+}
+
+mod parameter_facts_proofs {
+    use std::path::PathBuf;
+
+    use darkmatter::user_events::catalog::EventOccurrence;
+    use darkmatter::user_events::producer_contracts::check_occurrence;
+
+    use super::*;
+    use crate::composition::MissingProperty;
+    use crate::provider::Provider;
+
+    const FALLBACK: &str = "The message for this event could not be prepared.";
+
+    /// The occurrence the report and a lifecycle handler both receive, proven
+    /// against the producer index and rendered from its template.
+    fn delivered(error: &CompositionError, reason: &str) -> EventOccurrence {
+        let record = failure_diagnostics(error, &ReportContext::default()).remove(0);
+        let occurrence = record.event.occurrence().cloned().expect("a classified parameter failure");
+        let code = occurrence.facts().classification.as_str();
+        assert!(code.starts_with("parameters/"), "{error:?}: {code}");
+        assert_eq!(occurrence.facts().detail()["reason"], reason, "{error:?}: {:#}", occurrence.facts().detail());
+        check_occurrence("claudine.parameter_facts", &occurrence).unwrap_or_else(|mismatch| panic!("{error:?}: {mismatch}"));
+        let event = occurrence.finished();
+        assert_ne!(event.title(), code, "the title fell back to the bare code");
+        assert_ne!(event.message(), FALLBACK, "{:#?}", event.facts());
+        assert!(!event.message().contains(&error.to_string()), "the native message is not quoted: {}", event.message());
+        assert_eq!(LifecycleErrorInfo::from_composition_error(error).to_value()["detail"], serde_json::to_value(&record).unwrap()["detail"]);
+        occurrence
+    }
+
+    #[test]
+    fn frontmatter_hints_of_the_wrong_type_name_the_hint_and_its_type() {
+        let cases = [
+            (CompositionError::PromptPropertyWrongType("number".into()), "prompt_wrong_type", "prompt"),
+            (CompositionError::AgentHintWrongType("number".into()), "agent_hint_wrong_type", "agent"),
+            (CompositionError::ModelHintWrongType("boolean".into()), "model_hint_wrong_type", "model"),
+            (CompositionError::InteractiveHintWrongType("string".into()), "interactive_hint_wrong_type", "interactive"),
+            (CompositionError::YoloHintWrongType("string".into()), "yolo_hint_wrong_type", "yolo"),
+        ];
+        for (error, reason, property) in cases {
+            let occurrence = delivered(&error, reason);
+            assert_eq!(occurrence.facts().classification.as_str(), "parameters/invalid-type");
+            assert_eq!(occurrence.facts().detail()["property"], property);
+            assert!(occurrence.finished().message().contains(property), "{}", occurrence.finished().message());
+        }
+    }
+
+    #[test]
+    fn value_and_reference_failures_send_their_operands() {
+        let cases = [
+            (CompositionError::InvalidIncrementType { iteration: 1, action_index: 1, total_actions: 1, property: "count".into(), found: "string".into(), value_excerpt: "\"three\"".into() }, "increment_type"),
+            (CompositionError::UnsupportedInteractiveSchema { source_path: PathBuf::from("prompt.md"), property: "shape".into(), shape: "object".into() }, "unsupported_interactive_schema"),
+            (CompositionError::AutocompleteOverCap { query: "src".into(), cap: 50 }, "autocomplete_over_cap"),
+            (CompositionError::AutocompleteNoMatches { query: "nothing".into() }, "autocomplete_no_matches"),
+            (CompositionError::FileNotFound("./absent.md".into()), "file_not_found"),
+            (CompositionError::PromptPropertyMissing, "prompt_missing"),
+            (CompositionError::PreFlightStateBuildFailed { source: darkmatter::markdown::compose::context::merge::CtxMergeError::InvalidUserCtx { kind: "number".into() } }, "invalid_user_ctx"),
+        ];
+        for (error, reason) in cases { delivered(&error, reason); }
+    }
+
+    #[test]
+    fn a_missing_input_names_the_first_property_its_type_and_description() {
+        let error = CompositionError::MissingProperties {
+            source_path: PathBuf::from("prompt.md"),
+            missing: vec![MissingProperty { name: "topic".into(), type_label: Some("string".into()), description: Some("what to write about".into()), interactive_shape: None }],
+            frontmatter_description: None,
+            pointer_paths: Vec::new(),
+        };
+        let occurrence = delivered(&error, "missing_input");
+        assert_eq!(occurrence.facts().classification.as_str(), "parameters/missing");
+        assert_eq!(occurrence.facts().detail()["description"], "what to write about");
+        assert!(occurrence.finished().message().contains("topic"));
+    }
+
+    #[test]
+    fn an_ambiguous_agent_hint_lists_the_matching_providers() {
+        let error = CompositionError::AgentHintAmbiguous { hint: "c".into(), matches: "claude, codex".into(), providers: vec![Provider::Claude, Provider::Codex] };
+        let occurrence = delivered(&error, "agent_hint_ambiguous");
+        assert_eq!(occurrence.facts().classification.as_str(), "parameters/ambiguous");
+        assert_eq!(occurrence.facts().detail()["suggestions"], json!(["claude", "codex"]));
+    }
+
+    /// Wave 6: the removed `pre_checks` key is told apart by its property,
+    /// and the template, not the producer, words the replacement.
+    #[test]
+    fn a_removed_pre_checks_key_is_named_by_its_property() {
+        let error = CompositionError::RemovedValidationKey {
+            source_path: PathBuf::from("prompt.md"), key: "pre_checks".into(), replacement: "use a `start` lifecycle event".into(),
+        };
+        let occurrence = delivered(&error, "removed_validation_key");
+        assert_eq!(occurrence.facts().classification.as_str(), "parameters/removed");
+        assert_eq!(occurrence.facts().detail(), &json!({"reason": "removed_validation_key", "property": "pre_checks", "certain": true}));
+        let message = occurrence.finished().message().to_string();
+        assert!(message.contains("pre_checks") && message.contains("start"), "{message}");
+    }
+}
+
+mod document_facts_proofs {
+    use std::path::Path;
+
+    use darkmatter::user_events::catalog::EventOccurrence;
+    use darkmatter::user_events::producer_contracts::check_occurrence;
+
+    use super::*;
+    use crate::composition::sequence::data::load_document_from_text;
+
+    const FALLBACK: &str = "The message for this event could not be prepared.";
+
+    /// The occurrence the report and a lifecycle handler both receive, proven
+    /// against the producer index and rendered from its template.
+    fn delivered(error: &CompositionError, code: &str, reason: &str) -> EventOccurrence {
+        let record = failure_diagnostics(error, &ReportContext::default()).remove(0);
+        let occurrence = record.event.occurrence().cloned().expect("a classified document failure");
+        assert_eq!(occurrence.facts().classification.as_str(), code, "{error:?}");
+        assert_eq!(occurrence.facts().detail()["reason"], reason, "{error:?}: {:#}", occurrence.facts().detail());
+        check_occurrence("claudine.document_facts", &occurrence).unwrap_or_else(|mismatch| panic!("{error:?}: {mismatch}"));
+        let event = occurrence.finished();
+        assert_ne!(event.title(), code, "the title fell back to the bare code");
+        assert_ne!(event.message(), FALLBACK, "{:#?}", event.facts());
+        assert!(!event.message().contains(&error.to_string()), "the native message is not quoted: {}", event.message());
+        assert_eq!(LifecycleErrorInfo::from_composition_error(error).to_value()["detail"], serde_json::to_value(&record).unwrap()["detail"]);
+        occurrence
+    }
+
+    #[test]
+    fn a_sequence_source_parse_failure_names_its_syntax_and_quotes_the_parser() {
+        let error = load_document_from_text(Path::new("steps.yaml"), "steps: [\n").expect_err("unterminated flow sequence");
+        let occurrence = delivered(&error, "frontmatter/malformed", "source_yaml_syntax");
+        let quoted = occurrence.facts().detail()["parser_message"].as_str().unwrap().to_string();
+        assert!(!quoted.is_empty() && !quoted.contains("steps.yaml"), "the parser's own words: {quoted}");
+        assert!(occurrence.finished().message().contains(&quoted), "{}", occurrence.finished().message());
+    }
+
+    #[test]
+    fn a_repeated_json_key_names_the_key_and_its_object() {
+        let error = load_document_from_text(Path::new("steps.json"), r#"{"name": "a", "name": "b"}"#).expect_err("repeated key");
+        let occurrence = delivered(&error, "frontmatter/malformed", "duplicate_key");
+        assert_eq!(occurrence.facts().detail()["key"], "name");
+        assert!(occurrence.facts().detail().get("property").is_none(), "the top-level object has no path");
+        assert!(occurrence.finished().message().contains("`name`"), "{}", occurrence.finished().message());
+    }
+
+    #[test]
+    fn a_nonlocal_schema_reference_sends_its_typed_failure_and_probe() {
+        use crate::composition::error::FileReferenceContext;
+        let directory = tempfile::tempdir().unwrap();
+        let document = directory.path().join("doc.md");
+        let context = biscuit_file::FileResolutionContext::new(directory.path());
+        let authored = "https://example.invalid/shape.yaml";
+        let source = crate::harness::resolve::resolve_harness_path(authored, &document, &context).unwrap_err();
+        let error = CompositionError::InvalidFileReference {
+            context: Box::new(FileReferenceContext {
+                source_path: document, event: None, property: "$schema".into(),
+                reference: authored.into(), hint: "Use a local path".into(),
+            }),
+            source,
+        };
+        let occurrence = delivered(&error, "schema/malformed-path", "unsupported_remote");
+        assert_eq!(occurrence.facts().detail()["reference"], authored);
+        assert!(occurrence.facts().detail().get("hint").is_none(), "advice is the template's: {:#}", occurrence.facts().detail());
+    }
+
+    #[test]
+    fn schema_wrappers_without_an_inner_event_name_their_variant() {
+        let file = std::path::PathBuf::from("prompt.md");
+        let load = CompositionError::SchemaLoad { source_path: file.clone(), message: "missing schema".into(), diagnostics: Vec::new() };
+        delivered(&load, "schema/missing-file", "schema_load");
+        let parse = CompositionError::SchemaParse {
+            source_path: file, property: Some("count".into()), message: "bad declaration".into(), span: None, diagnostics: Vec::new(),
+        };
+        let occurrence = delivered(&parse, "schema/malformed", "schema_parse");
+        assert_eq!(occurrence.facts().detail()["property"], "count");
+    }
+}
+
+mod report_diagnostics_proofs {
+    use darkmatter::user_events::producer_contracts::check_occurrence;
+
+    use super::*;
+    use crate::composition::report_diagnostics::{missing_input_hint, missing_property_diagnostic};
+    use crate::composition::{DroppedOptional, DroppedOptionalSource, DroppedOptionalStage, MissingProperty};
+
+    const FALLBACK: &str = "The message for this event could not be prepared.";
+
+    fn proven(record: &darkmatter::findings::Diagnostic, code: &str, reason: &str) -> serde_json::Value {
+        let occurrence = record.event.occurrence().cloned().expect("a classified report record");
+        assert_eq!(occurrence.facts().classification.as_str(), code);
+        assert_eq!(occurrence.facts().detail()["reason"], reason, "{:#}", occurrence.facts().detail());
+        check_occurrence("claudine.report_diagnostics", &occurrence).unwrap_or_else(|mismatch| panic!("{code}: {mismatch}"));
+        let event = occurrence.finished();
+        assert_ne!(event.title(), code, "the title fell back to the bare code");
+        assert_ne!(event.message(), FALLBACK, "{:#?}", event.facts());
+        occurrence.facts().detail().clone()
+    }
+
+    #[test]
+    fn a_missing_input_sends_its_token_type_and_description() {
+        let property = MissingProperty { name: "topic".into(), type_label: Some("string".into()), description: Some("what to write about".into()), interactive_shape: None };
+        let record = missing_property_diagnostic(&property, Severity::Error, std::path::Path::new("prompt.md"), missing_input_hint("topic"));
+        let detail = proven(&record, "parameters/missing", "missing_input");
+        assert_eq!((detail["property"].as_str(), detail["description"].as_str()), (Some("topic"), Some("what to write about")));
+    }
+
+    /// Wave 6: the inline-compose mismatch keeps the validator's own sentence
+    /// as a named quotation, and the template, not the producer, words the drop.
+    #[test]
+    fn a_dropped_optional_sends_the_problem_token_and_quotes_only_the_validator() {
+        for (code, expected, reason, quoted) in [
+            (ValidationProblemCode::TypeMismatch, "parameters/invalid-type", "type_mismatch", true),
+            (ValidationProblemCode::ConstraintViolation, "parameters/invalid-value", "constraint_violation", true),
+            (ValidationProblemCode::UnknownKey, "parameters/unknown", "unknown_key", false),
+        ] {
+            let dropped = DroppedOptional {
+                property: "count".into(), source: DroppedOptionalSource::Override, stage: DroppedOptionalStage::PreValidation,
+                reason: "expected number, found string".into(), code, file_reference: None,
+            };
+            let record = dropped_optional_diagnostic(std::path::Path::new("prompt.md"), &dropped, None);
+            let detail = proven(&record, expected, reason);
+            assert_eq!(detail["consequence"], "dropped");
+            assert_eq!(detail.get("validator_message").is_some(), quoted, "{expected}: {detail:#}");
+        }
+    }
+}
+
+#[test]
+fn an_invalid_iteration_cap_names_the_variable_and_its_value() {
+    use darkmatter::user_events::producer_contracts::check_occurrence;
+    for (value, reason) in [("0", "loop_max_iterations_zero"), ("ten", "loop_max_iterations_not_integer")] {
+        let error = CompositionError::LoopMaxIterationsEnvInvalid {
+            source_path: "loop.md".into(), value: value.into(), reason: "native prose".into(),
+        };
+        let record = failure_diagnostics(&error, &ReportContext::default()).remove(0);
+        let occurrence = record.event.occurrence().cloned().expect("a classified refusal");
+        assert_eq!(occurrence.facts().classification.as_str(), "config/invalid-value");
+        let detail = occurrence.facts().detail();
+        assert_eq!(detail["reason"], reason);
+        assert_eq!(detail["name"], "CLAUDINE_MAX_ITERATIONS");
+        assert_eq!(detail["value"], value);
+        check_occurrence("claudine.composition_error_config", &occurrence).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+        let event = occurrence.finished();
+        assert_ne!(event.title(), "config/invalid-value");
+        assert_ne!(event.message(), "The message for this event could not be prepared.", "{:#?}", event.facts());
+        assert!(!event.message().contains("native prose"), "{}", event.message());
+        assert!(event.message().contains("CLAUDINE_MAX_ITERATIONS"), "{}", event.message());
     }
 }

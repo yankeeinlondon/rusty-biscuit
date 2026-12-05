@@ -987,8 +987,8 @@ mod raw_hints {
     /// check and a task's barrier judge the schema before any hint is read,
     /// so a literal the schema refuses is that verdict at its key; a
     /// template the check leaves for composition is the hint's own refusal,
-    /// read from the raw text (`got string`) by `compose` and from the
-    /// composed value (`got number`) by a task. `dry` is the dry run's one
+    /// read from the raw text (`it is string`) by `compose` and from the
+    /// composed value (`it is number`) by a task. `dry` is the dry run's one
     /// error code, located at `line` when given; `live` is the real run's
     /// code (`compose` writes its diagnostic snapshot); both name `says`.
     fn paired(name: &str, files: &[(&str, &str)], args: &[&str], dry: &str, line: Option<usize>, live: Option<&str>, says: &str) {
@@ -1002,9 +1002,9 @@ mod raw_hints {
         assert_eq!((output.status.code(), codes.as_slice()), (Some(2), &[dry][..]), "{envelope:#}");
         if let Some((property, reason)) = says.strip_prefix('/').and_then(|says| says.split_once(": ")) {
             assert_eq!(errors[0]["detail"]["property"], format!("/{property}"), "{envelope:#}");
-            assert!(errors[0]["detail"]["reason"].as_str().unwrap().contains(reason), "{envelope:#}");
+            assert!(errors[0]["message"].as_str().unwrap().contains(reason), "{envelope:#}");
         } else {
-            assert!(errors[0]["detail"]["reason"].as_str().unwrap().contains(says), "{envelope:#}");
+            assert!(errors[0]["message"].as_str().unwrap().contains(says), "{envelope:#}");
         }
         if let Some(line) = line {
             assert_eq!(errors[0]["location"]["line"], line, "{envelope:#}");
@@ -1058,10 +1058,10 @@ mod raw_hints {
             SCHEMA_TYPE, Some(4), Some(NATIVE_SCHEMA), "/yolo: 5 is not of type \"boolean\"";
         a_templated_yolo_is_one_row_for_the_raw_text:
             doc!("---\nagent: goose\nn: 5\nyolo: \"{{ n }}\"\n---\nB.\n"), ["compose", "doc.md"],
-            FAILED, None, Some(NATIVE_FAILED), "`yolo` must be a boolean (true/false), got string";
+            FAILED, None, Some(NATIVE_FAILED), "`yolo` must be boolean, but it is string";
         a_templated_interactive_is_one_row_for_the_raw_text:
             doc!("---\nagent: goose\nn: 5\ninteractive: \"{{ n }}\"\n---\nB.\n"), ["compose", "doc.md"],
-            FAILED, None, Some(NATIVE_FAILED), "`interactive` must be a boolean (true/false), got string";
+            FAILED, None, Some(NATIVE_FAILED), "`interactive` must be boolean, but it is string";
         a_templated_agent_is_one_row_for_its_selection:
             doc!("---\nn: 5\nagent: \"{{ n }}\"\n---\nB.\n"), ["compose", "doc.md"],
             "agent/unknown", None, None, "{{ n }}";
@@ -1070,10 +1070,10 @@ mod raw_hints {
         // authors `initialize`, whose staged boot judges the reread.
         a_literal_yolo_beside_a_setter_is_the_hint:
             doc!("---\nagent: goose\nyolo: 5\n---\nB.\n"), ["compose", "doc.md", "other=1"],
-            FAILED, None, Some(NATIVE_FAILED), "`yolo` must be a boolean (true/false), got number";
+            FAILED, None, Some(NATIVE_FAILED), "`yolo` must be boolean, but it is number";
         a_literal_yolo_in_a_document_with_initialize_is_the_hint:
             doc!("---\nagent: goose\nyolo: 5\ninitialize:\n  - say: hi\n---\nB.\n"), ["compose", "doc.md"],
-            FAILED, None, Some(NATIVE_FAILED), "`yolo` must be a boolean (true/false), got number";
+            FAILED, None, Some(NATIVE_FAILED), "`yolo` must be boolean, but it is number";
         a_tasks_literal_yolo_is_its_barriers_schema_verdict:
             task!("---\nagent: goose\nyolo: 5\n---\nB.\n"), ["sequence", "seq.yaml"],
             SCHEMA_TYPE, Some(3), None, "/yolo: 5 is not of type \"boolean\"";
@@ -1083,10 +1083,10 @@ mod raw_hints {
             ["sequence", "seq.yaml"], SCHEMA_TYPE, None, None, "/yolo: 5 is not of type \"boolean\"";
         a_tasks_templated_yolo_is_one_row_for_the_composed_value:
             task!("---\nagent: goose\nn: 5\nyolo: \"{{ n }}\"\n---\nB.\n"), ["sequence", "seq.yaml"],
-            FAILED, None, None, "`yolo` must be a boolean (true/false), got number";
+            FAILED, None, None, "`yolo` must be boolean, but it is number";
         a_tasks_templated_model_is_one_row_for_its_selection:
             task!("---\nagent: goose\nn: 5\nmodel: \"{{ n }}\"\n---\nB.\n"), ["sequence", "seq.yaml"],
-            FAILED, None, None, "`model` must be a string or a list of strings, got number";
+            FAILED, None, None, "`model` must be string | string";
     }
 
     rows! {
@@ -1143,7 +1143,8 @@ mod configuration_guards {
         let ((dry, errors), (live, launched, stderr)) = judged(name, repository, user);
         let codes: Vec<&str> = errors.iter().filter_map(|row| row["code"].as_str()).collect();
         assert_eq!((dry, codes.as_slice()), (Some(2), &[GUARD][..]), "{errors:#?}");
-        assert!(errors[0]["detail"]["reason"].as_str().unwrap().contains(says), "{errors:#?}");
+        assert_eq!(errors[0]["detail"]["reason"], "config_validation", "{errors:#?}");
+        assert!(errors[0]["detail"]["description"].as_str().unwrap().contains(says), "{errors:#?}");
         assert_eq!((live, launched), (Some(1), 0), "{stderr}");
         assert!(stderr.contains(GUARD), "{stderr}");
     }

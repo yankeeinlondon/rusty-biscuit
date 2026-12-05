@@ -304,7 +304,69 @@ fn configuration_problems_keep_their_typed_verdict_and_location() {
     assert_eq!(event["location"]["file"], "config.yaml");
     assert_eq!(event["location"]["line"], 3);
     assert_eq!(event["detail"]["property"], "/bad");
+    assert_eq!(event["detail"]["reason"], "syntax");
     assert_eq!(error.code(), "config.invalid");
+}
+
+/// The rendered event, proven to come from the selected template and to
+/// carry only what `producer` claims.
+fn config_proven(producer: &str, occurrence: &EventOccurrence, code: &str, reason: &str) -> serde_json::Value {
+    use darkmatter::user_events::producer_contracts::check_occurrence;
+    assert_eq!(occurrence.facts().classification.as_str(), code, "{:#}", occurrence.facts().detail());
+    assert_eq!(occurrence.facts().detail()["reason"], reason, "{:#}", occurrence.facts().detail());
+    check_occurrence(producer, occurrence).unwrap_or_else(|mismatch| panic!("{code}: {mismatch}"));
+    let event = serde_json::to_value(occurrence.finished()).unwrap();
+    assert_ne!(event["title"], code, "the title fell back to the bare code");
+    assert_ne!(event["message"], "The message for this event could not be prepared.", "{event:#}");
+    event
+}
+
+#[test]
+fn configuration_problem_kinds_send_their_token_never_the_message() {
+    use crate::config::load::{ConfigProblem, ConfigProblemKind};
+    let problem = |kind, pointer: &str| ConfigProblem { file: Some(std::path::PathBuf::from("config.yaml")), pointer: pointer.into(),
+        line: Some(2), column: Some(1), message: "Claudine's own prose".into(), kind };
+    for (problem, code, reason) in [
+        (problem(ConfigProblemKind::Syntax, ""), "config/malformed", "syntax"),
+        (problem(ConfigProblemKind::UnknownKey, "/actions/colour"), "config/invalid-value", "unknown_setting"),
+        (problem(ConfigProblemKind::InvalidSetting, "/timeout"), "config/invalid-value", "invalid_setting"),
+    ] {
+        let event = config_proven("claudine.config_problem", &from_config_problem(&problem, at()), code, reason);
+        assert!(!event["message"].as_str().unwrap().contains("Claudine's own prose"), "{event:#}");
+        assert!(event["detail"].get("file").is_none(), "the file is the location: {event:#}");
+    }
+    let event = from_config_problem(&problem(ConfigProblemKind::UnknownKey, "/actions/colour"), at());
+    assert_eq!(event.facts().detail()["name"], "colour");
+}
+
+#[test]
+fn configuration_errors_send_typed_tokens_and_quote_only_parsers() {
+    let json = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
+    // Built at run time so the regex lint does not judge the deliberate typo.
+    let unclosed = String::from("(");
+    let regex = regex::Regex::new(&unclosed).unwrap_err();
+    let cases = [
+        (ClaudineError::ConfigNotFound("/home/dev/.claudine/config.yaml".into()), "config/missing-file", "config_not_found"),
+        (ClaudineError::McpCatalogNotFound, "config/missing-file", "mcp_catalog_not_found"),
+        (ClaudineError::JsonParse(json), "config/malformed", "json_parse"),
+        (ClaudineError::RegexError(regex.clone()), "config/malformed", "regex_invalid"),
+        (ClaudineError::ProtectRuleParse { pattern: "(".into(), source: regex }, "config/malformed", "protect_rule_invalid"),
+        (ClaudineError::ConfigValidation("some prose".into()), "config/invalid-value", "config_validation"),
+        (ClaudineError::InvalidReportingDateRange { from: "2026-12-02".into(), to: "2026-12-01".into() }, "config/invalid-value", "invalid_date_range"),
+        (ClaudineError::McpServerNotFound { id: "files".into() }, "config/invalid-value", "mcp_server_not_found"),
+        (ClaudineError::McpAliasConflict { alias: "fs".into(), existing_id: "files".into() }, "config/invalid-value", "mcp_alias_conflict"),
+        (ClaudineError::McpAmbiguousMatch { query: "fi".into(), candidates: vec!["files".into(), "finder".into()] }, "config/invalid-value", "mcp_ambiguous_match"),
+        (ClaudineError::McpImportConflict { name: "files".into(), providers: vec!["claude".into(), "codex".into()] }, "config/invalid-value", "mcp_import_conflict"),
+        (ClaudineError::PolicyBackendUnavailable(crate::provider::Provider::Claude), "config/invalid-value", "policy_backend_unavailable"),
+    ];
+    for (error, code, reason) in cases {
+        config_proven("claudine.claudine_error", &from_claudine_error(&error), code, reason);
+    }
+    let event = from_claudine_error(&ClaudineError::ConfigValidation("an exit-expression entry has an empty `patterns` list".into()));
+    assert_eq!(event.facts().detail()["description"], "an exit-expression entry has an empty `patterns` list");
+    let event = from_claudine_error(&ClaudineError::McpAmbiguousMatch { query: "fi".into(), candidates: vec!["files".into(), "finder".into()] });
+    let message = event.finished().message().to_string();
+    assert!(message.contains("`files`") && message.contains("`finder`"), "{message}");
 }
 
 #[tokio::test]
@@ -370,4 +432,70 @@ fn signal_entries_retain_input_reason_and_repetition_stop_evidence() {
     assert!(event.finished().message().contains("runaway repetition detected (cycle length 1, 30 repeats)"));
     assert_eq!(event.facts().detail()["cycle_len"], 1);
     assert_eq!(event.facts().detail()["repeats"], 30);
+}
+
+mod parameters_proofs {
+    use darkmatter::user_events::catalog::EventOccurrence;
+    use darkmatter::user_events::producer_contracts::check_occurrence;
+
+    use super::*;
+    use crate::harness::{HarnessError, PathResolutionFailure};
+
+    const FALLBACK: &str = "The message for this event could not be prepared.";
+
+    /// `occurrence` claims `reason`, satisfies the producer index, and
+    /// renders from its template without quoting `native`.
+    fn proven(occurrence: &EventOccurrence, code: &str, reason: &str, native: &str) {
+        assert_eq!(occurrence.facts().classification.as_str(), code, "{native}");
+        assert_eq!(occurrence.facts().detail()["reason"], reason, "{native}: {:#}", occurrence.facts().detail());
+        check_occurrence("claudine.diagnostics", occurrence).unwrap_or_else(|mismatch| panic!("{native}: {mismatch}"));
+        let event = occurrence.finished();
+        assert_ne!(event.title(), code, "the title fell back to the bare code");
+        assert_ne!(event.message(), FALLBACK, "{:#?}", event.facts());
+        assert!(!event.message().contains(native), "the native message is not quoted: {}", event.message());
+    }
+
+    #[test]
+    fn harness_parameter_failures_send_tokens() {
+        let cases = [
+            (HarnessError::InvalidFrontmatter { source_path: "prompt.md".into(), property: "timeout".into(), detail: "expected a mapping".into() }, "parameters/invalid-type", "invalid_frontmatter"),
+            (HarnessError::InvalidTimeout { source_path: "prompt.md".into(), raw: "soon".into(), detail: "not a duration".into() }, "parameters/invalid-value", "invalid_timeout"),
+            (HarnessError::RepoRootRequired { path: "^/docs".into() }, "parameters/malformed-path", "repo_root_required"),
+            (HarnessError::PathResolutionFailed { raw: "./absent.md".into(), failure: PathResolutionFailure::TargetMissing, source_path: None, resolved: None, resolution: None }, "parameters/missing-file", "path_resolution_failed"),
+            (HarnessError::PathResolutionFailed { raw: " ".into(), failure: PathResolutionFailure::EmptyReference, source_path: None, resolved: None, resolution: None }, "parameters/malformed-path", "path_resolution_failed"),
+        ];
+        for (error, code, reason) in cases {
+            proven(&from_harness_error(&error), code, reason, &error.to_string());
+        }
+    }
+
+    #[test]
+    fn system_prompt_file_failures_send_tokens() {
+        let missing = ClaudineError::SystemPromptFileNotFound("./system.md".into());
+        proven(&from_claudine_error(&missing), "parameters/missing-file", "system_prompt_file_not_found", &missing.to_string());
+        let source = biscuit_file::FileReference::new("").unwrap_err();
+        let unresolvable = ClaudineError::SystemPromptFileUnresolvable { reference: "".into(), source: Box::new(source) };
+        let occurrence = from_claudine_error(&unresolvable);
+        proven(&occurrence, "parameters/malformed-path", "system_prompt_file_unresolvable", &unresolvable.to_string());
+        assert_eq!(occurrence.facts().detail()["failure"], "invalid-reference");
+    }
+
+    #[test]
+    fn runtime_parameter_kinds_send_their_kind_token() {
+        for (kind, code) in [("invalid_model", "parameters/invalid-value"), ("argument_rejected", "parameters/invalid-value"), ("missing_argument", "parameters/missing")] {
+            let occurrence = from_runtime_kind(kind, json!({"provider": "claude", "native_line": "error: unknown model"}), at()).unwrap();
+            proven(&occurrence, code, kind, "The run reported");
+        }
+    }
+
+    #[test]
+    fn launch_directory_values_send_tokens() {
+        use crate::child_environment::ChildEnvironmentError;
+        for (error, reason) in [
+            (ChildEnvironmentError::NonAbsoluteHookValue { value: "relative/path".into() }, "non_absolute_hook_value"),
+            (ChildEnvironmentError::NonAbsoluteEntryDirectory { value: "relative/path".into() }, "non_absolute_entry_directory"),
+        ] {
+            proven(&selected(&error).unwrap(), "parameters/malformed-path", reason, &error.to_string());
+        }
+    }
 }

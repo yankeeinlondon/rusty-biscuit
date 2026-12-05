@@ -151,7 +151,8 @@ fn compose_dispatch_does_not_see_the_callable_names_of_a_refused_installation() 
     assert_eq!(records(&value, UNKNOWN).len(), 1, "{value:#}");
     let refusals = records(&value, "integration/malformed");
     assert!(!refusals.is_empty(), "{value:#}");
-    assert!(refusals.iter().all(|record| record["detail"]["reason"].as_str().unwrap().contains("cannot be used as an expression call name")), "{value:#}");
+    assert!(refusals.iter().all(|record| record["detail"]["reason"] == "functions_incomplete"
+        && record["detail"]["functions"] == json!(["acme_double"])), "{value:#}");
     assert!(!value.to_string().contains(RUNTIME), "{value:#}");
 }
 
@@ -284,8 +285,9 @@ fn a_catalog_without_its_companion_refuses_the_host_at_its_files_entry() {
     // `files[4]` (`- ./schemas/functions.yaml`) is line 10; its value starts
     // at column 7.
     assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(10), Some(7)), "{value:#}");
-    let message = refusals[0]["detail"]["reason"].as_str().unwrap();
-    assert!(message.contains("functions.facts.json"), "names the companion: {message}");
+    let detail = &refusals[0]["detail"];
+    assert_eq!(detail["reason"], "member_missing", "{value:#}");
+    assert!(detail["value"].as_str().unwrap().contains("functions.facts.json"), "names the companion: {detail:#}");
 }
 
 fn with_sequence_arms(duplicate: bool) -> Bundle {
@@ -328,7 +330,7 @@ fn compose_refuses_an_aliased_duplicate_with_both_locations() {
     assert_eq!(records(&output, UNKNOWN).len(), 1, "{output:#}");
     let notices = records(&output, "integration/malformed");
     let [notice] = notices.as_slice() else { panic!("{output:#}") };
-    assert!(notice["detail"]["reason"].as_str().unwrap().contains("same binding contract"), "{output:#}");
+    assert_eq!(notice["detail"]["reason"], "catalog_invalid", "{output:#}");
     assert_eq!((&notice["location"]["line"], &notice["location"]["column"]), (&json!(7), &json!(11)));
     let related = notice["related"].as_array().unwrap();
     let [first] = related.as_slice() else { panic!("{output:#}") };

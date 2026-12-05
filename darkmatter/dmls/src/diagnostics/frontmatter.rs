@@ -82,12 +82,9 @@ fn user_event_template_diagnostics(ctx: &DocumentContext, prefix: &str) -> Vec<D
     };
     let Some(range) = ctx.source_map.byte_range_to_lsp(span) else { return Vec::new(); };
     let classification = error.classification.as_str();
-    // An untyped refusal (a declaration's shape) is named by its
-    // classification's last segment, never by its prose.
-    let reason = error.problem.as_ref().map_or_else(
-        || classification.rsplit('/').next().unwrap_or(classification),
-        |problem| problem.reason.as_str(),
-    );
+    // An untyped refusal is a declaration's shape (`schema/malformed`),
+    // named by one token, never by its prose.
+    let reason = error.problem.as_ref().map_or("invalid_template", |problem| problem.reason.as_str());
     let subject = error.problem.as_ref().and_then(|problem| problem.subject.clone());
     let mut found = diagnostic(range, DiagnosticSeverity::ERROR, source::SCHEMA, classification, error.to_string());
     found.data = Some(serde_json::json!({
@@ -135,7 +132,9 @@ fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec
         let found = diagnostic(
             range, DiagnosticSeverity::ERROR, source::FRONTMATTER, code::FM_YAML_PARSE, error.message.clone(),
         );
-        out.push(document_events::attach(ctx, found, "frontmatter/malformed", serde_json::json!({"reason": error.message})));
+        out.push(document_events::attach(ctx, found, "frontmatter/malformed", serde_json::json!({
+            "reason": "yaml_syntax", "parser_message": error.message,
+        })));
     }
 
     if let Some(view) = overlay.host.as_deref() {
@@ -409,11 +408,11 @@ pub(crate) fn schema_advisory_diagnostics(
         .unwrap_or_else(zero_range);
     out.extend(bundle.advisories.iter().map(|advisory| {
         let found = diagnostic(range, DiagnosticSeverity::WARNING, advisory.source(), advisory.code(), advisory.message());
-        let classification = match advisory.kind() {
-            simplified_schema::SchemaAdvisoryKind::MissingSimplifiedEnvelope => "schema/malformed",
+        let (classification, reason) = match advisory.kind() {
+            simplified_schema::SchemaAdvisoryKind::MissingSimplifiedEnvelope => ("schema/malformed", "missing_simplified_envelope"),
         };
         document_events::attach(ctx, found, classification, serde_json::json!({
-            "reason": advisory.message(), "file": biscuit_file::to_forward_slash_string(advisory.path()),
+            "reason": reason, "file": biscuit_file::to_forward_slash_string(advisory.path()),
         }))
     }));
 }
@@ -1852,7 +1851,7 @@ fn suggestion_warning(ctx: &DocumentContext, problem: &SuggestionLintProblem) ->
     let message = suggestion_message(problem);
     let found = diagnostic(range, DiagnosticSeverity::WARNING, source::SCHEMA, code::SCHEMA_INVALID_SUGGESTION, message.clone());
     document_events::attach(ctx, found, "schema/malformed", serde_json::json!({
-        "reason": message, "name": problem.decoded,
+        "reason": "invalid_suggestion", "name": problem.decoded,
     }))
 }
 

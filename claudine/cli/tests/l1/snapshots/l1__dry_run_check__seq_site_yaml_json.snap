@@ -29,13 +29,12 @@ expression: envelope
       ],
       "related": [],
       "detail": {
-        "reason": "task file `/work/bad.yaml` is not valid YAML: YAML parse error: did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 9",
-        "file": "/work/bad.yaml",
-        "certain": true,
-        "hint": "Fix the YAML syntax of `/work/bad.yaml`."
+        "reason": "source_yaml_syntax",
+        "parser_message": "did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 9",
+        "certain": true
       },
       "title": "Malformed Frontmatter",
-      "message": "task file \\`/work/bad.yaml\\` is not valid YAML: YAML parse error: did not find expected ',' or '\\]' at line 3 column 1, while parsing a flow sequence at line 2 column 9\n\nCorrect the YAML frontmatter before retrying this operation."
+      "message": "The file is not valid YAML, so none of its values could be read. The YAML parser reported: `did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 9`\n\nA plain value that contains `: ` or ` #`, or starts with a character such as `@` or `*`, must be quoted."
     },
     {
       "code": "dm.check.not_checked",
@@ -48,7 +47,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "task file `/work/bad.yaml` is not valid YAML: YAML parse error: did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 9",
+          "message": "The file is not valid YAML, so none of its values could be read. The YAML parser reported: `did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 9`",
           "source": {
             "file": "/work/bad.yaml",
             "line": 3,

@@ -1,85 +1,91 @@
 ---
-title: 'Malformed Frontmatter{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Malformed Frontmatter{{ err.detail.key ? ": " + err.detail.key : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(yaml_syntax, source_yaml_syntax, json5_syntax, json_line_syntax, fence_mismatch, duplicate_key, merge_conflict, unsafe_text_edit, frontmatter_parse, frontmatter_assembly, sequence_state_schema, read_failed, unresolved_source; required) -> the failure, as a token a lifecycle handler can match
+        parser_message: string -> the parser's own words, quoted
+        value: string -> the fence line as written
+        key: string -> the repeated key
+        property: string -> the object holding the repeated key
+        indent: number -> how many spaces the top-level keys are indented, when that is what blocked the edit
+        os_error: string -> the operating system's own words, quoted
+        certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: frontmatter/malformed
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     location:
-        file: doc.md
-        line: 3
+        file: notes.md
+        line: 2
     detail:
-        reason: The frontmatter is not valid YAML.
+        reason: yaml_syntax
+        parser_message: 'mapping values are not allowed in this context at line 2 column 10'
+        certain: true
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.reason == 'yaml_syntax'"
+The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: `{{ err.detail.parser_message }}`
 
-Correct the YAML frontmatter before retrying this operation.
+A plain value that contains `: ` or ` #`, or starts with a character such as `@` or `*`, must be quoted.
+::end-block
+
+::block when="err.detail.reason == 'source_yaml_syntax'"
+The file is not valid YAML, so none of its values could be read. The YAML parser reported: `{{ err.detail.parser_message }}`
+
+A plain value that contains `: ` or ` #`, or starts with a character such as `@` or `*`, must be quoted.
+::end-block
+
+::block when="err.detail.reason == 'json5_syntax'"
+The file is not valid JSON or JSON5, so none of its values could be read. The parser reported: `{{ err.detail.parser_message }}`
+::end-block
+
+::block when="err.detail.reason == 'json_line_syntax'"
+A record of this line-delimited JSON file does not parse. The JSON parser reported: `{{ err.detail.parser_message }}`
+::end-block
+
+::block when="err.detail.reason == 'fence_mismatch'"
+The document opens with `{{ err.detail.value }}`, but a frontmatter fence must be exactly `---`. Change the fence lines to `---`.
+::end-block
+
+::block when="err.detail.reason == 'duplicate_key'"
+The key `{{ err.detail.key }}` appears twice in {{ err.detail.property ? "the object at " + err.detail.property : "the top-level object" }}. A JSON parser would silently keep the last value, so the file is refused; keep one.
+::end-block
+
+::block when="err.detail.reason == 'merge_conflict'"
+Two frontmatter sources set the same key, and this merge refuses to choose between them. Remove the key from one of them.
+::end-block
+
+::block when="err.detail.reason == 'unsafe_text_edit' && err.detail.indent"
+The frontmatter's top-level keys are indented by {{ err.detail.indent }} {{ err.detail.indent == 1 ? 'space' : 'spaces' }}, so it could not be edited safely in place and nothing was written. Top-level keys must start at column 0: run `md clean --save` on the file to move them.
+::end-block
+
+::block when="err.detail.reason == 'unsafe_text_edit' && !err.detail.indent"
+The frontmatter could not be edited safely in place, so nothing was written. Simplify the frontmatter around the edited key, or edit it by hand.
+::end-block
+
+::block when="err.detail.reason == 'frontmatter_parse'"
+The frontmatter could not be read, so none of its properties are available. Correct the frontmatter.
+::end-block
+
+::block when="err.detail.reason == 'frontmatter_assembly'"
+A step's frontmatter could not be assembled from its values. This is a defect of the program; report it.
+::end-block
+
+::block when="err.detail.reason == 'sequence_state_schema'"
+The sequence's step-state schema could not be prepared. Correct the sequence's `$schema` declaration.
+::end-block
+
+::block when="err.detail.reason == 'read_failed'"
+The file could not be read. The operating system reported: `{{ err.detail.os_error }}`
+::end-block
+
+::block when="err.detail.reason == 'unresolved_source'"
+The sequence source does not resolve to a file. Check the reference.
+::end-block
+
+::code {{ err.location }}

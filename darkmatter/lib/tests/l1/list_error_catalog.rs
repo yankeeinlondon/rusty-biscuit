@@ -68,7 +68,8 @@ fn a_wrapped_list_error_projects_its_code_and_complete_detail_into_err() {
         .with_row(2)
         .with_id("ghostty")
         .with_key("os")
-        .with_reason(ListReason::Missing);
+        .with_reason(ListReason::Missing)
+        .with_validator_message("\"os\" is a required property");
     let info = LifecycleErrorInfo::from_error_or_action_with(&MdDiagnostics, "compose", &Wrapped(error));
     let err = info.to_value();
     assert_eq!(err["code"], "list/invalid-value");
@@ -80,7 +81,8 @@ fn a_wrapped_list_error_projects_its_code_and_complete_detail_into_err() {
         ("row", json!(2)), ("id", json!("ghostty")), ("key", json!("os")),
         ("reason", json!("missing")), ("position", json!("state")), ("certain", json!(true)),
     ] { assert_eq!(err["detail"][field], value, "{err:#}"); }
-    assert_eq!(err["detail"]["explanation"], "row 2 does not satisfy `$state`: `os` is required");
+    assert_eq!(err["detail"]["validator_message"], "\"os\" is a required property");
+    assert!(err.get("explanation").is_none() && err["detail"].get("explanation").is_none(), "{err:#}");
     assert!(err["message"].as_str().unwrap().contains("is required"), "{err:#}");
     for field in ["msg", "category", "is_correctable"] { assert!(err.get(field).is_none(), "{err:#}"); }
 }

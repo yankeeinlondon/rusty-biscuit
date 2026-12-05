@@ -661,8 +661,9 @@ pub fn missing_property_diagnostic(
         Severity::Warning => format!("`{}`{note} has no value; an interactive run asks for it", property.name),
         _ => format!("`{}`{note} is required and has no value; a non-interactive run fails here", property.name),
     };
-    let mut detail = serde_json::json!({"reason": message, "property": property.name});
+    let mut detail = serde_json::json!({"reason": "missing_input", "property": property.name});
     if let Some(label) = &property.type_label { detail["expected_type"] = label.clone().into(); }
+    if let Some(description) = &property.description { detail["description"] = description.clone().into(); }
     let mut record = Diagnostic::actionable(MISSING_INPUT, severity, message, hint)
         .with_source(DiagnosticSource::file_only(Some(declared_in.to_path_buf())));
     darkmatter::user_events::document::attach(&mut record, "parameters/missing", detail, severity != Severity::Warning);

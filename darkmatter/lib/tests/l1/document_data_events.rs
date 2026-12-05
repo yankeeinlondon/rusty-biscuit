@@ -44,7 +44,7 @@ fn document_template_context_and_body_remain_literal_in_each_view() {
     use darkmatter::user_events::presentation::LogEntry;
     use renderable::browser::BrowserRenderable;
     let mut facts = EventFacts::new("schema/malformed".parse().unwrap(), serde_json::json!({
-        "reason": "<b>literal</b> {{ untouched }}", "name": "[run](https://invalid.example)",
+        "reason": "grammar", "parser_message": "<b>literal</b> {{ untouched }}", "name": "[run](https://invalid.example)",
     }), EventSeverity::Error, "2026-11-30T09:34:00Z".parse().unwrap()).unwrap();
     facts.origin = Some(EventOrigin::Author);
     facts.disposition = Some(EventDisposition::Correctable);

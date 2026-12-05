@@ -42,7 +42,7 @@ fn preserves_independent_problem_facts_and_validates_the_closed_list() {
     assert_eq!(facts.classification.as_str(), "parameters/invalid-type");
     assert_eq!(facts.detail()["property"], "/count");
     assert!(facts.detail().get("context").is_none());
-    assert!(event.message().contains("minimum is 1"));
+    assert!(event.message().contains("/limit"), "{}", event.message());
     let problems = facts.detail()["validation_problems"].as_array().unwrap();
     assert_eq!(problems.len(), 2);
     assert_eq!(problems[0]["code"], "parameters/invalid-type");
@@ -53,6 +53,8 @@ fn preserves_independent_problem_facts_and_validates_the_closed_list() {
     assert_eq!(problems[1]["property"], "/limit");
     assert_eq!(problems[1]["schema_path"], "/properties/limit/minimum");
     assert_eq!(problems[1]["minimum"], 1);
+    assert_eq!(problems[0]["reason"], "type_mismatch");
+    assert_eq!(problems[1]["reason"], "constraint_violation");
     assert_eq!(problems[1]["via"], "setter");
     assert_eq!(problems[1]["origin"], "caller");
     assert!(problems[1]["location"].get("line").is_none());
@@ -75,8 +77,8 @@ fn every_primary_schema_classification_admits_the_same_closed_summaries() {
         let template = catalog.select(code.parse().unwrap()).unwrap();
         let mut facts = template.example().clone();
         facts["detail"]["validation_problems"] = json!([
-            {"code": code, "property": "/count", "reason": "first"},
-            {"code": "parameters/invalid-value", "property": "/limit", "reason": "below minimum", "minimum": 1}
+            {"code": code, "property": "/count", "reason": "type_mismatch"},
+            {"code": "parameters/invalid-value", "property": "/limit", "reason": "constraint_violation", "minimum": 1}
         ]);
         template.validate_facts(&facts).unwrap_or_else(|error| panic!("{code}: {error}"));
         facts["detail"]["validation_problems"][1]["unregistered_field"] = json!(1);

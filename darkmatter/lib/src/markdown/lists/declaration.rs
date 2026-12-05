@@ -300,6 +300,7 @@ pub fn misplaced_rows_key(root: &Map<String, Value>, path: &Path, kind: &ListKin
         source
             .error(ListErrorCode::InvalidRoot, source.declaration(BUILTIN_ROWS_PROPERTY), message)
             .with_key(BUILTIN_ROWS_PROPERTY)
+            .with_suggestion(rows_key)
             .with_reason(ListReason::WrongRowsKey),
     )
 }

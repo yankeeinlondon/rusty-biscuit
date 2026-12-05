@@ -101,7 +101,7 @@ fn assert_paired(name: &str, which: &str, front: &str, refusal: Option<&str>) {
             assert_eq!(launches(&fixture), 0, "{stderr}");
             assert!(stderr.contains(&format!("({code})")), "{stderr}");
             if code == "schema/malformed-path" {
-                assert!(crate::common::report_words(&stderr).contains("could not resolve $schema reference `./{{ kind }}.yaml`"), "{stderr}");
+                assert!(crate::common::report_words(&stderr).contains("The schema reference `./{{ kind }}.yaml` is not a valid file reference"), "{stderr}");
             }
         }
         None => {

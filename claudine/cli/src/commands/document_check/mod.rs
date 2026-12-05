@@ -1579,7 +1579,14 @@ impl Check {
             for (problem, mut diagnostic) in error.problems().iter().zip(diagnostics) {
                 let hint = diagnostic.hint.get_or_insert_with(|| hint.to_string()).clone();
                 if let Some(event) = diagnostic.event.occurrence() {
-                    diagnostic.event = event.with_detail_fields(serde_json::json!({"hint":hint}).as_object().expect("typed configuration remedy").clone()).into();
+                    // A `config/*` template writes the remedy from a token;
+                    // another family's template still reads the prose hint.
+                    let fields = if event.facts().classification.as_str().starts_with("config/") {
+                        serde_json::json!({"real_run": if verdict { "refuses_permission" } else { "refuses_file" }})
+                    } else {
+                        serde_json::json!({"hint": hint})
+                    };
+                    diagnostic.event = event.with_detail_fields(fields.as_object().expect("typed configuration remedy").clone()).into();
                 }
                 // A problem in Claudine's own file, or a reference to it,
                 // is what Claudine's load, judging that file by the same

@@ -491,6 +491,14 @@ impl MarkdownError {
         error
     }
 
+    /// How many spaces the frontmatter's top-level keys are indented, when a
+    /// text edit was refused for that reason.
+    pub fn frontmatter_root_indent(&self) -> Option<usize> {
+        let Self::FrontmatterTextEdit { reason } = self else { return None };
+        let count = reason.strip_prefix(crate::markdown::hash::ROOT_INDENT_PREFIX)?;
+        count.split(' ').next()?.parse().ok()
+    }
+
     /// Runs `place` over each list of warnings a policy stop in this failure
     /// carries (a transcluded child's), past any iteration wrapper.
     pub(crate) fn place_carried_warnings(&mut self, place: &dyn Fn(&mut [crate::markdown::compose::ComposeWarning])) {

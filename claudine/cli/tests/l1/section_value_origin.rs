@@ -103,7 +103,8 @@ fn an_inline_prompt_blank_section_keeps_its_code_and_line() {
     assert_eq!(row["code"], SHAPE, "{row:#?}");
     assert!(row["location"]["file"].as_str().is_some_and(|path| path.ends_with("inl.md")), "{row:#?}");
     assert_eq!(row["location"]["line"], 3, "{row:#?}");
-    assert!(row["detail"]["hint"].as_str().is_some_and(|hint| hint.contains("`prologue: []`") && !hint.contains("::file")), "{row:#?}");
+    assert_eq!(row["detail"]["reason"], "section_shape", "{row:#?}");
+    assert!(row["message"].as_str().is_some_and(|message| message.contains("list of section names") && !message.contains("::file")), "{row:#?}");
     assert_live_refusal(&fixture, &["inline-compose", "inl.md"], &["(parameters/invalid-type)", "3 │ prologue:"]);
 }
 

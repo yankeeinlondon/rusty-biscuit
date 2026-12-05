@@ -78,7 +78,7 @@ fn an_unmet_requirement_is_reported_on_stderr() {
     let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(output.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&output.stdout));
-    assert!(stderr.contains("the caller does not meet the list's requirements"), "{stderr}");
+    assert!(stderr.contains("A caller input does not satisfy the list's `$schema` requirements."), "{stderr}");
     assert!(stderr.contains("needs.yaml:3:12 (/$schema/topic)"), "{stderr}");
     assert!(stderr.contains("┃ doc.md:1:7"), "{stderr}");
 }
@@ -123,6 +123,8 @@ fn rows_under_list_in_a_registered_list_kind_are_refused_at_the_key() {
         json!({ "file": read_entry(&list), "pointer": "/list", "line": 2, "column": 7 }),
         "{envelope:#}"
     );
-    let message = records[0]["detail"]["explanation"].as_str().unwrap_or_default();
+    assert_eq!(records[0]["detail"]["reason"], "wrong_rows_key", "{envelope:#}");
+    assert_eq!(records[0]["detail"]["suggestion"], "members", "{envelope:#}");
+    let message = records[0]["message"].as_str().unwrap_or_default();
     assert!(message.contains("Rename `list:` to `members:`") && message.contains("set `kind: list`"), "{envelope:#}");
 }

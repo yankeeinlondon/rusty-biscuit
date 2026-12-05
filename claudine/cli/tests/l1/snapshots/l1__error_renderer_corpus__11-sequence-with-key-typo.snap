@@ -7,11 +7,8 @@ Dry run of seq.yaml (no commands run)
 
 task write (sequence[0])
   ■ Error: Missing Parameter: topic (parameters/missing)         [TIME]
-  ┃ `topic` (string) is required and has no value; a non-interactive run fails
-  ┃ here
-  ┃
-  ┃ Correct the indicated input or its declaration; check which source supplied
-  ┃ the value.
+  ┃ `topic` (string) is required and has no value. A non-interactive run fails
+  ┃ here. Pass `topic=<value>` after the file, or give it a default.
   ┃
   ┃ add `topic` to the task's `with:`, or pass `topic=<value>` after the file
   ┃
@@ -52,14 +49,13 @@ dry JSON:
       ],
       "related": [],
       "detail": {
-        "reason": "`topic` (string) is required and has no value; a non-interactive run fails here",
+        "reason": "missing_input",
         "property": "topic",
         "expected_type": "string",
-        "certain": true,
-        "hint": "add `topic` to the task's `with:`, or pass `topic=<value>` after the file"
+        "certain": true
       },
       "title": "Missing Parameter: topic",
-      "message": "\\`topic\\` (string) is required and has no value; a non-interactive run fails here\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+      "message": "`topic` (string) is required and has no value. A non-interactive run fails here. Pass `topic=<value>` after the file, or give it a default."
     }
   ],
   "summary": {

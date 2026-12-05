@@ -247,7 +247,7 @@ fn level1_review_router_partial_decline_and_cancel_stop_before_initialize() {
         let error = read_for(&mut session, Duration::from_secs(10));
         let plain = common::strip_ansi(&(transcript + &error));
         assert!(plain.contains("(parameters/missing-file)"), "{plain}");
-        assert!(common::report_words(&plain).contains("no existing file matched reference"), "{plain}");
+        assert!(common::report_words(&plain).contains("no file exists there"), "{plain}");
         assert!(!plain.contains("lifecycle evaluation error"), "{plain}");
         assert!(!fixture.home().join("provider-prompt").exists(), "{plain}");
     }

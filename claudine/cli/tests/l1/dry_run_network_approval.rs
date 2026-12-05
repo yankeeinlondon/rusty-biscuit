@@ -239,7 +239,7 @@ fn compose_schema_slot(setting: &str) {
         }
         assert!(!rows.iter().any(|(code, _, _)| code == "schema/not-approved/non-interactive"), "{rows:#?}");
     }
-    assert_cell(setting, &server, (code, envelope), 1, "`permissions.network` is `deny`");
+    assert_cell(setting, &server, (code, envelope), 1, "network_denied");
 }
 
 /// A sequence source expression reads local files only, whatever the

@@ -40,7 +40,7 @@ use simplified_schema::PropertyPath;
 use simplified_schema::yaml_documents::load_yaml_document;
 
 use super::load::{
-    CONFIG_MIGRATION_CODE, ConfigDiagnostic, ConfigError, ConfigErrorKind, ConfigProblem, ConfigRevision,
+    CONFIG_MIGRATION_CODE, ConfigDiagnostic, ConfigError, ConfigErrorKind, ConfigProblem, ConfigReason, ConfigRevision,
     ConfigSnapshot,
 };
 use super::migration_receipt::{
@@ -138,12 +138,13 @@ impl LegacyScope {
             line: Some(line),
             column: Some(1),
             message,
+            reason: ConfigReason::LegacyMigration,
             reference_target: None,
         }
     }
 
     fn error(&self, file: &Path, message: String) -> ConfigError {
-        ConfigError::unlocated(ConfigErrorKind::Migration, file, self.revision, message)
+        ConfigError::unlocated(ConfigErrorKind::Migration, file, self.revision, ConfigReason::LegacyMigration, message)
     }
 }
 

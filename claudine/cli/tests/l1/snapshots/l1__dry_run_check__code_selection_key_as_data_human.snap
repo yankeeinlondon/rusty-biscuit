@@ -1,16 +1,16 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of seq.yaml (no commands run)
 
 task ask (sequence[0])
   ■ Warning: Invalid Value for Parameter: agent (parameters/invalid-value)
     [TIME]
-  ┃ `agent: claude` is step data (read as `seq.agent`), not the task's provider
+  ┃ `agent: claude` is step data (read as `seq.agent`), not the task's provider.
   ┃
-  ┃ Correct the indicated input or its declaration; check which source supplied
-  ┃ the value.
+  ┃ To choose the provider, set `agent:` in the task's `with:` or provide a
+  ┃ fallback in `default-values:`.
   ┃
   ┃ to choose the provider, set `agent:` in the task's `with:` or provide a
   ┃ fallback in `default-values:`

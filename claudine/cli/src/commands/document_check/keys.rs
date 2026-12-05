@@ -237,7 +237,11 @@ impl Check {
                 let Some(relative) = selected_key_owner(operator, relative.to_vec(), key) else { return false };
                 let Some(object) = authored.pointer(&JsonPointer::from_segments(relative.clone()).as_pointer_string())
                     .and_then(Value::as_object).filter(|object| object.contains_key(key)) else { return false };
-                if let Some(ValidationEvidence::NearMissKey { candidate }) = &problem.evidence {
+                // An unknown key's suggestion is evidence too; only an
+                // advisory is withdrawn when its edit would be unsafe.
+                if let Some(ValidationEvidence::NearMissKey { candidate }) = &problem.evidence
+                    && problem.code == ValidationProblemCode::NearMissKey
+                {
                     if object.contains_key(candidate) {
                         return false;
                     }

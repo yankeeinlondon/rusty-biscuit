@@ -1,87 +1,64 @@
 ---
-title: 'Missing File for Parameter{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Missing File for Parameter{{ err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
+    schema_path: report
+    schema_default.path: report
+    validation_problems[].code: lifecycle
+    validation_problems[].origin: lifecycle
+    validation_problems[].schema_path: report
+    validation_problems[].location.file: report
+    validation_problems[].location.line: report
+    validation_problems[].location.column: report
+    validation_problems[].location.section: report
+    validation_problems[].arm_index: report
+    validation_problems[].union_rules[].arm: report
+    validation_problems[].union_rules[].kind: report
+    validation_problems[].union_rules[].expected_type: report
+    validation_problems[].union_rules[].minimum: report
+    validation_problems[].union_rules[].pattern: report
+    validation_problems[].schema_default.path: report
+    failure: report
+    resolution.kind: report
+    resolution.effective_kind: report
+    resolution.repository_root: report
+    resolution.resolved: report
+    resolution.candidates[].path: report
+    resolution.candidates[].provenance: report
+    resolution.candidates[].disposition: report
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        validation_problems: >-
-            { code: string(required), property: string(required), reason: string(required),
-            schema_path: string, via: string, origin: enum(author, caller, provider, environment, internal),
-            location: { file: string(required), line: number, column: number, section: string },
-            hint: string, arm_index: number, offending_properties: string[], suggestions: string[],
-            reference: string, failure: string, minimum_items: number, minimum: number, pattern: string,
-            missing_key: string, union_type_mismatch: boolean,
-            union_rules: { arm: number(required), kind: enum(type, minimum, pattern; required),
-            expected_type: string, minimum: number, pattern: string }[],
-            schema_default: { path: string(required), schema_location: string(required), schema_file: string } }[]
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
+        reason: enum(invalid_file_reference, missing_document, document_argument, system_prompt_file_not_found, system_prompt_file_unresolvable, path_resolution_failed, file_reference_unresolvable, file_not_found, file_reference_no_match; required) -> what was wrong, as a token a lifecycle handler can match
+        property: string -> the property or argument that names the file
+        reference: string -> the path or reference as written
+        failure: string -> the resolver's class of failure
+        via: string -> where the value came from
+        consequence: string -> what the run did with the value instead of failing
+        suggestions: string[] -> files nearby with a similar name
+        resolution: >-
+            { kind: string, effective_kind: string, base_dir: string, repository_root: string,
+            candidates: { path: string(required), provenance: string(required), disposition: string(required) }[], resolved: string }
+            -> the resolver's probe: where it looked, in order
+        certain: boolean -> whether the problem is proven rather than inferred
+        schema_path: string -> where the failing rule sits in the compiled schema
         schema_default:
             $constraints: {closed: true}
             path: string(required)
             schema_location: string(required)
             schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
-        resolution: >-
-            { kind: string, effective_kind: string, base_dir: string, repository_root: string,
-            candidates: { path: string(required), provenance: string(required), disposition: string(required) }[], resolved: string }
-        event: string
+        validation_problems: >-
+            { code: string(required), reason: enum(missing_required, type_mismatch, constraint_violation, kind_check, unknown_key, near_miss_key, removed_key, invalid_file_reference, default_preparation_failed; required),
+            property: string(required), via: string, origin: enum(author, caller, provider, environment, internal),
+            schema_path: string, location: { file: string(required), line: number, column: number, section: string },
+            arm_index: number, description: string, validator_message: string, replacement: string,
+            offending_properties: string[], suggestions: string[], reference: string, failure: string,
+            minimum_items: number, minimum: number, pattern: string, missing_key: string, union_type_mismatch: boolean,
+            union_rules: { arm: number(required), kind: enum(type, minimum, pattern; required),
+            expected_type: string, minimum: number, pattern: string }[],
+            schema_default: { path: string(required), schema_location: string(required), schema_file: string } }[]
+            -> every problem the schema check found, in order, when it found more than one
 example:
     code: parameters/missing-file
     origin: author
@@ -91,9 +68,60 @@ example:
         file: doc.md
         line: 3
     detail:
-        reason: Parameter failed its missing-file check.
+        reason: invalid_file_reference
+        property: /source
+        reference: notes/missing.md
+        failure: no-match
+        via: frontmatter
+        certain: true
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.reason == 'invalid_file_reference'"
+`{{ err.detail.property ? err.detail.property : "/" }}` names `{{ err.detail.reference }}`, and no file exists there{{ err.detail.resolution.base_dir ? " (resolved from " + err.detail.resolution.base_dir + ")" : "" }}. Create the file, or correct the path.
+::end-block
 
-Correct the indicated input or its declaration; check which source supplied the value.
+::block when="err.detail.reason == 'missing_document'"
+The document `{{ err.detail.reference }}` does not exist. Create it, or pass the path of an existing document.
+::end-block
+
+::block when="err.detail.reason == 'document_argument'"
+No file exists at `{{ err.detail.reference }}`. Pass the path of an existing file.
+::end-block
+
+::block when="err.detail.reason == 'system_prompt_file_not_found' || err.detail.reason == 'system_prompt_file_unresolvable'"
+The system prompt file `{{ err.detail.reference }}` does not exist. Create it, or pass the path of an existing file.
+::end-block
+
+::block when="err.detail.reason == 'path_resolution_failed' || err.detail.reason == 'file_reference_unresolvable' || err.detail.reason == 'file_not_found' || err.detail.reason == 'file_reference_no_match'"
+No file exists at `{{ err.detail.reference }}`. Create the file, or correct the path.
+::end-block
+
+::block when="err.detail.suggestions"
+Files with a similar name:
+
+::map err.detail.suggestions
+- `{{ i }}`
+::end-map
+::end-block
+
+::block when="err.detail.consequence == 'dropped'"
+The run discarded this optional value and goes on without it.
+::end-block
+
+::block when="err.detail.via"
+The value comes from {{ err.detail.via == "caller" ? "the caller" : err.detail.via == "setter" ? "a setter" : err.detail.via == "with" ? "a task's with: values" : err.detail.via == "parent" ? "the parent document" : err.detail.via == "state" ? "a value set while the document ran" : err.detail.via == "default" ? "a default the caller supplied" : err.detail.via == "schema-default" ? "the schema default" : err.detail.via == "frontmatter" ? "the document's frontmatter" : err.detail.via == "file" ? "a style file" : err.detail.via == "composition" ? "composition" : err.detail.via == "environment" ? "the environment" : err.detail.via == "config" ? "the configuration" : err.detail.via }}.
+::end-block
+
+::block when="err.detail.schema_default"
+The value is the schema default declared at `{{ err.detail.schema_default.schema_location }}`{{ err.detail.schema_default.schema_file ? " in " + err.detail.schema_default.schema_file : "" }}. Fix the default in the schema, or supply a value that replaces it.
+::end-block
+
+::block when="err.detail.validation_problems"
+The schema check found these problems, in order:
+
+::map err.detail.validation_problems
+- `{{ i.property ? i.property : "/" }}` {{ i.reason == "missing_required" ? "is required but has no value" : i.reason == "type_mismatch" ? "has the wrong type" : i.reason == "constraint_violation" ? "breaks a rule of its declaration" : i.reason == "kind_check" ? "fails a check this kind of document adds" : i.reason == "unknown_key" ? "holds keys the schema does not declare" : i.reason == "near_miss_key" ? "holds a key the schema does not declare" : i.reason == "removed_key" ? "holds a key the schema has removed" : i.reason == "invalid_file_reference" ? "names a file that cannot be used" : "could not receive its schema default" }}{{ i.offending_properties ? ": " + as_csv(i.offending_properties) : "" }}{{ i.missing_key ? "; it lacks the key " + i.missing_key : "" }}{{ i.pattern ? "; it must match the pattern " + i.pattern : "" }}{{ is_number(i.minimum) ? "; the least value allowed is " : "" }}{{ i.minimum }}{{ is_number(i.minimum_items) ? "; the fewest items allowed is " : "" }}{{ i.minimum_items }}{{ i.union_type_mismatch ? "; no alternative of its declared type accepts a value of this type" : "" }}{{ i.suggestions ? "; did you mean " + first(i.suggestions) + "?" : "" }}{{ i.replacement ? "; the schema says to use instead: " + i.replacement : "" }}{{ i.reference ? "; the reference " + i.reference + " failed with " + i.failure : "" }}{{ i.validator_message ? "; the validator reported: " + i.validator_message : "" }}{{ i.schema_default ? "; the value is the schema default at " + i.schema_default.schema_location : "" }}{{ i.schema_default.schema_file ? " in " + i.schema_default.schema_file : "" }}{{ i.via ? " (from " + (i.via == "caller" ? "the caller" : i.via == "setter" ? "a setter" : i.via == "with" ? "a task's with: values" : i.via == "parent" ? "the parent document" : i.via == "state" ? "a value set while the document ran" : i.via == "default" ? "a default the caller supplied" : i.via == "schema-default" ? "the schema default" : i.via == "frontmatter" ? "the document's frontmatter" : i.via == "file" ? "a style file" : i.via == "composition" ? "composition" : i.via == "environment" ? "the environment" : i.via == "config" ? "the configuration" : i.via) + ")" : "" }}{{ i.description ? ". Its declaration describes it as: " + i.description : "" }}
+::end-map
+::end-block
+
+::code {{ err.location }}

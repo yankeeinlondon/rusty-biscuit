@@ -273,7 +273,7 @@ fn a_provider_hint_refusal_locates_the_effective_overlay(#[case] key: &str, #[ca
     located(row, "rows", 3, column);
     assert_eq!(properties(row), ["[0]"], "{row:#}");
     let message = message(row);
-    assert!(message.contains(&format!("`{key}` must be a string")) && !message.contains("root.yaml"), "{message}");
+    assert!(message.contains(&format!("with.{key} must be string | string[], but it is boolean")) && !message.contains("root.yaml"), "{message}");
 }
 
 #[test]

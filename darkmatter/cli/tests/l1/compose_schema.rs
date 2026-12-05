@@ -287,15 +287,10 @@ fn compose_renders_summary_for_schema_preparation_failure() {
         stderr.lines().any(|line| line.trim_start().starts_with("■ Error: ") && line.ends_with("(schema/missing-file)")),
         "expected the schema preparation entry on stderr, got:\n{stderr}",
     );
-    // The underlying diagnostic must be visible — not just the path.
+    // The typed failure must be visible — not just the path.
     assert!(
-        stderr
-            .to_lowercase()
-            .contains("schema could not be prepared")
-            || stderr.to_lowercase().contains("could not")
-            || stderr.to_lowercase().contains("resolve")
-            || stderr.to_lowercase().contains("not found"),
-        "expected preparation diagnostic on stderr (e.g. resolution failure), got:\n{stderr}",
+        stderr.contains("No file matches the schema reference `./does-not-exist.yaml`"),
+        "expected the template's resolution failure on stderr, got:\n{stderr}",
     );
 }
 

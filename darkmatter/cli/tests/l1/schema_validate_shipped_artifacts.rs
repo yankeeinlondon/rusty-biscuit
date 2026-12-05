@@ -340,10 +340,9 @@ fn document_event_template_uses_the_shipped_contract_and_reports_invalid_detail(
     assert!(process.initialize_repository());
     write(&process.cwd().join("schemas/user-event-template.trigger.yaml"), &trigger.replace("user_event_template@./partials/user-event-template.yaml", "user_event_template@darkmatter:user-event-template"));
     let path = process.cwd().join("user-events/schema/malformed/event.md");
-    for (text, valid) in [
-        (source.to_string(), true),
-        (source.replace("reason: Schema failed its malformed check.", "reason: 123"), false),
-    ] {
+    let invalid = source.replace("        reason: grammar\n", "        reason: 123\n");
+    assert_ne!(invalid, source, "the example's reason must be load-bearing");
+    for (text, valid) in [(source.to_string(), true), (invalid, false)] {
         write(&path, &text);
         let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&path).output().unwrap();
         assert_eq!(output.status.code(), Some(if valid { 0 } else { 1 }), "{output:?}");

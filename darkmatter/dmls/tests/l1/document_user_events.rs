@@ -45,6 +45,9 @@ fn malformed_yaml_keeps_its_parse_location_and_adds_a_passive_event() {
     let (path, found) = published("doc.md", "---\nname: [\n---\nbody\n", |_| {});
     let row = event(&found, "frontmatter/malformed", "frontmatter/malformed");
     assert_eq!(row["severity"], 1);
+    crate::common::assert_claimed("dmls.schema_documents", row);
+    assert_eq!(row["data"]["user_event"]["detail"]["reason"], "yaml_syntax");
+    assert!(row["data"]["user_event"]["detail"]["parser_message"].as_str().is_some_and(|quoted| !quoted.is_empty()));
     assert_eq!(row["data"]["user_event"]["location"]["file"], biscuit_file::to_forward_slash_string(&path));
     assert_eq!(row["data"]["user_event"]["location"]["line"], row["range"]["start"]["line"].as_u64().unwrap() + 1);
 }
@@ -96,6 +99,8 @@ fn duplicate_yaml_key_preserves_the_first_location_as_event_evidence() {
     let (_, found) = published("data.yaml", "name: Ada\nname: Grace\n", |_| {});
     let row = event(&found, "frontmatter/malformed", "frontmatter/malformed");
     assert_eq!(row["range"]["start"]["line"], 1);
+    crate::common::assert_claimed("dmls.schema_documents", row);
+    assert_eq!(row["data"]["user_event"]["detail"]["reason"], "yaml_syntax");
     assert_eq!(row["relatedInformation"][0]["location"]["range"]["start"]["line"], 0);
     assert_eq!(row["data"]["user_event"]["related"][0]["line"], 1);
 }

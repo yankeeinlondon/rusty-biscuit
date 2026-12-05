@@ -29,14 +29,14 @@ expression: envelope
       ],
       "related": [],
       "detail": {
+        "reason": "selection_key_as_data",
         "property": "agent",
         "value": "opencode",
-        "reason": "`agent: opencode` is step data (read as `seq.agent`), not the task's provider",
-        "certain": false,
-        "hint": "to choose the provider, set `agent:` in the task's `with:` or provide a fallback in `default-values:`"
+        "placement": "task_with",
+        "certain": false
       },
       "title": "Invalid Value for Parameter: agent",
-      "message": "\\`agent: opencode\\` is step data (read as \\`seq.agent\\`), not the task's provider\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+      "message": "`agent: opencode` is step data (read as `seq.agent`), not the task's provider.\n\nTo choose the provider, set `agent:` in the task's `with:` or provide a fallback in `default-values:`."
     },
     {
       "code": "parameters/invalid-value",
@@ -61,14 +61,14 @@ expression: envelope
       ],
       "related": [],
       "detail": {
+        "reason": "selection_key_as_data",
         "property": "model",
         "value": "gemini/neon",
-        "reason": "`model: gemini/neon` is step data (read as `seq.model`), not the task's model",
-        "certain": false,
-        "hint": "to choose the model, set `model:` in the task's `with:` or provide a fallback in `default-values:`"
+        "placement": "task_with",
+        "certain": false
       },
       "title": "Invalid Value for Parameter: model",
-      "message": "\\`model: gemini/neon\\` is step data (read as \\`seq.model\\`), not the task's model\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+      "message": "`model: gemini/neon` is step data (read as `seq.model`), not the task's model.\n\nTo choose the model, set `model:` in the task's `with:` or provide a fallback in `default-values:`."
     },
     {
       "code": "agent/missing",

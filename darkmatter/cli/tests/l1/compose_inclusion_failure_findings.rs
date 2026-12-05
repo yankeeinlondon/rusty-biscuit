@@ -150,7 +150,8 @@ fn an_unparseable_target_keeps_its_parse_failure() {
     let record = error_record(&stdout);
     assert_eq!(record["code"], "frontmatter/malformed", "{record:#}");
     assert!(forward(record["location"]["file"].as_str().unwrap()).ends_with("/cwd/bad.md"), "{record:#}");
-    assert_eq!(record["detail"]["hint"], "check the YAML between the leading `---` markers for syntax errors", "{record:#}");
+    assert_eq!(record["detail"]["reason"], "yaml_syntax", "{record:#}");
+    assert!(record["message"].as_str().unwrap().contains("The frontmatter is not valid YAML"), "{record:#}");
 }
 
 /// A target that exists but cannot be read keeps the read failure's own

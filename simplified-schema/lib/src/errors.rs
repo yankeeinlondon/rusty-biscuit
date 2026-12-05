@@ -1305,6 +1305,16 @@ const TRIGGER_YAML_HINT: &str = "Fix the YAML syntax at the reported position. A
      <cyan>title: \"Note: quoted\"</cyan>.";
 
 impl SchemaError {
+    /// The trigger field a [`SchemaError::TriggerMatch`] is about, written
+    /// from the envelope down (`match[1].group`); `None` for another error
+    /// or a refusal naming no field (an unknown top-level key).
+    #[must_use]
+    pub fn trigger_match_field(&self) -> Option<&str> {
+        let SchemaError::TriggerMatch { message, .. } = self else { return None };
+        // Every field-specific refusal is built as `` `field`: message ``.
+        message.strip_prefix('`').and_then(|rest| rest.split_once("`:")).map(|(field, _)| field)
+    }
+
     /// The hint a wrapping error (a compose-time schema preparation failure)
     /// shows in place of its generic one: today only a claimed trigger
     /// envelope that is not valid YAML, directly or inside a trigger load.

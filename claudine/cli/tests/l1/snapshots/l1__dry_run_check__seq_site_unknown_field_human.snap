@@ -6,10 +6,14 @@ Dry run of seq.yaml (no commands run)
 
 task t (sequence[0])
   ■ Error: Unknown Parameter: /whem (parameters/unknown)         [TIME]
-  ┃ Additional properties are not allowed ('whem' was unexpected)
+  ┃ The schema does not declare whem (at `/whem`). Remove each undeclared key,
+  ┃ or rename it to a key the schema declares.
   ┃
-  ┃ Correct the indicated input or its declaration; check which source supplied
-  ┃ the value.
+  ┃ Did you mean:
+  ┃
+  ┃ - `when`
+  ┃
+  ┃ The value comes from the document's frontmatter.
   ┃
   ┃ did you mean `when`?
   ┃

@@ -998,7 +998,7 @@ fn shipped_review_router_non_tty_partial_fails_before_initialize() {
         .stderr
         .clone();
     let stderr = crate::common::report_words(&String::from_utf8_lossy(&output));
-    assert!(stderr.contains("no existing file matched reference"), "{stderr}");
+    assert!(stderr.contains("(parameters/missing-file)") && stderr.contains("no file exists there"), "{stderr}");
     assert!(stderr.contains("fixes/2026-09-10-local"), "{stderr}");
     assert!(!stderr.contains("lifecycle evaluation error"), "{stderr}");
     assert!(!fixture.home().join("provider-prompt").exists(), "{stderr}");
@@ -1041,7 +1041,7 @@ fn proxy_target_partial_is_resolved_before_the_target_initialize() {
         .stderr
         .clone();
     let stderr = crate::common::report_words(&String::from_utf8_lossy(&output));
-    assert!(stderr.contains("no existing file matched reference"), "{stderr}");
+    assert!(stderr.contains("(parameters/missing-file)") && stderr.contains("no file exists there"), "{stderr}");
     assert!(stderr.contains("fixes/2026-09-10-local"), "{stderr}");
     assert!(!stderr.contains("lifecycle evaluation error"), "{stderr}");
     assert!(!fixture.home().join("provider-prompt").exists(), "{stderr}");

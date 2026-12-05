@@ -1,85 +1,42 @@
 ---
-title: 'Empty Schema{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Empty Schema{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
+    reason: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(slot_empty; required) -> the failure, as a token a lifecycle handler can match
+        property: string -> the authored path of the failing declaration
+        name: string -> the named type, kind, function, or trigger label involved
+        file: string -> the schema file involved, when it is not the location itself
+        key: string -> the list key that declares this schema
+        expression: string -> the slot expression as written
+        certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: schema/empty
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     location:
-        file: doc.md
+        file: schemas/task.yaml
         line: 3
     detail:
-        reason: Schema failed its empty check.
+        reason: slot_empty
+        expression: enum_values("states")
+        property: status
+        certain: true
 ---
 
-{{ err.detail.reason }}
+The slot `{{ err.detail.expression }}`{{ err.detail.property ? " at " + err.detail.property + "" : "" }} produced no element, and the list it fills has no literal element, so the schema would be empty. Make the slot produce at least one element, or write one in the list beside it.
 
-Correct the schema declaration or its referenced source before retrying validation.
+::block when="err.detail.file"
+The schema file involved is `{{ err.detail.file }}`.
+::end-block
+
+::block when="err.detail.key"
+The list declares this schema under its `{{ err.detail.key }}` key.
+::end-block
+
+::code {{ err.location }}

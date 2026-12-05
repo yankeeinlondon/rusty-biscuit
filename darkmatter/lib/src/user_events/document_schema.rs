@@ -49,18 +49,15 @@ pub fn validation_problems<'a>(
 ) {
     let problems: Vec<_> = problems.into_iter().collect();
     let Some((first, site)) = problems.first() else { return };
-    // Keep the aggregate's existing human explanation even when filtering
-    // left one problem in the row.
-    let reason = problems.iter().map(|(problem, _)| {
-        let property = property_pointer(problem);
-        if property.is_empty() { problem.message.clone() } else { format!("{property}: {}", problem.message) }
-    }).collect::<Vec<_>>().join("; ");
-    let mut aggregate = serde_json::Map::from_iter([("reason".into(), reason.into())]);
+    // The first problem's typed facts are the aggregate's own; the ordered
+    // cohort rides beside them for the template's list and lifecycle readers.
+    let mut aggregate = serde_json::Map::new();
     if problems.len() > 1 {
         aggregate.insert("validation_problems".into(), Value::Array(validation_summaries(&problems)));
     }
     if let Some(event) = record.event.occurrence() {
-        record.event = event.with_detail_fields(aggregate).into();
+        // An already selected event keeps its own typed reason.
+        if !aggregate.is_empty() { record.event = event.with_detail_fields(aggregate).into(); }
         return;
     }
     record.source.clone_from(&site.source);
@@ -90,6 +87,8 @@ pub fn retain_validation_problems(
 fn validation_summaries(problems: &[(&ValidationProblem, ValidationProblemSite)]) -> Vec<Value> {
     problems.iter().map(|(problem, site)| {
         let (code, mut detail) = validation_detail(problem, site.supply);
+        // The resolver's base stays with the first problem; every item shares one closed shape.
+        detail.as_object_mut().expect("validation facts are an object").remove("resolution");
         detail["code"] = code.into();
         if let Some(origin) = site.origin { detail["origin"] = json!(origin); }
         if let Some(mut location) = site.source.as_ref().and_then(super::document::location) {
@@ -100,10 +99,9 @@ fn validation_summaries(problems: &[(&ValidationProblem, ValidationProblemSite)]
             }
             detail["location"] = json!(location);
         }
-        if let Some(hint) = &problem.hint { detail["hint"] = hint.clone().into(); }
         if let Some(arm) = problem.arm_index { detail["arm_index"] = arm.into(); }
-        if !problem.offending_properties.is_empty() {
-            detail["offending_properties"] = json!(problem.offending_properties);
+        if let Some(description) = problem.description.as_deref().filter(|text| !text.trim().is_empty()) {
+            detail["description"] = description.into();
         }
         if let Some(default) = &problem.default {
             let origin = SchemaDefaultOrigin::from(default);
@@ -114,10 +112,6 @@ fn validation_summaries(problems: &[(&ValidationProblem, ValidationProblemSite)]
             detail["schema_default"] = schema_default;
         }
         match &problem.evidence {
-            Some(ValidationEvidence::MinimumItems(limit)) => detail["minimum_items"] = (*limit).into(),
-            Some(ValidationEvidence::MinimumNumber(limit)) => detail["minimum"] = limit.clone(),
-            Some(ValidationEvidence::Pattern(pattern)) => detail["pattern"] = pattern.clone().into(),
-            Some(ValidationEvidence::UnionMissingRequired(name)) => detail["missing_key"] = name.clone().into(),
             Some(ValidationEvidence::UnionTypeMismatch) => detail["union_type_mismatch"] = true.into(),
             Some(ValidationEvidence::UnionScalarRejections(arms)) => {
                 use simplified_schema::validation::ScalarRejection;
@@ -190,14 +184,39 @@ fn validation_detail(problem: &ValidationProblem, supply: Option<SupplySite>) ->
             None => "parameters/malformed-path",
         },
     } };
-    let mut detail = json!({ "reason": problem.message, "property": property_pointer(problem) });
-    if let Some(supplier) = supply { detail["via"] = supplier.as_str().into(); }
-    else if problem.default.is_some() || default_failure { detail["via"] = "schema-default".into(); }
+    let reason = if default_failure { "default_preparation_failed" } else { problem_reason(problem.code) };
+    let mut detail = json!({ "reason": reason, "property": property_pointer(problem) });
+    if default_failure { detail["via"] = "schema-default".into(); }
+    else if let Some(supplier) = supply { detail["via"] = supplier.as_str().into(); }
+    else if problem.default.is_some() { detail["via"] = "schema-default".into(); }
     else if problem.caller_file.is_some() { detail["via"] = "caller".into(); }
     else if problem.line.is_some() || problem.code == ValidationProblemCode::MissingRequired { detail["via"] = "frontmatter".into(); }
     if let Some(path) = &problem.schema_path { detail["schema_path"] = path.as_pointer_string().into(); }
-    if let Some(simplified_schema::ValidationEvidence::NearMissKey { candidate }) = &problem.evidence {
-        detail["suggestions"] = json!([candidate]);
+    if default_failure { return (code, detail); }
+    match &problem.evidence {
+        Some(ValidationEvidence::NearMissKey { candidate }) => detail["suggestions"] = json!([candidate]),
+        Some(ValidationEvidence::MinimumItems(limit)) => detail["minimum_items"] = (*limit).into(),
+        Some(ValidationEvidence::MinimumNumber(limit)) => detail["minimum"] = limit.clone(),
+        Some(ValidationEvidence::Pattern(pattern)) => detail["pattern"] = pattern.clone().into(),
+        Some(ValidationEvidence::UnionMissingRequired(name)) => detail["missing_key"] = name.clone().into(),
+        _ => {}
+    }
+    match problem.code {
+        ValidationProblemCode::UnknownKey if !problem.offending_properties.is_empty() => {
+            detail["offending_properties"] = json!(problem.offending_properties);
+        }
+        // The schema author's `removed(…)` text: the replacement they named.
+        ValidationProblemCode::RemovedKey => if let Some(replacement) = &problem.hint { detail["replacement"] = replacement.clone().into(); },
+        // The `jsonschema` validator's own wording where no typed operand
+        // states the rule, never a message a schema default's attribution
+        // has extended.
+        ValidationProblemCode::TypeMismatch | ValidationProblemCode::ConstraintViolation
+            if problem.default.is_none() && !problem.message.is_empty()
+                && !matches!(problem.evidence, Some(ValidationEvidence::MinimumItems(_) | ValidationEvidence::MinimumNumber(_)
+                    | ValidationEvidence::Pattern(_) | ValidationEvidence::UnionMissingRequired(_))) => {
+            detail["validator_message"] = problem.message.clone().into();
+        }
+        _ => {}
     }
     if let Some(reference) = &problem.file_reference {
         let raw = match reference {
@@ -207,8 +226,26 @@ fn validation_detail(problem: &ValidationProblem, supply: Option<SupplySite>) ->
         };
         detail["reference"] = raw.clone().into();
         detail["failure"] = crate::markdown::errors::resolution_failure_name(reference.resolution_failure()).into();
+        if let simplified_schema::FileReferenceDiagnostic::NoMatch { resolved_from: Some(base), .. } = reference {
+            detail["resolution"] = json!({"base_dir": biscuit_file::to_forward_slash_string(base)});
+        }
     }
     (code, detail)
+}
+
+/// The snake_case token of a validator problem's kind, the `reason` a
+/// lifecycle handler matches.
+pub fn problem_reason(code: ValidationProblemCode) -> &'static str {
+    match code {
+        ValidationProblemCode::MissingRequired => "missing_required",
+        ValidationProblemCode::TypeMismatch => "type_mismatch",
+        ValidationProblemCode::ConstraintViolation => "constraint_violation",
+        ValidationProblemCode::UnknownKey => "unknown_key",
+        ValidationProblemCode::InvalidFileReference => "invalid_file_reference",
+        ValidationProblemCode::KindCheck => "kind_check",
+        ValidationProblemCode::RemovedKey => "removed_key",
+        ValidationProblemCode::NearMissKey => "near_miss_key",
+    }
 }
 
 pub(crate) fn property_pointer(problem: &ValidationProblem) -> String {
@@ -223,9 +260,14 @@ pub(crate) fn property_pointer(problem: &ValidationProblem) -> String {
 /// Schema definition failures retain their typed category independently of the
 /// legacy `dm.schema.prepare` envelope.
 pub fn schema_error(record: &mut Diagnostic, error: &SchemaError, certain: bool) {
+    // A failed slot's own typed verdict decides the event, as the slot
+    // projection of the same failure does.
+    if let Some((code, detail)) = failed_slot_event(error) {
+        attach(record, &code, detail, certain);
+        return;
+    }
     let Some(code) = schema_classification(error) else { return; };
-    let mut detail = json!({ "reason": error.to_string() });
-    schema_detail(error, &mut detail);
+    let detail = schema_facts(error);
     let mut placed = record.clone();
     if placed.source.as_ref().is_none_or(|source| source.file.is_none()) {
         let file = match error {
@@ -328,33 +370,64 @@ pub fn list_error(record: &mut Diagnostic, error: &ListError, certain: bool) {
         ListErrorCode::Cycle => "list/cycle",
         ListErrorCode::Depth => "list/runaway",
     };
+    if let Some(cause) = error.source().and_then(|cause| cause.downcast_ref::<SchemaError>())
+        && code.starts_with("schema/")
+    {
+        // The schema family owns the explanation: the cause's own token and
+        // operands, beneath the list's authored pointer and key.
+        let mut detail = schema_facts(cause);
+        detail["property"] = error.property().into();
+        if let Some(file) = error.source_file() { detail["file"] = biscuit_file::to_forward_slash_string(file).into(); }
+        if let Some(key) = error.key() { detail["key"] = key.into(); }
+        attach(record, code, detail, certain);
+        return;
+    }
     let mut detail = json!({});
     list_detail(error, &mut detail);
-    if code.starts_with("list/") { detail["explanation"] = error.message().into(); }
-    if let Some(cause) = error.source().and_then(|cause| cause.downcast_ref::<SchemaError>()) {
-        detail["reason"] = cause.to_string().into();
-        schema_detail(cause, &mut detail);
-        // The list's authored pointer remains primary when its schema cause
-        // names a property inside the referenced definition.
-        detail["property"] = error.property().into();
-    }
     attach(record, code, detail, certain);
 }
 
+/// The list failure's typed facts: the fields its code declares
+/// ([`ListErrorCode::detail`]) that the failure knows, with `reason` the
+/// [`ListReason`] token, or the code's own token when no reason refines it.
 fn list_detail(error: &ListError, detail: &mut Value) {
-    detail["reason"] = error.reason().map_or_else(|| error.message().to_string(), |reason| reason.as_str().to_string()).into();
+    let declared = |name: &str| error.code().detail().iter().any(|(field, _)| *field == name);
+    detail["reason"] = error.reason().map_or_else(|| list_code_token(error.code()), ListReason::as_str).into();
     detail["property"] = error.property().into();
     if let Some(file) = error.source_file() { detail["file"] = biscuit_file::to_forward_slash_string(file).into(); }
-    if let Some(row) = error.row() { detail["row"] = row.into(); }
-    if let Some(id) = error.id() { detail["id"] = id.into(); }
+    if let Some(row) = error.row().filter(|_| declared("row")) { detail["row"] = row.into(); }
+    if let Some(id) = error.id().filter(|_| declared("id")) { detail["id"] = id.into(); }
     if let Some(key) = error.key() { detail["key"] = key.into(); }
-    if let Some(file) = error.document() { detail["document"] = biscuit_file::to_forward_slash_string(file).into(); }
-    if !error.trail().is_empty() { detail["trail"] = json!(error.trail().iter().map(|file| biscuit_file::to_forward_slash_string(file)).collect::<Vec<_>>()); }
-    if let Some(limit) = error.limit() { detail["limit"] = limit.into(); }
+    if let Some(suggestion) = error.suggestion() { detail["suggestion"] = suggestion.into(); }
+    // Only `list/invalid-value` (a requirement or `$state` refusal) quotes it.
+    if let Some(message) = error.validator_message().filter(|_| matches!(error.code(), ListErrorCode::Requirement | ListErrorCode::State)) {
+        detail["validator_message"] = message.into();
+    }
+    if let Some(file) = error.document().filter(|_| declared("document")) { detail["document"] = biscuit_file::to_forward_slash_string(file).into(); }
+    if !error.trail().is_empty() && declared("trail") { detail["trail"] = json!(error.trail().iter().map(|file| biscuit_file::to_forward_slash_string(file)).collect::<Vec<_>>()); }
+    if let Some(limit) = error.limit().filter(|_| declared("limit")) { detail["limit"] = limit.into(); }
     match error.code() {
         ListErrorCode::Requirement => detail["position"] = "requirements".into(),
         ListErrorCode::State => detail["position"] = "state".into(),
         _ => {}
+    }
+}
+
+/// The code's snake_case token: the `reason` of a failure no [`ListReason`]
+/// refines.
+fn list_code_token(code: ListErrorCode) -> &'static str {
+    match code {
+        ListErrorCode::InvalidRoot => "invalid_root",
+        ListErrorCode::InvalidDeclaration => "invalid_declaration",
+        ListErrorCode::InvalidRow => "invalid_row",
+        ListErrorCode::InvalidName => "invalid_name",
+        ListErrorCode::ReservedField => "reserved_field",
+        ListErrorCode::Requirement => "requirement",
+        ListErrorCode::State => "state",
+        ListErrorCode::TemplateShell => "template_shell",
+        ListErrorCode::TemplateExpression => "template_expression",
+        ListErrorCode::Cycle => "cycle",
+        ListErrorCode::Depth => "depth",
     }
 }
 
@@ -457,49 +530,274 @@ fn schema_classification(error: &SchemaError) -> Option<&'static str> {
     })
 }
 
+/// The typed facts of a schema definition failure, as the `schema/*`
+/// templates read them: `reason` is a snake_case token naming the native
+/// variant beneath any wrapper, beside that variant's operands. Only a
+/// third-party parser's, validator's, or the OS's own words travel as text,
+/// each under a field named for its author (`parser_message`,
+/// `validator_message`, `os_error`); the error's own `Display` never does.
+pub fn schema_facts(error: &SchemaError) -> Value {
+    let mut detail = json!({});
+    schema_detail(error, &mut detail);
+    detail
+}
+
 fn schema_detail(error: &SchemaError, detail: &mut Value) {
     use SchemaError::*;
+    use simplified_schema::{KindSelectionCause, SlotResultKind};
+    let path = |path: &std::path::Path| Value::from(biscuit_file::to_forward_slash_string(path));
+    let mut reason = |token: &str| detail["reason"] = token.into();
     match error {
-        ReferencedSchema { path, source } | TriggerLoad { path, source } => {
-            detail["file"] = biscuit_file::to_forward_slash_string(path).into();
+        Aggregate { errors } => if let Some(first) = errors.first() { schema_detail(first, detail) },
+        ReferencedSchema { path: file, source } | TriggerLoad { path: file, source } => {
+            detail["file"] = path(file);
             schema_detail(source, detail);
         }
+        Baseline { source: Some(source), .. } if matches!(source.as_ref(), UnresolvedSlots(_)) => reason("baseline_slots"),
         CompositionReference { source, .. } | ComposedMember { source, .. } | EmbeddedTriggerLoad { source, .. }
         | SchemaDocument { source: Some(source), .. } | Baseline { source: Some(source), .. } => schema_detail(source, detail),
-        Grammar { property, .. } | Convert { property, .. } | TriggerForbiddenConstraint { property, .. }
-        | ConflictingDefaults { property, .. } => detail["property"] = property.clone().into(),
-        UnknownNamedType { name, site, .. } | ConstraintConflict { name, site, .. }
-        | UnionReference { name, site, .. } | InvalidCompositionTarget { name, site, .. } => {
-            detail["name"] = name.clone().into();
-            detail["property"] = site.path.to_string().into();
+        Grammar { property, message, .. } => {
+            reason("grammar");
+            detail["property"] = property.clone().into();
+            detail["parser_message"] = message.clone().into();
         }
-        Unresolved { reference, .. } | NoMatch { reference, .. } | RemoteUnsupported { reference, .. }
-        | BundleBoundary { reference, .. } | BareNameSiblingExists { reference, .. }
-        | TriggerSchemaReferenced { reference, .. } | InvalidExample { reference, .. } | RecursiveDefault { reference, .. }
-        | UnresolvedReference { reference, .. } => detail["reference"] = reference.clone().into(),
-        Io { path, source } => {
-            detail["file"] = biscuit_file::to_forward_slash_string(path).into();
-            detail["reason"] = format!("{error}: {source}").into();
-        }
-        NotASchemaDocument { path, .. } | UnsupportedJsonDialect { path, .. }
-        | InvalidJsonSchema { path, .. } | CallableCatalog { path, .. } | SchemaDocument { path, .. } => {
-            detail["file"] = biscuit_file::to_forward_slash_string(path).into();
-        }
-        SlotReadRefused { slot, .. } => detail["expression"] = slot.expression.clone().into(),
+        Convert { property, .. } => { reason("convert"); detail["property"] = property.clone().into(); }
+        UnresolvedSlots(_) => reason("unresolved_slots"),
         SlotResult { slot, property, kind, .. } => {
+            reason(match kind {
+                SlotResultKind::Empty => "slot_empty",
+                SlotResultKind::WrongShape { .. } => "slot_wrong_shape",
+                SlotResultKind::SuffixConflict(_) => "slot_suffix_conflict",
+                SlotResultKind::Inadmissible(_) => "slot_inadmissible",
+                SlotResultKind::PatternRejected(_) => "slot_pattern_rejected",
+                SlotResultKind::NotATypeDefinition(_) => "slot_not_a_type",
+                SlotResultKind::NestedSlot => "slot_nested",
+                SlotResultKind::ReachableSlot => "slot_reachable",
+                SlotResultKind::LocalReference(_) => "slot_local_reference",
+                SlotResultKind::InvalidExpansion(_) => "slot_invalid_expansion",
+                _ => "slot_result",
+            });
             detail["expression"] = slot.expression.clone().into();
             if let Some(property) = property { detail["property"] = property.clone().into(); }
-            if let simplified_schema::SlotResultKind::WrongShape { expected, found } = kind {
+            if let SlotResultKind::WrongShape { expected, found } = kind {
                 detail["expected_type"] = (*expected).into();
                 detail["actual_type"] = found.clone().into();
             }
         }
-        ReferenceDepthExceeded { limit, .. } => detail["limit"] = (*limit).into(),
-        InvalidDefault { path, pointer, .. } => {
-            detail["property"] = path.to_string().into();
+        SlotReadRefused { slot, refusal } => {
+            reason(admission_reason(refusal));
+            detail["expression"] = slot.expression.clone().into();
+        }
+        SlotResolution(failure) => match failure.error.as_ref() {
+            simplified_schema::slots::SlotResolutionError::Schema(error) => schema_detail(error, detail),
+            simplified_schema::slots::SlotResolutionError::Refused(refused) => if let Some((slot, refusal)) = refused.first() {
+                reason(admission_reason(refusal));
+                detail["expression"] = slot.expression.clone().into();
+            },
+            simplified_schema::slots::SlotResolutionError::Failed(failed) => {
+                reason("slot_failed");
+                if let Some((slot, _)) = failed.first() { detail["expression"] = slot.expression.clone().into(); }
+            }
+            _ => reason("slot_resolution"),
+        },
+        Unresolved { reference, .. } => { reason("unresolved"); detail["reference"] = reference.clone().into(); }
+        NoMatch { reference, .. } => { reason("no_match"); detail["reference"] = reference.clone().into(); }
+        NotASchemaDocument { path: file, reason: cause, .. } => {
+            reason("not_a_schema_document");
+            detail["file"] = path(file);
+            detail["cause"] = not_schema_cause(*cause).into();
+        }
+        UnsupportedJsonDialect { path: file, declared, .. } => {
+            reason("unsupported_json_dialect");
+            detail["file"] = path(file);
+            detail["value"] = declared.clone().into();
+        }
+        InvalidJsonSchema { path: file, message } => {
+            reason("invalid_json_schema");
+            detail["file"] = path(file);
+            detail["validator_message"] = message.clone().into();
+        }
+        SchemaDocument { path: file, source: None, .. } => { reason("schema_document"); detail["file"] = path(file); }
+        CallableCatalog { path: file, .. } => { reason("callable_catalog"); detail["file"] = path(file); }
+        RemoteUnsupported { reference, .. } => { reason("remote_unsupported"); detail["reference"] = reference.clone().into(); }
+        BundleBoundary { reference, .. } => { reason("bundle_boundary"); detail["reference"] = reference.clone().into(); }
+        Baseline { source: None, .. } => reason("baseline"),
+        BuildValidator { message } => { reason("build_validator"); detail["validator_message"] = message.clone().into(); }
+        Io { path: file, source } => {
+            reason("io");
+            detail["file"] = path(file);
+            detail["os_error"] = source.to_string().into();
+        }
+        FrontmatterShape { .. } => reason("frontmatter_shape"),
+        ImportCycle { chain } => { reason("import_cycle"); detail["chain"] = chain.clone().into(); }
+        NonDescendingCycle { cycles } => {
+            reason("non_descending_cycle");
+            if let Some(first) = cycles.first().and_then(|cycle| cycle.first()) {
+                detail["name"] = first.target.clone().into();
+                detail["property"] = first.site.path.to_string().into();
+            }
+        }
+        UnresolvedReference { reference, location, .. } => {
+            reason("unresolved_reference");
+            detail["reference"] = reference.clone().into();
+            detail["schema_path"] = location.clone().into();
+        }
+        UnsupportedMergeReference { location, .. } => { reason("unsupported_merge_reference"); detail["schema_path"] = location.clone().into(); }
+        UnknownNamedType { name, site, .. } | ConstraintConflict { name, site, .. }
+        | UnionReference { name, site, .. } | InvalidCompositionTarget { name, site, .. } => {
+            reason(match error {
+                UnknownNamedType { .. } => "unknown_named_type",
+                ConstraintConflict { .. } => "constraint_conflict",
+                UnionReference { .. } => "union_reference",
+                _ => "invalid_composition_target",
+            });
+            detail["name"] = name.clone().into();
+            detail["property"] = site.path.to_string().into();
+        }
+        ReferenceCycle { chain, .. } => { reason("reference_cycle"); detail["chain"] = chain.clone().into(); }
+        ReferenceDepthExceeded { limit, chain, .. } => {
+            reason("reference_depth_exceeded");
+            detail["limit"] = (*limit).into();
+            detail["chain"] = chain.clone().into();
+        }
+        InvalidExample { reference, .. } => { reason("invalid_example"); detail["reference"] = reference.clone().into(); }
+        TriggerMatch { .. } => {
+            reason("trigger_match");
+            if let Some(field) = error.trigger_match_field() { detail["field"] = field.into(); }
+        }
+        KindSelection { kind, cause } => {
+            reason(match cause {
+                KindSelectionCause::Duplicate { .. } => "kind_duplicate",
+                KindSelectionCause::RootUnreadable { .. } => "kind_root_unreadable",
+                KindSelectionCause::Reserved { code, .. } | KindSelectionCause::Unavailable { code, .. }
+                    if *code == Some(crate::markdown::schemas::slots::codes::SLOT_NOT_ALLOWED_IN_KIND_CODE) => "slot_not_allowed_in_kind",
+                KindSelectionCause::Reserved { .. } => "kind_reserved",
+                KindSelectionCause::Unavailable { .. } => "kind_unavailable",
+            });
+            detail["name"] = kind.clone().into();
+            if let KindSelectionCause::Reserved { file, .. } | KindSelectionCause::Unavailable { file, .. }
+                | KindSelectionCause::RootUnreadable { root: file, .. } = cause { detail["file"] = path(file); }
+        }
+        TriggerRenamed { field, found, replacement } => {
+            reason("trigger_renamed");
+            detail["field"] = field.clone().into();
+            detail["value"] = found.clone().into();
+            detail["suggestion"] = replacement.clone().into();
+        }
+        TriggerEnvelopeYaml { message, .. } => { reason("trigger_envelope_yaml"); detail["parser_message"] = message.clone().into(); }
+        TriggerForbiddenConstraint { property, constraint, field } => {
+            reason("trigger_forbidden_constraint");
+            detail["property"] = property.clone().into();
+            detail["constraint"] = constraint.clone().into();
+            detail["field"] = field.clone().into();
+        }
+        TriggerMixedMapping { field, .. } => { reason("trigger_mixed_mapping"); detail["field"] = field.clone().into(); }
+        TriggerVacuousMatch => reason("trigger_vacuous_match"),
+        TriggerCaseFoldCollision { root, .. } => { reason("trigger_case_fold_collision"); detail["file"] = path(root); }
+        EmbeddedBundle { bundle, .. } => { reason("embedded_bundle"); detail["name"] = bundle.clone().into(); }
+        BareNameSiblingExists { reference, suggestion, .. } | TriggerSchemaReferenced { reference, suggestion, .. } => {
+            reason(if matches!(error, BareNameSiblingExists { .. }) { "bare_name_sibling_exists" } else { "trigger_schema_referenced" });
+            detail["reference"] = reference.clone().into();
+            detail["suggestion"] = suggestion.clone().into();
+        }
+        TriggerPayloadNotMergeable { payload, .. } => { reason("trigger_payload_not_mergeable"); detail["reference"] = payload.clone().into(); }
+        TriggerPayloadCompile { payload, message, .. } => {
+            reason("trigger_payload_compile");
+            detail["reference"] = payload.clone().into();
+            detail["validator_message"] = message.clone().into();
+        }
+        TriggerPayloadCycle { payload_path, chain, .. } => {
+            reason("trigger_payload_cycle");
+            detail["file"] = path(payload_path);
+            detail["chain"] = chain.clone().into();
+        }
+        InvalidDefault { path: property, pointer, message } => {
+            reason("invalid_default");
+            detail["property"] = property.to_string().into();
+            detail["schema_path"] = pointer.clone().into();
+            detail["validator_message"] = message.clone().into();
+        }
+        ConflictingDefaults { pointer, property, .. } => {
+            reason("conflicting_defaults");
+            detail["property"] = property.clone().into();
             detail["schema_path"] = pointer.clone().into();
         }
-        _ => {}
+        HostTriggerConflict(conflict) => {
+            reason("host_trigger_conflict");
+            detail["name"] = conflict.host.clone().into();
+            if let Some(subject) = &conflict.subject { detail["property"] = subject.clone().into(); }
+            let trigger = |file: &std::path::Path, name: &Option<String>| {
+                let mut trigger = json!({"file": biscuit_file::to_forward_slash_string(file)});
+                if let Some(name) = name { trigger["name"] = name.clone().into(); }
+                trigger
+            };
+            detail["triggers"] = json!([trigger(&conflict.first, &conflict.first_name), trigger(&conflict.second, &conflict.second_name)]);
+        }
+        RecursiveDefault { path: property, reference } => {
+            reason("recursive_default");
+            detail["reference"] = reference.clone().into();
+            if let Some(property) = property { detail["property"] = property.to_string().into(); }
+        }
+    }
+}
+
+/// The [`simplified_schema::NotSchemaReason`] as the `cause` token.
+fn not_schema_cause(cause: simplified_schema::NotSchemaReason) -> &'static str {
+    use simplified_schema::NotSchemaReason as R;
+    match cause {
+        R::TypesOnly => "types_only",
+        R::NoSchemaProperty => "no_schema_property",
+        R::NotAMapping => "not_a_mapping",
+        R::JsonMissingDialect => "json_missing_dialect",
+        R::SelectedByKind => "selected_by_kind",
+        R::NamespaceCatalog => "namespace_catalog",
+        R::CallableCatalog => "callable_catalog",
+        R::TriggerEnvelope => "trigger_envelope",
+        R::RootUnionImport => "root_union_import",
+        R::ReferenceImport => "reference_import",
+    }
+}
+
+/// The host's refusal of a slot, as the `reason` token: its registered code
+/// without the `dm.schema.` namespace.
+fn admission_reason(refusal: &simplified_schema::slots::SlotAdmissionError) -> &'static str {
+    use crate::markdown::schemas::slots::codes;
+    match refusal.code {
+        Some(codes::SLOT_SYNTAX_CODE) => "slot_syntax",
+        Some(codes::SLOT_FORBIDDEN_BINDING_CODE) => "slot_forbidden_binding",
+        Some(codes::SLOT_FORBIDDEN_FUNCTION_CODE) => "slot_forbidden_function",
+        Some(codes::SLOT_APPROVAL_REQUIRED_CODE) => "slot_approval_required",
+        Some(codes::SLOT_DENIED_CODE) => "slot_denied",
+        Some(codes::SLOT_NETWORK_DENIED_CODE) => "slot_network_denied",
+        Some(codes::SLOT_CYCLE_CODE) => "slot_cycle",
+        Some(codes::SLOT_NOT_ALLOWED_IN_KIND_CODE) => "slot_not_allowed_in_kind",
+        Some(codes::SLOT_NOT_ALLOWED_IN_BASELINE_CODE) => "slot_not_allowed_in_baseline",
+        _ => "slot_refused",
+    }
+}
+
+/// The first failed slot's own verdict, when `error` is (or wraps) a slot
+/// resolution whose slots failed to evaluate.
+fn failed_slot_event(error: &SchemaError) -> Option<(String, Value)> {
+    use SchemaError::*;
+    match error {
+        Aggregate { errors } => errors.first().and_then(failed_slot_event),
+        ReferencedSchema { source, .. } | TriggerLoad { source, .. } | EmbeddedTriggerLoad { source, .. }
+        | CompositionReference { source, .. } | ComposedMember { source, .. }
+        | SchemaDocument { source: Some(source), .. } | Baseline { source: Some(source), .. } => failed_slot_event(source),
+        SlotResolution(failure) => match failure.error.as_ref() {
+            simplified_schema::slots::SlotResolutionError::Schema(error) => failed_slot_event(error),
+            simplified_schema::slots::SlotResolutionError::Failed(failed) => {
+                let (_, failure) = failed.first()?;
+                let records = crate::markdown::compose::report_diagnostics::error_diagnostics(failure.error());
+                let event = records.iter().find_map(Diagnostic::user_event)?;
+                let mut detail = event.facts().detail().clone();
+                detail.as_object_mut()?.remove("certain");
+                Some((event.facts().classification.as_str().to_string(), detail))
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -533,12 +831,12 @@ pub fn slot_resolution_record(
         SlotResolutionError::Refused(refused) => {
             let Some((slot, refusal)) = refused.iter().find(|(slot, _)| matches(slot)) else { return; };
             let code = admission_classification(refusal);
-            attach(record, code, json!({ "reason": refusal.message, "expression": slot.expression }), certain);
+            attach(record, code, json!({ "reason": admission_reason(refusal), "expression": slot.expression }), certain);
         }
         SlotResolutionError::Failed(failed) => {
             let Some((slot, failure)) = failed.iter().find(|(slot, _)| matches(slot)) else { return; };
             if let Some(cycle) = failure.downcast_ref::<crate::markdown::schemas::slots::session::SlotCycle>() {
-                attach(record, "schema/cycle", json!({ "reason": cycle.to_string(), "name": cycle.template, "expression": slot.expression }), certain);
+                attach(record, "schema/cycle", json!({ "reason": "slot_cycle", "name": cycle.template, "expression": slot.expression }), certain);
             } else if let Some(expression) = failure.downcast_ref::<crate::markdown::compose::expression::ExpressionError>() {
                 crate::markdown::compose::report_diagnostics::document_events::expression(record, expression, certain);
             } else if let Some(schema) = failure.downcast_ref::<SchemaError>() {

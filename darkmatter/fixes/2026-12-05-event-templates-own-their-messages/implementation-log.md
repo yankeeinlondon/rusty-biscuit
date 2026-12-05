@@ -249,3 +249,7 @@ packages:
 | not-checked rows explain migrated blockers in prose | `user_event_lifecycle_refusals::a_check_blocked_by_a_refusal_quotes_its_rendered_sentence_not_its_token`, `findings::a_skipped_check_retains_its_classified_blockers_original_reason` |
 
 Skipped or pre-existing: macOS cross-check (rig); WezTerm L2 twins (no WezTerm on this host); the two tmux capture L2 tests were red before this phase (updated, now green).
+
+## Phase 2
+
+- Split: three parallel workers by family (A: `schema`/`list`/`frontmatter`; B: `parameters`; C: `config`/`integration`). Shared files (`catalog.rs` legacy set, `producer_contracts.rs`) are edited only at each worker's own lines/markers; the orchestrator owns `implementation.md`, the gallery, this log, and the phase gates.

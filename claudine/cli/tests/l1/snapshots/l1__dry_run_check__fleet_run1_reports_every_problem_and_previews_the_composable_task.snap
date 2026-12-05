@@ -8,10 +8,10 @@ task find (sequence[0])
   ■ Warning: Invalid Value for Parameter: agent (parameters/invalid-value)
     [TIME]
   ┃ `agent: opencode` is step data (read as `seq.agent`), not the task's
-  ┃ provider
+  ┃ provider.
   ┃
-  ┃ Correct the indicated input or its declaration; check which source supplied
-  ┃ the value.
+  ┃ To choose the provider, set `agent:` in the task's `with:` or provide a
+  ┃ fallback in `default-values:`.
   ┃
   ┃ to choose the provider, set `agent:` in the task's `with:` or provide a
   ┃ fallback in `default-values:`
@@ -23,10 +23,10 @@ task find (sequence[0])
   ■ Warning: Invalid Value for Parameter: model (parameters/invalid-value)
     [TIME]
   ┃ `model: gemini/neon` is step data (read as `seq.model`), not the task's
-  ┃ model
+  ┃ model.
   ┃
-  ┃ Correct the indicated input or its declaration; check which source supplied
-  ┃ the value.
+  ┃ To choose the model, set `model:` in the task's `with:` or provide a
+  ┃ fallback in `default-values:`.
   ┃
   ┃ to choose the model, set `model:` in the task's `with:` or provide a
   ┃ fallback in `default-values:`

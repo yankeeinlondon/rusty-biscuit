@@ -543,7 +543,7 @@ Step {{ seq }}.
         "the diagnostic must name the target's own property; stderr:\n{plain}"
     );
     assert!(
-        collapsed.contains("no existing file matched reference"),
+        collapsed.contains("no file exists there"),
         "expected the actionable unresolved-file reason; stderr:\n{plain}"
     );
     assert!(

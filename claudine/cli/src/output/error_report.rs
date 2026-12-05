@@ -230,7 +230,7 @@ impl AgentErrorReport {
     pub(crate) fn invalid_model(provider: Provider, exit_code: i32, location: String, suggestions: Vec<String>) -> Self {
         let reason = format!("The model selected by {location} is invalid. Run opencode models to list available models.");
         let occurrence = claudine::diagnostics::user_events::from_runtime_kind("invalid_model", serde_json::json!({
-            "provider":provider.as_slug(), "exit_code":exit_code, "property":"model", "via":location, "reason":reason, "suggestions":suggestions,
+            "provider":provider.as_slug(), "exit_code":exit_code, "property":"model", "reason":reason, "suggestions":suggestions,
         }), chrono::Utc::now()).expect("registered invalid model");
         Self { event: with_suggestions(occurrence, &suggestions).into() }
     }
@@ -281,7 +281,12 @@ fn native_occurrence(provider: Provider, exit: &NativeExit, classification: Opti
             NativeCliCause::ModelNotFound { suggestions: offered } => {
                 suggestions = offered.clone().unwrap_or_default().into_iter().map(|value| redactor.redact(&value).to_string()).collect();
                 detail["property"] = "model".into();
-                detail["via"] = model_source.map_or_else(|| "the command line".to_string(), ModelSource::location_string).into();
+                // Where the model was chosen, as a typed source the template names.
+                detail["via"] = match model_source {
+                    Some(ModelSource::ProviderEnv { .. }) => "environment",
+                    Some(ModelSource::ConfigDefault(_)) => "config",
+                    Some(ModelSource::CliSwitch(_)) | None => "caller",
+                }.into();
                 if !suggestions.is_empty() { detail["suggestions"] = serde_json::json!(suggestions); }
             }
             NativeCliCause::ArgumentRejected { switch: Some(switch) } => detail["option"] = redactor.redact(switch).to_string().into(),

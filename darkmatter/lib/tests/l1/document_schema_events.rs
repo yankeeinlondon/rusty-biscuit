@@ -90,15 +90,21 @@ fn heading_overflow_retains_target_count_and_prospective_level() {
 
 macro_rules! list_case {
     ($name:ident, $kind:ident, $reason:ident, $code:literal) => {
+        list_case!($name, $kind, Some(darkmatter::markdown::lists::ListReason::$reason),
+            darkmatter::markdown::lists::ListReason::$reason.as_str(), $code);
+    };
+    // A failure no reason refines sends its code's own token.
+    ($name:ident, $kind:ident, $reason:expr, $token:expr, $code:literal) => {
         #[test]
         fn $name() {
             use darkmatter::markdown::compose::expression::{ExpressionError, ListLoadError};
-            use darkmatter::markdown::lists::{ListError, ListErrorCode, ListReason};
+            use darkmatter::markdown::lists::{ListError, ListErrorCode};
             let directory = tempfile::tempdir().unwrap();
             let file = directory.path().join("list.yaml");
-            let error = ListError::new(ListErrorCode::$kind, "typed list refusal")
-                .with_reason(ListReason::$reason).with_source(&file).at("/list/0/name")
+            let mut error = ListError::new(ListErrorCode::$kind, "typed list refusal")
+                .with_source(&file).at("/list/0/name")
                 .with_row(1).with_id("first").with_key("name");
+            if let Some(reason) = $reason { error = error.with_reason(reason); }
             let error = ExpressionError::List(Box::new(ListLoadError { error, text: None }));
             let records = error_diagnostics(&error);
             assert_eq!(records.len(), 1);
@@ -107,10 +113,12 @@ macro_rules! list_case {
             assert!(darkmatter::user_events::migration::replacement(&records[0].code).unwrap().classifications.contains(&$code),
                 "{} must cover {}", records[0].code, $code);
             assert_eq!(event.facts().detail()["property"], "/list/0/name");
-            assert_eq!(event.facts().detail()["row"], 1);
-            assert_eq!(event.facts().detail()["id"], "first");
+            // Row facts reach only a code that declares them.
+            let rows = ListErrorCode::$kind.detail().iter().any(|(field, _)| *field == "row");
+            assert_eq!(event.facts().detail().get("row").cloned(), rows.then(|| json!(1)));
+            assert_eq!(event.facts().detail().get("id").cloned(), rows.then(|| json!("first")));
             assert_eq!(event.facts().detail()["key"], "name");
-            assert_eq!(event.facts().detail()["reason"], ListReason::$reason.as_str());
+            assert_eq!(event.facts().detail()["reason"], $token);
             assert_ne!(event.message(), "The message for this event could not be prepared.");
             assert_eq!(records[0].data_location.as_ref().unwrap().pointer.as_deref(), Some("/list/0/name"));
             assert_eq!(records[0].code, ListErrorCode::$kind.as_str());
@@ -134,12 +142,12 @@ list_case!(list_name_null, InvalidName, Null, "list/invalid-type");
 list_case!(list_name_wrong_type, InvalidName, WrongType, "list/invalid-type");
 list_case!(list_row_wrong_type, InvalidRow, WrongType, "list/invalid-type");
 list_case!(list_reserved_field, ReservedField, Reserved, "list/not-allowed");
-list_case!(list_template_shell, TemplateShell, Invalid, "list/not-allowed");
+list_case!(list_template_shell, TemplateShell, None, "template_shell", "list/not-allowed");
 list_case!(list_requirements, Requirement, Invalid, "list/invalid-value");
 list_case!(list_state, State, Invalid, "list/invalid-value");
 list_case!(list_malformed, InvalidDeclaration, Invalid, "list/malformed");
-list_case!(list_cycle, Cycle, Invalid, "list/cycle");
-list_case!(list_depth, Depth, Invalid, "list/runaway");
+list_case!(list_cycle, Cycle, None, "cycle", "list/cycle");
+list_case!(list_depth, Depth, None, "depth", "list/runaway");
 
 #[test]
 fn list_file_input_uses_the_same_typed_root_verdict() {
@@ -158,6 +166,7 @@ fn list_file_input_uses_the_same_typed_root_verdict() {
     assert_eq!(event.facts().detail()["reason"], "null");
     assert_eq!(event.facts().detail()["property"], "/list");
     assert!(event.facts().detail()["data_location"]["file"].as_str().unwrap().ends_with("roster.yaml"));
+    assert!(records[0].event.occurrence().unwrap().evidence().data_location.as_ref().unwrap().file.ends_with("roster.yaml"));
     assert!(event.facts().location.as_ref().unwrap().file.ends_with("doc.md"));
 }
 
@@ -308,7 +317,7 @@ fn list_schema_cause_and_referenced_declaration_remain_observable() {
     let event = record.user_event().unwrap();
     assert_eq!(event.facts().classification.as_str(), "schema/malformed");
     assert_eq!(event.facts().detail()["property"], "/$schema/count");
-    assert!(event.facts().detail()["data_location"]["file"].as_str().unwrap().ends_with("state.yaml"));
+    assert!(record.event.occurrence().unwrap().evidence().data_location.as_ref().unwrap().file.ends_with("state.yaml"));
     assert_eq!(record.related.len(), 1);
     assert_eq!(event.facts().related.len(), 1);
     assert!(event.facts().related[0].location.file.ends_with("list.yaml"));
@@ -317,9 +326,9 @@ fn list_schema_cause_and_referenced_declaration_remain_observable() {
 
 #[test]
 fn bare_list_error_keeps_the_typed_verdict_for_an_alternate_host() {
-    use darkmatter::markdown::lists::{ListError, ListErrorCode, ListReason};
+    use darkmatter::markdown::lists::{ListError, ListErrorCode};
     let error = ListError::new(ListErrorCode::Depth, "too many nested lists")
-        .with_limit(32).with_reason(ListReason::Invalid).at("/list");
+        .with_limit(32).at("/list");
     let record = error_diagnostics(&error).remove(0);
     let event = record.user_event().unwrap();
     assert_eq!(event.facts().classification.as_str(), "list/runaway");

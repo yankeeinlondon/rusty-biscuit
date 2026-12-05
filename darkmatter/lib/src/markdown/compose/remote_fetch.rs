@@ -2588,6 +2588,7 @@ mod cache_only_tests {
             ConfigErrorKind::InvalidSetting,
             Path::new(".darkmatter.yaml"),
             ConfigRevision::User,
+            crate::config::load::ConfigReason::PermissionsNotMappingOrReference,
             "network: invalid".to_string(),
         ))
     }

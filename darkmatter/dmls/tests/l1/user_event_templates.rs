@@ -77,6 +77,7 @@ fn shipped_template_in_memory_edit_checks_detail_and_completes_facts_only() {
         .unwrap_or_else(|| panic!("{failures:#?}"));
     assert!(failure["message"].as_str().unwrap().contains("detail"), "{failure:#?}");
     assert_eq!(failure["data"]["path"], "example.detail.name", "{failure:#?}");
+    crate::common::assert_claimed("dmls.schema_documents", failure);
     let expected = position(&invalid, invalid.find("name: 123").unwrap());
     assert_eq!(failure["range"]["start"], expected, "{failure:#?}");
 
@@ -284,6 +285,9 @@ fn refusal(text: &str) -> Value {
     assert_eq!(event["app"], "dmls", "{only:#?}");
     assert_eq!(event["detail"]["reason"], only["data"]["reason"], "the typed reason, never the prose: {only:#?}");
     assert_eq!(event["detail"]["name"], only["data"]["subject"], "{only:#?}");
+    if only["code"].as_str().is_some_and(|code| code.starts_with("schema/")) {
+        crate::common::assert_claimed("dmls.schema_documents", only);
+    }
     only.clone()
 }
 

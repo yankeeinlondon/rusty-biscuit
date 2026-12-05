@@ -1136,6 +1136,17 @@ fn inline_sequences_with_invalid_lifecycle_shapes_cannot_register() {
 }
 
 const STEP_DATA: &str = "parameters/invalid-value";
+
+/// The remedy paragraph a selection-key finding's template writes for its
+/// typed `placement`, in the sentence case the record's hint used.
+fn step_remedy(row: &Value) -> String {
+    let message = row["message"].as_str().unwrap();
+    let remedy = message.split("\n\n").find(|paragraph| paragraph.starts_with("To choose") || paragraph.starts_with("Remove"))
+        .unwrap_or_else(|| panic!("no remedy: {row:#}"));
+    let mut text = remedy.trim_end_matches('.').to_string();
+    text.replace_range(..1, &text[..1].to_lowercase());
+    text
+}
 const UNRESOLVED_PROVIDER: &str = "agent/missing";
 
 fn findings_with_code<'a>(envelope: &'a Value, code: &str) -> Vec<&'a Value> {
@@ -1237,7 +1248,7 @@ fn selection_data_on_a_prompt_uses_its_own_mapping_and_preserves_a_quoted_model(
         fs::write(fixture.cwd().join("seq.yaml"), source(&format!("    agent: {agent}\n    model: 'vendor: custom'\n"))).unwrap();
         let value = report(&fixture, 1);
         assert!(errors(&value).is_empty(), "{value:#}");
-        let hints: Vec<_> = findings_with_code(&value, STEP_DATA).into_iter().map(|row| row["detail"]["hint"].as_str().unwrap()).collect();
+        let hints: Vec<_> = findings_with_code(&value, STEP_DATA).into_iter().map(step_remedy).collect();
         assert_eq!(hints, [
             "to choose the provider, set `agent:` in the task's `with:` or provide a fallback in `default-values:`",
             "to choose the model, set `model:` in the task's `with:` or provide a fallback in `default-values:`",
@@ -1254,7 +1265,7 @@ fn selection_data_on_body_points_to_its_document() {
     for agent in ["goose", "'goose'"] {
         fs::write(fixture.cwd().join("seq.md"), root(&format!("    agent: {agent}\n    model: 'custom'\n"))).unwrap();
         let value = report(&fixture, 2);
-        let hints: Vec<_> = findings_with_code(&value, STEP_DATA).into_iter().map(|row| row["detail"]["hint"].as_str().unwrap()).collect();
+        let hints: Vec<_> = findings_with_code(&value, STEP_DATA).into_iter().map(step_remedy).collect();
         assert_eq!(hints, [
             "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
             "to choose the model, set `model:` in the frontmatter of the document this step composes",
@@ -1281,7 +1292,7 @@ fn selection_data_on_an_effect_can_be_removed_when_unused() {
         for (offset, key) in ["agent", "model"].into_iter().enumerate() {
             let row = rows[index * 2 + offset];
             assert_trail(row, &[label]);
-            assert_eq!(row["detail"]["hint"], format!("remove `{key}:` if the sequence does not read `seq.{key}`"));
+            assert_eq!(step_remedy(row), format!("remove `{key}:` if the sequence does not read `seq.{key}`"));
         }
     }
     fs::write(fixture.cwd().join("seq.yaml"), source("")).unwrap();
@@ -1325,7 +1336,7 @@ fn selection_data_on_containers_points_to_the_child_prompt() {
         for (offset, (noun, key)) in [("provider", "agent"), ("model", "model")].into_iter().enumerate() {
             let row = rows[index * 2 + offset];
             assert_trail(row, &[label]);
-            assert_eq!(row["detail"]["hint"], format!("to choose the {noun}, put `{key}:` in the `with:` of the child prompt task that needs it"));
+            assert_eq!(step_remedy(row), format!("to choose the {noun}, put `{key}:` in the `with:` of the child prompt task that needs it"));
         }
     }
     let overlay = ", with: {agent: goose, model: custom}";
@@ -1355,8 +1366,8 @@ fn a_referenced_prompt_uses_the_terminal_task_file_in_all_reports() {
     assert_trail(rows[0], &["ask"]);
     assert_eq!(rows[0]["location"]["line"], 5);
     assert_eq!(rows[0]["location"]["column"], 5);
-    assert_eq!(rows[0]["detail"]["hint"], format!("to choose the provider, set `agent:` in {location}"));
-    assert_eq!(rows[1]["detail"]["hint"], format!("to choose the model, set `model:` in {location}"));
+    assert_eq!(step_remedy(rows[0]), format!("to choose the provider, set `agent:` in {location}"));
+    assert_eq!(step_remedy(rows[1]), format!("to choose the model, set `model:` in {location}"));
     let unresolved = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(unresolved.len(), 1, "{value:#}");
     assert_eq!(unresolved[0]["detail"]["hint"], format!("move `agent:` and its value into {location}, or run with `--provider goose`"));
@@ -1411,7 +1422,7 @@ fn an_unreadable_task_reference_offers_no_prompt_mapping() {
     let value = report(&fixture, 2);
     let rows = findings_with_code(&value, STEP_DATA);
     assert_eq!(rows.len(), 1, "{value:#}");
-    assert_eq!(rows[0]["detail"]["hint"], "remove `agent:` if the sequence does not read `seq.agent`");
+    assert_eq!(step_remedy(rows[0]), "remove `agent:` if the sequence does not read `seq.agent`");
     assert_eq!(errors(&value).len(), 1, "{value:#}");
 }
 
@@ -1444,8 +1455,8 @@ fn a_referenced_effect_has_no_prompt_mapping() {
     let value = report(&fixture, 1);
     let rows = findings_with_code(&value, STEP_DATA);
     assert_eq!(rows.len(), 2, "{value:#}");
-    assert_eq!(rows[0]["detail"]["hint"], "remove `agent:` if the sequence does not read `seq.agent`");
-    assert_eq!(rows[1]["detail"]["hint"], "remove `model:` if the sequence does not read `seq.model`");
+    assert_eq!(step_remedy(rows[0]), "remove `agent:` if the sequence does not read `seq.agent`");
+    assert_eq!(step_remedy(rows[1]), "remove `model:` if the sequence does not read `seq.model`");
     fs::write(fixture.cwd().join("seq.yaml"), "sequence: [{name: ask, task: ./review.yaml}]\n").unwrap();
     assert!(findings_with_code(&report(&fixture, 0), STEP_DATA).is_empty());
 }
@@ -1515,7 +1526,7 @@ macro_rules! selection_data_file_cases {
             let rows = findings_with_code(&value, STEP_DATA);
             assert_eq!(rows.len(), 1, "{value:#}");
             let row = rows[0];
-            assert_eq!(row["detail"]["hint"], "remove `agent:` if the sequence does not read `seq.agent`");
+            assert_eq!(step_remedy(row), "remove `agent:` if the sequence does not read `seq.agent`");
             assert!(row["location"]["file"].as_str().unwrap().ends_with($file), "{row:#}");
             assert_eq!(row["location"]["line"], $line, "{row:#}");
             assert_trail(row, &["outer", "row"]);

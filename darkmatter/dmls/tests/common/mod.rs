@@ -1096,6 +1096,22 @@ impl Drop for LspFixture<'_> {
     }
 }
 
+/// Assert the published `diagnostic`'s event is one `producer`'s index
+/// claims: its code is claimed, every detail leaf is supplied, and its
+/// message is the template's rather than the fallback.
+pub fn assert_claimed(producer: &str, diagnostic: &serde_json::Value) {
+    use darkmatter::user_events::producer_contracts::{PRODUCER_CONTRACTS, observed_paths};
+    let contract = PRODUCER_CONTRACTS.iter().find(|contract| contract.id == producer)
+        .unwrap_or_else(|| panic!("producer `{producer}` is not indexed"));
+    let event = &diagnostic["data"]["user_event"];
+    let code = event["code"].as_str().unwrap_or_else(|| panic!("no event: {diagnostic:#?}"));
+    assert!(contract.codes.contains(&code), "`{producer}` does not claim `{code}`: {diagnostic:#?}");
+    for path in observed_paths(&event["detail"]) {
+        assert!(contract.supplies.contains(&path.as_str()), "`{producer}` supplied unclaimed `{path}`: {diagnostic:#?}");
+    }
+    assert_ne!(event["message"], "The message for this event could not be prepared.", "{diagnostic:#?}");
+}
+
 /// Compare a captured baseline selector with its exact active replacement set.
 /// A migrated selector must never accept the retired public spelling.
 pub fn matches_event_code(actual: &serde_json::Value, expected: &str) -> bool {

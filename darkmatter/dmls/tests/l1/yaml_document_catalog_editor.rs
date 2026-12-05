@@ -240,6 +240,7 @@ fn a_repeated_yaml_key_is_the_loaders_error_at_the_repetition_with_the_first_spe
     // error beside the loader's.
     assert_eq!(codes(&diagnostics), vec!["dm.frontmatter.yaml_parse"], "the native loader diagnostic: {diagnostics:#?}");
     assert_eq!(diagnostics[0].data.as_ref().unwrap()["user_event"]["code"], "frontmatter/malformed");
+    crate::common::assert_claimed("dmls.schema_documents", &serde_json::to_value(&diagnostics[0]).unwrap());
     let repeated = text.rfind("is_project_file:").unwrap();
     assert_eq!(diagnostics[0].range.start, position_at(&text, repeated), "{diagnostics:#?}");
     let first = text.find("is_project_file:").unwrap();
@@ -389,6 +390,9 @@ fn a_catalogs_local_types_are_authored_as_in_a_schema_document() {
 fn catalog_errors(diagnostics: &[Value]) -> Vec<&Value> {
     diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, CALLABLE_CATALOG_CODE)).inspect(|diagnostic| {
         assert_eq!(diagnostic["code"], diagnostic["data"]["user_event"]["code"], "{diagnostic:#?}");
+        if diagnostic["data"]["user_event"]["detail"]["reason"] == "callable_catalog" {
+            crate::common::assert_claimed("dmls.schema_documents", diagnostic);
+        }
     }).collect()
 }
 

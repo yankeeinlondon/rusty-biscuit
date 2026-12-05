@@ -665,9 +665,10 @@ fn a_referenced_formal_documents_state_declaration_validates_the_step_state() {
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
     assert_eq!(errors[0]["code"], "list/invalid-value", "{report:#}");
+    let detail = &errors[0]["detail"];
     assert!(
-        errors[0]["detail"]["explanation"].as_str().unwrap().contains("row 1 does not satisfy `$state`: \"not-a-number\" is not of type \"number\"")
-            && errors[0]["detail"]["property"] == "/sequence/0/rank",
+        detail["row"] == 1 && detail["position"] == "state" && detail["property"] == "/sequence/0/rank"
+            && detail["validator_message"].as_str().is_some_and(|quoted| quoted.contains("\"not-a-number\" is not of type \"number\"")),
         "the violation must name the row and the failing property: {report:#}"
     );
 }
@@ -736,9 +737,10 @@ fn a_directly_invoked_documents_state_declaration_validates_the_step_state() {
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
     assert_eq!(errors[0]["code"], "list/invalid-value", "{report:#}");
+    let detail = &errors[0]["detail"];
     assert!(
-        errors[0]["detail"]["explanation"].as_str().unwrap().contains("row 1 does not satisfy `$state`: \"not-a-number\" is not of type \"number\"")
-            && errors[0]["detail"]["property"] == "/sequence/0/rank",
+        detail["row"] == 1 && detail["position"] == "state" && detail["property"] == "/sequence/0/rank"
+            && detail["validator_message"].as_str().is_some_and(|quoted| quoted.contains("\"not-a-number\" is not of type \"number\"")),
         "the direct mode must report the same step-state violation the referenced mode does: {report:#}"
     );
 }
@@ -1088,7 +1090,7 @@ mod document_inputs {
         assert_eq!(code, 2, "{report:#}");
         let missing: Vec<_> = errors(&report).into_iter().filter(|error| error["code"] == "parameters/missing").collect();
         assert_eq!(missing.len(), 1, "{report:#}");
-        assert!(missing[0]["detail"]["reason"].as_str().unwrap().contains("`reviewer`"), "{report:#}");
+        assert!(missing[0]["message"].as_str().unwrap().contains("`reviewer`"), "{report:#}");
         assert!(missing[0]["location"]["file"].as_str().unwrap().ends_with("child.yaml"), "the owning document is named: {report:#}");
         assert_eq!(missing[0]["trail"][0]["property"], "sequence[0]", "the referencing task is named: {report:#}");
     }
@@ -1122,7 +1124,7 @@ mod document_inputs {
         let errors = errors(&report);
         assert_eq!(errors.len(), 1, "{report:#}");
         assert_eq!(errors[0]["code"], "parameters/missing", "{report:#}");
-        assert!(errors[0]["detail"]["reason"].as_str().unwrap().contains("`reviewer`"), "{report:#}");
+        assert!(errors[0]["message"].as_str().unwrap().contains("`reviewer`"), "{report:#}");
         run(&workspace, &["sequence", "--dry-run", file, "reviewer=ada"], true);
     }
 
@@ -1137,7 +1139,7 @@ mod document_inputs {
         let errors = errors(&report);
         assert_eq!(errors.len(), 1, "{report:#}");
         assert_eq!(errors[0]["code"], "parameters/missing", "{report:#}");
-        assert!(errors[0]["detail"]["reason"].as_str().unwrap().contains("`reviewer`"), "{report:#}");
+        assert!(errors[0]["message"].as_str().unwrap().contains("`reviewer`"), "{report:#}");
         assert!(errors[0]["location"]["file"].as_str().unwrap().ends_with("empty.yaml"), "{report:#}");
     }
 
@@ -1168,7 +1170,9 @@ mod document_inputs {
         );
 
         let stderr = run(&workspace, &["sequence", "--dry-run", root.to_str().unwrap()], false);
-        assert!(stderr.contains("row 1 does not satisfy `$state`: \"color\" is a required property"), "{stderr}");
+        assert!(stderr.contains("A finished row does not satisfy the list's `$state`."), "{stderr}");
+        assert!(stderr.contains("The validator reported: `\"color\" is a required property`"), "{stderr}");
+        assert!(stderr.contains("The failing key is `color`. This is row 1 of the list"), "{stderr}");
         assert!(!stderr.contains("missing properties"), "{stderr}");
     }
 
@@ -1192,7 +1196,7 @@ mod document_inputs {
         );
 
         let stderr = run(&workspace, &["sequence", "--yolo", file], false);
-        assert!(stderr.contains("\"reviewer\" is a required property"), "{stderr}");
+        assert!(stderr.contains("The schema requires `/reviewer`, but no value was given for it"), "{stderr}");
         assert!(!stderr.contains("missing properties"), "{stderr}");
         assert!(!workspace.cwd().join("events.log").exists(), "the refused container never started: {stderr}");
     }

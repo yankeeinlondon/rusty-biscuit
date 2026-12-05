@@ -94,12 +94,16 @@ fn failure(error: InitError) -> Report {
                 _ => None,
             };
             record.source = file.map(|file| DiagnosticSource::file_only(Some(file)));
-            let code = match other {
-                InitError::Read { .. } => "system/file/not-readable",
-                InitError::Write(_) => "system/file/not-writable",
-                _ => "config/invalid-value",
+            let (code, detail) = match other {
+                InitError::Read { .. } => ("system/file/not-readable", serde_json::json!({"reason": other.to_string()})),
+                InitError::Write(_) => ("system/file/not-writable", serde_json::json!({"reason": other.to_string()})),
+                InitError::NoHome => ("config/invalid-value", serde_json::json!({"reason": "no_home_directory"})),
+                InitError::NotARepository { .. } => ("config/invalid-value", serde_json::json!({"reason": "not_in_repository"})),
+                // An invalid file reports its own problems above; a setup
+                // refusal added without a classification here is a defect.
+                _ => ("internal/bug", serde_json::json!({"reason": other.to_string()})),
             };
-            darkmatter::user_events::document::attach(&mut record, code, serde_json::json!({"reason": other.to_string()}), true);
+            darkmatter::user_events::document::attach(&mut record, code, detail, true);
             vec![record]
         }
     };
@@ -179,5 +183,26 @@ mod tests {
         assert!(markdown.contains("- Created `/h/.darkmatter.yaml` (user configuration)"), "{markdown}");
         assert!(markdown.contains("- Unchanged `/r/.darkmatter.yaml` (repository configuration)"), "{markdown}");
         assert!(markdown.contains("Note: `/h/.darkmatter.yaml`: defaults used"), "{markdown}");
+    }
+
+    /// A missing configuration location is named by token, and the shipped
+    /// template renders it without falling back.
+    #[test]
+    fn an_unavailable_location_is_a_typed_config_verdict() {
+        let cases = [
+            (InitError::NoHome, "no_home_directory"),
+            (InitError::NotARepository { dir: std::path::PathBuf::from("/tmp/elsewhere") }, "not_in_repository"),
+        ];
+        for (error, reason) in cases {
+            let records = crate::output::report::failure_diagnostics(&failure(error));
+            let occurrence = records[0].event.occurrence().expect("a classified setup refusal");
+            assert_eq!(occurrence.facts().classification.as_str(), "config/invalid-value");
+            assert_eq!(occurrence.facts().detail()["reason"], reason);
+            darkmatter::user_events::producer_contracts::check_occurrence("darkmatter.init_failure", occurrence)
+                .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+            let event = occurrence.finished();
+            assert_ne!(event.title(), "config/invalid-value");
+            assert_ne!(event.message(), "The message for this event could not be prepared.", "{:#?}", event.facts());
+        }
     }
 }

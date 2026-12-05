@@ -316,7 +316,10 @@ fn missing_document_admitted(
     };
     let mut finding = missing_finding(construct.host.property, wording, resolution, memo, may_list)?;
     let caller_argument = construct.host.property == "file";
-    let detail = serde_json::json!({"reason": finding.message, "reference": resolution.raw(),
+    // The caller's argument names the typed miss; the sequence template still
+    // reads the record's own sentence.
+    let reason = if caller_argument { "missing_document".to_owned() } else { finding.message.clone() };
+    let detail = serde_json::json!({"reason": reason, "reference": resolution.raw(),
         "property": construct.host.property, "failure": "no-match"});
     crate::user_events::document::attach_with_origin(&mut finding,
         if caller_argument { "parameters/missing-file" } else { "sequence/missing-file" }, detail, false,

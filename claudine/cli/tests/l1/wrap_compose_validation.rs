@@ -24,7 +24,7 @@ fn assert_retired_wrapper_flag(flag: &str, replacement: &str) {
         .stdout(predicates::str::is_empty());
     let stderr = common::report_words(&String::from_utf8_lossy(&assertion.get_output().stderr));
     assert!(stderr.contains("parameters/removed"), "{stderr}");
-    assert!(stderr.contains(&format!("{flag} has been retired")), "{stderr}");
+    assert!(stderr.contains(&format!("{flag}` has been removed")), "{stderr}");
     assert!(stderr.split_whitespace().collect::<String>().contains(&replacement.split_whitespace().collect::<String>()), "{stderr}");
 }
 
@@ -150,7 +150,7 @@ fn compose_missing_explicit_system_prompt_fails_visibly() {
         // width, so match the file name's tail rather than the whole path — the
         // assertion is "the operator is told which file", not "the path is on
         // one line".
-        .stderr(contains("system prompt file not found"))
+        .stderr(contains("The system prompt file"))
         .stderr(contains("system-prompt.md"))
         .stderr(contains("parameters/missing-file"));
 }
@@ -216,14 +216,17 @@ fn old_compose_inline_command_is_unknown() {
 
 #[test]
 fn retired_compose_flag_rejected_in_wrapper() {
-    assert_retired_wrapper_flag("--compose", "claudine compose --<provider> <file>");
+    assert_retired_wrapper_flag(
+        "--compose",
+        "Run claudine compose with the provider switch and the file instead.",
+    );
 }
 
 #[test]
 fn retired_frontmatter_prompt_flag_rejected_in_wrapper() {
     assert_retired_wrapper_flag(
         "--frontmatter-prompt",
-        "claudine inline-compose --<provider> <file>",
+        "Run claudine inline-compose with the provider switch and the file instead.",
     );
 }
 
@@ -231,7 +234,7 @@ fn retired_frontmatter_prompt_flag_rejected_in_wrapper() {
 fn retired_prompt_file_flag_rejected_in_wrapper() {
     assert_retired_wrapper_flag(
         "--prompt-file",
-        "the provider CLI directly (claudine compose has different semantics)",
+        "Run the provider's own CLI directly; claudine compose has different semantics.",
     );
 }
 
@@ -528,7 +531,7 @@ fn compose_dry_run_missing_file_errors_to_stderr_with_clean_stdout() {
     );
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("the document does not exist") && stderr.contains("does-not-exist.md"),
+        stderr.contains("(parameters/missing-file)") && stderr.contains("does-not-exist.md` does not exist"),
         "the report names the missing document; stderr was:\n{stderr}"
     );
 

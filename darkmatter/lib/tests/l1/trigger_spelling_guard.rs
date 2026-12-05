@@ -27,6 +27,7 @@ const ALLOWED: &[&str] = &[
     "darkmatter/lib/tests/l1/trigger_selection_parity.rs",
     "darkmatter/lib/tests/l1/trigger_spelling_guard.rs",
     "darkmatter/lib/tests/l1/schema_embedded_trigger_bundles.rs",
+    "darkmatter/lib/tests/l1/user_event_schema_producers.rs",
     "darkmatter/cli/tests/l1/schema_trigger_rename.rs",
     "darkmatter/dmls/tests/l1/workspace_schema_scopes.rs",
     "claudine/lib/tests/l1/claudine_trigger_selection_parity.rs",

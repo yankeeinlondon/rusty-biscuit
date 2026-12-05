@@ -1,89 +1,77 @@
 ---
-title: 'Malformed Path for Schema{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Malformed Schema Path{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
+        reason: enum(unresolved, bare_name_sibling_exists, malformed, invalid_url, invalid_syntax, unsupported_remote; required) -> the failure, as a token a lifecycle handler can match
+        reference: string -> the reference as written
+        property: string -> the authored path of the failing declaration
+        name: string -> the named type, kind, function, or trigger label involved
+        file: string -> the schema file involved, when it is not the location itself
+        key: string -> the list key that declares this schema
+        suggestion: string -> the spelling to use instead
+        event: string -> the lifecycle event holding the reference
+        certain: boolean -> whether the failure is proven rather than inferred
+        resolution:
             $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
-        resolution: >-
-            { kind: string, effective_kind: string, base_dir: string, repository_root: string,
-            candidates: { path: string(required), provenance: string(required), disposition: string(required) }[], resolved: string }
-        event: string
+            kind: string -> how the reference was read
+            effective_kind: string -> how it was resolved after any fallback
+            base_dir: string -> the directory a relative reference is resolved from
+            repository_root: string -> the repository root, when one was found
+            candidates: "{ path: string(required), provenance: string(required), disposition: string(required) }[]"
+            resolved: string -> the path the reference resolved to
 example:
     code: schema/malformed-path
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     location:
-        file: doc.md
+        file: task.md
         line: 3
     detail:
-        reason: Schema failed its malformed-path check.
+        reason: unresolved
+        reference: '~other/task.yaml'
+        property: $schema
+        certain: true
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.reason == 'unresolved' || err.detail.reason == 'malformed' || err.detail.reason == 'invalid_syntax'"
+The schema reference `{{ err.detail.reference }}`{{ err.detail.property ? " at " + err.detail.property + "" : "" }} is not a valid file reference, so no file was looked for. Write a relative path, a repository path, or a bare schema name.
+::end-block
 
-Correct the schema declaration or its referenced source before retrying validation.
+::block when="err.detail.reason == 'invalid_url' || err.detail.reason == 'unsupported_remote'"
+The schema reference `{{ err.detail.reference }}`{{ err.detail.property ? " at " + err.detail.property + "" : "" }} is a URL, and a schema can only be read from a local file. Copy the schema into the repository and reference that file.
+::end-block
+
+::block when="err.detail.reason == 'bare_name_sibling_exists'"
+The bare schema name `{{ err.detail.reference }}` is not in any schema root, but a file of that name sits beside the document. Write `{{ err.detail.suggestion }}` to reference it.
+::end-block
+
+::block when="err.detail.name"
+The reference was read by `{{ err.detail.name }}`.
+::end-block
+
+::block when="err.detail.event"
+The reference is used by the `{{ err.detail.event }}` event.
+::end-block
+
+::block when="err.detail.resolution"
+The reference was read as a {{ err.detail.resolution.kind }} reference{{ err.detail.resolution.effective_kind ? " and resolved as " + err.detail.resolution.effective_kind : "" }}{{ err.detail.resolution.base_dir ? " from " + err.detail.resolution.base_dir + "" : "" }}{{ err.detail.resolution.repository_root ? " in the repository at " + err.detail.resolution.repository_root + "" : "" }}{{ err.detail.resolution.resolved ? ", reaching " + err.detail.resolution.resolved + "" : "" }}.
+
+::map err.detail.resolution.candidates
+- `{{ i.path }}` ({{ i.provenance }}): {{ i.disposition }}
+::end-map
+::end-block
+
+::block when="err.detail.file"
+The schema file involved is `{{ err.detail.file }}`.
+::end-block
+
+::block when="err.detail.key"
+The list declares this schema under its `{{ err.detail.key }}` key.
+::end-block
+
+::code {{ err.location }}

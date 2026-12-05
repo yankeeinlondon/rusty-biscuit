@@ -252,7 +252,11 @@ fn assert_rows(actual: &[Value], expected: &[Row]) {
         }
         let message = match expected.code {
             NOT_CHECKED | NO_EXECUTABLE => actual["message"].as_str().unwrap(),
-            _ => actual["detail"]["reason"].as_str().expect("the classified problem retains its typed reason"),
+            _ => {
+                let reason = actual["detail"]["reason"].as_str().expect("the classified problem retains its typed reason");
+                // A migrated template names its verdict with a token and writes the sentence itself.
+                if reason.chars().all(|c| c.is_ascii_lowercase() || c == '_') { actual["message"].as_str().unwrap() } else { reason }
+            }
         };
         if expected.code == REFERENCE {
             assert_eq!(actual["detail"]["property"], expected.noun, "{actual:#?}");
@@ -368,20 +372,20 @@ one_row_per_cause! {
     // R2-F3.6: a `$schema` that cannot be prepared is the launch check's
     // class, at the `$schema` value.
     direct_missing_schema_is_one_row: single("doc.md", MISSING_SCHEMA), ["compose", "doc.md"] => 2, [
-        row(SCHEMA_LOAD, "could not resolve $schema reference", Some(("doc.md", 2, 10)), None),
+        row(SCHEMA_LOAD, "No file matches the schema reference", Some(("doc.md", 2, 10)), None),
         row(NOT_CHECKED, LAUNCH_UNCHECKED, None, None),
         row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, None),
         row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, None),
     ];
     inline_missing_schema_is_one_row: single("notes.md", MISSING_SCHEMA_INLINE), ["inline-compose", "notes.md"] => 2, [
-        row(SCHEMA_LOAD, "could not resolve $schema reference", Some(("notes.md", 2, 10)), None),
+        row(SCHEMA_LOAD, "No file matches the schema reference", Some(("notes.md", 2, 10)), None),
         row(NOT_CHECKED, LAUNCH_UNCHECKED, None, None),
         row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, None),
         row(NOT_CHECKED, INLINE_UNCHECKED, None, None),
         row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, None),
     ];
     prompt_task_missing_schema_is_one_row: tasks(&["doc.md"], "doc.md", MISSING_SCHEMA), ["sequence", "seq.yaml"] => 2, [
-        row(SCHEMA_LOAD, "could not resolve $schema reference", Some(("doc.md", 2, 10)), Some("sequence[0]")),
+        row(SCHEMA_LOAD, "No file matches the schema reference", Some(("doc.md", 2, 10)), Some("sequence[0]")),
         row(NOT_CHECKED, LAUNCH_UNCHECKED, None, Some("sequence[0]")),
         row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, Some("sequence[0]")),
         row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, Some("sequence[0]")),
@@ -409,7 +413,7 @@ one_row_per_cause! {
         row(NOT_CHECKED, "preview (seq.md failed its own checks)", None, Some("sequence[0]")),
     ];
     body_step_of_a_root_with_a_missing_schema_is_not_previewed: single("seq.md", ROOT_MISSING_SCHEMA_BODY), ["sequence", "seq.md"] => 2, [
-        row(SCHEMA_LOAD, "could not resolve $schema reference", Some(("seq.md", 3, 10)), None),
+        row(SCHEMA_LOAD, "No file matches the schema reference", Some(("seq.md", 3, 10)), None),
         row(NO_EXECUTABLE, "composes the body", None, Some("sequence[0]")),
         row(NOT_CHECKED, "preview (seq.md failed its own checks)", None, Some("sequence[0]")),
         row(NOT_CHECKED, LAUNCH_UNCHECKED, None, Some("sequence[0]")),

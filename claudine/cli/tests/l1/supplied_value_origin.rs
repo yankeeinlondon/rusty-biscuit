@@ -58,7 +58,8 @@ fn live_words(fixture: &CliProcessFixture, args: &[&str]) -> String {
 fn assert_supplied_schema_row(fixture: &CliProcessFixture, args: &[&str], supplier: &str) {
     let row = one_row(fixture, args, "parameters/invalid-type");
     assert_file_only(&row, "typed.md");
-    assert!(row["detail"]["reason"].as_str().is_some_and(|reason| reason.contains(supplier)), "{row:#?}");
+    assert_eq!(row["detail"]["reason"], "type_mismatch", "{row:#?}");
+    assert!(row["message"].as_str().is_some_and(|message| message.contains(supplier)), "{row:#?}");
 }
 
 #[test]

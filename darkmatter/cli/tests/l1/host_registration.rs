@@ -212,7 +212,8 @@ fn a_lifecycle_binding_no_namespace_declares_refuses_the_host_at_the_binding_in_
     let file = source["file"].as_str().expect("the refusal names a file");
     assert!(std::path::Path::new(file).ends_with(".acme/schemas/globals.lifecycle.json"), "in the artifact: {value:#}");
     assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(line), Some(column)), "{value:#}");
-    assert!(refusals[0]["detail"]["reason"].as_str().is_some_and(|message| message.contains("binds `typo_root`")), "{value:#}");
+    assert_eq!(refusals[0]["detail"]["reason"], "lifecycle_root_undeclared", "{value:#}");
+    assert_eq!(refusals[0]["detail"]["root"], "typo_root", "{value:#}");
 }
 
 /// A malformed member the widget trigger imports (an unknown type in the
@@ -285,13 +286,14 @@ fn a_named_refused_trigger_shows_its_label_in_both_output_families() {
     let _ = include_str!("../../../lib/tests/host_fixtures/mod.rs");
     let trigger = format!("name: gadget-schema\n{}", crate::host_fixtures::GADGET_TRIGGER.replacen("string(required)", "string(requird)", 1));
     let fixture = registered_bundle("host-labeled-refusal", &acme().with_member("schemas/gadget.yaml", &trigger), false);
-    let label = "is not loaded at `files[1]` (`gadget-schema (schemas/gadget.yaml)`): ";
+    let label = "gadget-schema (schemas/gadget.yaml)";
 
     let data = run(&fixture, &["schema", "validate", "notes.md", "--output", "json"]);
     let value = data_value(&data, include_str!("../../schemas/output/schema-validate.yaml"));
     let refusals = records(&value, "schema/malformed");
     assert_eq!(refusals.len(), 1, "{value:#}");
-    assert!(refusals[0]["detail"]["reason"].as_str().is_some_and(|message| message.contains(label)), "{value:#}");
+    assert_eq!(refusals[0]["detail"]["name"], label, "{value:#}");
+    assert_eq!(refusals[0]["detail"]["property"], "files[1]", "{value:#}");
 
     let formatted = run(&fixture, &["schema", "validate", "notes.md"]);
     let stderr = stderr_of(&formatted);
@@ -441,7 +443,7 @@ fn assert_refused_at(code: Option<i32>, value: &Value, line: u64, column: u64) -
     let file = source["file"].as_str().expect("the refusal names a file");
     assert!(std::path::Path::new(file).ends_with(format!(".acme/{MANIFEST_NAME}")), "located at the manifest: {value:#}");
     assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(line), Some(column)), "{value:#}");
-    refusals[0]["detail"]["reason"].as_str().expect("a message").to_string()
+    refusals[0]["detail"]["reason"].as_str().expect("a reason token").to_string()
 }
 
 #[test]
@@ -472,11 +474,9 @@ fn a_format_1_manifest_is_refused_with_an_upgrade_warning_at_its_format_version(
     let (code, value) = compose_widget(&fixture);
 
     // `format_version: 1` is line 2; its value starts at column 17.
-    let message = assert_refused_at(code, &value, 2, 17);
-    assert!(
-        message.contains("unsupported host registration format version 1") && message.contains("republish the registration"),
-        "the upgrade warning: {message}"
-    );
+    let reason = assert_refused_at(code, &value, 2, 17);
+    assert_eq!(reason, "unsupported_format", "the upgrade warning: {value:#}");
+    assert_eq!(records(&value, REGISTRATION)[0]["detail"]["version"], 1, "{value:#}");
 }
 
 #[test]
@@ -491,11 +491,10 @@ fn a_member_that_fails_its_digest_is_refused_at_its_files_entry() {
 
     // `files[0]` (`- ./schemas/widget.yaml`) is line 6; its value starts at
     // column 7.
-    let message = assert_refused_at(code, &value, 6, 7);
-    assert!(
-        records(&value, REGISTRATION)[0]["detail"]["property"] == "files[0]" && message.contains("`./schemas/widget.yaml` does not match its digest"),
-        "names the member field and file: {message}"
-    );
+    let reason = assert_refused_at(code, &value, 6, 7);
+    let detail = &records(&value, REGISTRATION)[0]["detail"];
+    assert_eq!(reason, "digest_mismatch", "{value:#}");
+    assert!(detail["property"] == "files[0]" && detail["value"] == "./schemas/widget.yaml", "names the member field and file: {detail:#}");
 }
 
 // ── registered YAML kinds ────────────────────────────────────────────────────
@@ -665,8 +664,10 @@ fn schema_triggers_names_conflicting_named_triggers_by_their_labels() {
     assert_eq!((conflict["first_name"].as_str(), conflict["second_name"].as_str()), (Some("alpha-schema"), Some("beta-schema")), "{value:#}");
     let first = conflict["first"].as_str().expect("the first file");
     let record = value["diagnostics"].as_array().expect("diagnostics").iter().find(|record| record["code"] == "schema/conflict");
-    let message = record.and_then(|record| record["detail"]["reason"].as_str()).unwrap_or_default();
-    assert!(message.contains(&format!("`alpha-schema ({first})`")), "{value:#}");
+    let triggers = record.map(|record| &record["detail"]["triggers"]).cloned().unwrap_or_default();
+    assert_eq!(triggers[0]["name"], "alpha-schema", "{value:#}");
+    assert_eq!(triggers[0]["file"], first.replace('\\', "/"), "{value:#}");
+    assert_eq!(triggers[1]["name"], "beta-schema", "{value:#}");
 
     let formatted = run(&fixture, &["schema", "triggers", "team.md"]);
     let stdout = String::from_utf8_lossy(&formatted.stdout).replace('\\', "/");
@@ -980,8 +981,25 @@ fn an_example_refusal_is_located_at_the_declaration_that_writes_it_in_both_outpu
         let located = format!(".acme/schemas/{file}:{line}:{column}");
         assert!(stderr.contains(&located), "{name}: led by `{located}`: {stderr}");
         if file == "library.yaml" {
-            assert!(stderr.contains("imported by `files[0]`") && stderr.contains("imported by `files[1]`"), "{name}: {stderr}");
+            let stderr = stderr.replace('`', "");
+            assert!(stderr.contains("bundle member files[0] imports") && stderr.contains("bundle member files[1] imports"), "{name}: {stderr}");
+            assert_registration_schema_claimed(&refusals);
         }
+    }
+}
+
+/// Each library refusal names its importer, and every fact it carries is
+/// claimed by the schema producer or the registration that augments it.
+fn assert_registration_schema_claimed(refusals: &[&Value]) {
+    use darkmatter::user_events::producer_contracts::{PRODUCER_CONTRACTS, observed_paths};
+    let claimed = |id: &str| PRODUCER_CONTRACTS.iter().find(|contract| contract.id == id).unwrap();
+    let (schema, registration) = (claimed("darkmatter.schema_error"), claimed("darkmatter.registration_schema"));
+    for refusal in refusals {
+        assert!(refusal["detail"]["importer"].as_str().is_some_and(|importer| importer.starts_with("files[")), "{refusal:#}");
+        for leaf in observed_paths(&refusal["detail"]) {
+            assert!(schema.supplies.contains(&leaf.as_str()) || registration.supplies.contains(&leaf.as_str()), "unclaimed `{leaf}`: {refusal:#}");
+        }
+        assert!(!refusal["message"].as_str().unwrap().contains("could not be prepared"), "{refusal:#}");
     }
 }
 
@@ -997,9 +1015,9 @@ fn a_target_refused_for_its_role_is_located_at_the_declaration_that_names_it_in_
     let arm = format!("{head}$schema:\n    - gadget: string\n    - ./widget.yaml\n");
     let library = format!("{head}$schema: ./library.yaml\n");
     let cases = [
-        ("host-role-scalar", &scalar, (4, 10), "schema/cycle", "resolved to a schema-trigger envelope"),
-        ("host-role-arm", &arm, (6, 7), "schema/cycle", "resolved to a schema-trigger envelope"),
-        ("host-role-library", &library, (4, 10), "schema/malformed", "it declares only `types`"),
+        ("host-role-scalar", &scalar, (4, 10), "schema/cycle", "trigger_payload_cycle"),
+        ("host-role-arm", &arm, (6, 7), "schema/cycle", "trigger_payload_cycle"),
+        ("host-role-library", &library, (4, 10), "schema/malformed", "not_a_schema_document"),
     ];
     for (name, trigger, (line, column), code, reason) in cases {
         let fixture = registered_bundle(name, &acme().with_member("schemas/gadget.yaml", trigger), false);
@@ -1013,7 +1031,7 @@ fn a_target_refused_for_its_role_is_located_at_the_declaration_that_names_it_in_
         let source = &refusal["location"];
         assert!(source["file"].as_str().is_some_and(|path| path.ends_with("gadget.yaml")), "{name}: {value:#}");
         assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(line), Some(column)), "{name}: {value:#}");
-        assert!(refusal["detail"]["reason"].as_str().is_some_and(|message| message.contains(reason)), "{name}: {value:#}");
+        assert_eq!(refusal["detail"]["reason"], reason, "{name}: {value:#}");
         let stderr = stderr_of(&formatted);
         let located = format!(".acme/schemas/gadget.yaml:{line}:{column}");
         assert!(stderr.contains(&located), "{name}: led by `{located}`: {stderr}");

@@ -111,7 +111,8 @@ pub enum ValidationEvidence {
     MinimumNumber(Value),
     /// The string does not match this pattern.
     Pattern(String),
-    /// The declared field a near-miss advisory suggests for the authored key.
+    /// The declared field a near-miss advisory, or an unknown key's
+    /// one-key "did you mean" hint, suggests for the authored key.
     NearMissKey {
         /// The exact property named by the advice, before rendering the hint.
         candidate: String,

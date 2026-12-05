@@ -139,7 +139,7 @@ fn config_loader_keeps_syntax_and_setting_verdicts_located() {
     use darkmatter::config::load::{ConfigLoadMode, ConfigSnapshot};
     let dir = tempfile::tempdir().unwrap();
     let context = FileResolutionContext::from_snapshot(dir.path().to_path_buf(), Some(dir.path().to_path_buf()), Default::default());
-    for (input, code) in [("permissions: [\n", "config/malformed"), ("unknown-setting: true\n", "config/invalid-value")] {
+    for (input, code, reason) in [("permissions: [\n", "config/malformed", "yaml_syntax"), ("unknown-setting: true\n", "config/invalid-value", "unknown_setting")] {
         std::fs::write(dir.path().join(".darkmatter.yaml"), input).unwrap();
         let error = ConfigSnapshot::load(&context, None, ConfigLoadMode::Passive).unwrap_err();
         let records = error_diagnostics(&error);
@@ -149,7 +149,7 @@ fn config_loader_keeps_syntax_and_setting_verdicts_located() {
         assert!(!event.message().contains("could not be prepared"), "{event:#?}");
             assert_eq!(event.facts().classification.as_str(), code);
             assert!(event.facts().location.as_ref().unwrap().file.ends_with(".darkmatter.yaml"));
-            assert!(event.facts().detail()["property"].is_string());
+            assert_eq!(event.facts().detail()["reason"], reason);
             assert_eq!(record.code, "dm.config.invalid");
         }
     }

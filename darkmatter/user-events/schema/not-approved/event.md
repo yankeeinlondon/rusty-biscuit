@@ -1,85 +1,77 @@
 ---
-title: 'Approval Required for Schema{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Schema Read Not Approved{{ err.detail.reference ? ": " + err.detail.reference : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
+        reason: enum(approval_failed, approval_required, denied, network_denied, slot_approval_required, slot_denied, slot_network_denied, remote_denied, remote_not_enabled, remote_needs_approval, schema_slot_failed; required) -> the failure, as a token a lifecycle handler can match
+        reference: string -> the reference as written
+        name: string -> the named type, kind, function, or trigger label involved
+        expression: string -> the slot expression as written
+        property: string -> the authored path of the failing declaration
+        file: string -> the schema file involved, when it is not the location itself
+        key: string -> the list key that declares this schema
+        certain: boolean -> whether the failure is proven rather than inferred
         grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
 example:
-    code: schema/not-approved
+    code: schema/not-approved/non-interactive
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     location:
-        file: doc.md
+        file: task.md
         line: 3
     detail:
-        reason: Schema failed its not-approved check.
+        reason: approval_required
+        name: load_data
+        reference: data/states.yaml
+        grants_needed:
+            - kind: file
+              target: data/states.yaml
+              scope: once
+        certain: true
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.reason == 'approval_required' || err.detail.reason == 'slot_approval_required' || err.detail.reason == 'remote_needs_approval' || err.detail.reason == 'remote_not_enabled'"
+Building this schema needs a read{{ err.detail.reference ? " of " + err.detail.reference + "" : "" }}{{ err.detail.expression ? " for the slot " + err.detail.expression + "" : "" }} that this run has not approved, and there is no terminal to ask on. Run it interactively to approve the read, or grant it in `permissions`.
+::end-block
 
-Correct the schema declaration or its referenced source before retrying validation.
+::block when="err.detail.reason == 'denied' || err.detail.reason == 'network_denied' || err.detail.reason == 'slot_denied' || err.detail.reason == 'slot_network_denied' || err.detail.reason == 'remote_denied'"
+Building this schema needs a read{{ err.detail.reference ? " of " + err.detail.reference + "" : "" }}{{ err.detail.expression ? " for the slot " + err.detail.expression + "" : "" }} that `permissions` refuse. Allow the read in `permissions`, or change the schema so it does not need it.
+::end-block
+
+::block when="err.detail.reason == 'approval_failed'"
+Building this schema needs a read{{ err.detail.reference ? " of " + err.detail.reference + "" : "" }}, and asking for its approval failed. The cause is shown below.
+::end-block
+
+::block when="err.detail.reason == 'schema_slot_failed'"
+A template slot in the document's `$schema` could not be resolved, so the document has no schema to be checked against. Approve or allow the read the slot needs, or correct the slot.
+::end-block
+
+::block when="err.detail.name"
+The read was requested by `{{ err.detail.name }}`.
+::end-block
+
+::block when="err.detail.grants_needed"
+Approving needs these grants:
+
+::map err.detail.grants_needed
+- {{ i.kind }} `{{ i.target }}`, {{ i.scope }}
+::end-map
+::end-block
+
+::block when="err.detail.property"
+The schema declaration is at `{{ err.detail.property }}`.
+::end-block
+
+::block when="err.detail.file"
+The schema file involved is `{{ err.detail.file }}`.
+::end-block
+
+::block when="err.detail.key"
+The list declares this schema under its `{{ err.detail.key }}` key.
+::end-block
+
+::code {{ err.location }}

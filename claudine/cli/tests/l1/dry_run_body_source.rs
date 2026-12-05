@@ -328,7 +328,8 @@ fn nested_list_body_preserves_its_empty_agent_refusal() {
     assert_eq!(file(errors[0]), "list.md", "{report:#}");
     assert_eq!(errors[0]["location"]["line"], 3, "{report:#}");
     assert_eq!(errors[0]["code"], "parameters/invalid-value", "{report:#}");
-    assert!(errors[0]["detail"]["reason"].as_str().unwrap().contains("`agent` list needs at least one entry"), "{report:#}");
+    assert_eq!(errors[0]["detail"]["reason"], "empty_agent_list", "{report:#}");
+    assert!(errors[0]["message"].as_str().unwrap().contains("`agent` list needs at least one entry"), "{report:#}");
     let live = run(&fixture, &["--silent"]);
     assert_eq!(live.status.code(), Some(1), "{live:?}");
     assert!(String::from_utf8_lossy(&live.stderr).contains("needs at least one entry"), "{live:?}");

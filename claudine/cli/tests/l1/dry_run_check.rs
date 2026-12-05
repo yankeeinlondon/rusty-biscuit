@@ -379,17 +379,17 @@ fn removed_unknown_and_near_miss_keys_are_findings_with_their_hints() {
     let stderr = prose(&run.stderr);
     assert_eq!(run.status.code(), Some(2), "stderr:\n{}", run.stderr);
     for expected in [
-        "key `fail_fast` has been removed",
+        "`/fail_fast` has been removed from this schema",
         "set fail_fast on a group object",
         "omit execution; use a nested sequence for ordered work",
         "use a group's `finalize:`; wrap a single task in a group of one",
         "did you mean `max_parallel`?",
-        "key `wth` is not a declared field, so it is kept as data",
+        "`/sequence/0/wth` is not a declared key, so its value is kept as plain data",
         "did you mean `with`?",
     ] {
         assert!(stderr.contains(expected), "{expected:?} in stderr:\n{}", run.stderr);
     }
-    assert_eq!(stderr.matches("key `fail_fast` has been removed").count(), 1, "stderr:\n{}", run.stderr);
+    assert_eq!(stderr.matches("`/fail_fast` has been removed from this schema").count(), 1, "stderr:\n{}", run.stderr);
     assert!(!stderr.contains("key `agent`"), "`agent` has its own finding: {}", run.stderr);
     assert!(!stderr.contains("key `promt`"), "the prompt slot is occupied: {}", run.stderr);
 }
@@ -403,7 +403,7 @@ fn a_formal_sequence_files_removed_root_key_is_a_finding() {
     let run = run(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
     let stderr = prose(&run.stderr);
     assert_eq!(run.status.code(), Some(2), "stderr:\n{}", run.stderr);
-    assert!(stderr.contains("key `fail_fast` has been removed"), "stderr:\n{}", run.stderr);
+    assert!(stderr.contains("`/fail_fast` has been removed from this schema"), "stderr:\n{}", run.stderr);
     assert!(stderr.contains("set fail_fast on a group object"), "stderr:\n{}", run.stderr);
 }
 
@@ -440,12 +440,13 @@ fn malformed_sources_leave_the_healthy_task_previewable() {
     // Each parser's coordinate is the row's location, in the file's frame
     // (`child.md`'s frontmatter starts on line 2).
     for expected in [
-        "is not valid YAML: YAML parse error: sequence[0]: duplicate entry with key \"name\" at line 3 column 5",
+        "The file is not valid YAML",
+        "duplicate entry with key \"name\" at line 3 column 5",
         "child.yaml:3:5",
-        "is not valid JSON: JSON5 parse error",
+        "The file is not valid JSON or JSON5",
         "line 1 column 15 (char 14)",
         "rows.json5:1:15",
-        "repeats a key: line 3: duplicate key `name`",
+        "The key `name` appears twice in the top-level object",
         "rows.jsonl:3:23",
         "child.md:4:5",
         "Previewed 1 of 2 tasks.",
@@ -801,7 +802,7 @@ fn an_inline_preview_refuses_a_baseline_the_run_could_not_edit() {
     let run = run(&fixture, &["inline-compose", "notes.md", "--dry-run"]);
 
     assert_eq!(run.status.code(), Some(2), "stderr:\n{}", run.stderr);
-    assert!(prose(&run.stderr).contains("Cannot edit frontmatter text safely"), "stderr:\n{}", run.stderr);
+    assert!(prose(&run.stderr).contains("The frontmatter's top-level keys are indented by 2 spaces, so it could not be edited safely in place"), "stderr:\n{}", run.stderr);
     assert_eq!(fs::read_to_string(fixture.cwd().join("notes.md")).unwrap(), text);
 }
 
@@ -934,6 +935,11 @@ mod codes {
                     assert!(matches!(severity, "error" | "warn" | "info" | "debug"), "{name}: {row:#}");
                     if matches!(severity, "error" | "warn") {
                         actionable += 1;
+                        // A template that declares no `hint` writes its own remedy from typed facts.
+                        if !declares_hint(code) {
+                            assert!(row["detail"].get("hint").is_none(), "{name}: undeclared hint: {row:#}");
+                            continue;
+                        }
                         let hint = row["detail"]["hint"].as_str().filter(|hint| !hint.trim().is_empty())
                             .unwrap_or_else(|| panic!("{name}: no input-specific guidance: {row:#}"));
                         if let Some(human) = &human {
@@ -950,6 +956,14 @@ mod codes {
         }
         assert!(rows > 0, "no pinned rows were read from {}", dir.display());
         assert!(actionable > 0, "no actionable rows were read from {}", dir.display());
+    }
+
+    /// Whether `code`'s template admits the producer's `hint`.
+    fn declares_hint(code: &str) -> bool {
+        let template = darkmatter::user_events::catalog::embedded_catalog().unwrap().select(code.parse().unwrap()).unwrap();
+        let mut facts = template.example().clone();
+        facts["detail"]["hint"] = "guidance".into();
+        template.validate_facts(&facts).is_ok()
     }
 
     macro_rules! code_fixtures {
@@ -1407,7 +1421,9 @@ fn linked_unchecked(envelope: &Value, occurrence: &str, check: &str) {
     assert!(envelope["diagnostics"].as_array().unwrap().iter().any(|row| {
         row["severity"] == "error"
             && ["file", "line", "column"].into_iter().all(|key| row["location"][key] == blocker["source"][key])
-            && row["detail"]["reason"] == blocker["message"]
+            // A migrated event links by its template's opening paragraph, not its reason token.
+            && (row["detail"]["reason"] == blocker["message"]
+                || blocker["message"].as_str().is_some_and(|message| row["message"].as_str().is_some_and(|text| text.starts_with(message))))
     }), "{occurrence} {check}: {envelope:#}");
 }
 
@@ -1648,13 +1664,12 @@ fn a_task_file_yaml_error_names_the_file_and_the_parse_stage() {
     // The row holds the absolute path, so its wrapping varies by host: the
     // JSON snapshot pins the text, and the human report its shape.
     let stderr = prose(&human.stderr);
-    assert!(stderr.contains("task t (sequence[0])") && stderr.contains("(frontmatter/malformed)") && stderr.contains("task file"), "{}", human.stderr);
+    assert!(stderr.contains("task t (sequence[0])") && stderr.contains("(frontmatter/malformed)") && stderr.contains("The file is not valid YAML"), "{}", human.stderr);
     assert!(stderr.contains("bad.yaml:3:1") && stderr.contains("Fix the YAML syntax of"), "{}", human.stderr);
     insta::assert_json_snapshot!("seq_site_yaml_json", envelope);
     let rows = error_rows(&envelope);
     assert_eq!(rows.len(), 1, "{rows:?}");
-    assert!(rows[0].1.starts_with("task file `/work/bad.yaml` is not valid YAML:"), "{rows:?}");
-    assert_eq!(rows[0].2.as_deref(), Some("Fix the YAML syntax of `/work/bad.yaml`."));
+    assert_eq!(rows[0].1, "source_yaml_syntax", "{rows:?}");
 }
 
 /// The real run of [`a_task_file_yaml_error_names_the_file_and_the_parse_stage`]
@@ -1741,7 +1756,9 @@ fn an_unknown_task_field_offers_its_near_miss() {
     let rows = error_rows(&envelope);
     assert_eq!(rows.len(), 1, "{envelope:#}");
     assert_eq!(rows[0].0, "parameters/unknown");
-    assert_eq!(rows[0].2.as_deref(), Some("did you mean `when`?"));
+    assert_eq!(rows[0].1, "unknown_key");
+    // The near miss is the record's own advice, shown beside the event.
+    assert!(prose(&human.stderr).contains("did you mean `when`?"), "{}", human.stderr);
 }
 
 /// A key with no close candidate still produces one row with a removal hint.
@@ -1756,8 +1773,10 @@ fn an_unknown_task_field_near_nothing_is_one_row() {
     let rows = error_rows(&envelope);
     assert_eq!(rows.len(), 1, "{envelope:#}");
     assert_eq!(rows[0].0, "parameters/unknown", "{envelope:#}");
-    assert!(rows[0].1.contains("'zzzzzz' was unexpected"), "{envelope:#}");
-    assert_eq!(rows[0].2.as_deref(), Some("remove `zzzzzz`"), "{envelope:#}");
+    assert_eq!(rows[0].1, "unknown_key", "{envelope:#}");
+    let row = envelope["diagnostics"].as_array().unwrap().iter().find(|row| row["severity"] == "error").unwrap();
+    assert_eq!(row["detail"]["offending_properties"], serde_json::json!(["zzzzzz"]), "{envelope:#}");
+    assert!(row["message"].as_str().unwrap().contains("zzzzzz"), "{envelope:#}");
 }
 
 /// `agent: []` in a prompt document: one row, the provider selection's.
@@ -1807,7 +1826,7 @@ fn another_schema_problem_beside_an_empty_agent_list_keeps_its_row() {
     let control_run = run(&control, &["sequence", "seq.yaml", "--dry-run"]);
     let stderr = prose(&control_run.stderr);
     assert!(stderr.contains("an `agent` list needs at least one entry"), "{}", control_run.stderr);
-    assert!(stderr.contains("/yolo: \"maybe\" is not of type \"boolean\""), "{}", control_run.stderr);
+    assert!(stderr.contains("`/yolo` has the wrong type") && stderr.contains("\"maybe\" is not of type \"boolean\""), "{}", control_run.stderr);
     assert!(stderr.contains("found 2 errors"), "{}", control_run.stderr);
 }
 
@@ -2039,4 +2058,34 @@ fn silent_dry_run_refuses_a_missing_agent_even_when_stderr_is_a_terminal() {
     let envelope: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(envelope["diagnostics"][0]["code"], "agent/missing", "{envelope:#}");
     assert_eq!(envelope["diagnostics"][0]["severity"], "error", "{envelope:#}");
+}
+
+/// The passive check's parameter findings send a reason token and only the
+/// facts `claudine.document_check` claims, and render from their template.
+#[test]
+fn document_check_parameter_findings_send_tokens_their_producer_claims() {
+    let contract = darkmatter::user_events::producer_contracts::PRODUCER_CONTRACTS.iter()
+        .find(|contract| contract.id == "claudine.document_check").unwrap();
+    for (code, classification, reason) in [
+        ("file_choice_pending", "parameters/ambiguous", "file_choice_pending"),
+        ("selection_key_as_data", "parameters/invalid-value", "selection_key_as_data"),
+    ] {
+        let root = biscuit_test_harness::manifest_dir!().join("tests/fixtures/check/codes").join(code).join("finding");
+        let fixture = CliProcessFixture::named("dry-run-parameter-producer");
+        copy_tree(&root, fixture.cwd());
+        install_provider_binary(&fixture, "claude");
+        let line = fs::read_to_string(fixture.cwd().join("args.txt")).unwrap();
+        let args: Vec<&str> = line.split_whitespace().chain(["--dry-run", "--json"]).collect();
+        let run = run_without_model_env(&fixture, &args);
+        let envelope: Value = serde_json::from_str(&run.stdout).unwrap_or_else(|_| panic!("{code}: {}", run.stdout));
+        let row = envelope["diagnostics"].as_array().unwrap().iter().find(|row| row["code"] == classification)
+            .unwrap_or_else(|| panic!("{code}: no {classification} row:\n{}", run.stdout));
+        assert_eq!(row["detail"]["reason"], reason, "{row:#}");
+        assert!(contract.codes.contains(&classification));
+        for path in darkmatter::user_events::producer_contracts::observed_paths(&row["detail"]) {
+            assert!(contract.supplies.contains(&path.as_str()), "{code}: unclaimed {path}: {row:#}");
+        }
+        assert_ne!(row["title"], classification, "{row:#}");
+        assert_ne!(row["message"], "The message for this event could not be prepared.", "{row:#}");
+    }
 }

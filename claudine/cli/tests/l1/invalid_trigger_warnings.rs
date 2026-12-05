@@ -85,10 +85,10 @@ fn assert_incident_warning(run: &Run, trigger: &Path, prompt: &str) {
     assert_eq!(run.warnings(), 1, "the trigger is reported exactly once:\n{}", run.stderr);
     let file_name = trigger.file_name().unwrap().to_str().unwrap();
     assert!(run.stderr.contains(file_name), "names the trigger file:\n{}", run.stderr);
-    assert!(run.stderr.contains("found unknown keys: title, notes"), "names the reason:\n{}", run.stderr);
+    assert!(run.stderr.contains("The file may hold only `kind`, `name`, `description`, `match`, `$schema`, and `types`"), "names the reason:\n{}", run.stderr);
     assert!(!run.stderr.contains("schema load failed"), "never a schema-load error:\n{}", run.stderr);
     let warning_row = &run.stderr[run.stderr.find(WARNING).unwrap()..];
-    let warning_row = &warning_row[..warning_row.find(" found unknown keys").unwrap()];
+    let warning_row = &warning_row[..warning_row.find(" The file may hold only").unwrap()];
     assert!(!warning_row.contains(prompt), "never attributed to the prompt:\n{}", run.stderr);
 }
 

@@ -682,15 +682,8 @@ pub fn registration_diagnostic(diagnostic: &crate::config::registration::Registr
         event: diagnostic.event.clone(),
         ..unlocated(diagnostic.code, diagnostic.severity, diagnostic.message.clone())
     };
-    if record.event.occurrence().is_none() {
-        let code = match diagnostic.code {
-            crate::config::registration::HOST_FOREIGN_DOCUMENT_CODE => return record,
-            crate::config::registration::HOST_AMBIGUOUS_CODE => "integration/ambiguous",
-            crate::config::registration::HOST_IDENTIFY_TOO_BROAD_CODE => "integration/always-true",
-            _ => "integration/malformed",
-        };
-        crate::user_events::document::attach(&mut record, code, serde_json::json!({"reason": diagnostic.message, "reference": diagnostic.entry.reference}), true);
-    }
+    // Registration classifies every refusal and ambiguity where its typed
+    // reason is known; a notice (`dm.host.foreign_document`) has none.
     crate::user_events::document::refresh(&mut record);
     record
 }

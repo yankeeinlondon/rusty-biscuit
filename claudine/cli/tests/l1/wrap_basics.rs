@@ -862,7 +862,7 @@ fn wrapper_missing_explicit_system_prompt_fails_visibly() {
         // width, so match the file name's tail rather than the whole path — the
         // assertion is "the operator is told which file", not "the path is on
         // one line".
-        .stderr(contains("system prompt file not found"))
+        .stderr(contains("The system prompt file"))
         .stderr(contains("prompt.md"))
         // `ClaudineError` reaches the walker through the diagnostic registry,
         // so this renders a coded block rather than the generic `Error:` line.

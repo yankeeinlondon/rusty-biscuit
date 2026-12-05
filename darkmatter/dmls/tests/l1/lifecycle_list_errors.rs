@@ -58,7 +58,7 @@ fn md_completes_list_codes_inside_a_compared_string() {
     let items = completion(&mut fixture, &document, "'list/mis");
     fixture.shutdown();
     let detail = detail_of(&items, "list/missing").unwrap_or_else(|| panic!("{items:?}"));
-    assert!(detail.contains("document (string)"), "{detail}");
+    assert!(detail.contains("property (string)"), "{detail}");
     assert!(items.iter().all(|(label, _, _)| label.starts_with("list/mis")), "{items:?}");
 }
 
@@ -106,7 +106,7 @@ fn md_flags_a_field_the_proven_list_code_does_not_declare() {
     let workspace = LspWorkspace::new();
     let mut fixture = session(&workspace);
     let guard = "err.code == 'list/missing'";
-    let control = handler(guard, "err.detail.document");
+    let control = handler(guard, "err.detail.property");
     let (_, control_diagnostics) = open(&mut fixture, &workspace, "declared.md", &control);
     let text = handler(guard, "err.detail.undeclared_field");
     let (_, diagnostics) = open(&mut fixture, &workspace, "undeclared.md", &text);

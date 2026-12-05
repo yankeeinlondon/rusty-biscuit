@@ -355,7 +355,7 @@ fn producer_override_preserves_warning_text_and_severity() {
 #[test]
 fn recovery_severity_keeps_observation_cause_and_evidence() {
     let cause = EventOccurrence::new(facts("body/empty", json!({"reason":"No body was supplied."}))).unwrap();
-    let occurrence = EventOccurrence::new(facts("schema/malformed", json!({"reason":"The optional trigger was refused."}))).unwrap()
+    let occurrence = EventOccurrence::new(facts("schema/malformed", json!({"reason":"trigger_match"}))).unwrap()
         .with_cause(cause).with_evidence(darkmatter::findings::DiagnosticDisplay {
             notes: vec!["The trigger was skipped.".into()], ..Default::default()
         });

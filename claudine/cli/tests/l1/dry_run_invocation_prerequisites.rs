@@ -109,7 +109,14 @@ fn network_cell(command: &str, file: &str, darkmatter: impl AsRef<str>, valid: b
     } else {
         let row = one_config_row(exit, &envelope, ".darkmatter.yaml", 2, 12);
         assert_eq!(code(&row), "config/invalid-value", "{row:#}");
-        assert!(row["detail"]["hint"].is_string(), "{row:#}");
+        assert_eq!(row["detail"]["real_run"], "refuses_permission", "{row:#}");
+        let contract = darkmatter::user_events::producer_contracts::PRODUCER_CONTRACTS.iter()
+            .find(|contract| contract.id == "claudine.document_check_config").unwrap();
+        for path in darkmatter::user_events::producer_contracts::observed_paths(&row["detail"]) {
+            assert!(contract.supplies.contains(&path.as_str()), "unclaimed {path}: {row:#}");
+        }
+        assert_ne!(row["title"], "config/invalid-value", "{row:#}");
+        assert_ne!(row["message"], "The message for this event could not be prepared.", "{row:#}");
     }
 }
 

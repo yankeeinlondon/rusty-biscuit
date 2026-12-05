@@ -85,6 +85,16 @@ fn command_for(fixture: &CliProcessFixture) -> assert_cmd::Command {
     command
 }
 
+/// A parameters row sends a reason token and carries the authored wording in
+/// its message; other families still send prose as the reason.
+fn said(row: &Value) -> String {
+    format!(
+        "{} {}",
+        row["detail"]["reason"].as_str().unwrap_or_default(),
+        row["message"].as_str().unwrap_or_default()
+    )
+}
+
 fn file_name(row: &Value) -> String {
     let file = row["location"]["file"].as_str().unwrap_or_default();
     file.rsplit(['/', '\\']).next().unwrap_or_default().to_string()
@@ -171,7 +181,7 @@ macro_rules! independent_root_cases {
             assert_eq!(errors.len(), 2, "{rows:#?}");
             assert_eq!(errors.iter().filter(|row| row["code"] == "sequence/invalid-type").count(), 1);
             let other = errors.iter().find(|row| row["code"] != "sequence/invalid-type").unwrap();
-            assert!(other["detail"]["reason"].as_str().unwrap().contains($message), "{rows:#?}");
+            assert!(said(other).contains($message), "{rows:#?}");
             if let Some(line) = $line {
                 assert_eq!(other["location"]["line"].as_u64(), Some(line), "{rows:#?}");
             }
@@ -561,7 +571,9 @@ fn authored_identity_mixed_nested_shape_and_schema() {
             (SCHEMA_INVALID, "nested.yaml", Some(4)),
         ]),
     );
-    let schema = rows.iter().find(|row| row["code"] == SCHEMA_INVALID).unwrap()["detail"]["reason"].as_str().unwrap();
+    let row = rows.iter().find(|row| row["code"] == SCHEMA_INVALID).unwrap();
+    assert_eq!(row["detail"]["reason"], "constraint_violation", "{row:#}");
+    let schema = row["message"].as_str().unwrap();
     assert!(schema.contains("/mode") && !schema.contains("/sequence") && !schema.contains("/start"), "{schema}");
 }
 
@@ -578,10 +590,10 @@ fn authored_identity_root_grammar_survives_an_independent_guard() {
     assert_eq!(errors[0]["detail"]["reason"], "misplaced_when", "{rows:#?}");
     for (key, line) in [("template", 5), ("$state", 6)] {
         assert!(errors.iter().any(|row| row["location"]["line"] == line
-            && row["detail"]["reason"].as_str().unwrap().contains(&format!("`{key}` declares the document's own inline"))), "{rows:#?}");
+            && said(row).contains(&format!("`{key}` declares the document's own inline"))), "{rows:#?}");
     }
     assert_eq!(errors[3]["location"]["line"], 7, "{rows:#?}");
-    assert!(errors[3]["detail"]["reason"].as_str().unwrap().contains("invalid loop definition"));
+    assert!(said(&errors[3]).contains("invalid loop definition"));
     assert_eq!(errors[4]["code"], "sequence/invalid-type");
     assert_eq!(errors[4]["location"]["line"], 3);
 }
@@ -783,11 +795,18 @@ fn invocation_inclusion(name: &str, case: InvocationInclusion, target_present: b
         if code == "frontmatter/malformed" {
             assert_eq!(file_name(error), "broken.yaml", "{report:#}");
             assert_eq!(error["location"]["line"], 1, "{report:#}");
-            assert!(error["detail"]["reason"].as_str().unwrap().contains("is not valid YAML"), "{report:#}");
+            assert_eq!(error["detail"]["reason"], "source_yaml_syntax", "{report:#}");
         }
         if let Some(task) = tasks.first() {
             for coordinate in ["file", "line", "column"] { assert_eq!(task["related"][0]["source"][coordinate], error["location"][coordinate], "{report:#}"); }
-            assert_eq!(task["related"][0]["message"], error["detail"]["reason"], "{report:#}");
+            // A templated cause relates its message's lead paragraph; a
+            // legacy one relates its reason.
+            let cause = task["related"][0]["message"].as_str().unwrap();
+            if code == "frontmatter/malformed" {
+                assert!(!cause.is_empty() && error["message"].as_str().unwrap().starts_with(cause), "{report:#}");
+            } else {
+                assert_eq!(task["related"][0]["message"], error["detail"]["reason"], "{report:#}");
+            }
         }
     }
 }
@@ -926,7 +945,7 @@ fn assert_unavailable_owner(name: &str, files: &[(&str, String)], root: &str, ow
         assert_eq!(row["location"]["line"], line, "{report:#}");
         assert_eq!(row["trail"][0]["label"].as_str(), task, "{report:#}");
         if code == SCHEMA_INVALID {
-            let message = row["detail"]["reason"].as_str().unwrap();
+            let message = said(row);
             assert!(message.contains("/mode") && !message.contains("/sequence"), "{report:#}");
         }
     }
@@ -960,13 +979,13 @@ mod mixed_owner {
         assert_eq!(item_rows.len(), items.len(), "{report:#}");
         for (row, site) in owner_rows.into_iter().zip(owners) {
             assert_site(row, site, &report);
-            let message = row["detail"]["reason"].as_str().unwrap();
+            let message = said(row);
             assert!(message.contains("/mode"), "{report:#}");
             assert!(!message.contains("/sequence/"), "{report:#}");
         }
         for (row, site) in item_rows.into_iter().zip(items) {
             assert_site(row, site, &report);
-            assert!(row["detail"]["reason"].as_str().unwrap().contains(item_phrase), "{report:#}");
+            assert!(said(row).contains(item_phrase), "{report:#}");
         }
     }
 
@@ -1156,10 +1175,10 @@ mod mixed_owner {
         group_max_parallel_zero: "group:\n      max_parallel: 0\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "must be an integer";
         group_leg_name_wrong_type: "group:\n      tasks:\n        - name: []\n          prompt: ./child.md", 8, "must be a non-empty string";
         group_leg_name_empty: "group:\n      tasks:\n        - name: ''\n          prompt: ./child.md", 8, "must be a non-empty string";
-        removed_task_key: "prompt: ./child.md\n    setup: null", 7, "key `setup` has been removed";
-        removed_group_key: "group:\n      execution: serial\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "key `execution` has been removed";
-        unknown_group_key: "group:\n      max_paralel: 2\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "Additional properties are not allowed";
-        unknown_leg_keys: "group:\n      tasks:\n        - name: one\n          prompt: ./child.md\n          bogus: 2\n          extra: 3", 10, "Additional properties are not allowed";
+        removed_task_key: "prompt: ./child.md\n    setup: null", 7, "`/sequence/0/setup` has been removed";
+        removed_group_key: "group:\n      execution: serial\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "`/sequence/0/group/execution` has been removed";
+        unknown_group_key: "group:\n      max_paralel: 2\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "The schema does not declare max_paralel";
+        unknown_leg_keys: "group:\n      tasks:\n        - name: one\n          prompt: ./child.md\n          bogus: 2\n          extra: 3", 10, "The schema does not declare";
     }
 
     #[test]
@@ -1180,7 +1199,7 @@ mod mixed_owner {
         let errors: Vec<_> = diagnostics.iter().filter(|row| row["severity"] == "error").collect();
         assert_eq!(exit, Some(2), "{report:#}");
         assert_eq!(errors.len(), 2, "{report:#}");
-        let bad_item = errors.iter().find(|error| error["detail"]["reason"].as_str().unwrap().contains("is null")).unwrap();
+        let bad_item = errors.iter().find(|error| said(error).contains("is null")).unwrap();
         assert_eq!(file_name(bad_item), owner, "{report:#}");
         assert_eq!(bad_item["location"]["line"], row, "{report:#}");
         let inclusion = errors.iter().find(|error| error["code"] == MISSING).unwrap();
@@ -1214,7 +1233,7 @@ mod mixed_owner {
         assert_eq!(exit, Some(2), "{report:#}");
         assert_eq!(errors.len(), 2, "{report:#}");
         assert_eq!(errors[0]["code"], SCHEMA_INVALID, "{report:#}");
-        assert!(errors[0]["detail"]["reason"].as_str().unwrap().contains("/sequence"), "{report:#}");
+        assert!(said(&errors[0]).contains("/sequence"), "{report:#}");
         assert_eq!(errors[0]["location"]["line"], 4, "{report:#}");
         assert_eq!(errors[1]["code"], "sequence/missing-file", "{report:#}");
     }
@@ -1233,9 +1252,9 @@ mod mixed_owner {
         assert_eq!(exit, Some(2), "{report:#}");
         assert_eq!(errors.len(), 2, "{report:#}");
         assert_eq!(errors[0]["code"], SCHEMA_INVALID, "{report:#}");
-        let message = errors[0]["detail"]["reason"].as_str().unwrap();
-        assert!(message.contains("/mode") && message.contains("/sequence/0/group/tasks: [] has less than 2 items"), "{report:#}");
-        assert!(errors[1]["detail"]["reason"].as_str().unwrap().contains("must declare at least one task"), "{report:#}");
+        let message = said(&errors[0]);
+        assert!(message.contains("/mode") && message.contains("`/sequence/0/group/tasks` breaks a rule of its declaration; the fewest items allowed is 2"), "{report:#}");
+        assert!(said(&errors[1]).contains("must declare at least one task"), "{report:#}");
         assert_eq!(errors[1]["location"]["line"], 9, "{report:#}");
     }
 
@@ -1252,9 +1271,9 @@ mod mixed_owner {
         let errors: Vec<_> = report["diagnostics"].as_array().unwrap().iter().filter(|row| row["severity"] == "error").collect();
         assert_eq!(exit, Some(2), "{report:#}");
         assert_eq!(errors.len(), 2, "{report:#}");
-        let owner = errors[0]["detail"]["reason"].as_str().unwrap();
+        let owner = said(&errors[0]);
         assert!(owner.contains("/mode") && owner.contains("/sequence/0/group"), "{report:#}");
-        assert!(errors[1]["detail"]["reason"].as_str().unwrap().contains("must be an inline group object or a file reference"), "{report:#}");
+        assert!(said(&errors[1]).contains("must be an inline group object or a file reference"), "{report:#}");
         assert_eq!(errors[1]["location"]["line"], 8, "{report:#}");
     }
 
@@ -1266,7 +1285,7 @@ mod mixed_owner {
         assert_eq!(exit, Some(2), "{report:#}");
         assert_eq!(errors.len(), 3, "{report:#}");
         let owner = errors.iter().find(|row| row["code"] == PARAMETER_TYPE).unwrap();
-        let message = owner["detail"]["reason"].as_str().unwrap();
+        let message = said(owner);
         assert!(message.contains("/step_timeout_warn") && !message.contains("/sequence"), "{report:#}");
         assert_eq!(owner["location"]["line"], 3, "{report:#}");
         assert_eq!(errors.iter().filter(|row| row["location"]["line"] == 4).count(), 1, "{report:#}");

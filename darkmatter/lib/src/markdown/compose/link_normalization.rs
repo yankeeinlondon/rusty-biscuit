@@ -300,12 +300,31 @@ fn normalization_failure_warning(destination: &str, reason: String, error: &Port
             Classification::System(System::File(SystemFile::NotReadable))
         }
         RepositoryDiscoveryFailed { .. } => Classification::System(System::File(SystemFile::NotReadable)),
-        InvalidConfiguration(_) => Classification::Config(Config::InvalidValue),
+        InvalidConfiguration(problem) => {
+            let detail = serde_json::json!({
+                "reason": configuration_problem_token(problem), "reference": destination, "consequence": "preserved",
+            });
+            return ComposeWarning::new(STAGE, reason).with_event_facts(Classification::Config(Config::InvalidValue), detail);
+        }
         InvalidTarget { .. } => Classification::Link(Link::Malformed),
         NoStrategyMatched { .. } | UnresolvableInput { .. }
         | NormalizationUnsupported { .. } | UnrenderableTarget { .. } => Classification::Link(Link::NotPortable),
     };
     ComposeWarning::new(STAGE, reason).with_event_facts(code, detail)
+}
+
+/// The native variant of a caller's invalid portable-path configuration.
+fn configuration_problem_token(problem: &biscuit_file::ConfigurationProblem) -> &'static str {
+    use biscuit_file::ConfigurationProblem::*;
+    match problem {
+        ContextWithCwd => "context_with_cwd",
+        ContextWithBaseDir => "context_with_base_dir",
+        RelativeDirectory { .. } => "relative_directory",
+        BaseDirNotRepositoryRoot { .. } => "base_dir_not_repository_root",
+        CwdOutsideBaseDir { .. } => "cwd_outside_base_dir",
+        InvalidContext(_) => "invalid_context",
+        InvalidFilter { .. } => "invalid_filter",
+    }
 }
 
 /// Warns once per invalid `PORTABLE_ENV_VARIABLES` / `with_portable_env` name.
@@ -325,7 +344,7 @@ fn report_invalid_names(
                 "{name} is not a valid portable variable name (A-Z, 0-9, and _ only); it was ignored."
             );
             let detail = serde_json::json!({
-                "reason": reason, "name": name, "consequence": "ignored",
+                "reason": "invalid_portable_variable_name", "name": name, "consequence": "ignored",
             });
             report.add_warning(ComposeWarning::new(STAGE, reason)
                 .with_event_facts(Classification::Config(Config::InvalidValue), detail));
@@ -618,6 +637,32 @@ mod tests {
         let event = link_event(&report, "config/invalid-value");
         assert_eq!(event.facts().detail()["name"], "bad-name");
         assert_eq!(event.facts().detail()["consequence"], "ignored");
+        let warning = report.warnings.iter().find(|warning| warning.stage == STAGE).unwrap();
+        assert_config_producer_proven(warning, "invalid_portable_variable_name");
+    }
+
+    fn assert_config_producer_proven(warning: &ComposeWarning, reason: &str) {
+        let record = crate::markdown::compose::report_diagnostics::warning_diagnostic(warning);
+        let occurrence = record.event.occurrence().expect("a classified normalization warning");
+        assert_eq!(occurrence.facts().detail()["reason"], reason);
+        crate::user_events::producer_contracts::check_occurrence("darkmatter.link_normalization", occurrence)
+            .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+        let event = occurrence.finished();
+        assert_ne!(event.title(), "config/invalid-value", "the title fell back to the bare code");
+        assert_ne!(event.message(), "The message for this event could not be prepared.", "{:#?}", event.facts());
+    }
+
+    /// A caller's invalid portable-path configuration keeps the link and
+    /// names the configuration problem by token.
+    #[test]
+    fn an_invalid_portable_configuration_preserves_the_link_with_a_typed_reason() {
+        let error = PortablePathError::InvalidConfiguration(biscuit_file::ConfigurationProblem::ContextWithCwd);
+        let warning = normalization_failure_warning("./notes.md", error.to_string(), &error);
+        assert_config_producer_proven(&warning, "context_with_cwd");
+        let record = crate::markdown::compose::report_diagnostics::warning_diagnostic(&warning);
+        let detail = record.event.occurrence().unwrap().facts().detail().clone();
+        assert_eq!(detail["reference"], "./notes.md");
+        assert_eq!(detail["consequence"], "preserved");
     }
 
     #[test]

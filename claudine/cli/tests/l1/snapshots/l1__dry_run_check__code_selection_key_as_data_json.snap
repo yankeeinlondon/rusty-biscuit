@@ -29,14 +29,14 @@ expression: envelope
       ],
       "related": [],
       "detail": {
+        "reason": "selection_key_as_data",
         "property": "agent",
         "value": "claude",
-        "reason": "`agent: claude` is step data (read as `seq.agent`), not the task's provider",
-        "certain": false,
-        "hint": "to choose the provider, set `agent:` in the task's `with:` or provide a fallback in `default-values:`"
+        "placement": "task_with",
+        "certain": false
       },
       "title": "Invalid Value for Parameter: agent",
-      "message": "\\`agent: claude\\` is step data (read as \\`seq.agent\\`), not the task's provider\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+      "message": "`agent: claude` is step data (read as `seq.agent`), not the task's provider.\n\nTo choose the provider, set `agent:` in the task's `with:` or provide a fallback in `default-values:`."
     }
   ],
   "summary": {

@@ -267,14 +267,26 @@ impl RegisteredHosts {
         {
             let named: Vec<String> = hosts.iter().map(|host| format!("`{host}`")).collect();
             let file = document.map_or_else(|| entry.declared_in.clone(), Path::to_path_buf);
-            diagnostics.push(RegistrationDiagnostic {
+            let message = format!(
+                "hosts {} all identify this document; it is analyzed as an `md` document and no host's schemas apply",
+                named.join(", ")
+            );
+            let refusal = super::Refusal {
                 event: Default::default(),
                 code: HOST_AMBIGUOUS_CODE,
+                file: file.clone(),
+                at: None,
+                member: None,
+                message: message.clone(),
+                reason: super::RegistrationReason::AmbiguousHosts { hosts: hosts.clone() },
+                related: Vec::new(),
+            }
+            .classified("integration/ambiguous");
+            diagnostics.push(RegistrationDiagnostic {
+                event: refusal.event,
+                code: HOST_AMBIGUOUS_CODE,
                 severity: Severity::Warning,
-                message: format!(
-                    "hosts {} all identify this document; it is analyzed as an `md` document and no host's schemas apply",
-                    named.join(", ")
-                ),
+                message,
                 file,
                 line: None,
                 column: None,
@@ -282,7 +294,7 @@ impl RegisteredHosts {
                 entry,
                 member: None,
                 related: Vec::new(),
-            }.with_event());
+            });
         }
         Selected { selection: HostSelection::Ambiguous(hosts), matched: Vec::new(), diagnostics }
     }

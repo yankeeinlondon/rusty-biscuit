@@ -303,6 +303,7 @@ impl RegistrationInventory {
                 event: Default::default(),
                 code: HOST_REGISTRATION_CODE,
                 message: format!("the embedded source `{path}` uses the reserved name `{MANIFEST_FILE}`"),
+                reason: darkmatter::config::registration::RegistrationReason::ReservedMemberName { value: path.to_string() },
                 file: PathBuf::from(format!("<{}>", inventory::BUNDLE_NAME)).join(path),
                 line: None,
                 column: None,

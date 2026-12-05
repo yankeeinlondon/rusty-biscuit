@@ -336,6 +336,23 @@ impl CompositionError {
             }
         }
         let code = classification(error);
+        if let Some(facts) = document_facts(error, code) {
+            // The schema and frontmatter templates write the explanation from
+            // these typed facts; the native message is not detail.
+            detail = facts;
+        }
+        if code.starts_with("parameters/") && let Some(facts) = parameter_facts(error) {
+            // The parameters templates write the explanation from these typed
+            // facts; the native message, file, and wrapper notes are not detail.
+            detail = facts;
+        }
+        if let Self::LoopMaxIterationsEnvInvalid { value, .. } = error {
+            // The config template writes the explanation from the value; the
+            // native reason and file are not detail.
+            let reason = if value.trim().parse::<usize>() == Ok(0) { "loop_max_iterations_zero" } else { "loop_max_iterations_not_integer" };
+            detail = json!({"reason": reason, "name": "CLAUDINE_MAX_ITERATIONS",
+                "value": crate::secrets::mask_secrets(value).into_owned()});
+        }
         darkmatter::user_events::document::attach(record, code, detail, true);
         let occurrence = record.event.occurrence().expect("the typed execution verdict was attached");
         let mut facts = occurrence.facts().clone();
@@ -523,6 +540,162 @@ fn lifecycle_refusal(error: &CompositionError) -> Option<(serde_json::Value, &st
         _ => return None,
     };
     Some((detail, source_path.as_path()))
+}
+
+/// The typed facts of a wrapper classified `schema/*` or
+/// `frontmatter/malformed`: a `reason` token naming the native variant and
+/// the operands its template reads. A third-party parser's or the OS's own
+/// words travel as `parser_message`/`os_error`.
+fn document_facts(error: &CompositionError, code: &str) -> Option<serde_json::Value> {
+    use CompositionError as E;
+    if !(code.starts_with("schema/") || code == "frontmatter/malformed") { return None; }
+    Some(match error {
+        E::MarkdownLoad { source: MarkdownLoadCause::Yaml(source), .. } => {
+            json!({"reason": "yaml_syntax", "parser_message": parser_text(source)})
+        }
+        E::SequenceReferenceResolution { source, .. } | E::SequenceSourceParse { source, .. } => load_cause_facts(source),
+        E::FrontmatterParse(_) => json!({"reason": "frontmatter_parse"}),
+        E::SchemaParse { property, .. } => {
+            let mut facts = json!({"reason": "schema_parse"});
+            if let Some(property) = property { facts["property"] = property.clone().into(); }
+            facts
+        }
+        E::SchemaLoad { .. } => json!({"reason": "schema_load"}),
+        E::SchemaValidation { .. } => json!({"reason": "schema_validation"}),
+        E::SchemaSlotFailed { .. } => json!({"reason": "schema_slot_failed"}),
+        E::InvalidFileReference { context, source } => {
+            use crate::harness::HarnessError;
+            let mut facts = json!({"reference": context.reference, "property": context.property});
+            if let Some(event) = &context.event { facts["event"] = event.clone().into(); }
+            match source {
+                HarnessError::PathResolutionFailed { failure, resolution, resolved, .. } => {
+                    facts["reason"] = failure.as_str().into();
+                    reference_probe(&mut facts, resolution.as_deref(), resolved.as_deref());
+                }
+                HarnessError::FileReferenceUnresolvable { source, resolution, .. } => {
+                    facts["reason"] = crate::harness::error::file_reference_failure_slug(source).into();
+                    reference_probe(&mut facts, resolution.as_deref(), None);
+                }
+                _ => return None,
+            }
+            facts
+        }
+        _ => return None,
+    })
+}
+
+/// A sequence source's typed load failure, as `frontmatter/malformed` or
+/// `schema/malformed` facts.
+fn load_cause_facts(cause: &super::SequenceLoadCause) -> serde_json::Value {
+    use super::SequenceLoadCause as C;
+    match cause {
+        C::Yaml(source) => json!({"reason": "source_yaml_syntax", "parser_message": parser_text(source)}),
+        C::Json5(source) => json!({"reason": "json5_syntax", "parser_message": parser_text(source)}),
+        C::JsonLine { source, .. } => json!({"reason": "json_line_syntax", "parser_message": source.to_string()}),
+        C::DuplicateKey { key, path, .. } => {
+            let mut facts = json!({"reason": "duplicate_key", "key": key});
+            // `sequence::data` names the top-level object `<root>`; it has no path.
+            if path != "<root>" { facts["property"] = path.clone().into(); }
+            facts
+        }
+        C::Schema(_) => json!({"reason": "sequence_state_schema"}),
+        C::Frontmatter(_) => json!({"reason": "frontmatter_assembly"}),
+        C::Read(source) => json!({"reason": "read_failed", "os_error": source.to_string()}),
+        C::Reference(_) | C::NotFound { .. } | C::HomeDir => json!({"reason": "unresolved_source"}),
+    }
+}
+
+/// The deepest cause's words: the third-party parser beneath a wrapper.
+fn parser_text(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut current = error;
+    while let Some(next) = current.source() { current = next; }
+    current.to_string()
+}
+
+/// The typed facts of a `parameters/*` verdict: a `reason` token naming the
+/// native variant, plus the operands that variant proves.
+fn parameter_facts(error: &CompositionError) -> Option<serde_json::Value> {
+    use CompositionError as E;
+    use super::SequenceTaskProviderProblem as Problem;
+    use crate::composition::AgentResolutionState as State;
+    let slugs = |providers: &[crate::provider::Provider]| providers.iter().map(|provider| provider.as_slug()).collect::<Vec<_>>();
+    let hint = |reason: &str, property: &str, expected: &str, actual: &str| json!({
+        "reason": reason, "property": property, "expected_type": expected, "actual_type": actual,
+    });
+    Some(match error {
+        E::SequenceTaskProviderSelection { property, problem, .. } => match problem.as_ref() {
+            Problem::WrongType { found, .. } => hint("provider_hint_wrong_type", property, "string | string[]", found),
+            Problem::EmptyAgentList => json!({"reason": "empty_agent_list", "property": property}),
+            Problem::Unresolvable { state: State::ListMultipleInstalled { installed, .. }, .. } => {
+                json!({"reason": "multiple_installed", "property": property, "suggestions": slugs(installed)})
+            }
+            _ => return None,
+        },
+        E::AgentResolutionFailed { state: State::ListMultipleInstalled { installed, .. }, .. } => {
+            json!({"reason": "multiple_installed", "property": "agent", "suggestions": slugs(installed)})
+        }
+        E::SequenceReferenceResolution { reference, source, .. } => match source {
+            super::SequenceLoadCause::HomeDir => json!({"reason": "sequence_home_directory", "reference": reference}),
+            _ => json!({"reason": "sequence_reference_invalid", "reference": reference}),
+        },
+        E::PreFlightStateBuildFailed { source: darkmatter::markdown::compose::context::merge::CtxMergeError::InvalidUserCtx { kind } } => {
+            json!({"reason": "invalid_user_ctx", "property": "ctx", "expected_type": "object", "actual_type": kind})
+        }
+        E::InvalidFileReference { context, source } => {
+            let mut facts = json!({"reason": "invalid_file_reference", "reference": context.reference, "property": context.property});
+            if let Some(event) = &context.event { facts["event"] = event.clone().into(); }
+            match source {
+                crate::harness::HarnessError::PathResolutionFailed { failure, .. } => facts["failure"] = failure.as_str().into(),
+                crate::harness::HarnessError::FileReferenceUnresolvable { source, .. } => {
+                    facts["failure"] = crate::harness::error::file_reference_failure_slug(source).into();
+                }
+                _ => {}
+            }
+            facts
+        }
+        E::InvalidReference { reference, .. } => json!({"reason": "invalid_reference", "reference": reference}),
+        E::AutocompleteNoMatches { query } => json!({"reason": "autocomplete_no_matches", "reference": query}),
+        E::FileNotFound(reference) => json!({"reason": "file_not_found", "reference": reference}),
+        E::FileReferenceNoMatch { reference, resolution, suggestions } => {
+            let mut facts = json!({"reason": "file_reference_no_match", "reference": reference, "failure": "no_match"});
+            if !suggestions.is_empty() { facts["suggestions"] = json!(suggestions); }
+            reference_probe(&mut facts, Some(resolution), None);
+            facts
+        }
+        E::PromptPropertyWrongType(actual) => hint("prompt_wrong_type", "prompt", "string", actual),
+        E::AgentHintWrongType(actual) => hint("agent_hint_wrong_type", "agent", "string | string[]", actual),
+        E::ModelHintWrongType(actual) => hint("model_hint_wrong_type", "model", "string | string[]", actual),
+        E::InteractiveHintWrongType(actual) => hint("interactive_hint_wrong_type", "interactive", "boolean", actual),
+        E::YoloHintWrongType(actual) => hint("yolo_hint_wrong_type", "yolo", "boolean", actual),
+        E::InvalidIncrementType { property, found, .. } => json!({"reason": "increment_type", "property": property, "actual_type": found}),
+        E::InvalidDecrementType { property, found, .. } => json!({"reason": "decrement_type", "property": property, "actual_type": found}),
+        E::UnsupportedInteractiveSchema { property, shape, .. } => {
+            json!({"reason": "unsupported_interactive_schema", "property": property, "actual_type": shape})
+        }
+        E::AutocompleteOverCap { query, cap } => json!({"reason": "autocomplete_over_cap", "reference": query, "limit": cap}),
+        E::PromptPropertyMissing => json!({"reason": "prompt_missing", "property": "prompt"}),
+        E::MissingProperties { missing, pointer_paths, .. } => missing_input(missing, pointer_paths),
+        E::SequenceMissingProperties { failures, .. } => {
+            let first = failures.first()?;
+            missing_input(&first.missing, &first.pointer_paths)
+        }
+        E::AgentHintAmbiguous { hint, providers, .. } => {
+            json!({"reason": "agent_hint_ambiguous", "property": "agent", "value": hint, "suggestions": slugs(providers)})
+        }
+        E::RemovedValidationKey { key, .. } => json!({"reason": "removed_validation_key", "property": key}),
+        _ => return None,
+    })
+}
+
+/// The first missing input of a run that failed for them.
+fn missing_input(missing: &[crate::composition::MissingProperty], pointers: &[String]) -> serde_json::Value {
+    let property = missing.first().map(|property| property.name.clone())
+        .or_else(|| pointers.first().map(|pointer| pointer.trim_start_matches('/').replace('/', ".")));
+    let mut facts = json!({"reason": "missing_input", "property": property});
+    if let Some(label) = missing.first().and_then(|property| property.type_label.clone()) { facts["expected_type"] = label.into(); }
+    if let Some(description) = missing.first().and_then(|property| property.description.clone()) { facts["description"] = description.into(); }
+    if facts["property"].is_null() { facts.as_object_mut().expect("typed facts").remove("property"); }
+    facts
 }
 
 fn reference_probe(
