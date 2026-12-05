@@ -225,8 +225,9 @@ it, and a `docs/` example.
 - A pre-flight test for requirement 5, beside the existing condition-blind
   approval tests in `collect.rs`.
 - A Claudine dry-run test for rows 3 and 5.
-- A frozen-prompt behavior test that composes the review prompt with and
-  without a `review-focus.md` beside the spec.
+
+The review prompt itself gets no test. Prompts are not part of the test
+suites; the dry runs in the next section are its verification.
 
 ## The usage that exposed this
 
